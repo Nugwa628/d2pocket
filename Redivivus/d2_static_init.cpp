@@ -68,6 +68,15 @@ extern "C" void D2RunCppStaticInitializers();
 extern "C" __declspec(allocate(".CRT$XCU")) void (__cdecl* const gpfnD2RunCppStaticInitializers)(void) =
     D2RunCppStaticInitializers;
 extern "C" void D2RunCppStaticInitializers() {
+#elif defined(__ANDROID__)
+// On Android, libmain.so is dlopen'd by SDLActivity.loadLibraries() before SDL.setupJNI()
+// initializes SDL's JNI activity class, while SSystem::Init -> SRegLoadValue -> InstallDir()
+// calls SDL_GetAndroidInternalStoragePath(). SDL_main() invokes this once SDL JNI is ready.
+extern "C" void D2RunCppStaticInitializers() {
+    static int s_nInitialized = 0;
+    if (__atomic_exchange_n(&s_nInitialized, 1, __ATOMIC_ACQ_REL) != 0) {
+        return;
+    }
 #else
 extern "C" __attribute__((constructor(200))) void D2RunCppStaticInitializers() {
 #endif
