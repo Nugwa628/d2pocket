@@ -2,11 +2,16 @@ package com.d2pocket.app;
 
 import android.os.Build;
 import android.os.Bundle;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.util.Log;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+
+import java.io.File;
 
 import org.libsdl.app.SDLActivity;
 
@@ -18,12 +23,32 @@ public class D2PocketActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        // Export app storage paths before super.onCreate() loads libmain.so so C++ .init_array
+        // constructors can resolve InstallDir/HomeDir before SDL.setupJNI() initializes mActivityClass.
+        exportStoragePaths();
         super.onCreate(savedInstanceState);
         Window window = getWindow();
         if (window != null) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         applyImmersiveFullscreen();
+    }
+
+    private void exportStoragePaths() {
+        setEnvIfPresent("D2POCKET_INTERNAL_DIR", getFilesDir());
+        setEnvIfPresent("D2POCKET_EXTERNAL_DIR", getExternalFilesDir(null));
+        setEnvIfPresent("D2POCKET_CACHE_DIR", getCacheDir());
+    }
+
+    private static void setEnvIfPresent(String key, File dir) {
+        if (dir == null) {
+            return;
+        }
+        try {
+            Os.setenv(key, dir.getAbsolutePath(), true);
+        } catch (ErrnoException e) {
+            Log.w("D2Pocket", "Failed to set " + key, e);
+        }
     }
 
     @Override
