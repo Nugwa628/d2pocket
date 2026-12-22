@@ -6,3 +6,9 @@ sites2.tsv
 /build/
 a.out
 /out/
+android/local.properties
+android/.gradle/
+android/app/build/
+android/build/
+android/app/src/main/jniLibs/
+/build-android-*/
