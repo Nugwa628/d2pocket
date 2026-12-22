@@ -71,15 +71,16 @@ void OnSdlMouseMotion(const SDL_MouseMotionEvent& tMotion) {
         float fScale = 1.0f;
         int nWidth = pWnd->nClientWidth, nHeight = pWnd->nClientHeight;
         if (pWnd->pSdlWindow) {
-            int nSdlWidth, nSdlHeight;
-            SDL_GetWindowSize(pWnd->pSdlWindow, &nSdlWidth, &nSdlHeight);
 #ifdef __ANDROID__
-            if (nSdlWidth > 0 && nSdlHeight > 0) {
+            int nSdlWidth = 0, nSdlHeight = 0;
+            if (SDL_GetWindowSize(pWnd->pSdlWindow, &nSdlWidth, &nSdlHeight) && nSdlWidth > 0 && nSdlHeight > 0) {
                 float fX = nWidth > 0 ? (float)nSdlWidth / (float)nWidth : 1.0f;
                 float fY = nHeight > 0 ? (float)nSdlHeight / (float)nHeight : 1.0f;
                 fScale = fX < fY ? fX : fY;
             }
 #else
+            int nSdlWidth, nSdlHeight;
+            SDL_GetWindowSize(pWnd->pSdlWindow, &nSdlWidth, &nSdlHeight);
             float fX = nWidth > 0 ? (float)nSdlWidth / (float)nWidth : 1.0f;
             float fY = nHeight > 0 ? (float)nSdlHeight / (float)nHeight : 1.0f;
             fScale = fX < fY ? fX : fY;

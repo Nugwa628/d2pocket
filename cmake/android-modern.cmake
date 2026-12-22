@@ -4,7 +4,9 @@ set(REDIVIVUS_OPENGL OFF CACHE BOOL "D2Uni software renderer only on Android Sta
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Signed char matches Windows/x86; arm64 defaults to unsigned char and breaks RLE blitter counts.
-add_compile_options(-fsigned-char)
+# NDK r27 injects -D_FORTIFY_SOURCE=2 even in Debug builds, and Bionic activates fortify at -O0;
+# disable it so decompiled string/memory operations do not abort under __BIONIC_FORTIFY.
+add_compile_options(-fsigned-char -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:SHELL:-include ${CMAKE_SOURCE_DIR}/Source/D2Headers/D2Arch.h>")
 
 # VC8 had no TBAA; -fno-strict-aliasing preserves decompiled type-punned accesses under -O2.
