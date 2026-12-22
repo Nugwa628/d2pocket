@@ -61,7 +61,19 @@ std::string ModuleLeaf(const std::string& s) {
 HANDLE MainModule() {
     static HANDLE hMain = [] {
         auto pModule = std::make_shared<ModuleObject>();
+#ifdef __ANDROID__
+        // dlopen(nullptr) returns app_process on Android; resolve libmain.so via dladdr instead.
+        Dl_info tInfo{};
+        void* pLib = (dladdr((void*)&MainModule, &tInfo) && tInfo.dli_fname)
+                         ? dlopen(tInfo.dli_fname, RTLD_NOW | RTLD_NOLOAD)
+                         : nullptr;
+        if (!pLib) {
+            pLib = RTLD_DEFAULT;
+        }
+        pModule->pLibrary = pLib;
+#else
         pModule->pLibrary = dlopen(nullptr, RTLD_NOW);
+#endif
         pModule->sPath = InstallDir() + "/Game.exe";
         pModule->bMain = true;
         HANDLE h = Handle_Insert(pModule);
@@ -281,7 +293,62 @@ BOOL GetExitCodeProcess(HANDLE hProcess, LPDWORD lpExitCode) {
     return FALSE;
 }
 
+#ifdef __ANDROID__
+namespace {
+
+std::mutex& AndroidCommandLineLock() {
+    static std::mutex* pLock = new std::mutex;
+    return *pLock;
+}
+
+std::string& AndroidCommandLineStorage() {
+    static std::string* pLine = new std::string("Game.exe");
+    return *pLine;
+}
+
+}  // namespace
+
+extern "C" void POSIX_SetAndroidCommandLine(int argc, char** argv) {
+    std::string s;
+    if (argv && argc > 0) {
+        for (int i = 0; i < argc; ++i) {
+            const char* szArg = argv[i];
+            if (i == 0 && (!szArg || !*szArg)) {
+                szArg = "Game.exe";
+            }
+            if (!szArg) {
+                continue;
+            }
+            if (!s.empty()) {
+                s += ' ';
+            }
+            bool bQuote = !*szArg || strchr(szArg, ' ') != nullptr || strchr(szArg, '\t') != nullptr;
+            if (bQuote) {
+                s += '"';
+                s += szArg;
+                s += '"';
+            } else {
+                s += szArg;
+            }
+        }
+    }
+    if (s.empty()) {
+        s = "Game.exe";
+    }
+    std::lock_guard<std::mutex> tGuard(AndroidCommandLineLock());
+    AndroidCommandLineStorage() = std::move(s);
+}
+#endif
+
 LPSTR GetCommandLineA(void) {
+#ifdef __ANDROID__
+    std::lock_guard<std::mutex> tGuard(AndroidCommandLineLock());
+    std::string& sLine = AndroidCommandLineStorage();
+    if (sLine.empty()) {
+        sLine = "Game.exe";
+    }
+    return &sLine[0];
+#else
     static std::string sLine = [] {
         std::string s = "\"" + Path_ToWindows(InstallDir() + "/Game.exe") + "\"";
 #if defined(__APPLE__)
@@ -312,6 +379,7 @@ LPSTR GetCommandLineA(void) {
         return s;
     }();
     return &sLine[0];
+#endif
 }
 
 extern "C" void OutputDebugStringA(LPCSTR lpOutputString) {

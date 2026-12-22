@@ -9,10 +9,12 @@
 #endif
 #include <ctype.h>
 #include <dlfcn.h>
+#if !defined(__ANDROID__)
 #include <errno.h>
 #include <execinfo.h>
 #include <signal.h>
 #include <spawn.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -21,14 +23,29 @@
 #include <sys/sysctl.h>
 #endif
 #include <sys/utsname.h>
+#if !defined(__ANDROID__)
 #include <sys/ucontext.h>
 #include <sys/wait.h>
+#endif
 #include <unistd.h>
+#if !defined(__ANDROID__)
 #include <thread>
+#endif
 
+#if defined(__ANDROID__)
+#define _Unwind_Reason_Code Win32Posix_Unwind_Reason_Code
+#define _Unwind_Exception Win32Posix_Unwind_Exception
+#endif
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
+#if defined(__ANDROID__)
+#undef _Unwind_Reason_Code
+#undef _Unwind_Exception
+#include <unwind.h>
+#endif
 
+#if !defined(__ANDROID__)
 extern char** environ;
+#endif
 
 using namespace Win32Posix;
 
@@ -55,6 +72,12 @@ bool IsUrl(const char* sz) {
 // Starts argv[0] in sDir (the current directory when empty) and reaps it on a thread of its
 // own, so it never lingers as a zombie: ShellExecute does not wait.
 bool Spawn(const std::vector<std::string>& aArgs, const std::string& sDir) {
+#if defined(__ANDROID__)
+    // posix_spawn* requires Android API 28+; target is API 26.
+    (void)aArgs;
+    (void)sDir;
+    return false;
+#else
     std::vector<char*> aArgv;
     for (const std::string& s : aArgs) {
         aArgv.push_back(const_cast<char*>(s.c_str()));
@@ -77,6 +100,7 @@ bool Spawn(const std::vector<std::string>& aArgs, const std::string& sDir) {
         }
     }).detach();
     return true;
+#endif
 }
 
 }  // namespace
@@ -176,14 +200,15 @@ HRESULT SHGetFolderPathA(HWND hwnd, int nFolder, HANDLE hToken, DWORD dwFlags, L
 
 namespace {
 
-POSIX_CRASHPROC g_pfnCrash = nullptr;
-std::atomic<int> g_nCrashing{0};
-alignas(16) char g_aAltStack[256 * 1024];
-
 void WriteToStderr(void* pContext, const char* szLine) {
     (void)pContext;
     fprintf(stderr, "  %s\n", szLine);
 }
+
+#if !defined(__ANDROID__)
+POSIX_CRASHPROC g_pfnCrash = nullptr;
+std::atomic<int> g_nCrashing{0};
+alignas(16) char g_aAltStack[256 * 1024];
 
 // The faulting instruction's address, from the signal's machine context.
 void* FaultPc(void* pContext) {
@@ -270,6 +295,24 @@ void OnFatalSignal(int nSignal, siginfo_t* pInfo, void* pContext) {
     signal(nSignal, SIG_DFL);
     raise(nSignal);
 }
+#else
+struct UnwindState {
+    void** pCurrent;
+    void** pEnd;
+};
+
+_Unwind_Reason_Code UnwindFrame(struct _Unwind_Context* pCtx, void* pArg) {
+    auto* pState = (UnwindState*)pArg;
+    uintptr_t nPc = _Unwind_GetIP(pCtx);
+    if (nPc) {
+        if (pState->pCurrent == pState->pEnd) {
+            return _URC_END_OF_STACK;
+        }
+        *pState->pCurrent++ = (void*)nPc;
+    }
+    return _URC_NO_REASON;
+}
+#endif
 
 }  // namespace
 
@@ -303,6 +346,10 @@ const char* POSIX_GetSystemRelease(void) {
 }
 
 void POSIX_SetCrashHandler(POSIX_CRASHPROC pfnCrash) {
+#if defined(__ANDROID__)
+    // Leave fatal signal handlers default so Android debuggerd writes real tombstones.
+    (void)pfnCrash;
+#else
     g_pfnCrash = pfnCrash;
     // The handler runs on an alternate stack, so a stack overflow on this thread is reported
     // too. Other threads fault on their own stacks.
@@ -319,9 +366,36 @@ void POSIX_SetCrashHandler(POSIX_CRASHPROC pfnCrash) {
     for (int nSignal : {SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT}) {
         sigaction(nSignal, &tAction, nullptr);
     }
+#endif
 }
 
 void POSIX_WriteBacktrace(POSIX_LINEPROC pfnLine, void* pContext, int nSkipFrames) {
+#if defined(__ANDROID__)
+    void* aFrames[64];
+    UnwindState tState = {aFrames, aFrames + (sizeof(aFrames) / sizeof(aFrames[0]))};
+    _Unwind_Backtrace(UnwindFrame, &tState);
+    int nFrames = (int)(tState.pCurrent - aFrames);
+    for (int i = 1 + (nSkipFrames > 0 ? nSkipFrames : 0); i < nFrames; ++i) {
+        char szLine[512];
+        Dl_info tInfo{};
+        uintptr_t nAddr = (uintptr_t)aFrames[i];
+        if (dladdr(aFrames[i], &tInfo)) {
+            const char* szMod = tInfo.dli_fname ? tInfo.dli_fname : "?";
+            if (tInfo.dli_sname) {
+                snprintf(szLine, sizeof(szLine), "%s(%s+0x%lx) [%p]", szMod, tInfo.dli_sname,
+                         (unsigned long)(nAddr - (uintptr_t)tInfo.dli_saddr), aFrames[i]);
+            } else if (tInfo.dli_fbase) {
+                snprintf(szLine, sizeof(szLine), "%s(+0x%lx) [%p]", szMod,
+                         (unsigned long)(nAddr - (uintptr_t)tInfo.dli_fbase), aFrames[i]);
+            } else {
+                snprintf(szLine, sizeof(szLine), "%s [%p]", szMod, aFrames[i]);
+            }
+        } else {
+            snprintf(szLine, sizeof(szLine), "%p", aFrames[i]);
+        }
+        pfnLine(pContext, szLine);
+    }
+#else
     void* aFrames[64];
     int nFrames = backtrace(aFrames, (int)(sizeof(aFrames) / sizeof(aFrames[0])));
     char** pszSymbols = backtrace_symbols(aFrames, nFrames);
@@ -334,6 +408,7 @@ void POSIX_WriteBacktrace(POSIX_LINEPROC pfnLine, void* pContext, int nSkipFrame
         pfnLine(pContext, pszSymbols ? pszSymbols[i] : szFallback);
     }
     free(pszSymbols);
+#endif
 }
 
 // The halt report Fog's UnrecoverableInternalErrorHalt asks for before it hands over to

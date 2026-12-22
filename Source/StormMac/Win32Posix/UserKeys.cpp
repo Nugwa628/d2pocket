@@ -50,6 +50,9 @@ static const KeyRow s_aKeys[] = {
     {SDL_SCANCODE_7, '7', 0x08, false}, {SDL_SCANCODE_8, '8', 0x09, false}, {SDL_SCANCODE_9, '9', 0x0A, false},
     {SDL_SCANCODE_0, '0', 0x0B, false},
     {SDL_SCANCODE_RETURN, 0x0D, 0x1C, false}, {SDL_SCANCODE_ESCAPE, 0x1B, 0x01, false},
+#ifdef __ANDROID__
+    {SDL_SCANCODE_AC_BACK, 0x1B, 0x01, false},
+#endif
     {SDL_SCANCODE_BACKSPACE, 0x08, 0x0E, false}, {SDL_SCANCODE_TAB, 0x09, 0x0F, false},
     {SDL_SCANCODE_SPACE, 0x20, 0x39, false}, {SDL_SCANCODE_MINUS, 0xBD, 0x0C, false},
     {SDL_SCANCODE_EQUALS, 0xBB, 0x0D, false}, {SDL_SCANCODE_LEFTBRACKET, 0xDB, 0x1A, false},

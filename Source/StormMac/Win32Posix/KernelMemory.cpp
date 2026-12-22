@@ -24,6 +24,11 @@
 #else
 #include <fcntl.h>
 #endif
+#if defined(__ANDROID__)
+#include <elf.h>
+#include <link.h>
+#include <algorithm>
+#endif
 #include <sys/mman.h>
 #include <unistd.h>
 
@@ -273,6 +278,70 @@ bool RangeAccessible(const void* p, uintptr_t nBytes, int nWant) {
     return true;
 }
 
+#if defined(__ANDROID__)
+struct ExecRange {
+    uintptr_t nStart;
+    uintptr_t nEnd;
+};
+
+const std::vector<ExecRange>& CachedExecRanges() {
+    static const auto* pRanges = [] {
+        auto* pVec = new std::vector<ExecRange>;
+        dl_iterate_phdr(
+            [](struct dl_phdr_info* pInfo, size_t nSize, void* pData) -> int {
+                (void)nSize;
+                auto* pOut = (std::vector<ExecRange>*)pData;
+                if (!pInfo || !pInfo->dlpi_phdr) {
+                    return 0;
+                }
+                for (ElfW(Half) i = 0; i < pInfo->dlpi_phnum; ++i) {
+                    const ElfW(Phdr)& tPhdr = pInfo->dlpi_phdr[i];
+                    if (tPhdr.p_type == PT_LOAD && (tPhdr.p_flags & PF_X) && tPhdr.p_memsz > 0) {
+                        uintptr_t nStart = (uintptr_t)pInfo->dlpi_addr + (uintptr_t)tPhdr.p_vaddr;
+                        uintptr_t nEnd = nStart + (uintptr_t)tPhdr.p_memsz;
+                        if (nEnd > nStart) {
+                            pOut->push_back({nStart, nEnd});
+                        }
+                    }
+                }
+                return 0;
+            },
+            pVec);
+        std::sort(pVec->begin(), pVec->end(), [](const ExecRange& a, const ExecRange& b) {
+            return a.nStart < b.nStart || (a.nStart == b.nStart && a.nEnd < b.nEnd);
+        });
+        std::vector<ExecRange> aMerged;
+        aMerged.reserve(pVec->size());
+        for (const ExecRange& r : *pVec) {
+            if (!aMerged.empty() && r.nStart <= aMerged.back().nEnd) {
+                if (r.nEnd > aMerged.back().nEnd) {
+                    aMerged.back().nEnd = r.nEnd;
+                }
+            } else {
+                aMerged.push_back(r);
+            }
+        }
+        *pVec = std::move(aMerged);
+        return pVec;
+    }();
+    return *pRanges;
+}
+
+bool InCachedExecRanges(uintptr_t nAddress) {
+    if (!nAddress) {
+        return false;
+    }
+    const auto& aRanges = CachedExecRanges();
+    auto it = std::upper_bound(aRanges.begin(), aRanges.end(), nAddress,
+                               [](uintptr_t nKey, const ExecRange& r) { return nKey < r.nStart; });
+    if (it == aRanges.begin()) {
+        return false;
+    }
+    --it;
+    return nAddress < it->nEnd;
+}
+#endif
+
 }  // namespace
 
 extern "C" LPVOID VirtualAlloc(LPVOID lpAddress, SIZE_T dwSize, DWORD flAllocationType, DWORD flProtect) {
@@ -424,6 +493,11 @@ BOOL IsBadWritePtr(LPVOID lp, UINT_PTR ucb) {
 }
 
 BOOL IsBadCodePtr(FARPROC lpfn) {
+#if defined(__ANDROID__)
+    if (InCachedExecRanges((uintptr_t)lpfn)) {
+        return FALSE;
+    }
+#endif
     return !RangeAccessible((const void*)lpfn, 1, VM_PROT_READ);
 }
 

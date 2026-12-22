@@ -34,8 +34,26 @@ namespace {
 
 // The report directory's parent: the temporary directory's "Blizzard Error", as on Windows.
 std::string ReportRoot() {
+#ifdef __ANDROID__
+    char szWinTmp[MAX_PATH] = "";
+    DWORD nLen = ::GetTempPathA((DWORD)sizeof(szWinTmp), szWinTmp);
+    std::string s;
+    if (nLen > 0 && nLen < sizeof(szWinTmp)) {
+        s = Win32Posix::Path_ToPosix(szWinTmp);
+    } else if (nLen >= sizeof(szWinTmp)) {
+        std::string sWin(nLen, '\0');
+        DWORD nGot = ::GetTempPathA(nLen, &sWin[0]);
+        if (nGot > 0 && nGot < nLen) {
+            s = Win32Posix::Path_ToPosix(sWin.c_str());
+        }
+    }
+    if (s.empty()) {
+        s = Win32Posix::InstallDir() + "/tmp";
+    }
+#else
     const char* szTmp = getenv("TMPDIR");
     std::string s = szTmp && *szTmp ? szTmp : "/tmp";
+#endif
     while (s.size() > 1 && s.back() == '/') {
         s.pop_back();
     }
@@ -46,7 +64,13 @@ bool MakeDirs(const std::string& sPath) {
     for (size_t i = 1; i <= sPath.size(); ++i) {
         if (i == sPath.size() || sPath[i] == '/') {
             if (mkdir(sPath.substr(0, i).c_str(), 0755) != 0 && errno != EEXIST) {
+#ifdef __ANDROID__
+                if (i == sPath.size()) {
+                    return false;
+                }
+#else
                 return false;
+#endif
             }
         }
     }

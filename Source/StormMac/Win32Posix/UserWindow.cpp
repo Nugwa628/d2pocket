@@ -42,6 +42,12 @@ bool EnsureSdl() {
     // moving to a Space takes the window's focus away, which a full-screen game reads as being
     // switched away from (WM_ACTIVATEAPP) and answers by minimising.
     SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
+#ifdef __ANDROID__
+    // Suppress the soft keyboard while keeping SDL_StartTextInput active for physical keyboards, lock landscape, and trap Back.
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+    SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
+    SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
+#endif
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         LogSdlError("SDL_InitSubSystem");
         return false;
@@ -140,7 +146,15 @@ static void SdlPointSize(const Wnd* pWnd, int* pnWidth, int* pnHeight) {
     *pnWidth = pWnd->nClientWidth;
     *pnHeight = pWnd->nClientHeight;
     if (pWnd->pSdlWindow) {
+#ifdef __ANDROID__
+        int nW = 0, nH = 0;
+        if (SDL_GetWindowSize(pWnd->pSdlWindow, &nW, &nH) && nW > 0 && nH > 0) {
+            *pnWidth = nW;
+            *pnHeight = nH;
+        }
+#else
         SDL_GetWindowSize(pWnd->pSdlWindow, pnWidth, pnHeight);
+#endif
     }
 }
 
@@ -234,17 +248,29 @@ void ClientOrigin(const Wnd* pWnd, POINT* pt) {
     pt->y = pWnd->rcWindow.top;
 }
 
+#if !defined(__ANDROID__)
 static bool CoversScreen(const Wnd* pWnd) {
     int nWidth, nHeight;
     ScreenSize(&nWidth, &nHeight);
     return pWnd->rcWindow.left <= 0 && pWnd->rcWindow.top <= 0 && pWnd->rcWindow.right >= nWidth &&
            pWnd->rcWindow.bottom >= nHeight;
 }
+#endif
 
 // A top-level popup over the whole reported screen is the fullscreen window: SDL shows it as
 // a borderless desktop-fullscreen window, never as a mode switch.
 // The player's own choice (Cmd-F, UserMac.cpp) outranks the game's window.
 void UpdateFullscreen(Wnd* pWnd) {
+#ifdef __ANDROID__
+    if (pWnd->dwStyle & kWsChild) {
+        return;
+    }
+    pWnd->bFullscreen = true;
+    if (pWnd->pSdlWindow && !(SDL_GetWindowFlags(pWnd->pSdlWindow) & SDL_WINDOW_FULLSCREEN)) {
+        SDL_SetWindowFullscreen(pWnd->pSdlWindow, true);
+    }
+    return;
+#else
     bool bWant = !(pWnd->dwStyle & kWsChild) && (pWnd->dwStyle & kWsPopup) && CoversScreen(pWnd);
     int nChoice = FullscreenChoice(pWnd);
     if (nChoice >= 0) {
@@ -265,6 +291,7 @@ void UpdateFullscreen(Wnd* pWnd) {
         SDL_SetWindowSize(pWnd->pSdlWindow, pWnd->nClientWidth, pWnd->nClientHeight);
     }
     ShowSettings();
+#endif
 }
 
 void UpdateAllFullscreen() {
@@ -297,6 +324,11 @@ static void SendSizeAndMove(HWND hWnd, Wnd* pWnd, bool bSized, bool bMoved) {
 void OnSdlResized(HWND hWnd, int nWidth, int nHeight) {
     Wnd* pWnd = WndFromHandle(hWnd);
     if (!pWnd || pWnd->bFullscreen || !(pWnd->dwStyle & kWsThickFrame)) {
+#ifdef __ANDROID__
+        if (pWnd) {
+            InvalidateRect(hWnd, nullptr, TRUE);
+        }
+#endif
         return;  // the client keeps its size and is scaled
     }
     if (nWidth == pWnd->nClientWidth && nHeight == pWnd->nClientHeight) {
@@ -420,7 +452,11 @@ static SDL_Window* CreateSdlWindow(Wnd* pWnd) {
     }
     char szTitle[sizeof(pWnd->szTitle) * 2];
     AnsiToUtf8(pWnd->szTitle, szTitle, sizeof(szTitle));
+#ifdef __ANDROID__
+    SDL_WindowFlags nFlags = SDL_WINDOW_FULLSCREEN | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
     SDL_WindowFlags nFlags = SDL_WINDOW_HIDDEN | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     int nWidth = pWnd->nClientWidth > 0 ? pWnd->nClientWidth : 1;
     int nHeight = pWnd->nClientHeight > 0 ? pWnd->nClientHeight : 1;
     SDL_Window* pWindow = SDL_CreateWindow(szTitle, nWidth, nHeight, nFlags | G().nCreateFlags);
@@ -432,11 +468,13 @@ static SDL_Window* CreateSdlWindow(Wnd* pWnd) {
         LogSdlError("SDL_CreateWindow");
         return nullptr;
     }
+#if !defined(__ANDROID__)
     if (pWnd->rcWindow.left != 0 || pWnd->rcWindow.top != 0) {
         SDL_SetWindowPosition(pWindow, pWnd->rcWindow.left, pWnd->rcWindow.top);
     } else {
         SDL_SetWindowPosition(pWindow, SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED);
     }
+#endif
     return pWindow;
 }
 
@@ -500,7 +538,9 @@ HWND CreateWindowExA(DWORD dwExStyle, LPCSTR lpClassName, LPCSTR lpWindowName, D
     if (!(dwStyle & kWsChild)) {
         w.pSdlWindow = CreateSdlWindow(&w);
         w.nSdlId = w.pSdlWindow ? SDL_GetWindowID(w.pSdlWindow) : 0;
+#if !defined(__ANDROID__)
         PlaceNewWindow(&w);
+#endif
         UpdateFullscreen(&w);
     }
 
@@ -650,6 +690,15 @@ BOOL ShowWindow(HWND hWnd, int nCmdShow) {
     }
     SDL_Window* pWindow = pWnd->pSdlWindow;
     if (pWindow) {
+#ifdef __ANDROID__
+        if (bShow) {
+            SDL_ShowWindow(pWindow);
+            if (nCmdShow != 4 && nCmdShow != 7 && nCmdShow != 8 && nCmdShow != 2 && nCmdShow != 6) {
+                SDL_RaiseWindow(pWindow);
+                SDL_StartTextInput(pWindow);
+            }
+        }
+#else
         switch (nCmdShow) {
         case 0:
             SDL_HideWindow(pWindow);
@@ -676,6 +725,7 @@ BOOL ShowWindow(HWND hWnd, int nCmdShow) {
             SDL_RaiseWindow(pWindow);
             SDL_StartTextInput(pWindow);
         }
+#endif
     }
     if (bShow && !(pWnd->dwStyle & kWsChild) && nCmdShow != 4 && nCmdShow != 7 && nCmdShow != 8) {
         SetActiveWindow(hWnd);
@@ -732,6 +782,7 @@ BOOL SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy,
     }
     bool bWasFullscreen = pWnd->bFullscreen;
     UpdateFullscreen(pWnd);
+#if !defined(__ANDROID__)
     if (pWnd->pSdlWindow && !pWnd->bFullscreen) {
         if (bSized || bWasFullscreen) {
             SDL_SetWindowSize(pWnd->pSdlWindow, pWnd->nClientWidth, pWnd->nClientHeight);
@@ -740,6 +791,9 @@ BOOL SetWindowPos(HWND hWnd, HWND hWndInsertAfter, int X, int Y, int cx, int cy,
             SDL_SetWindowPosition(pWnd->pSdlWindow, pWnd->rcWindow.left, pWnd->rcWindow.top);
         }
     }
+#else
+    (void)bWasFullscreen;
+#endif
     if (bSized || bMoved) {
         SendSizeAndMove(hWnd, pWnd, bSized, bMoved);
     }

@@ -19,6 +19,7 @@ namespace {
 
 constexpr const char* kTitle = "Diablo II";
 
+#if !defined(__ANDROID__)
 struct FolderChoice {
     bool bDone = false;
     bool bFailed = false;
@@ -55,6 +56,7 @@ FolderChoice AskForFolder() {
     SDL_DestroyProperties(hProps);
     return tChoice;
 }
+#endif
 
 }  // namespace
 
@@ -65,6 +67,19 @@ int POSIX_LocateGameData(void) {
         }
         return 1;
     }
+#ifdef __ANDROID__
+    const std::string& sMpqDir = MpqDir();
+    fprintf(stderr, "Win32Posix: no d2data.mpq in %s\n", sMpqDir.c_str());
+    std::string sMsg =
+        "Diablo II needs the 1.14d game files (d2data.mpq, d2exp.mpq, d2sfx.mpq, d2speech.mpq, "
+        "d2music.mpq, d2char.mpq, d2video.mpq, d2xmusic.mpq, d2xtalk.mpq, d2xvideo.mpq, "
+        "patch_d2.mpq).\n\nCopy your .mpq files to:\n" +
+        sMpqDir + "\n\nThen relaunch the app.";
+    if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, kTitle, sMsg.c_str(), nullptr)) {
+        fprintf(stderr, "Win32Posix: SDL_ShowSimpleMessageBox failed (%s)\n", SDL_GetError());
+    }
+    return 0;
+#else
     fprintf(stderr, "Win32Posix: no d2data.mpq in %s; asking for the game folder\n", MpqDir().c_str());
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         fprintf(stderr, "Win32Posix: no folder picker (%s)\n", SDL_GetError());
@@ -108,6 +123,7 @@ int POSIX_LocateGameData(void) {
         }
         return 1;
     }
+#endif
 }
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX

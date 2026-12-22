@@ -22,7 +22,12 @@ static HWND MouseTarget(SDL_WindowID nId) {
     if (g.hCapture && WndFromHandle(g.hCapture)) {
         return g.hCapture;
     }
+#ifdef __ANDROID__
+    HWND hWnd = WndFromSdlId(nId);
+    return hWnd ? hWnd : MainWindow();
+#else
     return WndFromSdlId(nId);
+#endif
 }
 
 // The event point in the target's client coordinates; the cursor's screen point is kept.
@@ -68,9 +73,17 @@ void OnSdlMouseMotion(const SDL_MouseMotionEvent& tMotion) {
         if (pWnd->pSdlWindow) {
             int nSdlWidth, nSdlHeight;
             SDL_GetWindowSize(pWnd->pSdlWindow, &nSdlWidth, &nSdlHeight);
+#ifdef __ANDROID__
+            if (nSdlWidth > 0 && nSdlHeight > 0) {
+                float fX = nWidth > 0 ? (float)nSdlWidth / (float)nWidth : 1.0f;
+                float fY = nHeight > 0 ? (float)nSdlHeight / (float)nHeight : 1.0f;
+                fScale = fX < fY ? fX : fY;
+            }
+#else
             float fX = nWidth > 0 ? (float)nSdlWidth / (float)nWidth : 1.0f;
             float fY = nHeight > 0 ? (float)nSdlHeight / (float)nHeight : 1.0f;
             fScale = fX < fY ? fX : fY;
+#endif
         }
         pt.x = g.ptCursor.x - ptOrigin.x + (LONG)lroundf(tMotion.xrel / fScale);
         pt.y = g.ptCursor.y - ptOrigin.y + (LONG)lroundf(tMotion.yrel / fScale);
@@ -252,11 +265,13 @@ BOOL SetCursorPos(int X, int Y) {
     POINT ptOrigin;
     ClientOrigin(pWnd, &ptOrigin);
     int nX = X - ptOrigin.x, nY = Y - ptOrigin.y;
+#if !defined(__ANDROID__)
     if (!g.bRelative && pWnd->pSdlWindow) {
         float fX, fY;
         ClientToSdl(pWnd, nX, nY, &fX, &fY);
         SDL_WarpMouseInWindow(pWnd->pSdlWindow, fX, fY);
     }
+#endif
     Post(hWnd, kWmMouseMove, MouseKeyFlags(), MAKELPARAM(nX, nY));
     return TRUE;
 }
@@ -320,16 +335,21 @@ HWND GetCapture(void) {
 // coordinates. NULL frees it.
 BOOL ClipCursor(const RECT* lpRect) {
     State& g = G();
+#if !defined(__ANDROID__)
     Wnd* pWnd = WndFromHandle(g.hActive ? g.hActive : MainWindow());
+#endif
     if (!lpRect) {
         g.bClip = false;
+#if !defined(__ANDROID__)
         if (pWnd && pWnd->pSdlWindow) {
             SDL_SetWindowMouseRect(pWnd->pSdlWindow, nullptr);
         }
+#endif
         return TRUE;
     }
     g.bClip = true;
     g.rcClip = *lpRect;
+#if !defined(__ANDROID__)
     if (pWnd && pWnd->pSdlWindow) {
         POINT ptOrigin;
         ClientOrigin(pWnd, &ptOrigin);
@@ -339,6 +359,7 @@ BOOL ClipCursor(const RECT* lpRect) {
         SDL_Rect tRect = {(int)fLeft, (int)fTop, (int)(fRight - fLeft), (int)(fBottom - fTop)};
         SDL_SetWindowMouseRect(pWnd->pSdlWindow, tRect.w > 0 && tRect.h > 0 ? &tRect : nullptr);
     }
+#endif
     return TRUE;
 }
 
