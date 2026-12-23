@@ -216,7 +216,10 @@ static bool s_bBackQuits;
 static int s_nBackQuitsTurns;  // without a message, since it was said
 static bool s_bPressAlone;     // Back's press is queued and no release follows it
 constexpr uint64_t kHoldBackMs = 5000;
-static uint64_t s_nHoldBackEndMs;  // since a game ended: Back does nothing before this, or before the front end speaks
+// At launch no end is set. The first loop to run more than kBackQuitsTurns idle turns without the front end sets one.
+constexpr uint64_t kNoHoldBackEnd = UINT64_MAX;
+// Since launch or a game's end: Back does nothing before this, or before the front end speaks.
+static uint64_t s_nHoldBackEndMs = kNoHoldBackEnd;
 static bool s_bBackDown;           // Android's Back is pressed and not let go
 static bool s_bBackTaken;          // its repeats and its release go no further
 
@@ -258,6 +261,10 @@ void HoldBack() {
 }  // namespace Pad
 
 static void NoteIdleTurn() {
+    // The drains before the launch videos are one turn each, so loading and videos do not start the 5 s.
+    if (s_nHoldBackEndMs == kNoHoldBackEnd && ++s_nBackQuitsTurns > kBackQuitsTurns) {
+        s_nHoldBackEndMs = SDL_GetTicks() + kHoldBackMs;
+    }
     if (s_bFrontEnd && ++s_nBackQuitsTurns > kBackQuitsTurns) {
         s_bFrontEnd = false;
         s_bBackQuits = false;
