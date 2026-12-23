@@ -15,9 +15,30 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if !defined(__APPLE__)
+#include <sys/vfs.h>
+#endif
 #include <unistd.h>
 
 #include "Source/StormMac/Win32Posix/Win32PosixHost.h"
+
+#if !defined(__APPLE__)
+// Takes libc's place for the kernel under test. "/" is a phone's: a read-only image with nothing free.
+static uint64_t g_nFreeBlocks;  // of every other path
+static std::string g_sStatPath;
+
+extern "C" int statfs(const char* szPath, struct statfs* pStat) noexcept {
+    g_sStatPath = szPath;
+    memset(pStat, 0, sizeof(*pStat));
+    pStat->f_bsize = 4096;
+    pStat->f_blocks = 268051;
+    if (strcmp(szPath, "/") != 0) {
+        pStat->f_blocks = g_nFreeBlocks + 1000;
+        pStat->f_bfree = pStat->f_bavail = g_nFreeBlocks;
+    }
+    return 0;
+}
+#endif
 
 namespace {
 
@@ -529,6 +550,44 @@ void TestMapping() {
     CloseHandle(hFile);
 }
 
+#if !defined(__APPLE__)
+// As the character screens ask: the save path cut after its first backslash, and the product in 32 bits.
+uint32_t FreeBytesAsTheGameAsks() {
+    std::string sRoot = WinPath("Save\\");
+    sRoot.resize(sRoot.find('\\') + 1);
+    CHECK(sRoot == "C:\\");
+    DWORD nSectors = 0, nBytes = 0, nFree = 0, nTotal = 0;
+    CHECK(GetDiskFreeSpaceA(sRoot.c_str(), &nSectors, &nBytes, &nFree, &nTotal));
+    CHECK(nFree <= nTotal);
+    return nSectors * nBytes * nFree;
+}
+
+void TestVolumes() {
+    g_nFreeBlocks = 9061381;  // 35 GB
+    CHECK(FreeBytesAsTheGameAsks() >= 5000);
+    CHECK(g_sStatPath == g_sPosixDir);
+    // sizes whose product wraps to 0 or to one cluster: 4 GB, 32 GB and 16 TB, and a cluster more
+    for (uint64_t nBlocks : {1ull << 20, 1ull << 23, 1ull << 32}) {
+        g_nFreeBlocks = nBlocks;
+        CHECK(FreeBytesAsTheGameAsks() >= 5000);
+        g_nFreeBlocks = nBlocks + 1;
+        CHECK(FreeBytesAsTheGameAsks() >= 5000);
+    }
+    // a volume that is full, or nearly, still says so
+    g_nFreeBlocks = 0;
+    CHECK(FreeBytesAsTheGameAsks() == 0);
+    g_nFreeBlocks = 1;
+    CHECK(FreeBytesAsTheGameAsks() == 4096);
+
+    g_nFreeBlocks = 9061381;
+    ULARGE_INTEGER nFree = {}, nTotal = {};
+    CHECK(GetDiskFreeSpaceExA("C:\\", &nFree, &nTotal, nullptr) && nFree.QuadPart == 9061381ull * 4096);
+    CHECK(GetVolumeInformationA("C:\\", nullptr, 0, nullptr, nullptr, nullptr, nullptr, 0) && g_sStatPath == g_sPosixDir);
+    // any other directory is asked for itself
+    CHECK(GetDiskFreeSpaceExA("C:\\tmp", &nFree, nullptr, nullptr) && g_sStatPath == "/tmp");
+}
+#endif
+
 void TestStrings() {
     char sz[256];
     CHECK(wsprintfA(sz, "%s %d %u %5d|%-4s|%x %X %02x %c %ld", "abc", -5, 4000000000u, 42, "ab", 255, 255, 7, 'Z', 123L) > 0 &&
@@ -662,6 +721,9 @@ int main() {
     TestRegistry();
     TestMemory();
     TestMapping();
+#if !defined(__APPLE__)
+    TestVolumes();
+#endif
     TestStrings();
     TestProcess();
     TestCompletionPort();

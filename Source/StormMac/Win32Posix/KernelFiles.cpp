@@ -10,7 +10,8 @@
 //
 // A find walks one directory, its names matched without case against the pattern's * and ?
 // as NTFS matches them ("*.*" is every name), in name order. "." and ".." are listed as on
-// Windows. There is one drive, C:, the root; it is a fixed disk.
+// Windows. There is one drive, C:, the root; it is a fixed disk, and its size is that of the install
+// directory's volume.
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include <ctype.h>
@@ -509,8 +510,13 @@ BOOL FindClose(HANDLE hFindFile) {
 
 namespace {
 
+// The game cuts its save path down to C:\ to ask for the drive's space. "/" need not be the volume the saves are on, and is
+// a read-only image with nothing free on Android phones: the drive's root stands for the install directory's volume.
 bool StatVolume(LPCSTR lpRootPathName, struct statfs* pStat) {
     std::string sPath = lpRootPathName ? Path_ToPosix(lpRootPathName) : InstallDir();
+    if (sPath == "/") {
+        sPath = InstallDir();
+    }
     if (statfs(sPath.c_str(), pStat) != 0) {
         SetError(ErrorFromErrno(errno));
         return false;
@@ -520,15 +526,17 @@ bool StatVolume(LPCSTR lpRootPathName, struct statfs* pStat) {
 
 }  // namespace
 
-// The sizes in 4 KB clusters of 512-byte sectors, the cluster counts capped at 32 bits.
+// The sizes in 4 KB clusters of 512-byte sectors, capped just under 2 GB, as Windows 95 did: the game multiplies the three
+// in 32 bits, where the product for a larger volume can wrap to nothing.
 BOOL GetDiskFreeSpaceA(LPCSTR lpRootPathName, LPDWORD lpSectorsPerCluster, LPDWORD lpBytesPerSector,
                        LPDWORD lpNumberOfFreeClusters, LPDWORD lpTotalNumberOfClusters) {
     struct statfs tStat;
     if (!StatVolume(lpRootPathName, &tStat)) {
         return FALSE;
     }
-    uint64_t nFree = (uint64_t)tStat.f_bavail * tStat.f_bsize / 4096;
-    uint64_t nTotal = (uint64_t)tStat.f_blocks * tStat.f_bsize / 4096;
+    constexpr uint64_t kMaxClusters = 0x7FFFFFFF / 4096;
+    uint64_t nFree = std::min((uint64_t)tStat.f_bavail * tStat.f_bsize / 4096, kMaxClusters);
+    uint64_t nTotal = std::min((uint64_t)tStat.f_blocks * tStat.f_bsize / 4096, kMaxClusters);
     if (lpSectorsPerCluster) {
         *lpSectorsPerCluster = 8;
     }
@@ -536,10 +544,10 @@ BOOL GetDiskFreeSpaceA(LPCSTR lpRootPathName, LPDWORD lpSectorsPerCluster, LPDWO
         *lpBytesPerSector = 512;
     }
     if (lpNumberOfFreeClusters) {
-        *lpNumberOfFreeClusters = nFree > 0xFFFFFFFFu ? 0xFFFFFFFFu : (DWORD)nFree;
+        *lpNumberOfFreeClusters = (DWORD)nFree;
     }
     if (lpTotalNumberOfClusters) {
-        *lpTotalNumberOfClusters = nTotal > 0xFFFFFFFFu ? 0xFFFFFFFFu : (DWORD)nTotal;
+        *lpTotalNumberOfClusters = (DWORD)nTotal;
     }
     return TRUE;
 }
