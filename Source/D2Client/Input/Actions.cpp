@@ -13,6 +13,7 @@
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitMode.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
+#include "Source/D2Common/D2SkillsTxt.h"
 #include "Source/D2Common/D2UnitStrc.h"
 #include "Source/D2Common/Inventory/Inventory.h"
 #include "Source/D2Common/Skills/Skills.h"
@@ -35,6 +36,7 @@ constexpr float kTurnDegrees = 11.0f;
 constexpr float kNewWayDegrees = 30.0f;   // so far off, the stick means something else than it did at the press
 constexpr uint32_t kApproachTicks = 75;   // the longest a tilted stick waits for a walk that a tap began
 constexpr uint32_t kBufferTicks = 10;     // how long a tap waits for the character to be free
+constexpr uint32_t kAuraTicks = 2;        // after the cast is sent, the character is busy with it
 constexpr int kInteractFirstTiles = 4;    // so near, a thing goes before skill 1, unless an enemy is within kEnemyFirstTiles
 constexpr int kEnemyFirstTiles = 6;
 constexpr int kPointTiles = 10;    // where a skill lands with nothing to aim at
@@ -81,7 +83,15 @@ struct Approach {
     uint32_t nTick = 0;
 };
 
+// The aura that a cast with the right hand put out; it comes back after the cast.
+struct AuraReturn {
+    SkillRef tAura;  // none: nothing to bring back
+    SkillRef tCast;  // the skill in its place: another one there is the player's own choice
+    uint32_t nTick = 0;
+};
+
 Press s_tPress;
+AuraReturn s_tAuraReturn;
 Walk s_tWalk;
 Approach s_tApproach;
 UnitRef s_tShown;
@@ -158,6 +168,41 @@ void SelectSkill(D2UnitStrc* pPlayer, const SkillRef& tSkill, bool bLeftHand) {
     }
 }
 
+bool IsAura(D2UnitStrc* pPlayer, const SkillRef& tSkill) {
+    SkillInfo tInfo;
+    return DescribeSkill(pPlayer, D2Common::Skills::GetSkillByIdAndOwner(pPlayer, tSkill.nSkillId, tSkill.nOwnerGUID), &tInfo) && tInfo.eKind == kSkillAura;
+}
+
+// Before the right hand's skill changes to tSkill.
+void NoteRightSkill(D2UnitStrc* pPlayer, const SkillRef& tSkill, bool bAura, uint32_t nTick) {
+    const SkillRef tNow = SelectedSkill(pPlayer, false);
+    if (bAura) {
+        s_tAuraReturn = {};
+    } else if (IsAura(pPlayer, tNow)) {
+        s_tAuraReturn = {tNow, tSkill, nTick};
+    } else if (s_tAuraReturn.tAura.nSkillId != -1 && SameSkill(tNow, s_tAuraReturn.tCast)) {
+        s_tAuraReturn = {s_tAuraReturn.tAura, tSkill, nTick};
+    } else {
+        s_tAuraReturn = {};
+    }
+}
+
+void StepAuraReturn(D2UnitStrc* pPlayer, uint32_t nTick) {
+    const SkillRef tAura = s_tAuraReturn.tAura;
+    if (tAura.nSkillId == -1 || s_tPress.eKind != kPressNone) {
+        return;
+    }
+    D2SkillStrc* pAura = D2Common::Skills::GetSkillByIdAndOwner(pPlayer, tAura.nSkillId, tAura.nOwnerGUID);
+    if (!pAura || !SameSkill(SelectedSkill(pPlayer, false), s_tAuraReturn.tCast)) {
+        s_tAuraReturn = {};
+        return;
+    }
+    if (nTick - s_tAuraReturn.nTick >= kAuraTicks && CanAct(pPlayer, pAura) && !IsActionQueued(pPlayer)) {
+        SelectSkill(pPlayer, tAura, false);
+        s_tAuraReturn = {};
+    }
+}
+
 // The skill a button casts. The interact button falls back on the left hand's own: a new character has no slot set.
 bool SkillOf(D2UnitStrc* pPlayer, Pad::Command eCommand, SkillRef* pSkill, SkillInfo* pInfo) {
     UI::SpellSel::PadSkillSlot tSlot;
@@ -184,9 +229,24 @@ struct SkillPlace {
     int nY;
 };
 
+// Whether a summon can appear at a point: nothing solid on the way, nor what a skill that needs sight of the point is refused for.
+bool CanSummonAt(D2UnitStrc* pPlayer, int nSkillId, int nX, int nY) {
+    const D2SkillsTxt* pRecord = D2Common::Skills::GetLine(static_cast<eD2Skills>(nSkillId));
+    const int32_t eBlocking = COLLIDE_WALL | COLLIDE_DOOR | (pRecord && pRecord->lineofsight ? COLLIDE_BLOCK_UNITS : 0);
+    return D2Common::Skills::HasLineOfSightToUnit(nX, nY, pPlayer, eBlocking) != 0;
+}
+
 // False when there is nothing to use it on. The skill must be selected.
 bool PlaceSkill(D2UnitStrc* pPlayer, const SkillInfo& tSkill, const Aim& tAim, UnitRef* pTarget, SkillPlace* pPlace) {
     *pPlace = {nullptr, PlayerX(pPlayer), PlayerY(pPlayer)};
+    if (tSkill.bSummons && (tAim.fAimX != 0.0f || tAim.fAimY != 0.0f)) {
+        int nX, nY;
+        if (AimPoint(tAim, kMaxPointTiles, kMaxPointTiles, &nX, &nY) && CanSummonAt(pPlayer, tSkill.nSkillId, nX, nY)) {
+            pPlace->nX = nX;
+            pPlace->nY = nY;
+        }
+        return true;
+    }
     if (tSkill.eKind == kSkillSelf) {
         return true;
     }
@@ -218,7 +278,7 @@ enum UseResult {
     kUseOver,  // nothing more to do for this press
 };
 
-UseResult UseSkill(D2UnitStrc* pPlayer, const Aim& tAim) {
+UseResult UseSkill(D2UnitStrc* pPlayer, const Aim& tAim, uint32_t nTick) {
     if (HoldsItem(pPlayer)) {
         if (s_tPress.eCommand != Pad::kCmdInteract) {
             return kUseWait;
@@ -237,6 +297,9 @@ UseResult UseSkill(D2UnitStrc* pPlayer, const Aim& tAim) {
         return kUseWait;
     }
 
+    if (!tInfo.bLeftHand) {
+        NoteRightSkill(pPlayer, tSkill, tInfo.eKind == kSkillAura, nTick);
+    }
     SelectSkill(pPlayer, tSkill, tInfo.bLeftHand);
     if (tInfo.eKind == kSkillAura) {
         return kUseOver;
@@ -286,7 +349,7 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
         return;
     }
 
-    const UseResult eResult = s_tPress.eKind == kPressInteract ? UseInteract(pPlayer) : UseSkill(pPlayer, AimOf(tIntent));
+    const UseResult eResult = s_tPress.eKind == kPressInteract ? UseInteract(pPlayer) : UseSkill(pPlayer, AimOf(tIntent), nTick);
     if (eResult == kUseTaken) {
         s_tPress.bTaken = true;
         s_tWalk.bActive = false;
@@ -504,6 +567,7 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
     }
 
     StepPress(pPlayer, tIntent, nTick);
+    StepAuraReturn(pPlayer, nTick);
     StepWalk(pPlayer, tIntent, nTick);
     StepShownTarget(pPlayer, tIntent);
     if (tIntent.eContext == Pad::kContextGame) {
