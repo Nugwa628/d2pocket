@@ -84,6 +84,7 @@ void Frame() {
     }
     s_tScene = tScene;
     StepTextEntry(bPlaying);
+    StepHints(bPlaying);
     StepTouch(&tIntent, bPlaying, nNowMs);
     if (StepRemapping(tIntent, bPlaying, nNowMs)) {
         return;

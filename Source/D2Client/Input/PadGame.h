@@ -139,8 +139,13 @@ void ReleaseActions();
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs);
 // The snap items of the panels open now, at most nMax; how many.
 int ListPanelItems(Pad::SnapItem* pItems, int nMax);
-// The hints for what is open now, for Pad::SetHints, in either context; how many.
+
+// ---- Hints.cpp (W10, W11) ----
+
+// The hints for what is open now, in either context, at most nMax; how many.
 int ListGameHints(Pad::Hint* pHints, int nMax);
+// Gives them to Pad::SetHints, every frame; none while no game is played.
+void StepHints(bool bPlaying);
 
 // ---- Assist.cpp (W14) ----
 
