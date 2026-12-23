@@ -921,6 +921,20 @@ Result StepMoor(Run& r) {
     return r.nTicks > 200 ? kFailed : kRunning;
 }
 
+// harrogath: to act 5's town.
+Result StepHarrogath(Run& r) {
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        D2Game::GAME::Level::InitLevel(tServer.pGame, tServer.pUnit, LEVEL_Harrogath, 0);
+        NextPhase();
+    }
+    D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(Player());
+    if (pRoom && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(pRoom) && PhaseTicks() > 50) {
+        return kPassed;
+    }
+    return r.nTicks > 500 ? kFailed : kRunning;
+}
+
 // spawn DX DY: a zombie on the free place nearest to there.
 Result StepSpawn(Run& r) {
     if (r.nTicks == 0 && !Spawn(r.nArg[0], r.nArg[1])) {
@@ -1950,9 +1964,10 @@ constexpr struct {
     eD2UnitType eType;
     int nClass;
 } kPlaces[] = {{"stash", UNIT_OBJECT, 267}, {"waypoint", UNIT_OBJECT, 119}, {"akara", UNIT_MONSTER, 148},  {"charsi", UNIT_MONSTER, 154},
-               {"gheed", UNIT_MONSTER, 147}, {"kashya", UNIT_MONSTER, 150}, {"warriv", UNIT_MONSTER, 155}};
+               {"gheed", UNIT_MONSTER, 147}, {"kashya", UNIT_MONSTER, 150}, {"warriv", UNIT_MONSTER, 155},
+               {"larzuk", UNIT_MONSTER, 511}};
 
-// near WHAT: walks up to the stash, the waypoint or that NPC of act 1's town.
+// near WHAT: walks up to the stash, the waypoint or that NPC of act 1's town, or to Larzuk after `harrogath`.
 Result StepNear(Run& r) {
     char szWhat[12] = "";
     sscanf(r.szStep, "%*s %11s", szWhat);
@@ -2556,7 +2571,7 @@ constexpr StepEntry kSteps[] = {
     {"walk", StepWalk}, {"run", StepRun},       {"replace", StepReplace}, {"wall", StepWall},     {"goto", StepGoto},
     {"left", StepLeft}, {"right", StepRight},   {"swing", StepSwing},     {"drop", StepDrop},     {"pickup", StepPickup},
     {"npc", StepNpc},   {"object", StepObject}, {"cancel", StepCancel},   {"press", StepPress},   {"wait", StepWait},
-    {"moor", StepMoor}, {"spawn", StepSpawn},   {"aim", StepAim},         {"target", StepTarget}, {"hold", StepHold},
+    {"moor", StepMoor}, {"harrogath", StepHarrogath}, {"spawn", StepSpawn},   {"aim", StepAim},         {"target", StepTarget}, {"hold", StepHold},
     {"hit", StepHit},   {"within", StepWithin}, {"finditem", StepFindItem}, {"findnpc", StepFindNpc},
     {"hero", StepHero}, {"skill", StepSkill},   {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
     {"dummy", StepDummy}, {"corpse", StepCorpse}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
