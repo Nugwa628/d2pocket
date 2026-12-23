@@ -388,6 +388,8 @@ enum PointerButton : uint8_t {
 
 // Set in wParam of every button release our own code posts; real mouse releases never have it. No MK_ flag uses the bit.
 constexpr uint32_t kOwnReleaseFlag = 0x40000000;
+// Set as well when the release takes a press away, as when a panel opens under it: the game forgets the press and does nothing for it.
+constexpr uint32_t kOwnCancelFlag = 0x20000000;
 
 // The keys menus are driven with.
 enum PadKey : uint8_t {
