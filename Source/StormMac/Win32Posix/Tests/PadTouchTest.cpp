@@ -2,5 +2,687 @@
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+using namespace Win32Posix::Pad;
+
+namespace {
+
+static bool Near(float fA, float fB, float fEps = 0.02f) {
+    return fabsf(fA - fB) <= fEps;
+}
+
+static TouchLayout MakePhoneWideLayout(bool bControls = true) {
+    TouchLayout tL = {};
+    tL.nWindowWidth = 3120;
+    tL.nWindowHeight = 1440;
+    tL.rcSafe = {0, 0, 3120, 1440};
+    tL.rcPicture = {278, 0, 278 + 2563, 1440};
+    tL.fPixelsPerMm = 20.2f;
+    tL.fScale = 1.0f;
+    tL.bControls = bControls;
+    return tL;
+}
+
+static const TouchControl* FindByCmd(const TouchControl* pCtrls, int nCount, Command eCmd) {
+    for (int i = 0; i < nCount; ++i) {
+        if (pCtrls[i].eCommand == eCmd) {
+            return &pCtrls[i];
+        }
+    }
+    return nullptr;
+}
+
+static const TouchControl* FindByShape(const TouchControl* pCtrls, int nCount, TouchShape eShape) {
+    for (int i = 0; i < nCount; ++i) {
+        if (pCtrls[i].eShape == eShape) {
+            return &pCtrls[i];
+        }
+    }
+    return nullptr;
+}
+
+static const char* ShapeName(TouchShape eShape) {
+    switch (eShape) {
+        case kTouchCircle: return "circle";
+        case kTouchBar: return "bar";
+        case kTouchStick: return "stick";
+        case kTouchGear: return "gear";
+    }
+    return "unknown";
+}
+
+static bool RectsOverlapF(float fAL, float fAT, float fAR, float fAB, float fBL, float fBT, float fBR, float fBB) {
+    return fAL < fBR && fAR > fBL && fAT < fBB && fAB > fBT;
+}
+
+static bool ControlsOverlap(const TouchControl& tA, const TouchControl& tB) {
+    const bool bCircleA = tA.eShape == kTouchCircle || tA.eShape == kTouchGear;
+    const bool bCircleB = tB.eShape == kTouchCircle || tB.eShape == kTouchGear;
+    if (bCircleA && bCircleB) {
+        return hypotf(tA.fX - tB.fX, tA.fY - tB.fY) < tA.fHalfWidth + tB.fHalfWidth;
+    }
+    if (bCircleA || bCircleB) {
+        const TouchControl& tC = bCircleA ? tA : tB;
+        const TouchControl& tR = bCircleA ? tB : tA;
+        const float fDx = fmaxf(0.0f, fmaxf((tR.fX - tR.fHalfWidth) - tC.fX, tC.fX - (tR.fX + tR.fHalfWidth)));
+        const float fDy = fmaxf(0.0f, fmaxf((tR.fY - tR.fHalfHeight) - tC.fY, tC.fY - (tR.fY + tR.fHalfHeight)));
+        return hypotf(fDx, fDy) < tC.fHalfWidth;
+    }
+    return RectsOverlapF(tA.fX - tA.fHalfWidth, tA.fY - tA.fHalfHeight, tA.fX + tA.fHalfWidth, tA.fY + tA.fHalfHeight,
+                         tB.fX - tB.fHalfWidth, tB.fY - tB.fHalfHeight, tB.fX + tB.fHalfWidth, tB.fY + tB.fHalfHeight);
+}
+
+static void CheckLayoutInvariants(const TouchLayout& tLayout, Context eCtx, const char* szName, bool bDump) {
+    TouchLogic* pA = CreateTouchLogic();
+    TouchLogic* pB = CreateTouchLogic();
+    SetTouchLayout(pA, tLayout);
+    SetTouchLayout(pB, tLayout);
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pA, eCtx, 0, &tIntent, &tPtr);
+    StepTouchLogic(pB, eCtx, 0, &tIntent, &tPtr);
+
+    TouchControl aCtrls[kMaxTouchControls];
+    TouchControl aCtrlsB[kMaxTouchControls];
+    const int nA = ListTouchControls(pA, aCtrls, kMaxTouchControls);
+    const int nB = ListTouchControls(pB, aCtrlsB, kMaxTouchControls);
+
+    const int nExpected = (eCtx == kContextGame) ? 16 : 3;
+    PAD_CHECK(nA == nExpected);
+    PAD_CHECK(nA == nB);
+
+    for (int i = 0; i < nA && i < nB; ++i) {
+        PAD_CHECK(aCtrls[i].nId == aCtrlsB[i].nId);
+        PAD_CHECK(aCtrls[i].eShape == aCtrlsB[i].eShape);
+        PAD_CHECK(aCtrls[i].eCommand == aCtrlsB[i].eCommand);
+        PAD_CHECK(aCtrls[i].fX == aCtrlsB[i].fX && aCtrls[i].fY == aCtrlsB[i].fY);
+        PAD_CHECK(aCtrls[i].fHalfWidth == aCtrlsB[i].fHalfWidth && aCtrls[i].fHalfHeight == aCtrlsB[i].fHalfHeight);
+    }
+
+    const float fPicW = (float)(tLayout.rcPicture.nRight - tLayout.rcPicture.nLeft);
+    const float fPicH = (float)(tLayout.rcPicture.nBottom - tLayout.rcPicture.nTop);
+    const float fS = fPicH / 600.0f;
+    const float fPicCx = 0.5f * (float)(tLayout.rcPicture.nLeft + tLayout.rcPicture.nRight);
+    const float fPicCy = 0.5f * (float)(tLayout.rcPicture.nTop + tLayout.rcPicture.nBottom);
+
+    for (int i = 0; i < nA; ++i) {
+        const float fL = aCtrls[i].fX - aCtrls[i].fHalfWidth;
+        const float fT = aCtrls[i].fY - aCtrls[i].fHalfHeight;
+        const float fR = aCtrls[i].fX + aCtrls[i].fHalfWidth;
+        const float fB = aCtrls[i].fY + aCtrls[i].fHalfHeight;
+
+        PAD_CHECK(fL >= (float)tLayout.rcSafe.nLeft - 0.1f);
+        PAD_CHECK(fT >= (float)tLayout.rcSafe.nTop - 0.1f);
+        PAD_CHECK(fR <= (float)tLayout.rcSafe.nRight + 0.1f);
+        PAD_CHECK(fB <= (float)tLayout.rcSafe.nBottom + 0.1f);
+        PAD_CHECK(fL >= -0.1f && fT >= -0.1f && fR <= (float)tLayout.nWindowWidth + 0.1f &&
+                  fB <= (float)tLayout.nWindowHeight + 0.1f);
+
+        if (fPicW > 0.0f && fPicH > 0.0f) {
+            PAD_CHECK(!RectsOverlapF(fL, fT, fR, fB, (float)tLayout.rcPicture.nLeft,
+                                     (float)tLayout.rcPicture.nBottom - 56.0f * fS, (float)tLayout.rcPicture.nRight,
+                                     (float)tLayout.rcPicture.nBottom));
+            PAD_CHECK(!RectsOverlapF(fL, fT, fR, fB, (float)tLayout.rcPicture.nLeft,
+                                     (float)tLayout.rcPicture.nBottom - 104.0f * fS,
+                                     (float)tLayout.rcPicture.nLeft + 120.0f * fS, (float)tLayout.rcPicture.nBottom));
+            PAD_CHECK(!RectsOverlapF(fL, fT, fR, fB, (float)tLayout.rcPicture.nRight - 120.0f * fS,
+                                     (float)tLayout.rcPicture.nBottom - 104.0f * fS, (float)tLayout.rcPicture.nRight,
+                                     (float)tLayout.rcPicture.nBottom));
+            PAD_CHECK(!RectsOverlapF(fL, fT, fR, fB, fPicCx - 0.10f * fPicW, fPicCy - 0.10f * fPicH,
+                                     fPicCx + 0.10f * fPicW, fPicCy + 0.10f * fPicH));
+        }
+
+        for (int j = i + 1; j < nA; ++j) {
+            PAD_CHECK(!ControlsOverlap(aCtrls[i], aCtrls[j]));
+        }
+    }
+
+    if (bDump) {
+        printf("LAYOUT %s %s %d %d %d %d %d %d %d %d %d %d %.2f %.2f\n", szName,
+               eCtx == kContextGame ? "game" : "menu", tLayout.nWindowWidth, tLayout.nWindowHeight,
+               tLayout.rcSafe.nLeft, tLayout.rcSafe.nTop, tLayout.rcSafe.nRight, tLayout.rcSafe.nBottom,
+               tLayout.rcPicture.nLeft, tLayout.rcPicture.nTop, tLayout.rcPicture.nRight, tLayout.rcPicture.nBottom,
+               tLayout.fPixelsPerMm, tLayout.fScale);
+        for (int i = 0; i < nA; ++i) {
+            const char* szLbl = aCtrls[i].szLabel[0] ? aCtrls[i].szLabel : "-";
+            printf("%d %s %s %.1f %.1f %.1f %.1f\n", aCtrls[i].nId, ShapeName(aCtrls[i].eShape), szLbl,
+                   aCtrls[i].fX, aCtrls[i].fY, aCtrls[i].fHalfWidth, aCtrls[i].fHalfHeight);
+        }
+    }
+
+    DestroyTouchLogic(pA);
+    DestroyTouchLogic(pB);
+}
+
+static void TestLayoutTable() {
+    const char* szDump = getenv("PAD_TOUCH_DUMP");
+    const bool bDump = szDump && szDump[0] != '\0';
+
+    struct LayoutRow {
+        const char* szName;
+        int nW;
+        int nH;
+        PadRect rcSafe;
+        PadRect rcPic;
+        float fPxPerMm;
+    };
+
+    static const LayoutRow kRows[] = {
+        {"phone_wide_full", 3120, 1440, {0, 0, 3120, 1440}, {278, 0, 278 + 2563, 1440}, 20.2f},
+        {"phone_wide_cutL", 3120, 1440, {140, 0, 3120, 1440}, {278, 0, 278 + 2563, 1440}, 20.2f},
+        {"phone_wide_cutR", 3120, 1440, {0, 0, 3120 - 140, 1440}, {278, 0, 278 + 2563, 1440}, 20.2f},
+        {"phone_4x3_full", 3120, 1440, {0, 0, 3120, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
+        {"phone_4x3_cutL", 3120, 1440, {140, 0, 3120, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
+        {"phone_4x3_cutR", 3120, 1440, {0, 0, 3120 - 140, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
+        {"hd720_full", 1280, 720, {0, 0, 1280, 720}, {0, 0, 1280, 720}, 10.1f},
+        {"hd720_4x3", 1280, 720, {0, 0, 1280, 720}, {160, 0, 160 + 960, 720}, 10.1f},
+        {"phone1080_wide", 2400, 1080, {0, 0, 2400, 1080}, {239, 0, 239 + 1922, 1080}, 16.5f},
+        {"tablet_full", 2560, 1600, {0, 0, 2560, 1600}, {0, 0, 2560, 1600}, 10.4f},
+        {"tablet_4x3", 2560, 1600, {0, 0, 2560, 1600}, {213, 0, 213 + 2134, 1600}, 10.4f},
+    };
+    static const float kScales[3] = {0.7f, 1.0f, 1.5f};
+
+    for (size_t r = 0; r < sizeof(kRows) / sizeof(kRows[0]); ++r) {
+        for (int s = 0; s < 3; ++s) {
+            TouchLayout tL = {};
+            tL.nWindowWidth = kRows[r].nW;
+            tL.nWindowHeight = kRows[r].nH;
+            tL.rcSafe = kRows[r].rcSafe;
+            tL.rcPicture = kRows[r].rcPic;
+            tL.fPixelsPerMm = kRows[r].fPxPerMm;
+            tL.fScale = kScales[s];
+            tL.bControls = true;
+
+            char szTag[64];
+            snprintf(szTag, sizeof(szTag), "%s_s%.1f", kRows[r].szName, kScales[s]);
+            CheckLayoutInvariants(tL, kContextGame, szTag, bDump);
+            CheckLayoutInvariants(tL, kContextMenu, szTag, bDump && s == 1);
+        }
+    }
+
+    // Small window forces even shrink and still lays out cleanly without overlap.
+    TouchLayout tTiny = {};
+    tTiny.nWindowWidth = 480;
+    tTiny.nWindowHeight = 320;
+    tTiny.rcSafe = {0, 0, 480, 320};
+    tTiny.rcPicture = {0, 0, 480, 320};
+    tTiny.fPixelsPerMm = 12.0f;
+    tTiny.fScale = 1.5f;
+    tTiny.bControls = true;
+    CheckLayoutInvariants(tTiny, kContextGame, "tiny_shrink", false);
+    CheckLayoutInvariants(tTiny, kContextMenu, "tiny_shrink", false);
+}
+
+static void TestTapWithinOneStepAndUpDownInOneStep() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    SetTouchLayout(pLogic, MakePhoneWideLayout());
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+
+    TouchControl aCtrls[kMaxTouchControls];
+    const int nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    const TouchControl* pBelt1 = FindByCmd(aCtrls, nCtrls, kCmdBelt1);
+    PAD_CHECK(pBelt1 != nullptr);
+    if (!pBelt1) {
+        DestroyTouchLogic(pLogic);
+        return;
+    }
+
+    // Tap within one step: pressed+down first step, released on next step.
+    PAD_CHECK(FeedFinger(pLogic, {1, kFingerDown, pBelt1->fX, pBelt1->fY, 10}));
+    PAD_CHECK(FeedFinger(pLogic, {1, kFingerUp, pBelt1->fX, pBelt1->fY, 20}));
+    StepTouchLogic(pLogic, kContextGame, 25, &tIntent, &tPtr);
+    PAD_CHECK(IsPressed(tIntent, kCmdBelt1));
+    PAD_CHECK(IsDown(tIntent, kCmdBelt1));
+    PAD_CHECK(!IsReleased(tIntent, kCmdBelt1));
+    PAD_CHECK(tIntent.nPressedOther == 0);
+
+    StepTouchLogic(pLogic, kContextGame, 40, &tIntent, &tPtr);
+    PAD_CHECK(!IsPressed(tIntent, kCmdBelt1));
+    PAD_CHECK(!IsDown(tIntent, kCmdBelt1));
+    PAD_CHECK(IsReleased(tIntent, kCmdBelt1));
+
+    StepTouchLogic(pLogic, kContextGame, 55, &tIntent, &tPtr);
+    PAD_CHECK(tIntent.nDown == 0 && tIntent.nPressed == 0 && tIntent.nReleased == 0);
+
+    // Up followed by a new down in one step emits both released and pressed.
+    FeedFinger(pLogic, {2, kFingerDown, pBelt1->fX, pBelt1->fY, 60});
+    StepTouchLogic(pLogic, kContextGame, 65, &tIntent, &tPtr);
+    PAD_CHECK(IsPressed(tIntent, kCmdBelt1) && IsDown(tIntent, kCmdBelt1) && !IsReleased(tIntent, kCmdBelt1));
+
+    FeedFinger(pLogic, {2, kFingerUp, pBelt1->fX, pBelt1->fY, 70});
+    FeedFinger(pLogic, {3, kFingerDown, pBelt1->fX, pBelt1->fY, 75});
+    StepTouchLogic(pLogic, kContextGame, 80, &tIntent, &tPtr);
+    PAD_CHECK(IsReleased(tIntent, kCmdBelt1));
+    PAD_CHECK(IsPressed(tIntent, kCmdBelt1));
+    PAD_CHECK(IsDown(tIntent, kCmdBelt1));
+
+    FeedFinger(pLogic, {3, kFingerUp, pBelt1->fX, pBelt1->fY, 90});
+    StepTouchLogic(pLogic, kContextGame, 95, &tIntent, &tPtr);
+    PAD_CHECK(IsReleased(tIntent, kCmdBelt1) && !IsDown(tIntent, kCmdBelt1));
+
+    // Game pointer tap within one step: bPressed first step, bReleased next step.
+    PAD_CHECK(!FeedFinger(pLogic, {4, kFingerDown, 1560.0f, 600.0f, 100}));
+    PAD_CHECK(!FeedFinger(pLogic, {4, kFingerUp, 1570.0f, 605.0f, 110}));
+    StepTouchLogic(pLogic, kContextGame, 115, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && tPtr.bPressed && !tPtr.bReleased);
+    PAD_CHECK(Near(tPtr.fX, 1560.0f) && Near(tPtr.fY, 600.0f));
+
+    StepTouchLogic(pLogic, kContextGame, 130, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bPressed && tPtr.bReleased);
+    PAD_CHECK(Near(tPtr.fX, 1570.0f) && Near(tPtr.fY, 605.0f));
+
+    StepTouchLogic(pLogic, kContextGame, 145, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bActive && !tPtr.bPressed && !tPtr.bReleased);
+
+    // Game pointer up followed by new down in one step gives both bReleased and bPressed.
+    FeedFinger(pLogic, {5, kFingerDown, 1500.0f, 500.0f, 150});
+    StepTouchLogic(pLogic, kContextGame, 155, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bPressed && !tPtr.bReleased);
+
+    FeedFinger(pLogic, {5, kFingerUp, 1500.0f, 500.0f, 160});
+    FeedFinger(pLogic, {6, kFingerDown, 1650.0f, 520.0f, 165});
+    StepTouchLogic(pLogic, kContextGame, 170, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && tPtr.bReleased && tPtr.bPressed);
+    PAD_CHECK(Near(tPtr.fX, 1650.0f) && Near(tPtr.fY, 520.0f));
+
+    DestroyTouchLogic(pLogic);
+}
+
+static void TestStickAndMultiFinger() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    const TouchLayout tL = MakePhoneWideLayout();
+    SetTouchLayout(pLogic, tL);
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+
+    TouchControl aCtrls[kMaxTouchControls];
+    const int nBase = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    PAD_CHECK(FindByShape(aCtrls, nBase, kTouchStick) == nullptr);
+    const TouchControl* pSkill2 = FindByCmd(aCtrls, nBase, kCmdSkill2);
+    PAD_CHECK(pSkill2 != nullptr);
+
+    // Stick in left black bar lower half; dead zone rescaling and knob clamp.
+    const float fSx = 120.0f;
+    const float fSy = 1100.0f;
+    const float fStickR = 9.0f * tL.fPixelsPerMm;
+    PAD_CHECK(FeedFinger(pLogic, {10, kFingerDown, fSx, fSy, 10}));
+
+    TouchControl aWithStick[kMaxTouchControls];
+    const int nWithStick = ListTouchControls(pLogic, aWithStick, kMaxTouchControls);
+    PAD_CHECK(nWithStick == nBase + 1);
+    const TouchControl* pStick = FindByShape(aWithStick, nWithStick, kTouchStick);
+    PAD_CHECK(pStick != nullptr && pStick->eCommand == kNoCommand && pStick->bPressed);
+    if (pStick) {
+        PAD_CHECK(Near(pStick->fX, fSx) && Near(pStick->fY, fSy));
+    }
+
+    // Inside dead zone (10% of radius): fMove is 0,0.
+    FeedFinger(pLogic, {10, kFingerMove, fSx + 0.10f * fStickR, fSy, 20});
+    StepTouchLogic(pLogic, kContextGame, 25, &tIntent, &tPtr);
+    PAD_CHECK(Near(tIntent.fMoveX, 0.0f) && Near(tIntent.fMoveY, 0.0f));
+
+    // Past dead zone (57.5% of radius -> rescaled to 0.5) plus skill 2 simultaneously.
+    FeedFinger(pLogic, {10, kFingerMove, fSx + 0.575f * fStickR, fSy, 30});
+    if (pSkill2) {
+        PAD_CHECK(FeedFinger(pLogic, {11, kFingerDown, pSkill2->fX, pSkill2->fY, 32}));
+    }
+    StepTouchLogic(pLogic, kContextGame, 35, &tIntent, &tPtr);
+    PAD_CHECK(Near(tIntent.fMoveX, 0.5f, 0.03f) && Near(tIntent.fMoveY, 0.0f, 0.03f));
+    PAD_CHECK(IsPressed(tIntent, kCmdSkill2) && IsDown(tIntent, kCmdSkill2));
+
+    // Far pull clamps fMove and knob to length 1.
+    FeedFinger(pLogic, {10, kFingerMove, fSx, fSy - 3.0f * fStickR, 40});
+    StepTouchLogic(pLogic, kContextGame, 45, &tIntent, &tPtr);
+    PAD_CHECK(Near(tIntent.fMoveX, 0.0f) && Near(tIntent.fMoveY, -1.0f));
+    const int nS2 = ListTouchControls(pLogic, aWithStick, kMaxTouchControls);
+    pStick = FindByShape(aWithStick, nS2, kTouchStick);
+    PAD_CHECK(pStick != nullptr && Near(pStick->fKnobX, 0.0f) && Near(pStick->fKnobY, -1.0f));
+
+    // Two fingers on the same control: released only when the last lifts.
+    if (pSkill2) {
+        PAD_CHECK(FeedFinger(pLogic, {12, kFingerDown, pSkill2->fX, pSkill2->fY, 50}));
+        FeedFinger(pLogic, {11, kFingerUp, pSkill2->fX, pSkill2->fY, 55});
+        StepTouchLogic(pLogic, kContextGame, 60, &tIntent, &tPtr);
+        PAD_CHECK(IsDown(tIntent, kCmdSkill2) && !IsReleased(tIntent, kCmdSkill2));
+        FeedFinger(pLogic, {12, kFingerUp, pSkill2->fX, pSkill2->fY, 65});
+        StepTouchLogic(pLogic, kContextGame, 70, &tIntent, &tPtr);
+        PAD_CHECK(!IsDown(tIntent, kCmdSkill2) && IsReleased(tIntent, kCmdSkill2));
+    }
+
+    // Stick lifts and disappears from ListTouchControls.
+    FeedFinger(pLogic, {10, kFingerUp, fSx, fSy, 75});
+    StepTouchLogic(pLogic, kContextGame, 80, &tIntent, &tPtr);
+    PAD_CHECK(Near(tIntent.fMoveX, 0.0f) && Near(tIntent.fMoveY, 0.0f));
+    const int nAfter = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    PAD_CHECK(FindByShape(aCtrls, nAfter, kTouchStick) == nullptr);
+
+    // Touching the health globe inside rcPicture must NOT spawn the stick; it is a pointer touch.
+    PAD_CHECK(!FeedFinger(pLogic, {13, kFingerDown, 350.0f, 1350.0f, 90}));
+    StepTouchLogic(pLogic, kContextGame, 95, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bPressed && tPtr.bActive);
+    PAD_CHECK(FindByShape(aCtrls, ListTouchControls(pLogic, aCtrls, kMaxTouchControls), kTouchStick) == nullptr);
+
+    DestroyTouchLogic(pLogic);
+}
+
+static void TestSlideToAimAndSecondBarLatch() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    SetTouchLayout(pLogic, MakePhoneWideLayout());
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+
+    TouchControl aCtrls[kMaxTouchControls];
+    const int nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    const TouchControl* pAct = FindByCmd(aCtrls, nCtrls, kCmdInteract);
+    const TouchControl* pSkill2 = FindByCmd(aCtrls, nCtrls, kCmdSkill2);
+    const TouchControl* pSecond = FindByCmd(aCtrls, nCtrls, kCmdSecondBar);
+    PAD_CHECK(pAct != nullptr && pSkill2 != nullptr && pSecond != nullptr);
+    if (!pAct || !pSkill2 || !pSecond) {
+        DestroyTouchLogic(pLogic);
+        return;
+    }
+    PAD_CHECK(strcmp(pAct->szLabel, "Act") == 0);
+    PAD_CHECK(strcmp(pSkill2->szLabel, "2") == 0);
+    PAD_CHECK(strcmp(pSecond->szLabel, "II") == 0);
+
+    // On button: aim is 0,0. Slide off: unit vector from centre.
+    FeedFinger(pLogic, {20, kFingerDown, pAct->fX, pAct->fY, 10});
+    StepTouchLogic(pLogic, kContextGame, 15, &tIntent, &tPtr);
+    PAD_CHECK(IsDown(tIntent, kCmdInteract));
+    PAD_CHECK(Near(tIntent.fAimX, 0.0f) && Near(tIntent.fAimY, 0.0f));
+
+    FeedFinger(pLogic, {20, kFingerMove, pAct->fX - 2.0f * pAct->fHalfWidth, pAct->fY, 20});
+    StepTouchLogic(pLogic, kContextGame, 25, &tIntent, &tPtr);
+    PAD_CHECK(IsDown(tIntent, kCmdInteract));
+    PAD_CHECK(Near(tIntent.fAimX, -1.0f) && Near(tIntent.fAimY, 0.0f));
+
+    // Second aimable finger pressed later wins aim.
+    FeedFinger(pLogic, {21, kFingerDown, pSkill2->fX, pSkill2->fY, 30});
+    FeedFinger(pLogic, {21, kFingerMove, pSkill2->fX, pSkill2->fY - 2.5f * pSkill2->fHalfWidth, 35});
+    StepTouchLogic(pLogic, kContextGame, 40, &tIntent, &tPtr);
+    PAD_CHECK(Near(tIntent.fAimX, 0.0f) && Near(tIntent.fAimY, -1.0f));
+
+    // Release finger 21 -> finger 20 resumes aim.
+    FeedFinger(pLogic, {21, kFingerUp, pSkill2->fX, pSkill2->fY - 2.5f * pSkill2->fHalfWidth, 45});
+    StepTouchLogic(pLogic, kContextGame, 50, &tIntent, &tPtr);
+    PAD_CHECK(Near(tIntent.fAimX, -1.0f) && Near(tIntent.fAimY, 0.0f));
+
+    // Toggle second bar latch WHILE finger 20 still holds Interact: Interact stays bound!
+    FeedFinger(pLogic, {22, kFingerDown, pSecond->fX, pSecond->fY, 55});
+    FeedFinger(pLogic, {22, kFingerUp, pSecond->fX, pSecond->fY, 60});
+    StepTouchLogic(pLogic, kContextGame, 65, &tIntent, &tPtr);
+    PAD_CHECK(IsDown(tIntent, kCmdSecondBar) && IsPressed(tIntent, kCmdSecondBar));
+    PAD_CHECK(IsDown(tIntent, kCmdInteract) && !IsDown(tIntent, kCmdSkill7));
+
+    // Check updated labels and commands while latched.
+    TouchControl aLatched[kMaxTouchControls];
+    const int nLatched = ListTouchControls(pLogic, aLatched, kMaxTouchControls);
+    const TouchControl* pS7 = FindByCmd(aLatched, nLatched, kCmdSkill7);
+    const TouchControl* pS8 = FindByCmd(aLatched, nLatched, kCmdSkill8);
+    const TouchControl* pSecNow = FindByCmd(aLatched, nLatched, kCmdSecondBar);
+    PAD_CHECK(pS7 != nullptr && strcmp(pS7->szLabel, "7") == 0);
+    PAD_CHECK(pS8 != nullptr && strcmp(pS8->szLabel, "8") == 0);
+    PAD_CHECK(pSecNow != nullptr && pSecNow->bPressed);
+
+    // New finger on the big button now fires Skill 7 while finger 20 still releases Interact.
+    FeedFinger(pLogic, {23, kFingerDown, pAct->fX, pAct->fY, 70});
+    FeedFinger(pLogic, {20, kFingerUp, pAct->fX, pAct->fY, 75});
+    StepTouchLogic(pLogic, kContextGame, 80, &tIntent, &tPtr);
+    PAD_CHECK(IsReleased(tIntent, kCmdInteract) && !IsDown(tIntent, kCmdInteract));
+    PAD_CHECK(IsPressed(tIntent, kCmdSkill7) && IsDown(tIntent, kCmdSkill7));
+    PAD_CHECK(IsDown(tIntent, kCmdSecondBar));
+
+    // Unlatch second bar while Skill 7 is held -> Skill 7 stays down until finger 23 lifts.
+    FeedFinger(pLogic, {24, kFingerDown, pSecond->fX, pSecond->fY, 85});
+    FeedFinger(pLogic, {24, kFingerUp, pSecond->fX, pSecond->fY, 90});
+    StepTouchLogic(pLogic, kContextGame, 95, &tIntent, &tPtr);
+    PAD_CHECK(IsReleased(tIntent, kCmdSecondBar) && !IsDown(tIntent, kCmdSecondBar));
+    PAD_CHECK(IsDown(tIntent, kCmdSkill7));
+
+    FeedFinger(pLogic, {23, kFingerUp, pAct->fX, pAct->fY, 100});
+    StepTouchLogic(pLogic, kContextGame, 105, &tIntent, &tPtr);
+    PAD_CHECK(IsReleased(tIntent, kCmdSkill7) && tIntent.nDown == 0);
+
+    DestroyTouchLogic(pLogic);
+}
+
+static void TestCancelResetContextAndControlsOff() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    SetTouchLayout(pLogic, MakePhoneWideLayout());
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+
+    TouchControl aCtrls[kMaxTouchControls];
+    const int nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    const TouchControl* pMap = FindByCmd(aCtrls, nCtrls, kCmdMap);
+    const TouchControl* pSecond = FindByCmd(aCtrls, nCtrls, kCmdSecondBar);
+    PAD_CHECK(pMap != nullptr && pSecond != nullptr);
+    if (!pMap || !pSecond) {
+        DestroyTouchLogic(pLogic);
+        return;
+    }
+
+    // Context change with control finger, latch, and pointer finger down.
+    FeedFinger(pLogic, {30, kFingerDown, pMap->fX, pMap->fY, 10});
+    FeedFinger(pLogic, {31, kFingerDown, pSecond->fX, pSecond->fY, 11});
+    FeedFinger(pLogic, {31, kFingerUp, pSecond->fX, pSecond->fY, 12});
+    FeedFinger(pLogic, {32, kFingerDown, 1560.0f, 600.0f, 13});
+    StepTouchLogic(pLogic, kContextGame, 20, &tIntent, &tPtr);
+    PAD_CHECK(IsDown(tIntent, kCmdMap) && IsDown(tIntent, kCmdSecondBar) && tPtr.bPressed);
+
+    // Switch to Menu: everything releases and stays ignored while still held.
+    StepTouchLogic(pLogic, kContextMenu, 30, &tIntent, &tPtr);
+    PAD_CHECK(tIntent.eContext == kContextMenu);
+    PAD_CHECK(IsReleased(tIntent, kCmdMap) && IsReleased(tIntent, kCmdSecondBar));
+    PAD_CHECK(tIntent.nDown == 0 && tIntent.nPressed == 0);
+    PAD_CHECK(tPtr.bReleased && !tPtr.bPressed && !tPtr.bClick && !tPtr.bRightClick);
+
+    FeedFinger(pLogic, {32, kFingerMove, 1565.0f, 605.0f, 40});
+    FeedFinger(pLogic, {32, kFingerUp, 1565.0f, 605.0f, 50});
+    FeedFinger(pLogic, {30, kFingerUp, pMap->fX, pMap->fY, 55});
+    StepTouchLogic(pLogic, kContextMenu, 60, &tIntent, &tPtr);
+    PAD_CHECK(tIntent.nDown == 0 && !tPtr.bActive && !tPtr.bClick && !tPtr.bRightClick);
+
+    // ResetTouchLogic (focus loss) with menu Shift latched and finger down.
+    TouchControl aMenu[kMaxTouchControls];
+    const int nMenu = ListTouchControls(pLogic, aMenu, kMaxTouchControls);
+    const TouchControl* pShift = FindByCmd(aMenu, nMenu, kCmdMenuShift);
+    const TouchControl* pEsc = FindByCmd(aMenu, nMenu, kCmdMenuBack);
+    PAD_CHECK(pShift != nullptr && pEsc != nullptr);
+    if (pShift && pEsc) {
+        FeedFinger(pLogic, {33, kFingerDown, pShift->fX, pShift->fY, 70});
+        FeedFinger(pLogic, {33, kFingerUp, pShift->fX, pShift->fY, 75});
+        FeedFinger(pLogic, {34, kFingerDown, pEsc->fX, pEsc->fY, 80});
+        StepTouchLogic(pLogic, kContextMenu, 85, &tIntent, &tPtr);
+        PAD_CHECK(IsDown(tIntent, kCmdMenuShift) && IsDown(tIntent, kCmdMenuBack));
+
+        ResetTouchLogic(pLogic);
+        StepTouchLogic(pLogic, kContextMenu, 90, &tIntent, &tPtr);
+        PAD_CHECK(IsReleased(tIntent, kCmdMenuShift) && IsReleased(tIntent, kCmdMenuBack));
+        PAD_CHECK(tIntent.nDown == 0 && tIntent.nPressed == 0);
+    }
+
+    // kFingerCancel in menu ends without a click.
+    FeedFinger(pLogic, {35, kFingerDown, 1200.0f, 600.0f, 100});
+    StepTouchLogic(pLogic, kContextMenu, 150, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bClick && !tPtr.bRightClick);
+    FeedFinger(pLogic, {35, kFingerCancel, 1200.0f, 600.0f, 200});
+    StepTouchLogic(pLogic, kContextMenu, 205, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bClick && !tPtr.bRightClick);
+
+    // bControls switched off with control finger and pointer finger down: lifts control, keeps pointer.
+    StepTouchLogic(pLogic, kContextGame, 300, &tIntent, &tPtr);
+    FeedFinger(pLogic, {36, kFingerDown, pMap->fX, pMap->fY, 310});
+    FeedFinger(pLogic, {37, kFingerDown, 1560.0f, 600.0f, 315});
+    StepTouchLogic(pLogic, kContextGame, 320, &tIntent, &tPtr);
+    PAD_CHECK(IsDown(tIntent, kCmdMap) && tPtr.bPressed);
+
+    SetTouchLayout(pLogic, MakePhoneWideLayout(false));
+    PAD_CHECK(ListTouchControls(pLogic, aCtrls, kMaxTouchControls) == 0);
+    StepTouchLogic(pLogic, kContextGame, 330, &tIntent, &tPtr);
+    PAD_CHECK(IsReleased(tIntent, kCmdMap) && !IsDown(tIntent, kCmdMap));
+    PAD_CHECK(tPtr.bActive && !tPtr.bReleased);
+
+    FeedFinger(pLogic, {37, kFingerUp, 1560.0f, 600.0f, 340});
+    StepTouchLogic(pLogic, kContextGame, 345, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bReleased);
+
+    DestroyTouchLogic(pLogic);
+}
+
+static void TestMenuPointerAndBlackBars() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    const TouchLayout tL = MakePhoneWideLayout();
+    SetTouchLayout(pLogic, tL);
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextMenu, 0, &tIntent, &tPtr);
+
+    // Tap under 400 ms (399 ms) without moving > 2.5 mm -> bClick.
+    FeedFinger(pLogic, {40, kFingerDown, 1500.0f, 700.0f, 1000});
+    StepTouchLogic(pLogic, kContextMenu, 1200, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bClick && !tPtr.bRightClick);
+    FeedFinger(pLogic, {40, kFingerMove, 1500.0f + 1.5f * tL.fPixelsPerMm, 700.0f, 1300});
+    FeedFinger(pLogic, {40, kFingerUp, 1500.0f + 1.5f * tL.fPixelsPerMm, 700.0f, 1399});
+    StepTouchLogic(pLogic, kContextMenu, 1399, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && tPtr.bClick && !tPtr.bRightClick);
+
+    StepTouchLogic(pLogic, kContextMenu, 1410, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bActive && !tPtr.bClick && !tPtr.bRightClick);
+
+    // Long press: 399 ms -> no right click; 400 ms -> bRightClick once; release -> nothing.
+    FeedFinger(pLogic, {41, kFingerDown, 1600.0f, 700.0f, 2000});
+    StepTouchLogic(pLogic, kContextMenu, 2399, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bRightClick && !tPtr.bClick);
+    StepTouchLogic(pLogic, kContextMenu, 2400, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && tPtr.bRightClick && !tPtr.bClick);
+    StepTouchLogic(pLogic, kContextMenu, 2500, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bRightClick && !tPtr.bClick);
+    FeedFinger(pLogic, {41, kFingerUp, 1600.0f, 700.0f, 2600});
+    StepTouchLogic(pLogic, kContextMenu, 2600, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bClick && !tPtr.bRightClick);
+
+    // Moving further than 2.5 mm disables both click and right-click, even if moving back.
+    FeedFinger(pLogic, {42, kFingerDown, 1600.0f, 700.0f, 3000});
+    FeedFinger(pLogic, {42, kFingerMove, 1600.0f + 3.0f * tL.fPixelsPerMm, 700.0f, 3100});
+    FeedFinger(pLogic, {42, kFingerMove, 1600.0f, 700.0f, 3150});
+    StepTouchLogic(pLogic, kContextMenu, 3500, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bRightClick && !tPtr.bClick);
+    FeedFinger(pLogic, {42, kFingerUp, 1600.0f, 700.0f, 3550});
+    StepTouchLogic(pLogic, kContextMenu, 3550, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bClick && !tPtr.bRightClick);
+
+    // Start on black bar (x = 100 < rcPicture.nLeft 278, not on any control): ignored, does not block real pointer.
+    PAD_CHECK(!FeedFinger(pLogic, {43, kFingerDown, 100.0f, 700.0f, 4000}));
+    StepTouchLogic(pLogic, kContextMenu, 4010, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bActive);
+
+    // Second finger inside rcPicture STILL becomes pointer because black-bar finger was ignored.
+    PAD_CHECK(!FeedFinger(pLogic, {44, kFingerDown, 1500.0f, 700.0f, 4020}));
+    // Third finger inside rcPicture is ignored while pointer 44 is held.
+    PAD_CHECK(!FeedFinger(pLogic, {45, kFingerDown, 1800.0f, 700.0f, 4030}));
+    StepTouchLogic(pLogic, kContextMenu, 4040, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && Near(tPtr.fX, 1500.0f));
+
+    // Sliding finger 44 from rcPicture onto the left black bar keeps tracking it!
+    FeedFinger(pLogic, {44, kFingerMove, 50.0f, 700.0f, 4050});
+    StepTouchLogic(pLogic, kContextMenu, 4060, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && Near(tPtr.fX, 50.0f) && Near(tPtr.fY, 700.0f));
+
+    // Lifting pointer 44 does NOT promote finger 45 (ignored until it lifts).
+    FeedFinger(pLogic, {44, kFingerUp, 50.0f, 700.0f, 4070});
+    StepTouchLogic(pLogic, kContextMenu, 4075, &tIntent, &tPtr);
+    FeedFinger(pLogic, {45, kFingerMove, 1820.0f, 700.0f, 4080});
+    StepTouchLogic(pLogic, kContextMenu, 4090, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bActive);
+
+    FeedFinger(pLogic, {43, kFingerUp, 100.0f, 700.0f, 4100});
+    FeedFinger(pLogic, {45, kFingerUp, 1820.0f, 700.0f, 4100});
+
+    DestroyTouchLogic(pLogic);
+}
+
+static void TestBadInput() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+
+    // Zero-size and NaN layouts must be harmless.
+    TouchLayout tZero = {};
+    SetTouchLayout(pLogic, tZero);
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+    TouchControl aCtrls[kMaxTouchControls];
+    PAD_CHECK(ListTouchControls(pLogic, aCtrls, kMaxTouchControls) == 0);
+
+    TouchLayout tNan = MakePhoneWideLayout();
+    tNan.fScale = NAN;
+    SetTouchLayout(pLogic, tNan);
+    PAD_CHECK(ListTouchControls(pLogic, aCtrls, kMaxTouchControls) == 0);
+
+    SetTouchLayout(pLogic, MakePhoneWideLayout());
+    StepTouchLogic(pLogic, kContextGame, 10, &tIntent, &tPtr);
+
+    // NaN coordinates on down/move/up.
+    PAD_CHECK(!FeedFinger(pLogic, {100, kFingerDown, NAN, 100.0f, 10}));
+    PAD_CHECK(!FeedFinger(pLogic, {100, kFingerMove, 100.0f, INFINITY, 15}));
+    PAD_CHECK(!FeedFinger(pLogic, {100, kFingerUp, NAN, NAN, 20}));
+
+    // Unknown finger ids on move/up/cancel.
+    PAD_CHECK(!FeedFinger(pLogic, {999, kFingerMove, 500.0f, 500.0f, 25}));
+    PAD_CHECK(!FeedFinger(pLogic, {999, kFingerUp, 500.0f, 500.0f, 30}));
+    PAD_CHECK(!FeedFinger(pLogic, {999, kFingerCancel, 500.0f, 500.0f, 35}));
+
+    // Duplicate down of the same id, then NaN on move and NaN on up still lifts cleanly.
+    PAD_CHECK(!FeedFinger(pLogic, {101, kFingerDown, 1560.0f, 600.0f, 40}));
+    PAD_CHECK(!FeedFinger(pLogic, {101, kFingerDown, 1660.0f, 600.0f, 45}));
+    StepTouchLogic(pLogic, kContextGame, 50, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bPressed && Near(tPtr.fX, 1560.0f));
+    FeedFinger(pLogic, {101, kFingerMove, NAN, 600.0f, 55});
+    FeedFinger(pLogic, {101, kFingerUp, NAN, NAN, 60});
+    StepTouchLogic(pLogic, kContextGame, 65, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bReleased && Near(tPtr.fX, 1560.0f));
+
+    // More fingers than slots (32 fingers at once) must be harmless.
+    for (uint64_t f = 200; f < 232; ++f) {
+        FeedFinger(pLogic, {f, kFingerDown, 1560.0f + (float)(f - 200), 600.0f, 100 + f});
+    }
+    StepTouchLogic(pLogic, kContextGame, 400, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bPressed);
+    for (uint64_t f = 200; f < 232; ++f) {
+        FeedFinger(pLogic, {f, kFingerUp, 1560.0f, 600.0f, 500 + f});
+    }
+    StepTouchLogic(pLogic, kContextGame, 600, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bReleased);
+
+    DestroyTouchLogic(pLogic);
+}
+
+}  // namespace
+
+void TestPadTouch() {
+    TestLayoutTable();
+    TestTapWithinOneStepAndUpDownInOneStep();
+    TestStickAndMultiFinger();
+    TestSlideToAimAndSecondBarLatch();
+    TestCancelResetContextAndControlsOff();
+    TestMenuPointerAndBlackBars();
+    TestBadInput();
+}
+
+#else
+
 void TestPadTouch() {
 }
+
+#endif
