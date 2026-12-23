@@ -11,6 +11,9 @@
 
 #include <stdio.h>
 #include <string.h>
+#if defined(__ANDROID__)
+#include <android/keycodes.h>
+#endif
 
 namespace Win32Posix {
 
@@ -307,8 +310,28 @@ static bool TakeBack(const SDL_Event& tEvent) {
     return s_bBackTaken;
 }
 
+#if defined(__ANDROID__)
+// For a button of a pad it has not opened yet, SDL presses a key itself, from keyboard 0: Escape for B, whose repeats reach
+// the next menu and whose release goes to the pad once that is open. Such a button does nothing. raw is Android's key code:
+// real keys come from another keyboard, and keys of our own have none. The D-pad and Back stay: a keyboard or a remote can
+// report a D-pad, is then never opened, and arrives only this way.
+static bool IsPadStandIn(const SDL_Event& tEvent) {
+    if ((tEvent.type != SDL_EVENT_KEY_DOWN && tEvent.type != SDL_EVENT_KEY_UP) || tEvent.key.which != 0) {
+        return false;
+    }
+    const int nCode = tEvent.key.raw;
+    return (nCode >= AKEYCODE_BUTTON_A && nCode <= AKEYCODE_BUTTON_MODE) ||
+           (nCode >= AKEYCODE_BUTTON_1 && nCode <= AKEYCODE_BUTTON_16);
+}
+#endif
+
 void TranslateSdlEvent(const SDL_Event& tEvent) {
     State& g = G();
+#if defined(__ANDROID__)
+    if (IsPadStandIn(tEvent)) {
+        return;
+    }
+#endif
     if (IsFingerMouse(tEvent) || OnMacCommandEvent(tEvent)) {
         return;
     }
