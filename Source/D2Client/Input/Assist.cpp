@@ -3,16 +3,212 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include "Source/D2Client/D2ClientRoot.h"
+#include "Source/D2Client/UI/ui.h"
+#include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Client/Unit/UnitMode.h"
+#include "Source/D2Common/D2RoomStrc.h"
+#include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/Dungeon/Dungeon.h"
+#include "Source/D2Common/Inventory/Inventory.h"
+#include "Source/D2Common/Items/Items.h"
+#include "Source/D2Common/Stats/StatsEx.h"
+#include "Source/D2Common/Units/Units.h"
+#include "Source/D2Headers/D2UnitAccess.h"
+#include "Source/D2Headers/d2_enums.h"
+
 namespace D2Client::Input {
 
-void StepLabels(const Pad::Intent& tIntent) {
+namespace {
+
+constexpr uint64_t kLabelsBit = Pad::CommandBit(Pad::kCmdItemLabels);
+constexpr uint64_t kBeltMask =
+    Pad::CommandBit(Pad::kCmdBelt1) | Pad::CommandBit(Pad::kCmdBelt2) |
+    Pad::CommandBit(Pad::kCmdBelt3) | Pad::CommandBit(Pad::kCmdBelt4) |
+    Pad::CommandBit(Pad::kCmdMercBelt1) | Pad::CommandBit(Pad::kCmdMercBelt2) |
+    Pad::CommandBit(Pad::kCmdMercBelt3) | Pad::CommandBit(Pad::kCmdMercBelt4);
+
+constexpr int kAutoGoldTiles = 4;
+constexpr uint32_t kPickupIntervalTicks = 5;
+constexpr uint32_t kRetryDelayTicks = 50;
+constexpr int kMaxSkippedPiles = 16;
+constexpr int32_t kBlocking = COLLIDE_WALL | COLLIDE_DOOR;
+
+struct SkippedPile {
+    UnitRef tRef;
+    uint32_t nSentTick = 0;
+    bool bUsed = false;
+};
+
+bool s_bHoldingLabels = false;
+bool s_bBeltDuringHold = false;
+
+bool s_bHasPicked = false;
+uint32_t s_nLastPickupTick = 0;
+SkippedPile s_aSkipped[kMaxSkippedPiles];
+
+bool CanAutoPickMode(D2UnitStrc* pPlayer) {
+    const eD2PlayerAnimMode eMode = UnitGetMode(pPlayer);
+    return eMode == eD2PlayerAnimMode_ns::Neutral || eMode == eD2PlayerAnimMode_ns::Walk ||
+           eMode == eD2PlayerAnimMode_ns::Run || eMode == eD2PlayerAnimMode_ns::TownNeutral ||
+           eMode == eD2PlayerAnimMode_ns::TownWalk;
 }
 
-bool AreLabelsShown() {
+bool IsGroundGold(D2UnitStrc* pUnit) {
+    return UnitGetType(pUnit) == UNIT_ITEM && UnitGetMode(pUnit) == eD2ItemAnimMode_ns::Ground &&
+           (pUnit->eUnitFlags & UNITFLAG_TARGETABLE) != 0 &&
+           D2Common::ITEMS::Items::ITEMSIsA(pUnit, ITEMTYPE_Gold) != 0;
+}
+
+bool SameRef(const UnitRef& tA, const UnitRef& tB) {
+    return tA.nType == tB.nType && tA.nGUID == tB.nGUID;
+}
+
+bool IsActiveCooldown(uint32_t nNowTick, uint32_t nStartTick, uint32_t nDuration) {
+    return nNowTick >= nStartTick && nNowTick - nStartTick < nDuration;
+}
+
+bool IsPileSkipped(const UnitRef& tRef, uint32_t nTick) {
+    for (SkippedPile& tPile : s_aSkipped) {
+        if (!tPile.bUsed) {
+            continue;
+        }
+        if (!IsActiveCooldown(nTick, tPile.nSentTick, kRetryDelayTicks)) {
+            tPile.bUsed = false;
+            continue;
+        }
+        if (SameRef(tPile.tRef, tRef)) {
+            return true;
+        }
+    }
     return false;
 }
 
+void RememberSkippedPile(const UnitRef& tRef, uint32_t nTick) {
+    SkippedPile* pSlot = nullptr;
+    for (SkippedPile& tPile : s_aSkipped) {
+        if (tPile.bUsed && !IsActiveCooldown(nTick, tPile.nSentTick, kRetryDelayTicks)) {
+            tPile.bUsed = false;
+        }
+        if (tPile.bUsed && SameRef(tPile.tRef, tRef)) {
+            tPile.nSentTick = nTick;
+            return;
+        }
+        if (!tPile.bUsed && !pSlot) {
+            pSlot = &tPile;
+        }
+    }
+    if (!pSlot) {
+        pSlot = &s_aSkipped[0];
+        for (SkippedPile& tPile : s_aSkipped) {
+            if (tPile.nSentTick < pSlot->nSentTick) {
+                pSlot = &tPile;
+            }
+        }
+    }
+    pSlot->tRef = tRef;
+    pSlot->nSentTick = nTick;
+    pSlot->bUsed = true;
+}
+
+}  // namespace
+
+void StepLabels(const Pad::Intent& tIntent) {
+    const bool bToggle = Pad::GetSettings().bLabelToggle;
+    const bool bDown = Pad::IsDown(tIntent, Pad::kCmdItemLabels);
+    const bool bReleased = Pad::IsReleased(tIntent, Pad::kCmdItemLabels);
+    const bool bCancelled = (tIntent.nCancelled & kLabelsBit) != 0;
+
+    // Handle release before press: a device change can carry both in one step.
+    if (bReleased) {
+        const bool bBelt = s_bBeltDuringHold || (s_bHoldingLabels && (tIntent.nPressed & kBeltMask) != 0);
+        s_bHoldingLabels = false;
+        s_bBeltDuringHold = false;
+        if (!bToggle) {
+            if (!bDown) {
+                CmdReleaseHoldAltAndClearSelection();
+            }
+        } else if (!bCancelled && tIntent.eContext != Pad::kContextMenu && !bBelt) {
+            if (AreLabelsShown()) {
+                CmdReleaseHoldAltAndClearSelection();
+            } else {
+                CmdSetHoldAlt();
+            }
+        }
+    }
+
+    if (bDown) {
+        if (!s_bHoldingLabels) {
+            s_bHoldingLabels = true;
+            s_bBeltDuringHold = false;
+        }
+        if ((tIntent.nPressed & kBeltMask) != 0) {
+            s_bBeltDuringHold = true;
+        }
+        if (!bToggle && !AreLabelsShown()) {
+            CmdSetHoldAlt();
+        }
+    }
+}
+
+bool AreLabelsShown() {
+    return UI::ui::GetUIFlag(UI_HOLDALT) != 0;
+}
+
 void StepAutoGold(uint32_t nTick, bool bBusy) {
+    if (!Pad::GetSettings().bAutoGold || bBusy) {
+        return;
+    }
+    if (s_bHasPicked && IsActiveCooldown(nTick, s_nLastPickupTick, kPickupIntervalTicks)) {
+        return;
+    }
+
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    D2RoomStrc* pRoom = pPlayer ? D2Common::Units::UnitGetRoom(pPlayer) : nullptr;
+    if (!pRoom || !CanAutoPickMode(pPlayer)) {
+        return;
+    }
+    if (!pPlayer->pInventory || D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory)) {
+        return;
+    }
+    // When carried gold is full, the server deletes and re-drops the pile under a new GUID.
+    if (D2Common::Stats::StatsEx::GetUnitStat(pPlayer, UNITSTAT_gold, 0) >=
+        D2Common::Units::GetInventoryGoldLimit(pPlayer)) {
+        return;
+    }
+
+    D2UnitStrc* pBest = nullptr;
+    int nBestTiles = kAutoGoldTiles + 1;
+    D2RoomStrc** ppRooms = nullptr;
+    int nRooms = 0;
+    D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(pRoom, &ppRooms, &nRooms);
+    for (int nRoom = 0; nRoom < nRooms; ++nRoom) {
+        for (D2UnitStrc* pUnit = ppRooms[nRoom]->pUnitList; pUnit; pUnit = pUnit->pRoomNext) {
+            if (!IsGroundGold(pUnit)) {
+                continue;
+            }
+            const int nTiles = TilesToPlayer(pUnit);
+            if (nTiles > kAutoGoldTiles || nTiles >= nBestTiles) {
+                continue;
+            }
+            if (IsPileSkipped(RefUnit(pUnit), nTick)) {
+                continue;
+            }
+            if (D2Common::Units::TestCollisionBetweenInteractingUnits(pPlayer, pUnit, kBlocking)) {
+                continue;
+            }
+            pBest = pUnit;
+            nBestTiles = nTiles;
+        }
+    }
+    if (!pBest) {
+        return;
+    }
+
+    UNIT::UnitMode::InteractAnyObject(UNIT_ITEM, UnitGetId(pBest));
+    s_bHasPicked = true;
+    s_nLastPickupTick = nTick;
+    RememberSkippedPile(RefUnit(pBest), nTick);
 }
 
 }  // namespace D2Client::Input
