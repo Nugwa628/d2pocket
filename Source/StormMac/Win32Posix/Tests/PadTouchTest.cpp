@@ -55,6 +55,7 @@ static const char* ShapeName(TouchShape eShape) {
         case kTouchBar: return "bar";
         case kTouchStick: return "stick";
         case kTouchGear: return "gear";
+        case kTouchSlot: return "slot";
     }
     return "unknown";
 }
@@ -189,6 +190,8 @@ static void TestLayoutTable() {
         {"phone1080_wide", 2400, 1080, {0, 0, 2400, 1080}, {239, 0, 239 + 1922, 1080}, 16.5f},
         {"tablet_full", 2560, 1600, {0, 0, 2560, 1600}, {0, 0, 2560, 1600}, 10.4f},
         {"tablet_4x3", 2560, 1600, {0, 0, 2560, 1600}, {213, 0, 213 + 2134, 1600}, 10.4f},
+        {"phone_wide_cutL_dense", 3120, 1440, {140, 0, 3120, 1440}, {278, 0, 2841, 1440}, 22.05f},
+        {"desk800", 800, 600, {0, 0, 800, 600}, {0, 0, 800, 600}, 3.78f},
     };
     static const float kScales[3] = {0.7f, 1.0f, 1.5f};
 
@@ -1507,6 +1510,195 @@ static void TestGear() {
     PAD_CHECK(s.tIntent.nPressed == 0 && s.tPtr.bClick);
 }
 
+// The skill slots: laid out above the open skill list, armed by a tap, never a command.
+static void TestSkillSlots() {
+    struct Row {
+        TouchLayout tLayout;
+        float fScale;
+    };
+    TouchLayout tPhone = MakePhoneWideLayout();
+    tPhone.fPixelsPerMm = 22.05f;
+    TouchLayout tCutLeft = tPhone, tCutRight = tPhone, tMeasured = tPhone, tMeasured270 = tPhone;
+    tCutLeft.rcSafe = {140, 0, 3120, 1440};
+    tCutRight.rcSafe = {0, 0, 2980, 1440};
+    tMeasured.rcSafe = {145, 84, 3015, 1328};
+    tMeasured270.rcSafe = {105, 84, 2975, 1328};
+    for (TouchLayout tL : {tPhone, tCutLeft, tCutRight, tMeasured, tMeasured270, MakeSmallLayout()}) {
+        for (float fScale : {0.7f, 1.0f, 1.5f}) {
+            tL.fScale = fScale;
+            tL.bSlots = false;
+            Rig t(tL, kContextMenu);
+            PAD_CHECK(t.nCtrls == 3);
+            const TouchControl tEsc = *t.Find(kCmdMenuBack);
+            tL.bSlots = true;
+            t.Layout(tL);
+            PAD_CHECK(t.nCtrls == 3 + kTouchSlots);
+            PAD_CHECK(t.Find(kCmdMenuBack) && t.Find(kCmdMenuBack)->fX == tEsc.fX && t.Find(kCmdMenuBack)->fY == tEsc.fY);
+            // The list's highest icons, in window pixels: five rows of 48 from 86 above the bottom of a 600 high game.
+            const float fPicH = (float)(tL.rcPicture.nBottom - tL.rcPicture.nTop);
+            const float fListTop = (float)tL.rcPicture.nTop + (600.0f - 86.0f - 5.0f * 48.0f) * fPicH / 600.0f;
+            int nSlots = 0;
+            for (int i = 0; i < t.nCtrls; ++i) {
+                const TouchControl& c = t.aCtrls[i];
+                for (int j = i + 1; j < t.nCtrls; ++j) {
+                    PAD_CHECK(!ControlsOverlap(c, t.aCtrls[j]));
+                    PAD_CHECK(c.nId != t.aCtrls[j].nId);
+                }
+                if (c.eShape != kTouchSlot) {
+                    continue;
+                }
+                char szNumber[8];
+                snprintf(szNumber, sizeof(szNumber), "%d", nSlots + 1);
+                PAD_CHECK(strcmp(c.szLabel, szNumber) == 0 && c.eCommand == (Command)(kCmdSkill1 + nSlots) && !c.bPressed);
+                PAD_CHECK(c.fY + c.fHalfHeight < fListTop);
+                PAD_CHECK(c.fX - c.fHalfWidth >= (float)tL.rcPicture.nLeft && c.fX - c.fHalfWidth >= (float)tL.rcSafe.nLeft);
+                PAD_CHECK(c.fX + c.fHalfWidth <= (float)tL.rcPicture.nRight && c.fX + c.fHalfWidth <= (float)tL.rcSafe.nRight);
+                PAD_CHECK(c.fY - c.fHalfHeight >= (float)tL.rcPicture.nTop && c.fY - c.fHalfHeight >= (float)tL.rcSafe.nTop);
+                if (fScale >= 1.0f) {  // two short lines of a name; a larger Esc and gear leave the row a little less
+                    PAD_CHECK(2.0f * c.fHalfWidth >= (fScale > 1.0f ? 13.5f : 16.0f) * tL.fPixelsPerMm);
+                    PAD_CHECK(2.0f * c.fHalfHeight >= 8.0f * tL.fPixelsPerMm);
+                }
+                nSlots++;
+            }
+            PAD_CHECK(nSlots == kTouchSlots);
+        }
+    }
+
+    TouchLayout tL = tPhone;
+    tL.bSlots = true;
+    Rig t(tL, kContextMenu);
+    float afX[kTouchSlots], afY[kTouchSlots];
+    for (int i = 0; i < kTouchSlots; ++i) {
+        const TouchControl* pSlot = t.Find((Command)(kCmdSkill1 + i));
+        PAD_CHECK(pSlot != nullptr);
+        if (!pSlot) {
+            return;
+        }
+        afX[i] = pSlot->fX;
+        afY[i] = pSlot->fY;
+    }
+    // The only one armed is shown pressed, and the slots give no command.
+    auto Shows = [&](int nArmed) {
+        t.Step();
+        bool bOk = ArmedTouchSlot(t.pLogic) == nArmed && t.tIntent.nDown == 0 && t.tIntent.nPressed == 0 &&
+                   t.tIntent.nReleased == 0 && t.NoPointer();
+        for (int i = 0; i < kTouchSlots; ++i) {
+            const TouchControl* pSlot = t.Find((Command)(kCmdSkill1 + i));
+            bOk = bOk && pSlot && pSlot->bPressed == (i == nArmed) && !pSlot->bFinger;
+        }
+        return bOk;
+    };
+    auto Tap = [&](int nSlot) {
+        PAD_CHECK(t.Down(1, afX[nSlot], afY[nSlot]));
+        t.Step();
+        PAD_CHECK(t.tIntent.nDown == 0 && t.NoPointer());
+        t.Up(1, afX[nSlot], afY[nSlot]);
+    };
+    PAD_CHECK(Shows(-1));
+    Tap(0);
+    PAD_CHECK(Shows(0));
+    Tap(7);
+    PAD_CHECK(Shows(7));
+    Tap(7);
+    PAD_CHECK(Shows(-1));
+    Tap(11);
+    PAD_CHECK(Shows(11));
+
+    // Cancelled, or lifted elsewhere: nothing changes.
+    t.Down(1, afX[2], afY[2]);
+    t.Cancel(1, afX[2], afY[2]);
+    PAD_CHECK(Shows(11));
+    t.Down(1, afX[11], afY[11]);
+    t.Cancel(1, afX[11], afY[11]);
+    PAD_CHECK(Shows(11));
+    t.Down(1, afX[2], afY[2]);
+    t.Up(1, afX[3], afY[3]);
+    PAD_CHECK(Shows(11));
+    // Two fingers on one slot are one tap; a cancel of one of them leaves the other's.
+    t.Down(1, afX[2], afY[2]);
+    t.Down(2, afX[2], afY[2]);
+    t.Up(1, afX[2], afY[2]);
+    PAD_CHECK(ArmedTouchSlot(t.pLogic) == 11);
+    t.Up(2, afX[2], afY[2]);
+    PAD_CHECK(Shows(2));
+    t.Down(1, afX[4], afY[4]);
+    t.Down(2, afX[4], afY[4]);
+    t.Cancel(1, afX[4], afY[4]);
+    t.Up(2, afX[4], afY[4]);
+    PAD_CHECK(Shows(4));
+    // A second finger beside it: another slot, and the pointer on a skill of the list.
+    t.Down(1, afX[5], afY[5]);
+    t.Down(2, 1500.0f, 1000.0f);
+    t.Up(1, afX[5], afY[5]);
+    t.Up(2, 1500.0f, 1000.0f);
+    t.Step();
+    PAD_CHECK(t.tPtr.bClick && ArmedTouchSlot(t.pLogic) == 5 && t.tIntent.nPressed == 0);
+    t.Step();
+
+    // Armed by the game, in the step that opens the list: before the context changes or after, and before or after the layout.
+    for (bool bStepFirst : {false, true}) {
+        TouchLayout tGame = tPhone;
+        Rig s(tGame);
+        ArmTouchSlot(s.pLogic, 3);  // no slots yet
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1);
+        tGame.bSlots = true;
+        s.eContext = kContextMenu;
+        if (bStepFirst) {
+            s.Step();
+        }
+        s.Layout(tGame);
+        ArmTouchSlot(s.pLogic, 3);
+        s.Step();
+        s.Step();
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == 3 && s.Find(kCmdSkill4) && s.Find(kCmdSkill4)->bPressed);
+        s.Layout(tGame);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == 3);
+        ArmTouchSlot(s.pLogic, kTouchSlots);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1);
+        ArmTouchSlot(s.pLogic, 3);
+        ArmTouchSlot(s.pLogic, -1);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1);
+
+        // Gone with the slots, and it does not come back with them.
+        ArmTouchSlot(s.pLogic, 3);
+        tGame.bSlots = false;
+        s.Layout(tGame);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1 && !s.Find(kCmdSkill4));
+        tGame.bSlots = true;
+        s.Layout(tGame);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1);
+        ArmTouchSlot(s.pLogic, 3);
+        ResetTouchLogic(s.pLogic);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1);
+        // And with the controls.
+        ArmTouchSlot(s.pLogic, 3);
+        tGame.bControls = false;
+        tGame.bMenuKeys = true;
+        s.Layout(tGame);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1);
+        ArmTouchSlot(s.pLogic, 3);
+        PAD_CHECK(ArmedTouchSlot(s.pLogic) == -1 && !s.Find(kCmdSkill4));
+    }
+
+    // The slots go while a finger is on one: it arms nothing and presses nothing when they are back.
+    t.Down(1, afX[0], afY[0]);
+    tL.bSlots = false;
+    t.Layout(tL);
+    tL.bSlots = true;
+    t.Layout(tL);
+    t.Up(1, afX[0], afY[0]);
+    PAD_CHECK(Shows(-1));
+    // They appear under a pointer finger: it stays the pointer.
+    tL.bSlots = false;
+    t.Layout(tL);
+    t.Down(1, afX[1], afY[1]);
+    tL.bSlots = true;
+    t.Layout(tL);
+    t.Up(1, afX[1], afY[1]);
+    t.Step();
+    PAD_CHECK(t.tPtr.bClick && ArmedTouchSlot(t.pLogic) == -1);
+}
+
 }  // namespace
 
 void TestPadTouch() {
@@ -1526,6 +1718,7 @@ void TestPadTouch() {
     TestStickZoneTap();
     TestPointerQueue();
     TestGear();
+    TestSkillSlots();
 }
 
 #else

@@ -13,7 +13,7 @@ namespace {
 
 constexpr int kMaxFingers = 16;
 constexpr int kMaxPointerEdges = 8;  // the game pointer's presses and releases not yet reported
-constexpr int kMaxStaticControls = 20;
+constexpr int kMaxStaticControls = 20;  // 16 in the game; Esc, Shift, the gear and the slots in a menu
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDegToRad = kPi / 180.0f;
 constexpr float kStickRadiusMm = 9.0f;
@@ -28,6 +28,11 @@ constexpr float kBarColumnMaxYFrac = 0.70f;  // how far down the left black bar 
 constexpr float kBarButtonMinMm = 5.0f;  // buttons made smaller to fit a black bar keep this size
 constexpr float kBarEdgeMm = 0.3f;  // and this much free on both sides
 constexpr float kTouchSlopMm = 0.5f;  // a control's hit area reaches this far past its edge: half the smallest gap
+constexpr float kSlotWidthMm = 20.0f;  // room for a skill's name in two short lines
+constexpr float kSlotHeightMm = 10.0f;
+constexpr int kSlotsInRow = 6;
+// UI/SpellSel.cpp DrawSkillGrid: rows of 48 from 86 above the bottom, at most five (four ListRows and the charged skills).
+constexpr float kSkillListTop = (600.0f - 86.0f - 5.0f * 48.0f) / 600.0f;  // of the picture's height, a 600 high game
 
 enum ControlId : int {
     kIdStick = 1,
@@ -50,6 +55,7 @@ enum ControlId : int {
     kIdMenuBack = 18,
     kIdMenuShift = 19,
     kIdMenuRemap = 20,
+    kIdSlot1 = 21,  // to kIdSlot1 + kTouchSlots - 1
 };
 
 enum FingerOwner : uint8_t {
@@ -592,6 +598,44 @@ static bool TryLayoutMenu(const TouchLayout& tLayout, const RectF& rcBounds, con
     return true;
 }
 
+// The skill slots: two rows at the top of the picture, between Esc and the gear, ending above the open skill list.
+static int LayoutSlots(const TouchLayout& tLayout, const RectF& rcBounds, const RectF& rcPic, float fEffScale,
+                       const TouchControl& tEsc, const TouchControl& tGear, TouchControl* pOut) {
+    const float fPx = tLayout.fPixelsPerMm * fEffScale;
+    const float fGap = 1.1f * fPx;  // more than two hit areas' reach
+    const RectF rcArea = RectValid(rcPic) ? rcPic : rcBounds;
+    const float fCx = 0.5f * (rcArea.fLeft + rcArea.fRight);
+    const float fLeft = fmaxf(fmaxf(rcArea.fLeft, rcBounds.fLeft), tEsc.fX + tEsc.fHalfWidth) + fGap;
+    const float fRight = fminf(fminf(rcArea.fRight, rcBounds.fRight), tGear.fX - tGear.fHalfWidth) - fGap;
+    const float fTop = fmaxf(rcArea.fTop + fGap, rcBounds.fTop + 1.6f * fPx);
+    const float fEnd = rcArea.fTop + kSkillListTop * (rcArea.fBottom - rcArea.fTop) - fGap;
+    const float fWidth = fminf(kSlotWidthMm * fPx,
+                               (2.0f * fminf(fCx - fLeft, fRight - fCx) - (float)(kSlotsInRow - 1) * fGap) / (float)kSlotsInRow);
+    const float fHeight = fminf(kSlotHeightMm * fPx, 0.5f * (fEnd - fTop - fGap));
+    if (!(fWidth > 0.0f && fHeight > 0.0f)) {
+        return 0;
+    }
+    const float fFirstX = fCx - 0.5f * ((float)(kSlotsInRow - 1) * (fWidth + fGap));
+    for (int i = 0; i < kTouchSlots; ++i) {
+        char szNumber[8] = {};
+        const int nNumber = i + 1;
+        int nLength = 0;
+        if (nNumber >= 10) {
+            szNumber[nLength++] = (char)('0' + nNumber / 10);
+        }
+        szNumber[nLength] = (char)('0' + nNumber % 10);
+        pOut[i] = MakeControl(kIdSlot1 + i, kTouchSlot, (Command)(kCmdSkill1 + i),
+                              fFirstX + (float)(i % kSlotsInRow) * (fWidth + fGap),
+                              fTop + 0.5f * fHeight + (float)(i / kSlotsInRow) * (fHeight + fGap), 0.5f * fWidth, 0.5f * fHeight,
+                              szNumber);
+    }
+    return kTouchSlots;
+}
+
+static bool IsSlotControl(int nId) {
+    return nId >= kIdSlot1 && nId < kIdSlot1 + kTouchSlots;
+}
+
 static bool IsAimableControl(int nId) {
     return nId >= kIdMain && nId <= kIdSkill6;
 }
@@ -630,6 +674,7 @@ struct TouchLogic {
 
     bool bSecondBarLatched = false;
     bool bMenuShiftLatched = false;
+    int nArmedSlot = -1;
 
     bool bStickActive = false;
     float fStickX = 0.0f;
@@ -970,6 +1015,25 @@ static bool HasPendingFinger(const TouchLogic* pLogic) {
     return false;
 }
 
+static float TouchSlop(const TouchLogic* pLogic) {
+    return kTouchSlopMm * pLogic->tLayout.fPixelsPerMm *
+           (pLogic->eContext == kContextGame ? pLogic->fGameScale : pLogic->fMenuScale);
+}
+
+static bool HasSlots(const TouchLogic* pLogic) {
+    return pLogic->bLayoutValid && pLogic->tLayout.bControls && pLogic->tLayout.bSlots;
+}
+
+static bool HasFingerOnControl(const TouchLogic* pLogic, int nId) {
+    for (int i = 0; i < kMaxFingers; ++i) {
+        const FingerSlot& tSlot = pLogic->aFingers[i];
+        if (tSlot.bUsed && tSlot.eOwner == kOwnerControl && tSlot.nControlId == nId) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static FingerSlot* AllocFinger(TouchLogic* pLogic) {
     for (int i = 0; i < kMaxFingers; ++i) {
         if (!pLogic->aFingers[i].bUsed) {
@@ -1046,12 +1110,16 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
     const bool bWasControls = pLogic->bLayoutValid && pLogic->tLayout.bControls;
     pLogic->bHasLayout = true;
     pLogic->tLayout = tLayout;
+    if (!tLayout.bControls || !tLayout.bSlots) {
+        pLogic->nArmedSlot = -1;
+    }
 
     const bool bGoodDims = tLayout.nWindowWidth > 0 && tLayout.nWindowHeight > 0 &&
                            isfinite(tLayout.fPixelsPerMm) && tLayout.fPixelsPerMm > 0.0f &&
                            isfinite(tLayout.fScale) && tLayout.fScale > 0.0f;
     if (!bGoodDims) {
         pLogic->bLayoutValid = false;
+        pLogic->nArmedSlot = -1;
         pLogic->rcBounds = {};
         pLogic->rcPic = {};
         pLogic->tForb = {};
@@ -1085,12 +1153,21 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
     pLogic->fMenuScale = SearchScale(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, false,
                                      pLogic->aMenuControls, &pLogic->nMenuControls);
     // Laid out with all three, then filtered, so that Esc and Shift stay put as the gear comes and goes.
+    TouchControl aSlots[kTouchSlots];
+    int nSlots = 0;
+    if (tLayout.bControls && tLayout.bSlots && pLogic->nMenuControls == 3) {
+        nSlots = LayoutSlots(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->fMenuScale, pLogic->aMenuControls[0],
+                             pLogic->aMenuControls[2], aSlots);
+    }
     int nKept = 0;
     for (int i = 0; i < pLogic->nMenuControls; ++i) {
         const int nId = pLogic->aMenuControls[i].nId;
         if ((nId != kIdMenuShift || tLayout.bControls) && (nId != kIdMenuRemap || tLayout.bGear)) {
             pLogic->aMenuControls[nKept++] = pLogic->aMenuControls[i];
         }
+    }
+    for (int i = 0; i < nSlots; ++i) {
+        pLogic->aMenuControls[nKept++] = aSlots[i];
     }
     pLogic->nMenuControls = nKept;
 
@@ -1160,13 +1237,13 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
 
         int nControls = 0;
         const TouchControl* pControls = CurrentControls(pLogic, &nControls);
-        const float fSlop = kTouchSlopMm * pLogic->tLayout.fPixelsPerMm *
-                            (pLogic->eContext == kContextGame ? pLogic->fGameScale : pLogic->fMenuScale);
+        const float fSlop = TouchSlop(pLogic);
         for (int i = 0; i < nControls; ++i) {
             if (HitTestControl(pControls[i], tEvent.fX, tEvent.fY, fSlop)) {
                 pSlot->eOwner = kOwnerControl;
                 pSlot->nControlId = pControls[i].nId;
-                pSlot->eBoundCmd = EffectiveCommandForControl(pLogic, pControls[i]);
+                pSlot->eBoundCmd = pControls[i].eShape == kTouchSlot ? kNoCommand
+                                                                     : EffectiveCommandForControl(pLogic, pControls[i]);
                 pSlot->bCanAim = IsAimableControl(pControls[i].nId);
                 pSlot->fAnchorX = pControls[i].fX;
                 pSlot->fAnchorY = pControls[i].fY;
@@ -1244,7 +1321,15 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
         const float fEndY = bCoordsOk ? tEvent.fY : pSlot->fY;
 
         if (pSlot->eOwner == kOwnerControl) {
+            const int nId = pSlot->nControlId;
             *pSlot = {};
+            // A slot is armed by a tap: it lifts on the slot, and no other finger is left there.
+            if (!bCancel && IsSlotControl(nId) && !HasFingerOnControl(pLogic, nId)) {
+                const TouchControl* pCtrl = FindControlById(pLogic, nId);
+                if (pCtrl && HitTestControl(*pCtrl, fEndX, fEndY, TouchSlop(pLogic))) {
+                    pLogic->nArmedSlot = pLogic->nArmedSlot == nId - kIdSlot1 ? -1 : nId - kIdSlot1;
+                }
+            }
             if (bCancel) {
                 RecomputeAfterCancel(pLogic);
             } else {
@@ -1467,13 +1552,17 @@ void ResetTouchLogic(TouchLogic* pLogic) {
         return;
     }
     ReleaseAllForContextOrReset(pLogic, true);
+    pLogic->nArmedSlot = -1;
 }
 
 void ArmTouchSlot(TouchLogic* pLogic, int nSlot) {
+    if (pLogic) {
+        pLogic->nArmedSlot = HasSlots(pLogic) && nSlot >= 0 && nSlot < kTouchSlots ? nSlot : -1;
+    }
 }
 
 int ArmedTouchSlot(const TouchLogic* pLogic) {
-    return -1;
+    return pLogic && HasSlots(pLogic) ? pLogic->nArmedSlot : -1;
 }
 
 int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMax) {
@@ -1498,7 +1587,8 @@ int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMa
             }
         }
         tOut.bPressed = tOut.bFinger || (tOut.nId == kIdSecondBar && pLogic->bSecondBarLatched) ||
-                        (tOut.nId == kIdMenuShift && pLogic->bMenuShiftLatched);
+                        (tOut.nId == kIdMenuShift && pLogic->bMenuShiftLatched) ||
+                        (IsSlotControl(tOut.nId) && pLogic->nArmedSlot == tOut.nId - kIdSlot1);
         tOut.fKnobX = 0.0f;
         tOut.fKnobY = 0.0f;
         pControls[nWritten++] = tOut;
