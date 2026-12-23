@@ -95,7 +95,6 @@ Press s_tPress;
 AuraReturn s_tAuraReturn;
 Walk s_tWalk;
 Approach s_tApproach;
-UnitRef s_tShown;
 bool s_bShowing;  // the selection is ours
 
 bool IsZero(Direction2 tDir) {
@@ -452,14 +451,13 @@ void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) {
 
 // Waits while a mouse button is held: its target is the mouse's own.
 void HideTarget() {
-    s_tShown = {};
     if (s_bShowing && !IsMouseButtonHeld()) {
         ClearTarget();
         s_bShowing = false;
     }
 }
 
-// Shows what the press goes to, or what the interact button would go to.
+// Shows what the press goes to, or what a press of the interact button would take now: like that press, it holds on to no earlier target.
 void StepShownTarget(D2UnitStrc* pPlayer, const Pad::Intent& tIntent) {
     const bool bOurs = tIntent.eContext == Pad::kContextGame && tIntent.eDevice != Pad::kDeviceMouse && !Pad::IsTouchPointerDown();
     if (!bOurs) {
@@ -468,17 +466,16 @@ void StepShownTarget(D2UnitStrc* pPlayer, const Pad::Intent& tIntent) {
     }
 
     D2UnitStrc* pTarget = FindUnit(s_tPress.tTarget);
-    if (s_tPress.eKind == kPressNone) {
+    if (s_tPress.eKind == kPressNone && !HoldsItem(pPlayer)) {
         const Aim tAim = AimOf(tIntent);
         SkillRef tSkill;
         SkillInfo tInfo;
         pTarget = FindInteractFirst(tAim);
         if (!pTarget && SkillOf(pPlayer, Pad::kCmdInteract, &tSkill, &tInfo)) {
-            pTarget = FindSkillTarget(tInfo, tAim, s_tShown);
+            pTarget = FindSkillTarget(tInfo, tAim, {});
         }
     }
     pTarget = pTarget == pPlayer ? nullptr : pTarget;
-    s_tShown = RefUnit(pTarget);
     ShowTarget(pTarget);
     s_bShowing = true;
 }
