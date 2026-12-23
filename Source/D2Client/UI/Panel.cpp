@@ -783,9 +783,9 @@ static inline void sGetBeltsLine(D2BeltsTxt * pBeltsTxt) {
     D2Common::DATATBLS::BeltsTbls::GetBeltsLine(gnBeltPanelState, Inv::nScreenMode, pBeltsTxt);
     const int nOffsetX = WideArtOffsetX();
     if (nOffsetX) {
-      for (D2BeltsEntryStrc& sBox : pBeltsTxt->beltBoxes) {
-        sBox.nLeft += nOffsetX;
-        sBox.nRight += nOffsetX;
+      for (int i = 0; i < (int)_countof(pBeltsTxt->beltBoxes); i++) {
+        pBeltsTxt->beltBoxes[i].nLeft += nOffsetX;
+        pBeltsTxt->beltBoxes[i].nRight += nOffsetX;
       }
     }
 }
