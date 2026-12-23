@@ -41,6 +41,10 @@ struct Touch {
     TouchView tView;
     bool bView;  // set since the last step
     bool bSlots;
+
+    uint64_t nScreen;     // SetTouchScreen
+    uint64_t nScreenMs;   // when it last changed, 0 for never
+    uint32_t nFrames;     // NoteFrameDrawn
 };
 
 Touch& T() {
@@ -252,6 +256,8 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
         tLayout.bMenuKeys = !GetSettings().bTouchControls && !bPad && t.eDevice == kDeviceTouch;
         tLayout.bGear = bView && t.tView.bEscMenu;
         tLayout.bSlots = t.bSlots;
+        tLayout.bNewStats = bView && t.tView.bNewStats;
+        tLayout.bNewSkills = bView && t.tView.bNewSkills;
         SetTouchLayout(t.pLogic, tLayout);
     }
     TouchPointer tPointer;
@@ -297,6 +303,18 @@ void ResetTouch() {
 void SetTouchView(const TouchView& tView) {
     T().tView = tView;
     T().bView = true;
+}
+
+void SetTouchScreen(uint64_t nScreen) {
+    Touch& t = T();
+    if (nScreen != t.nScreen) {
+        t.nScreen = nScreen;
+        t.nScreenMs = NowMs();
+    }
+}
+
+void NoteFrameDrawn() {
+    T().nFrames++;
 }
 
 const char* TouchSlotName(int nSlot) {
