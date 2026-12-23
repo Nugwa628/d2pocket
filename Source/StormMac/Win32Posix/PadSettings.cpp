@@ -562,6 +562,81 @@ void ReadContextBindings(const char* szIniFile, const char* szSection, Context e
     }
 }
 
+const char* SectionOf(Context eContext) {
+    return eContext == kContextGame ? "PadGame" : "PadMenu";
+}
+
+// Whether a pad can give eCommand: with a button alone, or in the game with one while another holds its layer. A button that
+// holds the layer itself always gives its own command; the other layer's button gives what is bound to it on this one.
+bool IsReachable(const Settings& tSettings, Command eCommand) {
+    for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
+        if (tBinding.eButton == kPadNone) {
+            continue;
+        }
+        if (tBinding.eLayer == kLayerBase) {
+            return true;
+        }
+        if (ContextOf(eCommand) != kContextGame) {
+            continue;  // menus have no layers
+        }
+        bool bHeld = false, bHolds = false;
+        for (const Binding& tHold : tSettings.aaBindings[tBinding.eLayer == kLayerSecond ? kCmdSecondBar : kCmdItemLabels]) {
+            if (tHold.eButton != kPadNone && tHold.eLayer == kLayerBase) {
+                (tHold.eButton == tBinding.eButton ? bHolds : bHeld) = true;
+            }
+        }
+        if (bHeld && !bHolds) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// What the menus, and the way to the remapping screen, cannot do without. kCmdMenuUp stands for Up or Down: either one gets to
+// every row, as the lists go round; left and right do not.
+constexpr Command kNeeded[] = {kCmdMenuSelect, kCmdMenuBack, kCmdMenuRemap, kCmdEscape, kCmdMenuUp};
+
+bool IsNeedMet(const Settings& tSettings, Command eNeeded) {
+    return IsReachable(tSettings, eNeeded) || (eNeeded == kCmdMenuUp && IsReachable(tSettings, kCmdMenuDown));
+}
+
+// Gives eCommand its default button, in a free slot if it has one. False, and nothing changed, when that takes away something needed.
+bool RestoreDefault(Settings* pSettings, Command eCommand, const Settings& tDefaults) {
+    const Binding tBinding = tDefaults.aaBindings[eCommand][0];
+    const Binding* pBindings = pSettings->aaBindings[eCommand];
+    const int nSlot = pBindings[0].eButton != kPadNone && pBindings[1].eButton == kPadNone ? 1 : 0;
+    Settings tNew = *pSettings;
+    SetBinding(&tNew, eCommand, nSlot, tBinding);
+    if (FindLostCommand(*pSettings, tNew) != kNoCommand) {
+        return false;
+    }
+    const Command eOld = FindBinding(*pSettings, ContextOf(eCommand), tBinding);
+    fprintf(stderr, "Win32Posix: [%s] %s: out of a pad's reach, given its default \"%s\"%s%s\n", SectionOf(ContextOf(eCommand)),
+            CommandKey(eCommand), ButtonName(tBinding.eButton), eOld != kNoCommand ? ", taken from " : "", CommandKey(eOld));
+    *pSettings = tNew;
+    return true;
+}
+
+// Gives back what a file took away of kNeeded; a context where single buttons cannot do it goes back to its defaults.
+void RestoreNeeded(Settings* pSettings) {
+    Settings tDefaults;
+    DefaultSettings(&tDefaults);
+    for (Command eNeeded : kNeeded) {
+        if (IsNeedMet(*pSettings, eNeeded) || RestoreDefault(pSettings, eNeeded, tDefaults) ||
+            (eNeeded == kCmdMenuUp && RestoreDefault(pSettings, kCmdMenuDown, tDefaults))) {
+            continue;
+        }
+        const Context eContext = ContextOf(eNeeded);
+        fprintf(stderr, "Win32Posix: [%s] %s: out of a pad's reach and its default is needed elsewhere, all of the section set to defaults\n",
+                SectionOf(eContext), CommandKey(eNeeded));
+        for (int i = 0; i < kCommandCount; ++i) {
+            for (int s = 0; ContextOf(static_cast<Command>(i)) == eContext && s < kBindingsPerCommand; ++s) {
+                pSettings->aaBindings[i][s] = tDefaults.aaBindings[i][s];
+            }
+        }
+    }
+}
+
 }  // namespace
 
 const Settings& GetSettings() {
@@ -614,8 +689,9 @@ int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
     ReadFloatKey(szIniFile, "Touch", "Opacity", 0.0f, 1.0f, &pSettings->fTouchOpacity, &nErrors);
     pSettings->fTouchOpacity = fmaxf(pSettings->fTouchOpacity, 0.2f);  // a fainter one could not be found again
 
-    ReadContextBindings(szIniFile, "PadGame", kContextGame, pSettings, &nErrors);
-    ReadContextBindings(szIniFile, "PadMenu", kContextMenu, pSettings, &nErrors);
+    ReadContextBindings(szIniFile, SectionOf(kContextGame), kContextGame, pSettings, &nErrors);
+    ReadContextBindings(szIniFile, SectionOf(kContextMenu), kContextMenu, pSettings, &nErrors);
+    RestoreNeeded(pSettings);
     return nErrors;
 }
 
@@ -645,8 +721,7 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
     SetFloatKey(&tIni, "Touch", "Opacity", tSettings.fTouchOpacity);
     for (int i = 0; i < kCommandCount; ++i) {
         const Context eContext = ContextOf(static_cast<Command>(i));
-        SetKey(&tIni, eContext == kContextGame ? "PadGame" : "PadMenu", kCommands[i].szKey,
-               FormatBindingPair(tSettings.aaBindings[i], eContext));
+        SetKey(&tIni, SectionOf(eContext), kCommands[i].szKey, FormatBindingPair(tSettings.aaBindings[i], eContext));
     }
     return tIni.Save(sPath);
 }
@@ -688,6 +763,15 @@ Command FindBinding(const Settings& tSettings, Context eContext, Binding tBindin
             if (SameBinding(tSettings.aaBindings[i][s], tBinding)) {
                 return static_cast<Command>(i);
             }
+        }
+    }
+    return kNoCommand;
+}
+
+Command FindLostCommand(const Settings& tOld, const Settings& tNew) {
+    for (Command eNeeded : kNeeded) {
+        if (IsNeedMet(tOld, eNeeded) && !IsNeedMet(tNew, eNeeded)) {
+            return eNeeded;
         }
     }
     return kNoCommand;

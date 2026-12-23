@@ -223,50 +223,15 @@ Command LayerCommand(Layer eLayer) {
     return eLayer == kLayerSecond ? kCmdSecondBar : kCmdItemLabels;
 }
 
-// Whether a pad can give eCommand: with a button alone, or in the game with one while another holds its layer. A button that
-// holds the layer itself always gives its own command; the other layer's button gives what is bound to it on this one.
-bool IsReachable(const Settings& tSettings, Command eCommand) {
-    for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
-        if (tBinding.eButton == kPadNone) {
-            continue;
-        }
-        if (tBinding.eLayer == kLayerBase) {
-            return true;
-        }
-        if (ContextOf(eCommand) != kContextGame) {
-            continue;  // menus have no layers
-        }
-        bool bHeld = false, bHolds = false;
-        for (const Binding& tHold : tSettings.aaBindings[LayerCommand(tBinding.eLayer)]) {
-            if (tHold.eButton != kPadNone && tHold.eLayer == kLayerBase) {
-                (tHold.eButton == tBinding.eButton ? bHolds : bHeld) = true;
-            }
-        }
-        if (bHeld && !bHolds) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// Either one gets to every row, as the lists go round; left and right do not.
-bool HasUpOrDown(const Settings& tSettings) {
-    return IsReachable(tSettings, kCmdMenuUp) || IsReachable(tSettings, kCmdMenuDown);
-}
-
 // Saves tNew unless it takes away what the menus, or the way back to this screen, cannot do without; false when it was refused.
 bool Accept(const Settings& tNew) {
-    const Settings& tOld = GetSettings();
-    static constexpr Command kNeeded[] = {kCmdMenuSelect, kCmdMenuBack, kCmdMenuRemap, kCmdEscape};
-    for (Command eCommand : kNeeded) {
-        if (IsReachable(tOld, eCommand) && !IsReachable(tNew, eCommand)) {
-            Say(IsBound(tNew, eCommand) ? "Refused: %s could not be pressed" : "Refused: %s needs a button",
-                CommandTitle(eCommand));
-            return false;
-        }
-    }
-    if (HasUpOrDown(tOld) && !HasUpOrDown(tNew)) {
+    const Command eLost = FindLostCommand(GetSettings(), tNew);
+    if (eLost == kCmdMenuUp) {
         Say("Refused: the menus need Up or Down");
+        return false;
+    }
+    if (eLost != kNoCommand) {
+        Say(IsBound(tNew, eLost) ? "Refused: %s could not be pressed" : "Refused: %s needs a button", CommandTitle(eLost));
         return false;
     }
     s_tScreen.szMessage[0] = '\0';

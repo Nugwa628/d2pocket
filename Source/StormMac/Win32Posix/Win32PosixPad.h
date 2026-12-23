@@ -207,6 +207,9 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings);
 void SetBinding(Settings* pSettings, Command eCommand, int nSlot, Binding tBinding);
 // The command tBinding is bound to in eContext, exact layer only, or kNoCommand.
 Command FindBinding(const Settings& tSettings, Context eContext, Binding tBinding);
+// The first command that the menus, or the way to the remapping screen, cannot do without and that a pad could give with tOld but not
+// with tNew; kCmdMenuUp for both Up and Down. kNoCommand when there is none. ReadSettingsFile gives such a command its default back.
+Command FindLostCommand(const Settings& tOld, const Settings& tNew);
 // A command's ini key ("Skill1"), and its English name for the remapping screen ("Skill 1").
 const char* CommandKey(Command eCommand);
 const char* CommandTitle(Command eCommand);

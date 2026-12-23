@@ -221,7 +221,7 @@ void TestRoundTripAndOtherSection() {
     SetBinding(&tOut, kCmdSkill1, 1, Binding{kPadLeftStickUp, kLayerSecond});
     SetBinding(&tOut, kCmdSkill2, 0, Binding{kPadNone, kLayerBase});
     SetBinding(&tOut, kCmdSkill2, 1, Binding{kPadPaddle2, kLayerLabels});
-    SetBinding(&tOut, kCmdMenuSelect, 0, Binding{kPadNone, kLayerBase});
+    SetBinding(&tOut, kCmdMenuShift, 0, Binding{kPadNone, kLayerBase});
     SetBinding(&tOut, kCmdMenuUse, 1, Binding{kPadPaddle3, kLayerBase});
 
     PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut));
@@ -256,7 +256,7 @@ void TestRoundTripAndOtherSection() {
         }
     }
     PAD_CHECK(tIn.aaBindings[kCmdInteract][0].eButton == kPadNone);
-    PAD_CHECK(tIn.aaBindings[kCmdMenuSelect][0].eButton == kPadNone);
+    PAD_CHECK(tIn.aaBindings[kCmdMenuShift][0].eButton == kPadNone);
     PAD_CHECK(tIn.aaBindings[kCmdSkill2][0].eButton == kPadNone);
     PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill2][1], Binding{kPadPaddle2, kLayerLabels}));
 }
@@ -427,6 +427,151 @@ void TestMissingFileAndPartialIni() {
     PAD_CHECK(!WriteSettingsFile("C:\\no_such_dir_padsettings_test\\bad.ini", tDefaults));
 }
 
+// Whether the pad logic gives eCommand for one of its buttons, alone or pressed while any other one is held.
+bool CanPress(const Settings& tSettings, Command eCommand) {
+    for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
+        for (int nHold = 0; tBinding.eButton != kPadNone && nHold < kPadButtonCount; ++nHold) {
+            const uint32_t nButton = ButtonBit(tBinding.eButton), nHeld = ButtonBit(static_cast<PadButton>(nHold));
+            const uint32_t anSteps[] = {0, nHeld & ~nButton, nHeld | nButton};
+            PadLogic* pLogic = CreatePadLogic();
+            Intent tIntent = {};
+            for (int i = 0; i < 3; ++i) {
+                PadState tState = {};
+                tState.bConnected = true;
+                tState.nButtons = anSteps[i];
+                StepPadLogic(pLogic, tState, tSettings, ContextOf(eCommand), 1000 + 16 * i, &tIntent);
+            }
+            DestroyPadLogic(pLogic);
+            if (IsPressed(tIntent, eCommand)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// What a pad player needs to open the settings and to use them.
+bool HasWayOut(const Settings& tSettings) {
+    return CanPress(tSettings, kCmdEscape) && CanPress(tSettings, kCmdMenuSelect) && CanPress(tSettings, kCmdMenuBack) &&
+           CanPress(tSettings, kCmdMenuRemap) && (CanPress(tSettings, kCmdMenuUp) || CanPress(tSettings, kCmdMenuDown));
+}
+
+bool SameBindings(const Settings& tA, const Settings& tB, Context eContext) {
+    for (int i = 0; i < kCommandCount; ++i) {
+        for (int s = 0; s < kBindingsPerCommand; ++s) {
+            if (ContextOf(static_cast<Command>(i)) == eContext && !SameBinding(tA.aaBindings[i][s], tB.aaBindings[i][s])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Reads a file of szText alone; it must be complete enough to get to the settings, count no error and stay as it was.
+Settings ReadText(const char* szText) {
+    TempIni tIni;
+    const std::string sPath = Win32Posix::Path_ToPosix(tIni.szPath);
+    if (FILE* pFile = fopen(sPath.c_str(), "wb")) {
+        fputs(szText, pFile);
+        fclose(pFile);
+    }
+    Settings tIn;
+    PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+    PAD_CHECK(ReadAll(sPath) == szText);
+    if (!HasWayOut(tIn)) {
+        printf("no way to the settings with: %s\n", szText);
+        PAD_CHECK(false);
+    }
+    return tIn;
+}
+
+// A file that takes away what the settings need gets it back when it is read.
+void TestNeededCommands() {
+    const Binding tNone = {}, tView = {kPadView, kLayerBase}, tMenu = {kPadMenu, kLayerBase};
+    Settings tDefaults;
+    DefaultSettings(&tDefaults);
+    const auto Is = [](const Settings& tIn, Command eCommand, Binding tFirst, Binding tSecond) {
+        return SameBinding(tIn.aaBindings[eCommand][0], tFirst) && SameBinding(tIn.aaBindings[eCommand][1], tSecond);
+    };
+
+    // Nothing holds the default button, or a command that can do without it.
+    PAD_CHECK(SameBindings(ReadText("[PadMenu]\r\nMenuRemap=None\r\n"), tDefaults, kContextMenu));
+    PAD_CHECK(SameBindings(ReadText("[PadGame]\r\nEscape=None\r\n"), tDefaults, kContextGame));
+    Settings tIn = ReadText("[PadGame]\r\nInteract=Menu\r\n");
+    PAD_CHECK(Is(tIn, kCmdEscape, tMenu, tNone) && Is(tIn, kCmdInteract, tNone, tNone));
+    PAD_CHECK(Is(tIn, kCmdSkill2, {kPadX, kLayerBase}, tNone));
+    tIn = ReadText("[PadMenu]\r\nMenuUse=View, X\r\nMenuShift=Paddle1\r\n");
+    PAD_CHECK(Is(tIn, kCmdMenuRemap, tView, tNone) && Is(tIn, kCmdMenuUse, tNone, {kPadX, kLayerBase}));
+    PAD_CHECK(Is(tIn, kCmdMenuShift, {kPadPaddle1, kLayerBase}, tNone));
+    tIn = ReadText("[PadMenu]\r\nMenuSelect=View, A\r\nMenuShift=Paddle1\r\n");
+    PAD_CHECK(Is(tIn, kCmdMenuRemap, tView, tNone) && Is(tIn, kCmdMenuSelect, tNone, {kPadA, kLayerBase}));
+    PAD_CHECK(Is(tIn, kCmdMenuShift, {kPadPaddle1, kLayerBase}, tNone));
+
+    // Two that need the same button: the menus go back to their defaults, the game's buttons stay.
+    for (const char* szText : {"[PadMenu]\r\nMenuSelect=View\r\nMenuShift=Paddle1\r\n[PadGame]\r\nSkill1=Paddle2\r\n",
+                               "[PadMenu]\r\nMenuSelect=None\r\nMenuBack=A\r\n[PadGame]\r\nSkill1=Paddle2\r\n",
+                               "[PadMenu]\r\nMenuUp=View\r\nMenuDown=None\r\n[PadGame]\r\nSkill1=Paddle2\r\n"}) {
+        tIn = ReadText(szText);
+        PAD_CHECK(SameBindings(tIn, tDefaults, kContextMenu));
+        PAD_CHECK(Is(tIn, kCmdSkill1, {kPadPaddle2, kLayerBase}, tNone));
+    }
+
+    // Up or Down: one is enough, and Down does when Up's button is needed.
+    tIn = ReadText("[PadMenu]\r\nMenuUp=None\r\nMenuDown=None\r\n");
+    PAD_CHECK(Is(tIn, kCmdMenuUp, {kPadUp, kLayerBase}, tNone) && Is(tIn, kCmdMenuDown, tNone, tNone));
+    tIn = ReadText("[PadMenu]\r\nMenuUp=None\r\nMenuDown=None\r\nMenuSelect=Up\r\n");
+    PAD_CHECK(Is(tIn, kCmdMenuUp, tNone, tNone) && Is(tIn, kCmdMenuDown, {kPadDown, kLayerBase}, tNone));
+    PAD_CHECK(Is(tIn, kCmdMenuSelect, {kPadUp, kLayerBase}, tNone));
+    tIn = ReadText("[PadMenu]\r\nMenuUp=None\r\n");
+    PAD_CHECK(Is(tIn, kCmdMenuUp, tNone, tNone) && Is(tIn, kCmdMenuDown, {kPadDown, kLayerBase}, tNone));
+
+    // On a layer nothing holds it is out of reach; what the file gave stays beside the default.
+    const Binding tLayered = {kPadMenu, kLayerSecond};
+    tIn = ReadText("[PadGame]\r\nEscape=Second+Menu\r\n");
+    PAD_CHECK(Is(tIn, kCmdEscape, tLayered, tNone));
+    tIn = ReadText("[PadGame]\r\nEscape=Second+Menu\r\nSecondBar=None\r\n");
+    PAD_CHECK(Is(tIn, kCmdEscape, tLayered, tMenu) && Is(tIn, kCmdSecondBar, tNone, tNone));
+    tIn = ReadText("[PadGame]\r\nEscape=Second+Menu, Second+X\r\nSecondBar=None\r\n");
+    PAD_CHECK(Is(tIn, kCmdEscape, tMenu, {kPadX, kLayerSecond}));
+}
+
+// Files at random: one with a way to the settings loads as it is written, any other one gets a way.
+void TestNeededAtRandom() {
+    static constexpr Command kGame[] = {kCmdEscape, kCmdSecondBar, kCmdItemLabels, kCmdInteract};
+    static constexpr Command kMenu[] = {kCmdMenuSelect, kCmdMenuBack, kCmdMenuRemap, kCmdMenuUp, kCmdMenuDown, kCmdMenuUse};
+    static constexpr PadButton kPool[] = {kPadA, kPadB, kPadView, kPadMenu, kPadUp, kPadDown, kPadLT, kPadLB, kPadNone};
+    TempIni tIni;
+    uint32_t nSeed = 20261223;
+    const auto Random = [&nSeed](size_t nBelow) {
+        nSeed = nSeed * 1103515245u + 12345u;
+        return static_cast<size_t>(nSeed >> 16) % nBelow;
+    };
+    int nKept = 0, nMended = 0, nWrong = 0;
+    for (int i = 0; i < 1000; ++i) {
+        Settings tOut;
+        DefaultSettings(&tOut);
+        for (size_t n = Random(8) + 1; n > 0; --n) {
+            const bool bGame = Random(3) == 0;
+            const Command eCommand = bGame ? kGame[Random(4)] : kMenu[Random(6)];
+            const bool bLayer = eCommand == kCmdEscape && Random(2) == 0;
+            SetBinding(&tOut, eCommand, static_cast<int>(Random(2)),
+                       Binding{kPool[Random(9)], bLayer ? static_cast<Layer>(1 + Random(2)) : kLayerBase});
+        }
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut));
+        Settings tIn;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+        if (HasWayOut(tOut)) {
+            ++nKept;
+            nWrong += !SameBindings(tIn, tOut, kContextGame) || !SameBindings(tIn, tOut, kContextMenu);
+        } else {
+            ++nMended;
+            nWrong += !HasWayOut(tIn);
+        }
+    }
+    PAD_CHECK(nWrong == 0);
+    PAD_CHECK(nKept > 100 && nMended > 100);
+}
+
 void TestLocaleIndependence() {
     TempIni tIni;
     PAD_CHECK(tIni.szPath[0] != '\0');
@@ -475,5 +620,7 @@ void TestPadSettings() {
     TestOneWrite();
     TestBadValuesAndDuplicates();
     TestMissingFileAndPartialIni();
+    TestNeededCommands();
+    TestNeededAtRandom();
     TestLocaleIndependence();
 }
