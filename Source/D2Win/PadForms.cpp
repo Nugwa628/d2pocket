@@ -1,11 +1,480 @@
-// The front end under the pad: which form is on top, and what its buttons do there.
+// The front end under the pad: the places its controls accept a click, and the character list's arrow keys.
 #include "Source/D2Win/PadForms.h"
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include <string.h>
+
+#include "Source/D2CMP/D2CMP.h"
+#include "Source/D2Client/D2ControlStrc.h"
+#include "Source/D2Client/D2GfxDataStrc.h"
+#include "Source/D2Launch/Src/MainMenus.h"
+#include "Source/D2Multi/Src/ChatDlg.h"
+#include "Source/D2Win/D2Win.globals.h"
+#include "Source/D2Win/D2WinAccountList.h"
+#include "Source/D2Win/D2WinAnimImage.h"
+#include "Source/D2Win/D2WinImageEx.h"
+#include "Source/D2Win/D2WinList.h"
+#include "Source/D2Win/D2WinImage.h"
+#include "Source/D2Win/D2WinPopup.h"
+#include "Source/D2Win/D2WinScrollbar.h"
+#include "Source/D2Win/Src/D2WinAccountList.h"
+#include "Source/D2Win/Src/D2WinFont.h"
+#include "Source/D2Win/Src/D2WinImage.h"
+#include "Source/D2Win/Src/D2WinList.h"
+#include "Source/D2Win/Src/D2WinPopup.h"
+#include "Source/D2Win/Src/D2WinTextBox.h"
+#include "Source/D2gfx/D2gfx.public.h"
+#include "Source/Fog/Fog.h"
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
+
 namespace D2Win::PadForms {
 
+namespace {
+
+namespace Pad = Win32Posix::Pad;
+
+constexpr int kMaxFrames = 4;
+
+// The controls of this call that take a click, in the game's own order: the first one under a point gets it.
+struct Forms {
+    Pad::SnapItem aItems[Pad::kMaxSnapItems];
+    const D2ControlStrc* apControls[Pad::kMaxSnapItems];
+    bool abBlank[Pad::kMaxSnapItems];  // a text box showing no text
+    bool abSlot[Pad::kMaxSnapItems];   // a character of the character list
+    int nItems;
+    const D2ControlStrc* apFrames[kMaxFrames];  // the character list's selection frames
+    int nFrames;
+    const ::D2WinScrollbar* pScrollbar;
+    int nWidth;
+    int nHeight;
+};
+
+Forms gForms;
+
+// What the character list shows, to see whether an arrow key changed anything.
+struct ListView {
+    bool bSelected;
+    int nX;
+    int nY;
+    int nScroll;
+    uint32_t nText;
+};
+
+// An arrow key we tapped: the game handles the message before the next call.
+struct Tap {
+    const D2ControlStrc* pFrame;  // nullptr: none pending
+    Pad::Direction eDirection;
+    ListView tBefore;
+};
+
+Tap gTap;
+
+bool IsUsable(const D2ControlStrc* pControl) {
+    const uint32_t dwState = (uint32_t)pControl->dwState;
+    return (dwState & Fog::BitBuffer::gadwBitMasks[0]) && (dwState & Fog::BitBuffer::gadwBitMasks[2]);
+}
+
+// The area MessagePump's click test uses; a control's y is its bottom edge.
+Pad::PadRect ControlRect(const D2ControlStrc* pControl) {
+    return {pControl->dwPosX, pControl->dwPosY - pControl->dwSizeY, pControl->dwPosX + pControl->dwSizeX, pControl->dwPosY};
+}
+
+Pad::PadRect Intersect(const Pad::PadRect& a, const Pad::PadRect& b) {
+    return {a.nLeft > b.nLeft ? a.nLeft : b.nLeft, a.nTop > b.nTop ? a.nTop : b.nTop, a.nRight < b.nRight ? a.nRight : b.nRight,
+            a.nBottom < b.nBottom ? a.nBottom : b.nBottom};
+}
+
+void Add(const D2ControlStrc* pControl, const Pad::PadRect& rcArea, Pad::SnapGroup eGroup, bool bBlank = false) {
+    const Pad::PadRect rc = Intersect(rcArea, {0, 0, gForms.nWidth, gForms.nHeight});
+    if (rc.nLeft >= rc.nRight || rc.nTop >= rc.nBottom || gForms.nItems == Pad::kMaxSnapItems) {
+        return;
+    }
+    // An earlier control over all of it takes every click there.
+    for (int i = 0; i < gForms.nItems; i++) {
+        const Pad::PadRect& rcEarlier = gForms.aItems[i].rc;
+        if (rcEarlier.nLeft <= rc.nLeft && rcEarlier.nTop <= rc.nTop && rcEarlier.nRight >= rc.nRight && rcEarlier.nBottom >= rc.nBottom) {
+            return;
+        }
+    }
+    const int i = gForms.nItems++;
+    gForms.aItems[i] = {rc, eGroup, i};
+    gForms.apControls[i] = pControl;
+    gForms.abBlank[i] = bBlank;
+    gForms.abSlot[i] = false;
+}
+
+bool HasText(const ::D2WinTextBox* pTextBox) {
+    for (const D2WinTextBoxLineStrc* pLine = pTextBox->sListState.pLineHead; pLine; pLine = pLine->pNext) {
+        for (const uint16_t* wszCell : pLine->apwszCells) {
+            for (; wszCell && *wszCell; wszCell++) {
+                if (*wszCell != ' ') {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// A selectable text box takes a click per line (D2WinTextBox::Push), any other one only with a callback.
+void AddTextBox(D2ControlStrc* pControl) {
+    ::D2WinTextBox* pTextBox = (::D2WinTextBox*)pControl;
+    const D2WinTextBoxListStateStrc& tList = pTextBox->sListState;
+    if (tList.nLineCount < 1) {
+        return;
+    }
+    if (!(tList.dwStyleFlags & 1)) {
+        if (pControl->fpOnPress) {
+            Add(pControl, ControlRect(pControl), Pad::kSnapRow, !HasText(pTextBox));
+        }
+        return;
+    }
+    const int32_t nOldFont = Src::D2WinFont::SetAndReturnLastFont(pTextBox->nScrollWidth);
+    const int nRowHeight = (int)Src::D2WinFont::GetCurrentFontHeight() + pTextBox->pLineSpacingGlobal;
+    const int nVisible = Src::D2WinTextBox::GetVisibleLineCount(pTextBox);
+    Src::D2WinFont::SetAndReturnLastFont(nOldFont);
+    const Pad::PadRect rcBox = ControlRect(pControl);
+    for (int nRow = 0; nRow < nVisible && tList.nTopLineIndex + nRow < tList.nLineCount && nRowHeight > 0; nRow++) {
+        const int nTop = rcBox.nTop + tList.nTextOffsetY + nRow * nRowHeight;
+        Add(pControl, Intersect(rcBox, {rcBox.nLeft, nTop, rcBox.nRight, nTop + nRowHeight}), Pad::kSnapRow);
+    }
+}
+
+// An animated image tests the frame of its current state (D2Win::HitTest).
+Pad::PadRect AnimRect(const D2ControlStrc* pControl) {
+    const ::D2WinAnimImage* pAnimImage = (const ::D2WinAnimImage*)pControl;
+    DC6** ppImage = pAnimImage->pAnimFrames[pAnimImage->nAnimState].ppBaseImage;
+    D2GfxDataStrc sGfxData;
+    memset(&sGfxData, 0, sizeof(sGfxData));
+    sGfxData.pDC6 = ppImage ? *ppImage : nullptr;
+    DC6Block* pBlock = D2CMP::SRC::CelCmp::GetDC6BlockFromGfxData(&sGfxData);
+    const int nLeft = pControl->dwPosX + D2CMP::SRC::CelCmp::GetDC6OffsetX(pBlock);
+    const int nBottom = pControl->dwPosY + D2CMP::SRC::CelCmp::GetDC6OffsetY(pBlock);
+    return {nLeft, nBottom - D2CMP::SRC::CelCmp::GetDC6Height(pBlock), nLeft + D2CMP::SRC::CelCmp::GetDC6Width(pBlock), nBottom};
+}
+
+// Images and animated images share a form type; their click handlers tell them apart.
+void AddImage(D2ControlStrc* pControl) {
+    if (pControl->fpPush == D2Win::Push) {
+        if (pControl->fpOnPress) {
+            Add(pControl, pControl->fpHitTest ? AnimRect(pControl) : ControlRect(pControl), Pad::kSnapOther);
+        }
+        return;
+    }
+    if (pControl->fpPush != Src::D2WinImage::Push) {
+        return;
+    }
+    const ::D2WinImage* pImage = (const ::D2WinImage*)pControl;
+    const Pad::PadRect rcImage = ControlRect(pControl);
+    for (const D2WinImageHitArea* pArea = pImage->pHitAreas; pArea && pArea->pfnOnHit; pArea++) {
+        const int nLeft = rcImage.nLeft + pArea->nX;
+        const int nBottom = rcImage.nTop + pArea->nY;
+        Add(pControl, Intersect(rcImage, {nLeft, nBottom - pArea->nHeight, nLeft + pArea->nWidth, nBottom}), Pad::kSnapOther);
+    }
+    if (pControl->fpOnPress) {
+        Add(pControl, rcImage, Pad::kSnapOther);
+    } else if (pControl->fpKey && !pImage->pHitAreas && gForms.nFrames < kMaxFrames) {
+        gForms.apFrames[gForms.nFrames++] = pControl;
+    }
+}
+
+void AddControl(D2ControlStrc* pControl) {
+    // A selection frame counts while hidden: the list is there though its selection is scrolled out of view.
+    if (pControl->neD2FormType == FORM_Image) {
+        if (IsUsable(pControl) || (pControl->fpKey && !pControl->fpOnPress)) {
+            AddImage(pControl);
+        }
+        return;
+    }
+    if (!IsUsable(pControl) || !pControl->fpPush) {
+        return;
+    }
+    const Pad::PadRect rc = ControlRect(pControl);
+    switch (pControl->neD2FormType) {
+        case FORM_Button: {
+            // Without a callback only a toggle does anything.
+            if (pControl->fpOnPress || (((const ::D2WinButton*)pControl)->nButtonFlags & 2)) {
+                Add(pControl, rc, Pad::kSnapButton);
+            }
+            break;
+        }
+        case FORM_EditBox:
+            Add(pControl, rc, Pad::kSnapOther);
+            break;
+        case FORM_Smack:
+            if (pControl->fpOnPress) {
+                Add(pControl, rc, Pad::kSnapOther);
+            }
+            break;
+        case FORM_TextBox:
+            AddTextBox(pControl);
+            break;
+        case FORM_Scrollbar: {
+            // Its two arrows: the rows D2WinScrollbar::Push takes as a step.
+            const ::D2WinScrollbar* pScrollbar = (const ::D2WinScrollbar*)pControl;
+            if (pScrollbar->nMaxValue > 0) {
+                gForms.pScrollbar = pScrollbar;
+                Add(pControl, {rc.nLeft, rc.nTop, rc.nRight, rc.nTop + 11}, Pad::kSnapButton);
+                Add(pControl, {rc.nLeft, rc.nBottom - 9, rc.nRight, rc.nBottom}, Pad::kSnapButton);
+            }
+            break;
+        }
+        case FORM_List: {
+            const ::D2WinList* pList = (const ::D2WinList*)pControl;
+            for (const D2WinListEntry* pEntry = pList->sEntriesControl.pFirstEntry; pEntry; pEntry = pEntry->pNext) {
+                Add(pControl, Intersect(rc, {pEntry->nLeft + 1, pEntry->nTop + 1, pEntry->nRight, pEntry->nBottom}), Pad::kSnapRow);
+            }
+            break;
+        }
+        case FORM_AccountList: {
+            // Cells of 6 columns, as D2WinAccountList::Push counts them.
+            const ::D2WinAccountList* pList = (const ::D2WinAccountList*)pControl;
+            int nEntry = 0;
+            for (const D2WinAccountListEntry* pEntry = pList->pFirstEntry; pEntry; pEntry = pEntry->pNext, nEntry++) {
+                const int nLeft = rc.nLeft + nEntry % 6 * 0x78;
+                const int nTop = rc.nTop - 4 + nEntry / 6 * 0x14;
+                Add(pControl, Intersect(rc, {nLeft, nTop, nLeft + 0x78, nTop + 0x14}), Pad::kSnapRow);
+            }
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+// An open popup takes the next click before any form does.
+void AddPopup() {
+    for (D2ControlStrc* pControl = Src::D2WinMain::pFormsList; pControl; pControl = pControl->pNext) {
+        if (pControl->neD2FormType != FORM_Popup || !IsUsable(pControl)) {
+            continue;
+        }
+        const ::D2WinPopup* pPopup = (const ::D2WinPopup*)pControl;
+        const Pad::PadRect rc = ControlRect(pControl);
+        for (int i = 0; i < pPopup->nMessageCount; i++) {
+            if (pPopup->wszMessages[i].pfnOnClick) {
+                Add(pControl, {rc.nLeft, rc.nTop + i * 0x14, rc.nRight, rc.nTop + (i + 1) * 0x14}, Pad::kSnapRow);
+            }
+        }
+    }
+}
+
+// A text box without text is no target of its own: it widens the one on its left with the same callback (a character's icons), else goes.
+void JoinBlankBoxes() {
+    int nKept = 0;
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (!gForms.abBlank[i]) {
+            continue;
+        }
+        const D2ControlStrc* pBlank = gForms.apControls[i];
+        for (int j = 0; j < gForms.nItems; j++) {
+            Pad::PadRect& rc = gForms.aItems[j].rc;
+            if (!gForms.abBlank[j] && gForms.apControls[j]->fpOnPress == pBlank->fpOnPress &&
+                gForms.apControls[j]->dwPosY == pBlank->dwPosY && rc.nRight == gForms.aItems[i].rc.nLeft) {
+                rc.nRight = gForms.aItems[i].rc.nRight;
+                break;
+            }
+        }
+    }
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (gForms.abBlank[i]) {
+            continue;
+        }
+        gForms.aItems[nKept] = gForms.aItems[i];
+        gForms.aItems[nKept].nId = nKept;
+        gForms.apControls[nKept] = gForms.apControls[i];
+        gForms.abBlank[nKept] = false;
+        nKept++;
+    }
+    gForms.nItems = nKept;
+}
+
+// A character is a text box of its selection frame's height, no wider than it.
+void MarkSlots() {
+    for (int i = 0; i < gForms.nItems; i++) {
+        const D2ControlStrc* pControl = gForms.apControls[i];
+        gForms.abSlot[i] = false;
+        for (int j = 0; j < gForms.nFrames && pControl->neD2FormType == FORM_TextBox; j++) {
+            const int nDiff = pControl->dwSizeY - gForms.apFrames[j]->dwSizeY;
+            if (nDiff >= -2 && nDiff <= 2 && pControl->dwSizeX <= gForms.apFrames[j]->dwSizeX) {
+                gForms.abSlot[i] = true;
+            }
+        }
+    }
+}
+
+void ReadForms() {
+    gForms.nItems = 0;
+    gForms.nFrames = 0;
+    gForms.pScrollbar = nullptr;
+    D2gfx::D2GFX::GetScreenSize(&gForms.nWidth, &gForms.nHeight);
+    if (Src::D2WinPopup::IsActiveAndVisible()) {
+        AddPopup();
+        return;
+    }
+    D2ControlStrc* pFirst = Src::D2WinMain::pFormImage ? Src::D2WinMain::pFormImage : Src::D2WinMain::pFormsList;
+    for (D2ControlStrc* pControl = pFirst; pControl; pControl = pControl->pNext) {
+        AddControl(pControl);
+    }
+    JoinBlankBoxes();
+    MarkSlots();
+}
+
+bool HasCharList() {
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (gForms.abSlot[i]) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The slot a shown selection frame lies on, or -1.
+int SelectedSlot() {
+    for (int i = 0; i < gForms.nItems; i++) {
+        for (int j = 0; j < gForms.nFrames && gForms.abSlot[i]; j++) {
+            const D2ControlStrc* pFrame = gForms.apFrames[j];
+            if (IsUsable(pFrame) && pFrame->dwPosX == gForms.aItems[i].rc.nLeft && pFrame->dwPosY == gForms.aItems[i].rc.nBottom) {
+                return i;
+            }
+        }
+    }
+    return -1;
+}
+
+ListView ReadListView() {
+    ListView tView = {false, 0, 0, gForms.pScrollbar ? gForms.pScrollbar->nPosition : 0, 2166136261u};
+    const int iSelected = SelectedSlot();
+    if (iSelected >= 0) {
+        tView.bSelected = true;
+        tView.nX = gForms.aItems[iSelected].rc.nLeft;
+        tView.nY = gForms.aItems[iSelected].rc.nBottom;
+    }
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (!gForms.abSlot[i]) {
+            continue;
+        }
+        const ::D2WinTextBox* pTextBox = (const ::D2WinTextBox*)gForms.apControls[i];
+        for (const D2WinTextBoxLineStrc* pLine = pTextBox->sListState.pLineHead; pLine; pLine = pLine->pNext) {
+            for (const uint16_t* wszCell : pLine->apwszCells) {
+                for (; wszCell && *wszCell; wszCell++) {
+                    tView.nText = (tView.nText ^ *wszCell) * 16777619u;
+                }
+            }
+        }
+    }
+    return tView;
+}
+
+bool SameListView(const ListView& a, const ListView& b) {
+    return a.bSelected == b.bSelected && a.nX == b.nX && a.nY == b.nY && a.nScroll == b.nScroll && a.nText == b.nText;
+}
+
+void PointAt(const Pad::PadRect& rc) {
+    Pad::SetPointer((float)((rc.nLeft + rc.nRight) / 2), (float)((rc.nTop + rc.nBottom) / 2));
+}
+
+// From the list to what lies that way beside it, if anything does.
+void LeaveList(Pad::Direction eDirection) {
+    static Pad::SnapItem aOthers[Pad::kMaxSnapItems];
+    int nOthers = 0;
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (!gForms.abSlot[i]) {
+            aOthers[nOthers++] = gForms.aItems[i];
+        }
+    }
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iSelected = SelectedSlot();
+    if (iSelected >= 0) {
+        const Pad::PadRect& rc = gForms.aItems[iSelected].rc;
+        fX = (float)((rc.nLeft + rc.nRight) / 2);
+        fY = (float)((rc.nTop + rc.nBottom) / 2);
+    }
+    const int iTarget = Pad::FindSnap(aOthers, nOthers, fX, fY, eDirection);
+    if (iTarget >= 0) {
+        PointAt(aOthers[iTarget].rc);
+    }
+}
+
+Pad::Direction PressedDirection(const Pad::Intent& tIntent) {
+    if (Pad::IsPressed(tIntent, Pad::kCmdMenuUp)) {
+        return Pad::kDirUp;
+    }
+    if (Pad::IsPressed(tIntent, Pad::kCmdMenuDown)) {
+        return Pad::kDirDown;
+    }
+    if (Pad::IsPressed(tIntent, Pad::kCmdMenuLeft)) {
+        return Pad::kDirLeft;
+    }
+    return Pad::IsPressed(tIntent, Pad::kCmdMenuRight) ? Pad::kDirRight : Pad::kDirNone;
+}
+
+Pad::PadKey ArrowKey(Pad::Direction eDirection) {
+    switch (eDirection) {
+        case Pad::kDirUp:
+            return Pad::kKeyUp;
+        case Pad::kDirDown:
+            return Pad::kKeyDown;
+        case Pad::kDirLeft:
+            return Pad::kKeyLeft;
+        default:
+            return Pad::kKeyRight;
+    }
+}
+
+// In the character list the D-pad is the arrow keys and A on the selected character is Enter; beside the list it snaps.
+void StepCharList(const Pad::Intent& tIntent, Pad::MenuView* pView) {
+    const Tap tTap = gTap;
+    gTap.pFrame = nullptr;
+    if (tTap.pFrame == gForms.apFrames[0] && tIntent.fMoveX == 0 && tIntent.fMoveY == 0) {
+        if (SameListView(tTap.tBefore, ReadListView())) {
+            LeaveList(tTap.eDirection);  // the arrow could not move the selection that way
+        } else if (SelectedSlot() >= 0) {
+            PointAt(gForms.aItems[SelectedSlot()].rc);
+        }
+    }
+
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(gForms.aItems, gForms.nItems, fX, fY);
+    const int iSelected = SelectedSlot();
+    const Pad::Direction eDirection = PressedDirection(tIntent);
+    if (iUnder >= 0 && gForms.abSlot[iUnder]) {
+        pView->eDpad = Pad::kDpadNone;
+        pView->bSelectIsEnter = iUnder == iSelected;
+        if (eDirection != Pad::kDirNone) {
+            gTap = {gForms.apFrames[0], eDirection, ReadListView()};
+            Pad::TapKey(ArrowKey(eDirection));
+        }
+    } else if (eDirection != Pad::kDirNone) {
+        const int iTarget = Pad::FindSnap(gForms.aItems, gForms.nItems, fX, fY, eDirection);
+        if (iTarget >= 0 && gForms.abSlot[iTarget]) {
+            pView->eDpad = Pad::kDpadNone;
+            PointAt(gForms.aItems[iSelected >= 0 ? iSelected : iTarget].rc);
+        }
+    }
+}
+
+}  // namespace
+
 void Frame() {
+    const uint64_t nNowMs = Pad::NowMs();
+    Pad::Intent tIntent;
+    Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
+    if (Pad::IsRemapScreenOpen()) {
+        gTap.pFrame = nullptr;
+        Pad::StepRemapScreen(tIntent, nNowMs);
+        return;
+    }
+    ReadForms();
+    Pad::MenuView tView = {"front end", Pad::kDpadSnap, false, gForms.aItems, gForms.nItems, -1};
+    if (HasCharList()) {
+        StepCharList(tIntent, &tView);
+    } else {
+        gTap.pFrame = nullptr;
+    }
+    Pad::StepMenu(tIntent, tView, nNowMs);
 }
 
 }  // namespace D2Win::PadForms
