@@ -38,8 +38,12 @@ namespace Pad = Win32Posix::Pad;
 constexpr int kMaxFrames = 4;
 constexpr int kVkEscape = 0x1B;
 constexpr uint16_t kExitGameString = 0x13F5;  // "Exit Diablo II", on the main menu's button alone
+// Windows' double-click time: a second press sooner than that was meant for the screen before.
+constexpr uint64_t kNewScreenMs = 500;
 constexpr uint64_t kClicks = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse);
 constexpr uint64_t kBacks = Pad::CommandBit(Pad::kCmdMenuBack) | Pad::CommandBit(Pad::kCmdMenuClose);
+constexpr uint64_t kDirections = Pad::CommandBit(Pad::kCmdMenuUp) | Pad::CommandBit(Pad::kCmdMenuDown) |
+                                 Pad::CommandBit(Pad::kCmdMenuLeft) | Pad::CommandBit(Pad::kCmdMenuRight);
 
 // The controls of this call that take a click, in the game's own order: the first one under a point gets it.
 struct Forms {
@@ -74,6 +78,18 @@ struct Tap {
 };
 
 Tap gTap;
+
+// The screen as the pad last found it; all zero while another device is active.
+struct Screen {
+    bool bKnown;
+    uint64_t nForms;
+    uint64_t nPopup;
+    uint64_t nHoldUntilMs;  // no clicks before this
+    bool bPushing;          // the stick or the D-pad was used in the last step
+    bool bOldPush;          // it has been since before the change: not an answer to what the screen shows
+};
+
+Screen gScreen;
 
 // The controls that get input: the modal box to the list's end, or all of them.
 D2ControlStrc* ActiveForms() {
@@ -466,6 +482,52 @@ void StepCharList(Pad::Intent* pIntent, Pad::MenuView* pView) {
     }
 }
 
+uint64_t Mix(uint64_t nHash, uint64_t nValue) {
+    return (nHash ^ nValue) * 1099511628211u;
+}
+
+uint64_t MixControl(uint64_t nHash, const D2ControlStrc* pControl) {
+    const uint64_t anParts[] = {(uint64_t)(uintptr_t)pControl, pControl->neD2FormType, (uint64_t)pControl->dwPosX, (uint64_t)pControl->dwPosY,
+                                (uint64_t)pControl->dwSizeX, (uint64_t)pControl->dwSizeY, (uint64_t)(uintptr_t)pControl->fpOnPress};
+    for (uint64_t nPart : anParts) {
+        nHash = Mix(nHash, nPart);
+    }
+    return nHash;
+}
+
+// Not a plain image or text: the character list moves its selection frame about. Nor whether it is shown: that changes within a screen.
+bool TellsScreen(const D2ControlStrc* pControl) {
+    return pControl->fpOnPress || pControl->neD2FormType == FORM_Button || pControl->neD2FormType == FORM_EditBox;
+}
+
+// Looks for a new screen, and starts or ends the time without clicks. True when a modal box has opened.
+bool StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs) {
+    uint64_t nForms = Mix(14695981039346656037u, Src::D2WinMain::pFormImage != nullptr);
+    uint64_t nPopup = 0;
+    for (const D2ControlStrc* pControl = ActiveForms(); pControl; pControl = pControl->pNext) {
+        if (pControl->neD2FormType == FORM_Popup) {
+            nPopup = IsUsable(pControl) ? MixControl(nPopup, pControl) : nPopup;
+        } else if (TellsScreen(pControl)) {
+            nForms = MixControl(nForms, pControl);
+        }
+    }
+    const bool bNewForms = gScreen.bKnown && nForms != gScreen.nForms;
+    if (bNewForms || (gScreen.bKnown && nPopup != gScreen.nPopup)) {
+        gScreen.nHoldUntilMs = nNowMs + kNewScreenMs;
+        gScreen.bOldPush = gScreen.bPushing;
+        gTap.pFrame = nullptr;
+    }
+    gScreen.bKnown = true;
+    gScreen.nForms = nForms;
+    gScreen.nPopup = nPopup;
+    gScreen.bPushing = tIntent.fMoveX != 0 || tIntent.fMoveY != 0 || ((tIntent.nDown | tIntent.nPressed) & kDirections);
+    gScreen.bOldPush = gScreen.bOldPush && gScreen.bPushing;
+    if (gScreen.bPushing && !gScreen.bOldPush) {
+        gScreen.nHoldUntilMs = 0;
+    }
+    return bNewForms && Src::D2WinMain::pFormImage;
+}
+
 // The button the Escape key presses (InputFormEscapeKey, then the buttons' hotkeys), or nullptr.
 const D2ControlStrc* EscapeButton() {
     const D2ControlStrc* pByHotkey = nullptr;
@@ -481,6 +543,17 @@ const D2ControlStrc* EscapeButton() {
         }
     }
     return pByHotkey;
+}
+
+// A box's safe answer. One that lies off the screen (the difficulty box's) is not in the list.
+void PointAtEscapeButton() {
+    const D2ControlStrc* pEscape = EscapeButton();
+    for (int i = 0; i < gForms.nItems && pEscape; i++) {
+        if (gForms.apControls[i] == pEscape) {
+            PointAt(gForms.aItems[i].rc);
+            return;
+        }
+    }
 }
 
 bool QuitsGame(const D2ControlStrc* pButton) {
@@ -536,9 +609,21 @@ void Frame() {
         return;
     }
     Pad::MenuView tView = {"front end", Pad::kDpadSnap, false, nullptr, 0, -1};
+    bool bNewBox = false;
+    if (tIntent.eDevice == Pad::kDevicePad) {
+        bNewBox = StepScreen(tIntent, nNowMs);
+        if (nNowMs < gScreen.nHoldUntilMs) {
+            tIntent.nPressed &= ~kClicks;
+        }
+    } else {
+        gScreen = {};
+    }
     // This runs on every idle loop turn: at rest StepMenu sends nothing and needs no items, so the forms are not read.
-    if (bInput || gTap.pFrame) {
+    if (bInput || gTap.pFrame || bNewBox) {
         ReadForms();
+        if (bNewBox) {
+            PointAtEscapeButton();
+        }
         StepBack(&tIntent);
         tView.pItems = gForms.aItems;
         tView.nItems = gForms.nItems;
