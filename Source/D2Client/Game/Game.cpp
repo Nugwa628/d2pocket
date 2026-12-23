@@ -22,6 +22,7 @@
 #include "Source/D2Client/Game/SCmd.h"
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/Game/View.h"
+#include "Source/D2Client/Input/PadGame.h"
 #include "Source/D2Client/Message.h"
 #include "Source/D2Client/Sound/SoundHdr.h"
 #include "Source/D2Client/Source/ClientEngine.h"
@@ -2544,6 +2545,9 @@ uint32_t __stdcall GameLoopFrame(uint32_t dwUnused) {
     static uint32_t uGlobalTickCountB = 0x28; D2_STATIC_GUARD(uGlobalTickCountB, "D2Client::GAME::Game::GameLoopFrame::uGlobalTickCountB");
     static int gnFrameSkipCounter; D2_STATIC_GUARD_BSS(gnFrameSkipCounter, "D2Client::GAME::Game::GameLoopFrame::gnFrameSkipCounter");
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Input::Frame();
+#endif
     int32_t didTick = 0;
     int32_t didClientLoop = 0;
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();

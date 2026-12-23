@@ -54,11 +54,13 @@ endforeach()
 # The Win32Posix layer for the server library, headless: the kernel, the sockets, the shell and
 # the rectangles, and UserHeadless.cpp for the few user calls the engine modules link (a message
 # box to stderr, an empty queue, no windows) in place of the SDL3 units - the windows, the
-# messages, the input, the display, the clipboard, the sound and the data-folder picker. No SDL
+# messages, the input, the pad, touch and overlay units, the display, the clipboard, the sound
+# and the data-folder picker. The pad's and touch's pure units and PadSettings.cpp stay in. No SDL
 # at build or run time: the library and d2host need only the C and C++ runtimes. As an archive
 # of position-independent objects, so only what the server reaches comes along.
 set(D2_SERVER_POSIX_SDL_UNITS UserWindow UserMessages UserKeys UserMouse UserDisplay UserScript
-    UserClipboard UserGDI UserString UserMac GameData DirectSound)
+    UserClipboard UserGDI UserString UserMac GameData DirectSound UserGamepad PadPointer TouchControls
+    Overlay RemapScreen)
 set(_srv_posix ${_posix_kernel} ${_posix_rest})
 foreach(_unit IN LISTS D2_SERVER_POSIX_SDL_UNITS)
     list(FILTER _srv_posix EXCLUDE REGEX "/Win32Posix/${_unit}\\.cpp$")

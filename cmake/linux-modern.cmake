@@ -243,6 +243,15 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
         $<TARGET_OBJECTS:d2_uni_objs> $<TARGET_OBJECTS:d2_win32posix_kernel> ${_posix_rest_objs})
     d2_modern_game_setup(d2_uni_test)
     target_link_libraries(d2_uni_test PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
+
+    # d2_user_test  the user layer on SDL's dummy video driver, as on the Mac (cmake/mac-modern.cmake).
+    add_executable(d2_user_test EXCLUDE_FROM_ALL
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp"
+        $<TARGET_OBJECTS:d2_win32posix_kernel> ${_posix_rest_objs})
+    d2_win32posix_setup(d2_user_test)
+    target_link_libraries(d2_user_test PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp" PROPERTIES
+        COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/Source/D2Headers/d2_platform.h")
 else()
     message(STATUS "linux-modern: no SDL3, OpenGL or GLU; d2_modern and d2_directsound_test are not defined")
 endif()
@@ -263,6 +272,23 @@ add_executable(d2_win32posix_test EXCLUDE_FROM_ALL
 d2_win32posix_setup(d2_win32posix_test)
 set_target_properties(d2_win32posix_test PROPERTIES ENABLE_EXPORTS ON)
 target_link_libraries(d2_win32posix_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+
+# d2_pad_test  the controller and touch arithmetic: the units with no SDL and no game header in them.
+add_executable(d2_pad_test EXCLUDE_FROM_ALL
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTestMain.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadLogicTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadSettingsTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadSnapTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTouchTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTargetTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PadLogic.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PadSettings.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/SnapLogic.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/TouchLogic.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/D2Client/Input/TargetScore.cpp"
+    $<TARGET_OBJECTS:d2_win32posix_kernel>)
+d2_win32posix_setup(d2_pad_test)
+target_link_libraries(d2_pad_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 
 add_executable(d2_mpqdir_test EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/MpqDirTest.cpp"

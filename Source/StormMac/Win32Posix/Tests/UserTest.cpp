@@ -6,7 +6,7 @@
 // Headless: SDL_VIDEODRIVER=dummy ./d2_user_test (offscreen needs EGL for any window)
 // Live:     ./d2_user_test --live   (a real window; type, click, resize, close it)
 //
-// Built as d2_user_test (cmake/mac-modern.cmake), on the kernel and the rest of the layer.
+// Built as d2_user_test (cmake/mac-modern.cmake, cmake/linux-modern.cmake), on the kernel and the rest of the layer.
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include <SDL3/SDL.h>
@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "Source/StormMac/Win32Posix/UserInternal.h"
 #include "Source/StormMac/Win32Posix/Win32PosixMac.h"
 
 // ---- the log ----
@@ -251,6 +252,111 @@ static void CheckCmdChars() {
         }
     }
     Check(nChars == 2, "two characters, no text for the chord");
+}
+
+namespace Pad = Win32Posix::Pad;
+
+static void ExpectDevice(Pad::InputDevice eWant, const char* szWhat) {
+    Check(Pad::ActiveDevice() == eWant, szWhat);
+    Pad::NoteDeviceUse(Pad::kDevicePad);
+}
+
+static void PushFinger(SDL_EventType nType, SDL_TouchID nTouch) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = nType;
+    e.tfinger.windowID = s_nWindowId;
+    e.tfinger.touchID = nTouch;
+    e.tfinger.fingerID = 1;
+    SDL_PushEvent(&e);
+}
+
+// Which events count as use of the mouse and keyboard: not our own, nor a warp of ours coming back from SDL.
+static void CheckDevices() {
+    Begin("the device last used");
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse, "mouse and keyboard before any pad");
+    Pad::NoteDeviceUse(Pad::kDevicePad);
+    PushMotion(100, 100);
+    Drain();
+    ExpectDevice(Pad::kDeviceMouse, "a real motion");
+    PushKey(SDL_SCANCODE_A, SDLK_A, true);
+    Drain();
+    ExpectDevice(Pad::kDeviceMouse, "a key down");
+    PushKey(SDL_SCANCODE_A, SDLK_A, true, true);
+    PushKey(SDL_SCANCODE_A, SDLK_A, false);
+    Drain();
+    ExpectDevice(Pad::kDevicePad, "a key's repeat and release do not count");
+    PushWheel(1, 0, 100, 100);
+    Drain();
+    ExpectDevice(Pad::kDeviceMouse, "the wheel");
+
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    e.button.windowID = s_nWindowId;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.down = true;
+    e.button.clicks = 1;
+    s_nLog = 0;
+    Win32Posix::SendSyntheticEvent(e);
+    e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.down = false;
+    Win32Posix::SendSyntheticEvent(e);
+    Drain();
+    Check(Find(0x0201) && Find(0x0202), "a synthetic click reaches the window");
+    ExpectDevice(Pad::kDevicePad, "a synthetic click does not count");
+    PushButton(SDL_BUTTON_LEFT, true, 100, 100);
+    PushButton(SDL_BUTTON_LEFT, false, 100, 100);
+    Drain();
+    ExpectDevice(Pad::kDeviceMouse, "a real click after it counts");
+
+    Begin("a warp coming back as motion");
+    SDL_FlushEvent(SDL_EVENT_MOUSE_MOTION);
+    SetCursorPos(200, 150);
+    SDL_Event aBack[4];
+    SDL_PumpEvents();
+    Check(SDL_PeepEvents(aBack, 4, SDL_PEEKEVENT, SDL_EVENT_MOUSE_MOTION, SDL_EVENT_MOUSE_MOTION) == 1,
+          "the dummy driver reports the warp at once");
+    Drain();
+    ExpectDevice(Pad::kDevicePad, "it does not count");
+    PushMotion(aBack[0].motion.x, aBack[0].motion.y);
+    Drain();
+    ExpectDevice(Pad::kDeviceMouse, "a second motion to the same place does");
+
+    SetCursorPos(-500, 5000);
+    Drain();
+    ExpectDevice(Pad::kDevicePad, "a warp SDL moves to the window's edge does not count");
+
+    // As on X11: three warps, then the server's motions, the first one never sent.
+    Win32Posix::NoteWarp(s_nWindowId, 10, 10);
+    Win32Posix::NoteWarp(s_nWindowId, 20, 20);
+    Win32Posix::NoteWarp(s_nWindowId, 30.4f, 30);
+    PushMotion(20, 20);
+    PushMotion(30, 30);
+    Drain();
+    ExpectDevice(Pad::kDevicePad, "late and rounded, with one missing");
+    PushMotion(10, 10);
+    Drain();
+    ExpectDevice(Pad::kDeviceMouse, "the missing one is not waited for any more");
+    Win32Posix::NoteWarp(s_nWindowId, 40, 40);
+    PushMotion(90, 40);
+    Drain();
+    ExpectDevice(Pad::kDeviceMouse, "a real motion while a warp is pending");
+    PushMotion(40, 40);
+    Drain();
+    ExpectDevice(Pad::kDevicePad, "the pending warp is still known");
+
+    Begin("fingers");
+    PushFinger(SDL_EVENT_FINGER_DOWN, SDL_MOUSE_TOUCHID);
+    PushFinger(SDL_EVENT_FINGER_UP, SDL_MOUSE_TOUCHID);
+    Drain();
+    ExpectDevice(Pad::kDevicePad, "a finger SDL makes from the mouse does not count");
+    PushFinger(SDL_EVENT_FINGER_DOWN, 1);
+    PushFinger(SDL_EVENT_FINGER_UP, 1);
+    Drain();
+    ExpectDevice(Pad::kDeviceTouch, "a real finger");
+    Pad::NoteDeviceUse(Pad::kDeviceMouse);
+    Drain();
 }
 
 static int RunTests() {
@@ -625,6 +731,8 @@ static int RunTests() {
     Check(GetSystemMetrics(0) == nDesktopWidth, "ChangeDisplaySettingsA(NULL) restores");
     Check(MessageBoxA(hWnd, "a test message", "Win32Posix", 0x24) == 6, "MessageBoxA's default button, headless");
     Drain();
+
+    CheckDevices();
 
     Begin("clipboard");
     if (OpenClipboard(hWnd)) {

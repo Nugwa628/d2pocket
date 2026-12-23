@@ -32,6 +32,7 @@
 
 #include "Source/D2Uni/Src/uniInternal.h"
 #include "Source/D2gfx/Src/InGameSize.h"
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 static_assert(SDL_BYTEORDER == SDL_LIL_ENDIAN,
               "the Bink cutscene surface (B, G, R, A bytes) is read as ARGB8888 words");
@@ -307,6 +308,7 @@ static BOOL sSdlPresent() {
         SDL_SetTextureScaleMode(gpSdlTexture, SDL_SCALEMODE_NEAREST);
         SDL_RenderTexture(gpSdlRenderer, gpSdlTexture, nullptr, nullptr);
     }
+    Win32Posix::Pad::DrawOverlay();
     sSdlTakeWindowShot();
     SDL_RenderPresent(gpSdlRenderer);
     return 1;

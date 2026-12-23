@@ -13,6 +13,8 @@
 // fd_set are not Winsock's (Win32PosixSockets.h).
 #include <SDL3/SDL.h>
 
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
+
 namespace Win32Posix {
 
 // ---- the window messages and the values this layer packs into them (winuser.h) ----
@@ -238,6 +240,15 @@ struct State {
     bool bRelative;
     float fWheelRemainder;
     float fHWheelRemainder;
+    // The warps SetCursorPos asked SDL for and has not seen come back, oldest first (IsWarpEcho).
+    struct Warp {
+        SDL_WindowID nWindow;
+        float fX, fY;      // SDL's window coordinates, as asked for
+        float fInX, fInY;  // the nearest point SDL lets the pointer be at
+        Uint64 nTimeNs;
+    };
+    Warp aWarps[16];
+    int nWarps;
     LPARAM nLastKeyLParam;  // for WM_CHAR from text input
 
     // The display: a ChangeDisplaySettingsA mode is never set on the hardware, it is the size
@@ -326,6 +337,8 @@ void EnqueueFront(const MSG& tMsg);
 void Post(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam);
 void RemoveWindowMessages(HWND hWnd);
 void TranslateSdlEvent(const SDL_Event& tEvent);
+// The same for an event this layer makes for the pad or a finger: it does not count as use of the mouse or keyboard.
+void SendSyntheticEvent(const SDL_Event& tEvent);
 void PumpSdl();
 
 // ---- UserScript.cpp ----
@@ -346,7 +359,19 @@ void OnSdlMouseMotion(const SDL_MouseMotionEvent& tMotion);
 void OnSdlMouseButton(const SDL_MouseButtonEvent& tButton);
 void OnSdlMouseWheel(const SDL_MouseWheelEvent& tWheel);
 void OnSdlMouseLeave(HWND hWnd);
+void NoteWarp(SDL_WindowID nWindow, float fX, float fY);  // before each SDL_WarpMouseInWindow
+bool IsWarpEcho(const SDL_MouseMotionEvent& tMotion);     // true once for the motion a noted warp comes back as
 void ApplyCursor();
+
+// ---- UserGamepad.cpp, TouchControls.cpp ---- (the rest of controller and touch input: Win32PosixPad.h)
+void OnSdlGamepad(const SDL_Event& tEvent);  // every SDL_EVENT_GAMEPAD_* event, added and removed included
+void OnSdlFinger(const SDL_TouchFingerEvent& tFinger);  // down, motion, up and cancelled; never a finger SDL made from the mouse
+
+// ---- Overlay.cpp, RemapScreen.cpp ---- (drawn in window pixels, from DrawOverlay)
+void DrawRemapScreen(SDL_Renderer* pRenderer);
+void DrawButtonLabel(SDL_Renderer* pRenderer, const Pad::ButtonLabel& tLabel, float fX, float fY, float fHeight);  // its centre
+// fX,fY is the text's left middle; returns its width.
+float DrawOverlayText(SDL_Renderer* pRenderer, const char* szText, float fX, float fY, float fHeight, SDL_FColor tColor);
 
 // ---- UserMac.cpp ----
 void ReadMacSettings();  // once SDL's video is up: the settings, and the menu bar

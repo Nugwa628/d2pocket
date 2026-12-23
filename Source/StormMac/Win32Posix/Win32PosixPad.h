@@ -1,0 +1,570 @@
+// Win32Posix: controller and touch input - the declarations the pad, touch, overlay and game units share. No SDL and no game types.
+#pragma once
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+
+#include <stdint.h>
+
+namespace Win32Posix::Pad {
+
+// Every function runs on the main thread; strings returned are static, and arrays passed in stay the caller's.
+
+// ---- buttons ----
+
+// A button's bit in a mask is 1 << its value. Stick directions count as buttons, so they can be bound.
+enum PadButton : uint8_t {
+    kPadA,  // by place: the bottom face button, whatever its label
+    kPadB,  // right
+    kPadX,  // left
+    kPadY,  // top
+    kPadLB,
+    kPadRB,
+    kPadLT,  // the trigger past Settings::fTriggerPoint
+    kPadRT,
+    kPadView,
+    kPadMenu,
+    kPadL3,
+    kPadR3,
+    kPadUp,
+    kPadDown,
+    kPadLeft,
+    kPadRight,
+    kPadPaddle1,  // upper right
+    kPadPaddle2,  // upper left
+    kPadPaddle3,  // lower right
+    kPadPaddle4,  // lower left
+    kPadLeftStickUp,  // a stick direction is down past Settings::fStickPress, and only the stick's stronger axis
+    kPadLeftStickDown,
+    kPadLeftStickLeft,
+    kPadLeftStickRight,
+    kPadRightStickUp,
+    kPadRightStickDown,
+    kPadRightStickLeft,
+    kPadRightStickRight,
+    kPadButtonCount,
+    kPadNone = 0xFF,
+};
+
+constexpr uint32_t ButtonBit(PadButton eButton) {
+    return eButton < kPadButtonCount ? 1u << eButton : 0u;
+}
+
+enum PadAxis : uint8_t {
+    kAxisLeftX,
+    kAxisLeftY,
+    kAxisRightX,
+    kAxisRightY,
+    kAxisLeftTrigger,
+    kAxisRightTrigger,
+    kPadAxisCount,
+};
+
+// The active pad as SDL reports it, before dead zones.
+struct PadRaw {
+    bool bConnected;
+    uint32_t nButtons;            // ButtonBit mask, without the triggers and the stick directions
+    float afAxes[kPadAxisCount];  // sticks -1 to 1, right and down positive; triggers 0 to 1
+};
+
+// The same pad after NormalizePad.
+struct PadState {
+    bool bConnected;
+    uint32_t nButtons;  // ButtonBit mask, with the triggers and the stick directions
+    float fLeftX;       // radial dead zone taken off and rescaled: 0 at its edge, length 1 at full travel
+    float fLeftY;
+    float fRightX;
+    float fRightY;
+    float fLeftTrigger;  // 0 to 1
+    float fRightTrigger;
+};
+
+// ---- commands and bindings ----
+
+enum Context : uint8_t {
+    kContextGame,  // the world: walking and casting
+    kContextMenu,  // the front end, or a panel, dialog or menu in a game
+    kContextCount,
+};
+
+// What a button asks for. A command belongs to one context (ContextOf) and only fires in it.
+enum Command : uint8_t {
+    kCmdInteract,  // interact with what is in reach, else skill 1
+    kCmdSkill1,    // kCmdSkill1 + n casts hotkey slot n of the game's 16
+    kCmdSkill2,
+    kCmdSkill3,
+    kCmdSkill4,
+    kCmdSkill5,
+    kCmdSkill6,
+    kCmdSkill7,
+    kCmdSkill8,
+    kCmdSkill9,
+    kCmdSkill10,
+    kCmdSkill11,
+    kCmdSkill12,
+    kCmdSkill13,
+    kCmdSkill14,
+    kCmdSkill15,
+    kCmdSkill16,
+    kCmdSecondBar,   // held: kLayerSecond (LT)
+    kCmdItemLabels,  // held: kLayerLabels, and the item labels (LB)
+    kCmdToggleRun,
+    kCmdBelt1,  // kCmdBelt1 + n drinks from belt column n
+    kCmdBelt2,
+    kCmdBelt3,
+    kCmdBelt4,
+    kCmdMercBelt1,  // the same for the mercenary
+    kCmdMercBelt2,
+    kCmdMercBelt3,
+    kCmdMercBelt4,
+    kCmdSwapWeapons,
+    kCmdMap,
+    kCmdEscape,  // close the panels, else open the Esc menu
+    kCmdInventory,
+    kCmdCharacter,
+    kCmdSkillTree,
+    kCmdQuests,
+    kCmdSkillList,
+    kCmdMenuSelect,  // left click, held as long as the button is
+    kCmdMenuUse,     // right click
+    kCmdMenuBack,    // Escape
+    kCmdMenuClose,   // Escape too, on the Menu button that opened the menu
+    kCmdMenuPrevTab,
+    kCmdMenuNextTab,
+    kCmdMenuShift,  // Shift while held
+    kCmdMenuUp,     // the four directions repeat while held
+    kCmdMenuDown,
+    kCmdMenuLeft,
+    kCmdMenuRight,
+    kCmdMenuRemap,  // the remapping screen, from the Esc menu only
+    kCommandCount,
+    kFirstMenuCommand = kCmdMenuSelect,
+    kNoCommand = 0xFF,
+};
+
+constexpr int kSkillSlots = 16;
+constexpr int kBeltColumns = 4;
+
+constexpr Context ContextOf(Command eCommand) {
+    return eCommand < kFirstMenuCommand ? kContextGame : kContextMenu;
+}
+
+constexpr uint64_t CommandBit(Command eCommand) {
+    return eCommand < kCommandCount ? 1ull << eCommand : 0ull;
+}
+
+// The layer a button is pressed on; kLayerSecond wins when both are held. Menus have only the base layer.
+enum Layer : uint8_t {
+    kLayerBase,
+    kLayerSecond,  // while kCmdSecondBar is held
+    kLayerLabels,  // while kCmdItemLabels is held
+    kLayerCount,
+};
+
+// A button on a layer. One with nothing bound on the held layer acts as on the base layer.
+struct Binding {
+    PadButton eButton = kPadNone;  // kPadNone: not bound
+    Layer eLayer = kLayerBase;
+};
+
+constexpr bool SameBinding(Binding tA, Binding tB) {
+    return tA.eButton == tB.eButton && tA.eLayer == tB.eLayer;
+}
+
+constexpr int kBindingsPerCommand = 2;
+
+// ---- settings (PadSettings.cpp; no SDL there, the server build compiles it) ----
+
+// Win32Posix.ini: [Pad], [PadGame] and [PadMenu] (the bindings by context) and [Touch].
+struct Settings {
+    float fLeftDeadZone = 0.2f;  // of the stick's travel, 0 to 0.9
+    float fRightDeadZone = 0.2f;
+    float fTriggerPoint = 0.5f;  // how far a trigger is pulled to count as a button
+    float fStickPress = 0.5f;    // how far a stick is tilted to count as a button
+    uint32_t nRepeatDelayMs = 400;
+    uint32_t nRepeatIntervalMs = 120;
+    float fPointerSpeed = 1.0f;  // a factor on the menu pointer's speed
+    bool bSwapSticks = false;    // the right stick walks, the left aims
+    bool bLabelToggle = false;   // kCmdItemLabels flips the labels instead of showing them while held
+    bool bAutoGold = false;
+    bool bTouchControls = true;  // false: no touch controls, the first finger is the mouse
+    float fTouchScale = 1.0f;    // a factor on the controls' size
+    float fTouchOpacity = 0.6f;  // 0 to 1
+    Binding aaBindings[kCommandCount][kBindingsPerCommand];
+};
+
+// The settings in use, read from the ini (POSIX_SettingsFile) on the first call. The reference stays valid and follows SaveSettings.
+const Settings& GetSettings();
+// Makes tSettings the ones in use and writes the ini; false when it could not be written (they are in use anyway).
+bool SaveSettings(const Settings& tSettings);
+// The defaults, bindings included.
+void DefaultSettings(Settings* pSettings);
+// Reads szIniFile over the defaults; the count of unknown values, each logged with its key and left at its default.
+int ReadSettingsFile(const char* szIniFile, Settings* pSettings);
+// Writes szIniFile (a Windows path, as POSIX_SettingsFile gives); false on failure. Other sections are kept.
+bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings);
+// Binds nSlot (0 or 1) of eCommand, and takes tBinding from any other command of the same context.
+void SetBinding(Settings* pSettings, Command eCommand, int nSlot, Binding tBinding);
+// The command tBinding is bound to in eContext, exact layer only, or kNoCommand.
+Command FindBinding(const Settings& tSettings, Context eContext, Binding tBinding);
+// A command's ini key ("Skill1"), and its English name for the remapping screen ("Skill 1").
+const char* CommandKey(Command eCommand);
+const char* CommandTitle(Command eCommand);
+// A button's ini name ("A", "LeftStickUp"); the letter to draw comes from GetButtonLabel.
+const char* ButtonName(PadButton eButton);
+
+// ---- what a source asks for ----
+
+enum InputDevice : uint8_t {
+    kDeviceMouse,  // mouse and keyboard: the state at the start
+    kDevicePad,
+    kDeviceTouch,
+};
+
+// One step of one source, or of the active one (ReadIntent). A zeroed Intent is "at rest".
+struct Intent {
+    InputDevice eDevice;
+    Context eContext;    // the one it was made for
+    float fMoveX;        // screen direction (right and down positive, length 0 to 1): walking, or the pointer's speed in menus
+    float fMoveY;
+    float fAimX;         // screen direction: the right stick, or a finger slid off a skill button; 0,0 at rest
+    float fAimY;
+    uint64_t nDown;      // CommandBit masks: held now
+    uint64_t nPressed;   // went down in this step; for the menu directions, their repeats too
+    uint64_t nReleased;  // went up in this step, or was taken away by a context change, a reset or a disconnect
+    uint64_t nPressedOther;  // commands of the other context whose button went down: the skill list assigns by these
+};
+
+constexpr bool IsDown(const Intent& tIntent, Command eCommand) {
+    return (tIntent.nDown & CommandBit(eCommand)) != 0;
+}
+constexpr bool IsPressed(const Intent& tIntent, Command eCommand) {
+    return (tIntent.nPressed & CommandBit(eCommand)) != 0;
+}
+constexpr bool IsReleased(const Intent& tIntent, Command eCommand) {
+    return (tIntent.nReleased & CommandBit(eCommand)) != 0;
+}
+
+// ---- pad logic (PadLogic.cpp: pure, the time comes in as an argument) ----
+
+// The held commands, repeat timers and context of one pad; defined in PadLogic.cpp.
+struct PadLogic;
+
+PadLogic* CreatePadLogic();  // at rest; never NULL
+void DestroyPadLogic(PadLogic* pLogic);
+// Dead zones, the trigger and stick directions as buttons, swapped sticks. NaN and a disconnected pad give rest.
+void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pState);
+// One step. A button down when the context changes must be released first; a command stays down until its button is up, whatever the layer.
+void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSettings, Context eContext, uint64_t nNowMs,
+                  Intent* pIntent);
+// Lets go of everything: the next step reports it in nReleased, and buttons still down must be released first.
+void ResetPadLogic(PadLogic* pLogic);
+
+enum CaptureResult : uint8_t {
+    kCaptureOff,      // none is running
+    kCaptureWaiting,  // nothing chosen yet
+    kCaptureDone,     // *pBinding holds the choice; the capture is over
+    kCaptureCancelled,  // the pad left; the capture is over
+};
+
+// A capture's memory: zero it to start one.
+struct CaptureState {
+    bool bArmed;     // every button has been up once
+    uint32_t nHeld;  // ButtonBit mask of the layer buttons held
+};
+
+// Takes the next button pressed. A layer button (by tSettings) counts on its release, or as the layer of the one pressed with it.
+CaptureResult StepCapture(CaptureState* pCapture, const PadState& tState, const Settings& tSettings, Context eContext,
+                          Binding* pBinding);
+
+// ---- devices (UserGamepad.cpp) ----
+
+// SDL's millisecond clock: the nNowMs of every call here. Pure code never reads it.
+uint64_t NowMs();
+// The device last used. Only real use changes it: input this layer makes itself does not (SendSyntheticEvent, UserInternal.h).
+InputDevice ActiveDevice();
+// Real use of a device: called by the event switch for mouse, keys and fingers, by UserGamepad.cpp for a button or a tilted stick.
+void NoteDeviceUse(InputDevice eDevice);
+// The context of the last ReadIntent; kContextMenu before the first.
+Context CurrentContext();
+bool IsPadConnected();  // any pad, used or not
+// The active pad: the first one used, until it leaves. All zero without one.
+void GetPadRaw(PadRaw* pRaw);
+// One step of the pad alone. Without a pad, or during a capture, it gives rest (and first the releases).
+void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
+// One step of pad and touch, once a frame from Input::Frame or PadForms::Frame: the active device's intent. False when all at rest.
+bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);  // a step where the device changes gives the old one's releases
+// Lets go of everything the pad holds: called on focus loss, and by whoever opens a modal screen.
+void ResetPad();
+
+// Raw capture for remapping: between Start and a result other than waiting the pad gives no commands.
+void StartCapture(Context eContext);
+CaptureResult PollCapture(Binding* pBinding);  // once a frame
+void CancelCapture();
+
+enum LabelShape : uint8_t {
+    kLabelNone,     // kPadNone
+    kLabelCircle,   // a face button: szText in a circle
+    kLabelBar,      // a shoulder, trigger, View, Menu or paddle: szText in a rounded bar
+    kLabelCross,    // a D-pad cross with eDirection marked
+    kLabelStick,    // a stick ring with szText in it, and eDirection marked for a stick direction
+    kLabelPsCross,  // a face button's symbol in a circle
+    kLabelPsCircle,
+    kLabelPsSquare,
+    kLabelPsTriangle,
+};
+
+enum Direction : uint8_t {
+    kDirNone,
+    kDirUp,
+    kDirDown,
+    kDirLeft,
+    kDirRight,
+};
+
+// How to draw a button of the active pad (SDL_GetGamepadButtonLabel); an Xbox pad's without one.
+struct ButtonLabel {
+    LabelShape eShape;
+    Direction eDirection;
+    char szText[8];  // UTF-8
+};
+void GetButtonLabel(PadButton eButton, ButtonLabel* pLabel);
+
+// ---- snapping (SnapLogic.cpp: pure) ----
+
+// In game pixels unless said otherwise: the main window's client pixels, which the game draws in and its mouse code compares with.
+struct PadRect {
+    int nLeft;
+    int nTop;
+    int nRight;  // one past the last pixel
+    int nBottom;
+};
+
+// What a snap item is; SnapItem::nId's meaning follows from it.
+enum SnapGroup : uint8_t {
+    kSnapOther,      // nId: the panel's own
+    kSnapGrid,       // a cell of an item grid; nId: row * columns + column
+    kSnapBody,       // an equipment slot; nId: the eD2BodyLoc
+    kSnapBelt,       // a belt box; nId: 0 to 15, 0 to 3 the lowest row
+    kSnapSkill,      // a skill of the tree or the skill list; nId: the skill id
+    kSnapTab,        // a tab; nId: 0 from the left
+    kSnapRow,        // a row of a list; nId: 0 from the top
+    kSnapButton,     // a button; nId: the panel's own
+};
+
+// A place the pointer can jump to. Lists are made anew each frame from the panel's own layout variables.
+struct SnapItem {
+    PadRect rc;  // game pixels: the area its click code accepts
+    SnapGroup eGroup;
+    int nId;
+};
+
+constexpr int kMaxSnapItems = 512;
+
+// The item to jump to from fX,fY (game pixels) in eDirection, as an index; -1 when there is none that way.
+int FindSnap(const SnapItem* pItems, int nItems, float fX, float fY, Direction eDirection);
+// The item under fX,fY; -1 for none. The first in the list wins where two overlap.
+int SnapItemAt(const SnapItem* pItems, int nItems, float fX, float fY);
+// The tab before (nStep -1) or after (1) nCurrent (a kSnapTab nId) in the list, wrapping, as an index; -1 without tabs.
+int FindTab(const SnapItem* pItems, int nItems, int nCurrent, int nStep);
+
+// ---- the pointer (PadPointer.cpp) ----
+
+enum PointerButton : uint8_t {
+    kPointerLeft,
+    kPointerRight,
+};
+
+// The keys menus are driven with.
+enum PadKey : uint8_t {
+    kKeyEscape,
+    kKeyEnter,
+    kKeyUp,
+    kKeyDown,
+    kKeyLeft,
+    kKeyRight,
+    kKeyTab,
+    kKeyShift,
+    kKeyBackspace,
+    kPadKeyCount,
+};
+
+// Everything below makes synthetic input: it reaches the game as window messages, and ActiveDevice does not change.
+
+// The size of the game's picture in game pixels; false without a main window.
+bool GetGameSize(int* pnWidth, int* pnHeight);
+// The pointer in game pixels, fractions kept here: GetCursorPos can be a frame behind on desktop, where a warp comes back late.
+void GetPointer(float* pfX, float* pfY);
+// Puts the pointer there, held inside the picture, with SetCursorPos: hover follows by itself.
+void SetPointer(float fX, float fY);
+// Moves the pointer by a stick's screen direction for the time since the last call; 0,0 stops the clock.
+void StepPointer(float fX, float fY, uint64_t nNowMs);
+// Presses or releases a mouse button at the pointer. Pressing one that is down does nothing.
+void SetPointerButton(PointerButton eButton, bool bDown);
+// Goes to a point in game pixels and presses and releases the button there.
+void ClickAt(PointerButton eButton, float fX, float fY);
+// Presses or releases a key; TapKey does both.
+void SetKey(PadKey eKey, bool bDown);
+void TapKey(PadKey eKey);
+// Releases every button and key still held from here: on a context change, a device change and focus loss.
+void ReleasePointer();
+
+enum DpadMode : uint8_t {
+    kDpadSnap,    // jump between pItems
+    kDpadArrows,  // tap the arrow keys: menus that already have them
+    kDpadNone,    // the caller handles the directions
+};
+
+// A menu as the pad sees it this frame.
+struct MenuView {
+    const char* szName;  // for the log line when kDpadSnap has no items; the D-pad then moves the pointer in steps
+    DpadMode eDpad;
+    bool bSelectIsEnter;  // kCmdMenuSelect taps Enter instead of clicking
+    const SnapItem* pItems;  // read during the call only
+    int nItems;
+    int nCurrentTab;  // the open tab's nId for kCmdMenuPrevTab and kCmdMenuNextTab, -1 when the caller handles them
+};
+
+// One frame of a menu, for PadForms and PanelSnap: pointer, D-pad and every menu command but kCmdMenuRemap, which the caller handles.
+void StepMenu(const Intent& tIntent, const MenuView& tView, uint64_t nNowMs);
+
+// ---- touch logic (TouchLogic.cpp: pure) ----
+
+// Touch and overlay work in window pixels: the drawable's, picture and black bars, as Win32Posix_GetViewport has them.
+
+enum FingerPhase : uint8_t {
+    kFingerDown,
+    kFingerMove,
+    kFingerUp,
+    kFingerCancel,  // lifts without a click
+};
+
+struct FingerEvent {
+    uint64_t nFinger;  // SDL's finger id: the same from down to up
+    FingerPhase ePhase;
+    float fX;  // window pixels
+    float fY;
+    uint64_t nTimeMs;
+};
+
+enum TouchShape : uint8_t {
+    kTouchCircle,
+    kTouchBar,
+    kTouchStick,  // a ring with a knob
+    kTouchGear,   // opens the remapping screen
+};
+
+// A control on the screen, as TouchLogic lays it out and Overlay draws it.
+struct TouchControl {
+    int nId;            // the same for a control as long as the layout lives
+    TouchShape eShape;
+    Command eCommand;   // what it does; kNoCommand for the stick
+    float fX;           // its centre, window pixels
+    float fY;
+    float fHalfWidth;   // the radius of a circle or stick
+    float fHalfHeight;
+    char szLabel[8];    // UTF-8
+    bool bPressed;      // a finger is on it, or it is latched
+    float fKnobX;       // the stick's knob from the centre, -1 to 1
+    float fKnobY;
+};
+
+constexpr int kMaxTouchControls = 32;
+
+// What the layout is made for; the same input gives the same layout.
+struct TouchLayout {
+    int nWindowWidth;  // window pixels
+    int nWindowHeight;
+    PadRect rcSafe;     // what the display cutout leaves, window pixels
+    PadRect rcPicture;  // where the game's picture is, window pixels
+    float fPixelsPerMm;
+    float fScale;  // Settings::fTouchScale
+};
+
+// What the first finger off the controls does as the mouse, in this step.
+struct TouchPointer {
+    bool bActive;   // fX,fY is where it is, or was when it lifted
+    float fX;       // window pixels
+    float fY;
+    bool bPressed;   // game: press the left button now
+    bool bReleased;  // game: release it now (also when the finger is taken away)
+    bool bClick;       // menu: a tap, on its release
+    bool bRightClick;  // menu: held 0.4 s
+};
+
+// The fingers, latches and layout of one screen; defined in TouchLogic.cpp.
+struct TouchLogic;
+
+TouchLogic* CreateTouchLogic();  // no fingers, no layout; never NULL
+void DestroyTouchLogic(TouchLogic* pLogic);
+// Lays the controls out; cheap when nothing changed. Fingers on controls stay with them.
+void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout);
+// A finger's event, in the order they come. True when a control owns the finger.
+bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent);
+// One step: what the controls ask for (eDevice kDeviceTouch) and what the pointer finger does. Contexts change as in StepPadLogic.
+void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Intent* pIntent, TouchPointer* pPointer);
+// Lifts every finger and clears the latches; the next step reports the releases.
+void ResetTouchLogic(TouchLogic* pLogic);
+// Copies the controls of the last step's context, at most nMax; how many. The stick is there only while a thumb is on it.
+int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMax);
+
+// ---- touch (TouchControls.cpp) ----
+
+// One step of the touch controls, called by ReadIntent. Pointer fingers are turned into synthetic mouse input in here.
+void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
+// The controls to draw now, for Overlay: none while a pad is connected or they are switched off.
+int GetTouchControls(TouchControl* pControls, int nMax);
+// Whether a finger off the controls is the mouse now: the game's own selection and clicks then apply, as with a mouse.
+bool IsTouchPointerDown();
+// Lifts every finger: called on focus loss.
+void ResetTouch();
+
+// ---- overlay (Overlay.cpp) ----
+
+// A button to show next to something the game draws.
+struct Hint {
+    Command eCommand;  // its first binding is drawn, with the layer's button before it
+    int nX;            // the label's centre, game pixels
+    int nY;
+    char szText[24];   // UTF-8, right of the label; may be empty
+};
+
+constexpr int kMaxHints = 48;
+
+// The hints to show from now on, copied; NULL, 0 for none. They are drawn only while the pad is the active device.
+void SetHints(const Hint* pHints, int nHints);
+// Draws the touch controls, the hints or the remapping screen over the finished frame. Called by D2Uni before each present.
+void DrawOverlay();
+// Between game and window pixels, through Win32Posix_GetViewport; false without a main window.
+bool GameToWindow(float fX, float fY, float* pfX, float* pfY);
+bool WindowToGame(float fX, float fY, float* pfX, float* pfY);
+
+// Draws one view whatever the devices are, for screenshots without a pad or a touch screen.
+enum OverlayView : uint8_t {
+    kOverlayAuto,  // the default: by device and context
+    kOverlayTouchGame,
+    kOverlayTouchMenu,
+    kOverlayHints,
+    kOverlayRemap,
+};
+void ForceOverlay(OverlayView eView);
+// The view in force: ForceOverlay's, else D2_PAD_OVERLAY's ("touchgame", "touchmenu", "hints", "remap"), else auto.
+OverlayView ForcedOverlay();
+
+// ---- the remapping screen (RemapScreen.cpp) ----
+
+void OpenRemapScreen();
+void CloseRemapScreen();  // cancels a running capture
+bool IsRemapScreenOpen();
+// One frame while it is open: the caller gives it the menu intent and runs no menu of its own.
+void StepRemapScreen(const Intent& tIntent, uint64_t nNowMs);
+// A tap in window pixels, from TouchControls while it is open.
+void TapRemapScreen(float fX, float fY);
+
+// ---- text entry (UserWindow.cpp) ----
+
+// Whether an edit box has the focus: on Android it shows or hides the screen keyboard. May be called every frame.
+void SetTextEntry(bool bOn);
+
+}  // namespace Win32Posix::Pad
+
+#endif  // !defined(_WIN32) && D2_BACKEND_POSIX

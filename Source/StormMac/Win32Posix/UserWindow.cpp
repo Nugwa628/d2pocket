@@ -52,6 +52,9 @@ bool EnsureSdl() {
         LogSdlError("SDL_InitSubSystem");
         return false;
     }
+    if (!SDL_InitSubSystem(SDL_INIT_GAMEPAD)) {
+        LogSdlError("no gamepads: SDL_InitSubSystem");
+    }
     g.bSdlReady = true;
     g.nPumpThread = SDL_GetCurrentThreadID();
     g.nWakeEvent = SDL_RegisterEvents(1);
@@ -63,6 +66,10 @@ bool EnsureSdl() {
         g.hCursor = LoadCursorA(nullptr, MAKEINTRESOURCEA(32512));  // IDC_ARROW
     }
     return true;
+}
+
+void Pad::SetTextEntry(bool bOn) {
+    (void)bOn;
 }
 
 static void EnsureDesktop() {

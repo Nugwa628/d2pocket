@@ -13,6 +13,7 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include <math.h>
+#include <string.h>
 
 namespace Win32Posix {
 
@@ -28,6 +29,54 @@ static HWND MouseTarget(SDL_WindowID nId) {
 #else
     return WndFromSdlId(nId);
 #endif
+}
+
+// Two points of SDL's window coordinates this close are the same place: a server may round a warp to whole pixels.
+static constexpr float kWarpSlack = 1.5f;
+// How long a warp's motion may take to come back, and how far the server's clock may run behind ours.
+static constexpr Sint64 kWarpWaitNs = 1000000000;
+static constexpr Sint64 kWarpClockNs = 100000000;
+
+// Remembers a warp: X11 and Wayland report it as a later motion event, macOS and the dummy driver at once.
+void NoteWarp(SDL_WindowID nWindow, float fX, float fY) {
+    State& g = G();
+    // A point outside the window, or outside ClipCursor's rectangle, may come back as the nearest one inside.
+    float fInX = fX, fInY = fY;
+    int nWidth, nHeight;
+    SDL_Window* pWindow = SDL_GetWindowFromID(nWindow);
+    if (pWindow && SDL_GetWindowSize(pWindow, &nWidth, &nHeight)) {
+        SDL_Rect rc = {0, 0, nWidth, nHeight}, rcClip;
+        const SDL_Rect* pClip = SDL_GetWindowMouseRect(pWindow);
+        if (pClip && SDL_GetRectIntersection(pClip, &rc, &rcClip)) {
+            rc = rcClip;
+        }
+        fInX = SDL_clamp(fX, (float)rc.x, (float)(rc.x + rc.w - 1));
+        fInY = SDL_clamp(fY, (float)rc.y, (float)(rc.y + rc.h - 1));
+    }
+    if (g.nWarps == (int)SDL_arraysize(g.aWarps)) {
+        memmove(&g.aWarps[0], &g.aWarps[1], sizeof(g.aWarps) - sizeof(g.aWarps[0]));
+        g.nWarps--;
+    }
+    g.aWarps[g.nWarps++] = {nWindow, fX, fY, fInX, fInY, SDL_GetTicksNS()};
+}
+
+// SDL gives a warp's motion the mouse id of real motion, so it is known by its place and time; the oldest match ends those before it.
+bool IsWarpEcho(const SDL_MouseMotionEvent& tMotion) {
+    State& g = G();
+    for (int i = 0; i < g.nWarps; i++) {
+        const State::Warp& w = g.aWarps[i];
+        const Sint64 nAfter = (Sint64)(tMotion.timestamp - w.nTimeNs);
+        // SDL gives the window as 0 while none has the pointer.
+        const bool bWindow = tMotion.windowID == w.nWindow || tMotion.windowID == 0;
+        const bool bX = fabsf(tMotion.x - w.fX) <= kWarpSlack || fabsf(tMotion.x - w.fInX) <= kWarpSlack;
+        const bool bY = fabsf(tMotion.y - w.fY) <= kWarpSlack || fabsf(tMotion.y - w.fInY) <= kWarpSlack;
+        if (bWindow && bX && bY && nAfter > -kWarpClockNs && nAfter < kWarpWaitNs) {
+            g.nWarps -= i + 1;
+            memmove(&g.aWarps[0], &g.aWarps[i + 1], g.nWarps * sizeof(g.aWarps[0]));
+            return true;
+        }
+    }
+    return false;
 }
 
 // The event point in the target's client coordinates; the cursor's screen point is kept.
@@ -270,6 +319,7 @@ BOOL SetCursorPos(int X, int Y) {
     if (!g.bRelative && pWnd->pSdlWindow) {
         float fX, fY;
         ClientToSdl(pWnd, nX, nY, &fX, &fY);
+        NoteWarp(pWnd->nSdlId, fX, fY);
         SDL_WarpMouseInWindow(pWnd->pSdlWindow, fX, fY);
     }
 #endif

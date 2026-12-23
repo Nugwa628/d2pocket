@@ -105,11 +105,53 @@ void RemoveWindowMessages(HWND hWnd) {
 
 // ---- SDL events to messages ----
 
+// The marker for input this layer made: set while SendSyntheticEvent translates it.
+static bool s_bSynthetic;
+
+void SendSyntheticEvent(const SDL_Event& tEvent) {
+    const bool bOuter = s_bSynthetic;
+    s_bSynthetic = true;
+    TranslateSdlEvent(tEvent);
+    s_bSynthetic = bOuter;
+}
+
+// Real mouse and keyboard use takes control from the pad. D2_POSIX_SCRIPT stands for a person, so its events count.
+static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
+    if (s_bSynthetic) {
+        return;
+    }
+    switch (tEvent.type) {
+    case SDL_EVENT_KEY_DOWN:
+        // Android's Back is a gesture of the phone, not a keyboard.
+        if (tEvent.key.repeat || tEvent.key.key == SDLK_AC_BACK) {
+            return;
+        }
+        break;
+    case SDL_EVENT_MOUSE_MOTION:
+        // SDL's own mouse for a finger, or a warp of ours that SDL reports as motion.
+        if (tEvent.motion.which == SDL_TOUCH_MOUSEID || IsWarpEcho(tEvent.motion)) {
+            return;
+        }
+        break;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        if (tEvent.button.which == SDL_TOUCH_MOUSEID) {
+            return;
+        }
+        break;
+    case SDL_EVENT_MOUSE_WHEEL:
+        break;
+    default:
+        return;
+    }
+    Pad::NoteDeviceUse(Pad::kDeviceMouse);
+}
+
 void TranslateSdlEvent(const SDL_Event& tEvent) {
     State& g = G();
     if (OnMacCommandEvent(tEvent)) {
         return;
     }
+    NoteMouseOrKeyUse(tEvent);
     switch (tEvent.type) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
@@ -127,6 +169,26 @@ void TranslateSdlEvent(const SDL_Event& tEvent) {
         return;
     case SDL_EVENT_MOUSE_WHEEL:
         OnSdlMouseWheel(tEvent.wheel);
+        return;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+    case SDL_EVENT_GAMEPAD_ADDED:
+    case SDL_EVENT_GAMEPAD_REMOVED:
+    case SDL_EVENT_GAMEPAD_REMAPPED:
+        OnSdlGamepad(tEvent);
+        return;
+    case SDL_EVENT_FINGER_DOWN:
+    case SDL_EVENT_FINGER_MOTION:
+    case SDL_EVENT_FINGER_UP:
+    case SDL_EVENT_FINGER_CANCELED:
+        // SDL also makes fingers from the mouse and the pen, which arrive as the mouse already.
+        if (tEvent.tfinger.touchID != SDL_MOUSE_TOUCHID && tEvent.tfinger.touchID != SDL_PEN_TOUCHID) {
+            if (tEvent.type == SDL_EVENT_FINGER_DOWN) {
+                Pad::NoteDeviceUse(Pad::kDeviceTouch);
+            }
+            OnSdlFinger(tEvent.tfinger);
+        }
         return;
     case SDL_EVENT_QUIT: {
         // Cmd-Q, the Dock's Quit, a logout: the main window is asked to close.
@@ -186,6 +248,9 @@ void TranslateSdlEvent(const SDL_Event& tEvent) {
             g.bAppActive = false;
             Post(hWnd, kWmActivateApp, FALSE, 0);
         }
+        Pad::ResetPad();
+        Pad::ResetTouch();
+        Pad::ReleasePointer();
         ResetKeys();
         break;
     case SDL_EVENT_WINDOW_RESIZED:

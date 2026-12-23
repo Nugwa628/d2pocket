@@ -1,0 +1,187 @@
+// The game's side of the controller and touch input: what D2Client/Input, Player.cpp and the panels' files share. Ours, not reconstructed.
+#pragma once
+
+#include "Source/D2Headers/d2_platform.h"
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+
+#include "Source/D2Client/Input/TargetScore.h"
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
+
+struct D2SkillStrc;
+struct D2UnitStrc;
+
+// World x and y are path coordinates (tiles), as sMovePlayerToPosition takes them. A tick is GAME::Game::GetEntryIndex's.
+
+// ---- Player.cpp (W5) ----
+
+namespace D2Client::UNIT::Player {
+
+enum PadPhase {
+    PAD_DOWN,
+    PAD_HOLD,  // every tick while the button is held
+    PAD_UP,    // always sent once after PAD_DOWN; gets past the one-click-per-frame guard
+};
+
+enum PadMoveResult {
+    PAD_MOVE_SENT,
+    PAD_MOVE_NO_PATH,  // try another direction
+    PAD_MOVE_BUSY,     // the character cannot move now: try again next tick
+};
+
+// Clears a pending interaction and walks or runs to a world point; bRun counts only with stamina left. No repeat timer in here.
+PadMoveResult PadMove(int nX, int nY, BOOL bRun);
+// Uses a hand's selected skill. FALSE when PAD_DOWN or PAD_HOLD did nothing as the character is busy: buffer the press. PAD_UP is TRUE.
+BOOL PadSkill(BOOL bLeftHand,      // on it PAD_DOWN drops an item held on the cursor, as a left click does
+              PadPhase ePhase,
+              D2UnitStrc* pTarget,  // NULL: at the world point nX,nY
+              int nX, int nY, BOOL bRun,
+              BOOL bStandStill);  // never turns into a walk
+// Interacts with pTarget, walking there first when it is far; objects and items act on PAD_DOWN only. PAD_UP takes NULL. FALSE as above.
+BOOL PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun);
+
+}  // namespace D2Client::UNIT::Player
+
+namespace D2Client::Input {
+
+namespace Pad = ::Win32Posix::Pad;
+
+// ---- units and aim, shared by targeting, actions and assists ----
+
+// A unit kept between frames: a pointer is good for the current frame only.
+struct UnitRef {
+    int nType = -1;  // eD2UnitType; -1 for none
+    int nGUID = -1;
+};
+
+// The sticks as values, from an Intent or from a test call. Screen directions, 0,0 at rest.
+struct Aim {
+    float fMoveX;  // left stick
+    float fMoveY;
+    float fAimX;   // right stick; its length is the tilt
+    float fAimY;
+};
+
+inline Aim AimOf(const Pad::Intent& tIntent) {
+    return {tIntent.fMoveX, tIntent.fMoveY, tIntent.fAimX, tIntent.fAimY};
+}
+
+// What targeting and actions know about a skill.
+struct SkillInfo {
+    int nSkillId;
+    SkillKind eKind;
+    uint32_t nTargets;  // TargetFlag mask: what it can be used on
+    int nRangeTiles;    // how far to look for a target; 0 when it takes none
+    bool bLeftHand;     // cast from the left hand (its left-skill flag, and not from an item's charges)
+    bool bInTown;       // allowed in town
+};
+
+// ---- Targeting.cpp (W6) ----
+
+UnitRef RefUnit(const D2UnitStrc* pUnit);  // of NULL: none
+// The unit, or NULL when it is gone.
+D2UnitStrc* FindUnit(const UnitRef& tRef);
+// Reads a skill's record, and the weapon pUnit holds. False (and eKind kSkillNone) without a skill.
+bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo);
+// The unit to use a skill on, NULL for none. Select the skill first: HitTestScreen asks the selected ones.
+D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill,  // open-ground, self and aura kinds: NULL; kTargetSelf with no ally near: the player
+                            const Aim& tAim,
+                            const UnitRef& tCurrent);  // the target held so far, kept while it is valid
+// The object, item, exit, town NPC or own corpse in reach, NULL for none. bLabelsShown puts items first.
+D2UnitStrc* FindInteractable(const Aim& tAim, bool bLabelsShown);
+// Whether a living enemy is on screen within nTiles of the player.
+bool IsEnemyWithin(int nTiles);
+// The distance between a unit and the player, tiles.
+int TilesToPlayer(D2UnitStrc* pUnit);
+// The world direction to aim in: the right stick, else the left, else where the character faces. Never 0,0.
+Direction2 AimDirection(const Aim& tAim);
+// The world point nTiles that way; with the right stick tilted, 1 to nMaxTiles by its tilt. False without a player.
+bool AimPoint(const Aim& tAim, int nTiles, int nMaxTiles, int* pnX, int* pnY);
+// Shows a target with the game's own name bar and highlight: every tick with the current one. NULL shows none.
+void ShowTarget(D2UnitStrc* pUnit);
+// Gives the selection back to the mouse: once on release, and once when the mouse takes over.
+void ClearTarget();
+
+// ---- Input.cpp (W7, then W10, W13) ----
+
+// The one call from GameLoopFrame, before everything else in it: every frame, also paused and while loading.
+void Frame();
+// Game or menu, from the panels, dialogs and flags open now (section 6 of the spec).
+Pad::Context GetContext();
+// Whether an edit box has the keyboard: chat, or a gold amount.
+bool IsTextEntryActive();
+
+// ---- Actions.cpp (W7) ----
+
+// One frame of the game context: latches the edges, which come once a frame, and acts once a tick. bNewTick: GetEntryIndex moved.
+void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick);
+// Sends PAD_UP for what is held and clears the target and the press buffer: on a context or device change, death and leaving.
+void ReleaseActions();
+
+// ---- PanelSnap.cpp (W10) ----
+
+// One frame of the menu context in a game: picks the open panel's view and runs Pad::StepMenu, or the remapping screen.
+void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs);
+// The snap items of the panels open now, at most nMax; how many.
+int ListPanelItems(Pad::SnapItem* pItems, int nMax);
+// The hints for what is open now, for Pad::SetHints, in either context; how many.
+int ListGameHints(Pad::Hint* pHints, int nMax);
+
+// ---- Assist.cpp (W14) ----
+
+// Item labels while kCmdItemLabels is held, or flipped on its release under bLabelToggle unless a belt button was used with it.
+void StepLabels(const Pad::Intent& tIntent);
+// Whether the labels are on: the game's own flag (UI_HOLDALT), never a copy.
+bool AreLabelsShown();
+// Picks up gold near the player under bAutoGold: once a tick in the game context, never while a skill or interaction is held.
+void StepAutoGold(uint32_t nTick, bool bBusy);
+
+// ---- PadTestCall.cpp (W5, W6) ----
+
+// Calls the pad entry and targeting in a running game before the rest exists. Does nothing unless D2_PAD_TEST is set.
+void PadTestCall();
+
+}  // namespace D2Client::Input
+
+// ---- declared for W4, which defines them beside the click code they answer for; do not call them before W4 is in ----
+
+// Each accessor writes at most nMax items, as the click code tests them, and returns how many: 0 when its panel is not open.
+
+namespace D2Client::UI::Inv {
+// The equipment slots of the open inventory (bMercenary: of the mercenary's); kSnapBody.
+int PadListBodySlots(::Win32Posix::Pad::SnapItem* pItems, int nMax, BOOL bMercenary);
+}  // namespace D2Client::UI::Inv
+
+namespace D2Client::UI::Panel {
+// The belt boxes shown now, the upper rows only while the belt is open; kSnapBelt.
+int PadListBeltBoxes(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+// Drinks from belt column nColumn (0 to 3) as CmdUseBeltSlot does, or gives it to the mercenary, without reading the keyboard.
+void PadUseBelt(int nColumn, BOOL bToMercenary);
+}  // namespace D2Client::UI::Panel
+
+namespace D2Client::UI::SpellSel {
+// The skills of the open tab of the skill tree (kSnapSkill), then its tabs (kSnapTab).
+int PadListSkillTree(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+// The open tab's nId, -1 while the tree is closed.
+int PadGetSkillTreeTab();
+// The icons of the open skill list; kSnapSkill. HandleSkillSelection binds the one under the pointer.
+int PadListSkillList(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+
+// A skill hotkey slot, as F1 to F8 use it.
+struct PadSkillSlot {
+    int nSkillId;     // -1 for an empty slot
+    int nOwnerGUID;   // the item whose charges it uses, -1 for the character's own skill
+    BOOL bLeftHand;   // the hand it was assigned to; the pad chooses its own (SkillInfo::bLeftHand)
+};
+// Slot nSlot, 0 to 15. FALSE when it is empty or cannot be used now (sIsSkillSlotValid); *pSlot is filled either way.
+BOOL PadGetSkillSlot(int nSlot, PadSkillSlot* pSlot);
+}  // namespace D2Client::UI::SpellSel
+
+namespace D2Client::UI::Waypoint {
+// The waypoints that can be used on the open act's page (kSnapRow), the act tabs (kSnapTab) and the close button (kSnapButton, nId 0).
+int PadListWaypoints(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+// The open act tab's nId, -1 while the panel is closed.
+int PadGetWaypointTab();
+}  // namespace D2Client::UI::Waypoint
+
+#endif  // !defined(_WIN32) && D2_BACKEND_POSIX

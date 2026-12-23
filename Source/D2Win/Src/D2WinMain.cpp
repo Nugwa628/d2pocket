@@ -10,6 +10,7 @@
 #include "Source/D2Sound/D2Sound.h"
 #include "Source/D2Win/D2WinAnimImage.h"
 #include "Source/D2Win/Forms.h"
+#include "Source/D2Win/PadForms.h"
 #include "Source/D2Win/Src/D2Comp.h"
 #include "Source/D2Win/Src/D2WinAccountList.h"
 #include "Source/D2Win/Src/D2WinButton.h"
@@ -1317,6 +1318,9 @@ BOOL __stdcall MessagePump(pfnFramePump pfnFrameCallback)
       // out-of-game menus run this one, the game MessageGameLoop. Both calls are empty
       // outside a development or loud build.
       D2CONTROL_Pump(); D2LOUD_GuardPump();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      PadForms::Frame();
+#endif
       BOOL hasMessage;
 #if !defined(_WIN32) && D2_MAC_CARBON
       MAC_ProcessEvents();
