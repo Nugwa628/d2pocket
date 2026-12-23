@@ -28,6 +28,8 @@
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:allowBackup="true"
+        android:dataExtractionRules="@xml/data_extraction_rules"
+        android:fullBackupContent="@xml/backup_rules"
         android:allowNativeHeapPointerTagging="false"
         android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
         android:enableOnBackInvokedCallback="false"
@@ -50,6 +52,30 @@
             <intent-filter>
                 <action android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED" />
             </intent-filter>
+            <meta-data
+                android:name="android.app.shortcuts"
+                android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- Its own process and task: no network code in the game's, and opening it leaves the game alone. -->
+        <activity
+            android:name="com.d2pocket.app.SetupActivity"
+            android:label="@string/app_name"
+            android:exported="false"
+            android:process=":setup"
+            android:taskAffinity="com.d2pocket.app.setup"
+            android:launchMode="singleTask"
+            android:autoRemoveFromRecents="true"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@style/SetupTheme"
+            android:configChanges="layoutDirection|locale|grammaticalGender|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|touchscreen" />
+
+        <activity
+            android:name="com.d2pocket.app.FilesShortcutActivity"
+            android:exported="false"
+            android:process=":setup"
+            android:taskAffinity="com.d2pocket.app.shortcut"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoDisplay" />
     </application>
 </manifest>

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The game's archives are far over the backup's limit, and one too many stops all of it, the characters included. -->
+<full-backup-content>
+    <exclude domain="external" path="." />
+</full-backup-content>

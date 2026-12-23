@@ -71,9 +71,9 @@ int POSIX_LocateGameData(void) {
     const std::string& sMpqDir = MpqDir();
     fprintf(stderr, "Win32Posix: no d2data.mpq in %s\n", sMpqDir.c_str());
     std::string sMsg =
-        "Diablo II needs the 1.14d game files (d2data.mpq, d2exp.mpq, d2sfx.mpq, d2speech.mpq, "
-        "d2music.mpq, d2char.mpq, d2video.mpq, d2xmusic.mpq, d2xtalk.mpq, d2xvideo.mpq, "
-        "patch_d2.mpq).\n\nCopy your .mpq files to:\n" +
+        "Diablo II needs these files from version 1.14d with Lord of Destruction: d2data.mpq, d2char.mpq, "
+        "d2sfx.mpq, d2speech.mpq, d2music.mpq, d2exp.mpq, d2xmusic.mpq, d2xtalk.mpq and Patch_D2.mpq. "
+        "The videos, d2video.mpq and d2xvideo.mpq, are optional.\n\nCopy them to:\n" +
         sMpqDir + "\n\nThen relaunch the app.";
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, kTitle, sMsg.c_str(), nullptr)) {
         fprintf(stderr, "Win32Posix: SDL_ShowSimpleMessageBox failed (%s)\n", SDL_GetError());

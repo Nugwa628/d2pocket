@@ -1,3 +1,39 @@
 <resources>
     <string name="app_name">D2Pocket</string>
+
+    <string name="shortcut_files">Files and characters</string>
+
+    <string name="setup_address">Address</string>
+    <string name="setup_pin">PIN</string>
+    <string name="setup_count">%1$d of %2$d files</string>
+
+    <string name="setup_play">Play</string>
+    <string name="setup_cancel">Cancel</string>
+    <string name="setup_back">Back</string>
+    <string name="setup_send_again">Send again</string>
+    <string name="setup_start_again">Start again</string>
+    <string name="setup_try_again">Try again</string>
+    <string name="setup_check_again">Check again</string>
+    <string name="setup_files_here">Files are already on this phone</string>
+
+    <string name="setup_stop_title">Stop copying?</string>
+    <string name="setup_stop_text">What has arrived stays on this phone. You can send the rest later.</string>
+    <string name="setup_stop">Stop</string>
+    <string name="setup_keep_copying">Keep copying</string>
+
+    <string name="setup_game_open_title">Diablo II is open</string>
+    <string name="setup_game_open_text">Close the game first.</string>
+
+    <string name="setup_all_here_title">Ready</string>
+    <string name="setup_all_here_text">All the files are on this phone.</string>
+
+    <string name="setup_copy_title">Copy the files with a USB cable</string>
+    <string name="setup_copy_step1">Connect this phone to your PC. If it asks, choose “File transfer”.</string>
+    <string name="setup_copy_step2">On the PC, open the phone, then Android &gt; data &gt; %1$s &gt; files.</string>
+    <string name="setup_copy_step3">Copy these nine files there from your Diablo II folder.</string>
+    <string name="setup_copy_optional">Videos, if you want them: %1$s</string>
+    <string name="setup_copy_note">File apps on the phone mostly can’t open that folder. Use the PC.</string>
+    <string name="setup_copy_rest">Copy these files, then check again.</string>
+    <string name="setup_missing">Missing</string>
+    <string name="setup_damaged">Damaged</string>
 </resources>

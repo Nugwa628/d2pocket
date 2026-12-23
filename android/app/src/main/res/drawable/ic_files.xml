@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- An arrow into a tray. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#1A130D"
+        android:pathData="M24,2a22,22 0 1,0 0.01,0z" />
+    <path
+        android:fillColor="#C9AB70"
+        android:pathData="M22,11h4v12h6l-8,8l-8,-8h6z" />
+    <path
+        android:fillColor="#C9AB70"
+        android:pathData="M13,28h4v5h14v-5h4v9h-22z" />
+</vector>
