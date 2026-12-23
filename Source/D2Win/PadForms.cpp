@@ -558,18 +558,19 @@ Change StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs, bool bAfterLoop) 
         gTap.pFrame = nullptr;
     }
     // After a game the first draw can take long, and a press made during it must not answer a screen nobody has seen.
+    const bool bUnseen = bAfterLoop || gScreen.nDrawnByMs != 0;  // what arrives now may predate the draw, so a push ends no hold
     if (bAfterLoop) {
         gScreen.nDrawnByMs = nNowMs + kFirstDrawMs;
     } else if (gScreen.nDrawnByMs && nNowMs >= gScreen.nDrawnByMs) {
         gScreen.nDrawnByMs = 0;
-        gScreen.nHoldUntilMs = gScreen.nHoldUntilMs ? nNowMs + kNewScreenMs : 0;
+        gScreen.nHoldUntilMs = nNowMs + kNewScreenMs;
     }
     gScreen.bKnown = true;
     gScreen.bModal = bModal;
     gScreen.nForms = nForms;
     gScreen.nPopup = nPopup;
     // In a modal box a slip could go from No to Yes: a push neither ends the time nor counts when it began in it.
-    const bool bHeldBack = bModal && nNowMs < gScreen.nHoldUntilMs;
+    const bool bHeldBack = bUnseen || (bModal && nNowMs < gScreen.nHoldUntilMs);
     gScreen.bStick = tIntent.fMoveX != 0 || tIntent.fMoveY != 0;
     gScreen.bDpad = ((tIntent.nDown | tIntent.nPressed) & kDirections) != 0;
     gScreen.bOldStick = gScreen.bStick && (gScreen.bOldStick || bHeldBack);

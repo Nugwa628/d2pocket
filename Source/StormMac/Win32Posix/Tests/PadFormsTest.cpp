@@ -1156,6 +1156,24 @@ static void TestEarlyPress() {
     Wait(520);
     Tap(SDL_GAMEPAD_BUTTON_SOUTH);
     CHECK(Pressed(kPlay) == 1, "and one after the time acts");
+
+    ListScreen();
+    AfterGame();
+    Turn();
+    s_nSimMs += 2000;  // the first draw
+    Tap(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(!Pressed(kPlay) && !Pressed(kOther), "D-pad then A during a slow first draw answers nothing");
+    Wait(520);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kOther) == 1, "the D-pad still moved, and A acts there after the time");
+
+    ListScreen();
+    AfterGame();
+    Turn();
+    Tap(SDL_GAMEPAD_BUTTON_DPAD_DOWN);  // before the first draw is surely done
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(!Pressed(kPlay) && !Pressed(kOther), "nor do both right after the menu comes");
 }
 
 static void TestFirstChoice() {
