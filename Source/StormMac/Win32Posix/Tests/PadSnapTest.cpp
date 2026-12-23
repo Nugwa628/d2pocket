@@ -1,4 +1,5 @@
-// Tests of SnapLogic.cpp.
+// Tests of SnapLogic.cpp and of the panels' own rules in PanelLogic.h.
+#include "Source/D2Client/Input/PanelLogic.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
@@ -634,6 +635,150 @@ void TestLayoutCreation() {
     }
 }
 
+using D2Client::Input::GridItem;
+using D2Client::Input::GridShape;
+using D2Client::Input::kNewPanelMs;
+using D2Client::Input::ListGrid;
+using D2Client::Input::ListGridPlaces;
+using D2Client::Input::PanelGuard;
+using D2Client::Input::StepGuard;
+
+// The expansion's stash grid at 800x600, near enough.
+constexpr GridShape kStash = {150, 140, 29, 29, 6, 8};
+
+// The cell the game gives an item when the pointer is at nAt from the grid's edge (sCalcGridCellFromMouse); the item's picture is a pixel less a cell.
+int GameCell(int nAt, int nSize, int nCells) {
+    int nCell = nAt / 29;
+    if (nSize % 2 == 0) {
+        nCell = (nSize * 28 / 4 + nAt) / 29;
+    }
+    if (nSize == nCells) {
+        nCell = nCells >> 1;
+    }
+    if (nSize > 1) {
+        nCell = nCell - (nSize >> 1) > 0 ? nCell - (nSize >> 1) : 0;
+    }
+    return nCell;
+}
+
+void TestGridItems() {
+    const GridItem aItems[] = {{0, 0, 2, 4}, {2, 0, 1, 1}, {4, 5, 2, 3}};
+    SnapItem aOut[64];
+    const int nOut = ListGrid(kStash, aItems, 3, aOut, 64);
+    PAD_CHECK(nOut == 3 + 48 - 8 - 1 - 6);
+    PAD_CHECK(aOut[0].nId == 0 && aOut[0].rc.nRight - aOut[0].rc.nLeft == 58 && aOut[0].rc.nBottom - aOut[0].rc.nTop == 116);
+    PAD_CHECK(aOut[2].nId == 5 * 6 + 4 && aOut[2].rc.nRight == 150 + 6 * 29 && aOut[2].rc.nBottom == 140 + 8 * 29);
+    // Every pixel of the grid belongs to exactly one place.
+    for (int nY = 140; nY < 140 + 8 * 29; nY += 7) {
+        for (int nX = 150; nX < 150 + 6 * 29; nX += 7) {
+            int nHolding = 0;
+            for (int i = 0; i < nOut; i++) {
+                nHolding += SnapItemAt(aOut + i, 1, static_cast<float>(nX), static_cast<float>(nY)) == 0;
+            }
+            PAD_CHECK(nHolding == 1);
+        }
+    }
+    // A step leaves a large item, whichever cell the pointer is on.
+    for (float fY = 141.0f; fY < 140 + 4 * 29; fY += 28.0f) {
+        const int iRight = FindSnap(aOut, nOut, 155.0f, fY, kDirRight);
+        PAD_CHECK(iRight > 0 && aOut[iRight].rc.nLeft == 150 + 2 * 29);
+        const int iDown = FindSnap(aOut, nOut, 155.0f, fY, kDirDown);
+        PAD_CHECK(iDown > 0 && aOut[iDown].rc.nTop == 140 + 4 * 29);
+    }
+    CheckAllPairsReachable(aOut, nOut);
+    PAD_CHECK(ListGrid(kStash, aItems, 3, aOut, 2) == 2);
+    PAD_CHECK(ListGrid(kStash, aItems, 3, aOut, 10) == 10);
+    PAD_CHECK(ListGrid(kStash, nullptr, 0, aOut, 64) == 48);
+}
+
+void TestGridPlaces() {
+    SnapItem aOut[64];
+    for (int nWidth = 1; nWidth <= 2; nWidth++) {
+        for (int nHeight = 1; nHeight <= 4; nHeight++) {
+            for (int nRows = 4; nRows <= 8; nRows += 4) {
+                const GridShape tGrid = {150, 140, 29, 29, 6, nRows};
+                const int nOut = ListGridPlaces(tGrid, nWidth, nHeight, aOut, 64);
+                PAD_CHECK(nOut == (6 - nWidth + 1) * (nRows - nHeight + 1));
+                for (int i = 0; i < nOut; i++) {
+                    const float fX = CenterX(aOut[i].rc), fY = CenterY(aOut[i].rc);
+                    PAD_CHECK(SnapItemAt(aOut, nOut, fX, fY) == i);
+                    // The game puts it where the place says.
+                    PAD_CHECK(GameCell(static_cast<int>(fX) - 150, nWidth, 6) == aOut[i].nId % 6);
+                    PAD_CHECK(GameCell(static_cast<int>(fY) - 140, nHeight, nRows) == aOut[i].nId / 6);
+                }
+                CheckAllPairsReachable(aOut, nOut);
+            }
+        }
+    }
+    PAD_CHECK(ListGridPlaces(kStash, 7, 1, aOut, 64) == 0);
+    PAD_CHECK(ListGridPlaces(kStash, 1, 1, aOut, 5) == 5);
+}
+
+Intent Pushing(uint64_t nPressed, float fMoveX = 0.0f, uint64_t nDown = 0) {
+    Intent t = {};
+    t.nPressed = nPressed;
+    t.nDown = nDown;
+    t.fMoveX = fMoveX;
+    return t;
+}
+
+bool Clicks(PanelGuard* pGuard, uint64_t nScreen, bool bSpends, uint64_t nNowMs) {
+    Intent t = Pushing(CommandBit(kCmdMenuSelect) | CommandBit(kCmdMenuUse) | CommandBit(kCmdMenuBack));
+    StepGuard(pGuard, nScreen, bSpends, nNowMs, &t);
+    PAD_CHECK(IsPressed(t, kCmdMenuBack));  // B always works
+    PAD_CHECK(IsPressed(t, kCmdMenuSelect) == IsPressed(t, kCmdMenuUse));
+    return IsPressed(t, kCmdMenuSelect);
+}
+
+void TestPanelGuard() {
+    constexpr uint64_t kRight = CommandBit(kCmdMenuRight);
+    // A new panel takes no clicks for the time, nor a panel that replaces another.
+    PanelGuard tGuard = {};
+    PAD_CHECK(!Clicks(&tGuard, 1, false, 1000));
+    PAD_CHECK(!Clicks(&tGuard, 1, false, 1000 + kNewPanelMs - 1));
+    PAD_CHECK(Clicks(&tGuard, 1, false, 1000 + kNewPanelMs));
+    PAD_CHECK(!Clicks(&tGuard, 2, false, 3000));
+
+    // A step with the D-pad ends it, the stick too.
+    Intent t = Pushing(kRight);
+    PAD_CHECK(!StepGuard(&tGuard, 2, false, 3010, &t) && t.nPressed == kRight);
+    PAD_CHECK(Clicks(&tGuard, 2, false, 3020));
+    PAD_CHECK(!Clicks(&tGuard, 3, false, 4000));
+    t = Pushing(0, 1.0f);
+    StepGuard(&tGuard, 3, false, 4010, &t);
+    PAD_CHECK(t.fMoveX == 1.0f);
+    PAD_CHECK(Clicks(&tGuard, 3, false, 4020));
+
+    // Not a push from before the change, until it is let go; it still moves the pointer.
+    t = Pushing(0, 1.0f);
+    StepGuard(&tGuard, 3, false, 5000, &t);
+    t = Pushing(CommandBit(kCmdMenuSelect), 1.0f);
+    PAD_CHECK(StepGuard(&tGuard, 4, false, 5010, &t) && !t.nPressed && t.fMoveX == 1.0f);
+    t = Pushing(CommandBit(kCmdMenuSelect), 1.0f);
+    StepGuard(&tGuard, 4, false, 5020, &t);
+    PAD_CHECK(!t.nPressed);
+    PAD_CHECK(!Clicks(&tGuard, 4, false, 5030));
+    t = Pushing(0, 1.0f);
+    StepGuard(&tGuard, 4, false, 5040, &t);
+    PAD_CHECK(Clicks(&tGuard, 4, false, 5050));
+
+    // A box that spends ignores what was pushed before clicks count, until it is let go, each on its own.
+    t = Pushing(kRight, 1.0f, kRight);
+    StepGuard(&tGuard, 5, true, 6000, &t);
+    PAD_CHECK(!t.nPressed && t.fMoveX == 0.0f);
+    PAD_CHECK(!Clicks(&tGuard, 5, true, 6100));  // let go of both
+    t = Pushing(kRight, 0.0f, kRight);
+    StepGuard(&tGuard, 5, true, 6200, &t);
+    PAD_CHECK(!t.nPressed);
+    t = Pushing(kRight, 1.0f, kRight);  // the D-pad's repeat after the time, and a new push of the stick
+    StepGuard(&tGuard, 5, true, 6000 + kNewPanelMs, &t);
+    PAD_CHECK(!t.nPressed && t.fMoveX == 1.0f);
+    PAD_CHECK(Clicks(&tGuard, 5, true, 6600));
+    t = Pushing(kRight, 0.0f, kRight);
+    StepGuard(&tGuard, 5, true, 6700, &t);
+    PAD_CHECK(t.nPressed == kRight);
+}
+
 }  // namespace
 
 void TestPadSnap() {
@@ -649,4 +794,7 @@ void TestPadSnap() {
     TestLayoutBoxes();
     TestLayoutCharacterSelect();
     TestLayoutCreation();
+    TestGridItems();
+    TestGridPlaces();
+    TestPanelGuard();
 }

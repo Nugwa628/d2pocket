@@ -136,6 +136,11 @@ void ReleaseActions();
 
 // ---- PanelSnap.cpp (W10) ----
 
+// The menu context's first step in a game: takes out the presses meant for what was there before a panel or box opened, and with a pad puts the
+// pointer on the new panel's first item.
+void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs);
+// Whenever GuardPanels is not called: the next panel is a new one.
+void LeavePanels();
 // One frame of the menu context in a game: picks the open panel's view and runs Pad::StepMenu, or the remapping screen.
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs);
 // The snap items of the panels open now, at most nMax; how many.

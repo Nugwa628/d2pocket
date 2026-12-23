@@ -1,0 +1,126 @@
+// The panels' rules without the game: item grids as places to jump to, and the wait after a panel opens. Pure.
+#pragma once
+
+#include "Source/D2Headers/d2_platform.h"
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
+
+namespace D2Client::Input {
+
+// ---- item grids ----
+
+struct GridShape {
+    int nLeft, nTop;  // game pixels
+    int nCellWidth, nCellHeight;
+    int nCols, nRows;
+};
+
+struct GridItem {
+    int nCol, nRow;  // its top left cell
+    int nWidth, nHeight;
+};
+
+inline ::Win32Posix::Pad::SnapItem GridRect(const GridShape& tGrid, const GridItem& tItem) {
+    const int nLeft = tGrid.nLeft + tItem.nCol * tGrid.nCellWidth, nTop = tGrid.nTop + tItem.nRow * tGrid.nCellHeight;
+    return {{nLeft, nTop, nLeft + tItem.nWidth * tGrid.nCellWidth, nTop + tItem.nHeight * tGrid.nCellHeight},
+            ::Win32Posix::Pad::kSnapGrid, tItem.nRow * tGrid.nCols + tItem.nCol};
+}
+
+// One snap item for each item, over all its cells, so that a step leaves it; then one for each empty cell. How many were written.
+inline int ListGrid(const GridShape& tGrid, const GridItem* pItems, int nItems, ::Win32Posix::Pad::SnapItem* pOut, int nMax) {
+    int nOut = 0;
+    for (int i = 0; i < nItems && nOut < nMax; i++) {
+        pOut[nOut++] = GridRect(tGrid, pItems[i]);
+    }
+    for (int nRow = 0; nRow < tGrid.nRows; nRow++) {
+        for (int nCol = 0; nCol < tGrid.nCols && nOut < nMax; nCol++) {
+            bool bTaken = false;
+            for (int i = 0; i < nItems && !bTaken; i++) {
+                bTaken = nCol >= pItems[i].nCol && nCol < pItems[i].nCol + pItems[i].nWidth && nRow >= pItems[i].nRow &&
+                         nRow < pItems[i].nRow + pItems[i].nHeight;
+            }
+            if (!bTaken) {
+                pOut[nOut++] = GridRect(tGrid, {nCol, nRow, 1, 1});
+            }
+        }
+    }
+    return nOut;
+}
+
+// Where the pointer has to be, along one axis, for an item nSize cells long to go to cell nAt (sCalcGridCellFromMouse): the first pixel of a cell's length.
+inline int PlaceStart(int nAt, int nSize, int nCells, int nCell) {
+    if (nSize >= nCells) {
+        return (nCells - 1) * nCell / 2;  // it fits in one way only
+    }
+    return nAt * nCell + (nSize % 2 ? nSize / 2 * nCell : nSize * nCell / 4);
+}
+
+// The places for a held item of nWidth by nHeight cells: a rect of one cell each, side by side, with the pointer places that put it there.
+inline int ListGridPlaces(const GridShape& tGrid, int nWidth, int nHeight, ::Win32Posix::Pad::SnapItem* pOut, int nMax) {
+    int nOut = 0;
+    for (int nRow = 0; nRow + nHeight <= tGrid.nRows; nRow++) {
+        for (int nCol = 0; nCol + nWidth <= tGrid.nCols && nOut < nMax; nCol++) {
+            const int nLeft = tGrid.nLeft + PlaceStart(nCol, nWidth, tGrid.nCols, tGrid.nCellWidth);
+            const int nTop = tGrid.nTop + PlaceStart(nRow, nHeight, tGrid.nRows, tGrid.nCellHeight);
+            pOut[nOut++] = {{nLeft, nTop, nLeft + tGrid.nCellWidth, nTop + tGrid.nCellHeight}, ::Win32Posix::Pad::kSnapGrid,
+                            nRow * tGrid.nCols + nCol};
+        }
+    }
+    return nOut;
+}
+
+// ---- after a panel or box opens ----
+
+// Windows' double-click time, as in PadForms.cpp: a second press sooner than that was meant for what was there before.
+constexpr uint64_t kNewPanelMs = 500;
+
+struct PanelGuard {
+    bool bKnown;
+    uint64_t nScreen;       // what was open at the last step
+    uint64_t nHoldUntilMs;  // no clicks before this
+    bool bStick, bDpad;     // pushed at the last step
+    bool bOldStick, bOldDpad;  // since before the change, in a spending box since before clicks count
+};
+
+// Takes the clicks out of the intent for kNewPanelMs after nScreen changes, or until a new push; in a box that spends or gives up something
+// (bSpends) also every push that began in that time. True when nScreen changed.
+inline bool StepGuard(PanelGuard* pGuard, uint64_t nScreen, bool bSpends, uint64_t nNowMs, ::Win32Posix::Pad::Intent* pIntent) {
+    namespace Pad = ::Win32Posix::Pad;
+    constexpr uint64_t kDirections = Pad::CommandBit(Pad::kCmdMenuUp) | Pad::CommandBit(Pad::kCmdMenuDown) |
+                                     Pad::CommandBit(Pad::kCmdMenuLeft) | Pad::CommandBit(Pad::kCmdMenuRight);
+    PanelGuard& t = *pGuard;
+    const bool bNew = !t.bKnown || t.nScreen != nScreen;
+    if (bNew) {
+        t.bKnown = true;
+        t.nScreen = nScreen;
+        t.nHoldUntilMs = nNowMs + kNewPanelMs;
+        t.bOldStick = t.bStick;
+        t.bOldDpad = t.bDpad;
+    }
+    const bool bHeldBack = bSpends && nNowMs < t.nHoldUntilMs;
+    t.bStick = pIntent->fMoveX != 0.0f || pIntent->fMoveY != 0.0f;
+    t.bDpad = ((pIntent->nDown | pIntent->nPressed) & kDirections) != 0;
+    t.bOldStick = t.bStick && (t.bOldStick || bHeldBack);
+    t.bOldDpad = t.bDpad && (t.bOldDpad || bHeldBack);
+    if (!bSpends && ((t.bStick && !t.bOldStick) || (t.bDpad && !t.bOldDpad))) {
+        t.nHoldUntilMs = 0;
+    }
+    if (nNowMs < t.nHoldUntilMs) {
+        pIntent->nPressed &= ~(Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse));
+        pIntent->nPressedOther = 0;
+    }
+    if (bSpends && t.bOldDpad) {
+        pIntent->nPressed &= ~kDirections;
+    }
+    if (bSpends && t.bOldStick) {
+        pIntent->fMoveX = 0.0f;
+        pIntent->fMoveY = 0.0f;
+    }
+    return bNew;
+}
+
+}  // namespace D2Client::Input
+
+#endif  // !defined(_WIN32) && D2_BACKEND_POSIX

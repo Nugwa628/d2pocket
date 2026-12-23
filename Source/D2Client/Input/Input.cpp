@@ -87,9 +87,11 @@ void Frame() {
     StepHints(bPlaying);
     StepTouch(&tIntent, bPlaying, nNowMs);
     if (StepRemapping(tIntent, bPlaying, nNowMs)) {
+        LeavePanels();
         return;
     }
     if (!bPlaying) {
+        LeavePanels();
         return;
     }
 
@@ -97,6 +99,7 @@ void Frame() {
     const bool bNewTick = nTick != s_nTick;
     s_nTick = nTick;
     if (eContext == Pad::kContextGame) {
+        LeavePanels();
         StepActions(tIntent, nTick, bNewTick);
         return;
     }
@@ -112,6 +115,7 @@ void Frame() {
         tIntent.fMoveX = 0.0f;
         tIntent.fMoveY = 0.0f;
     }
+    GuardPanels(&tIntent, nNowMs);
     if (AssignSlotByTouch(tIntent) || AssignSlot(tIntent)) {
         tIntent.nPressed = 0;
     }

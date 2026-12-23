@@ -3,19 +3,305 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Input/PanelLogic.h"
+#include "Source/D2Client/UI/Dialog.h"
+#include "Source/D2Client/UI/Inv.data.h"
+#include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/Panel.h"
+#include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/ui.h"
+#include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Client/Unit/UnitSnd.h"
+#include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/Inventory/Inventory.h"
+#include "Source/D2Common/Items/Items.h"
+#include "Source/D2Common/Units/Units.h"
+#include "Source/D2Headers/d2_enums.h"
+
 namespace D2Client::Input {
 
+namespace {
+
+constexpr uint16_t kSoundCannot = 0x13;  // "I can't do that", as Inv.cpp plays it
+constexpr int kInInventoryGrid = 1;      // ItemGetItemDataD2InventoryGridType: on a page, not worn or in the belt
+
+struct PanelList {
+    Pad::SnapItem aItems[Pad::kMaxSnapItems];
+    int nItems;
+    int iFirst;  // where the pointer goes when the panel opens, -1 for nowhere
+};
+
+// The item A lifts from a grid, to put the pointer where the same A lays it back.
+struct Lift {
+    Pad::SnapItem tFrom;
+    float fX, fY;
+    uint64_t nUntilMs;  // 0: none
+};
+
+PanelGuard s_tGuard;
+Lift s_tLift;
+
+constexpr uint64_t kLiftMs = 1000;  // the server's answer to a press takes less
+
+// What is open, a bit each.
+uint64_t OpenScreens() {
+    static const eD2UIvars kScreens[] = {UI_INVENTORY,  UI_STATSCREEN, UI_SKILLSELECT, UI_SKILLTREE,  UI_CHATBOX,     UI_NPCMENU,   UI_ESCMENU,
+                                         UI_CONFIG,     UI_NPCSHOP,    UI_ANVIL,       UI_QUESTSCREEN, UI_QUESTSCROLL, UI_HIREABLES, UI_WAYPOINT,
+                                         UI_PARTYSCREEN, UI_MPTRADE,   UI_MSGLOG,      UI_STASH,      UI_CUBE,        UI_HELPSCREEN, UI_MERCINV,
+                                         UI_RECIPESCROLL};
+    uint64_t nOpen = 0;
+    for (const eD2UIvars eScreen : kScreens) {
+        nOpen |= UI::ui::GetUIFlag(eScreen) ? 1ull << eScreen : 0;
+    }
+    return nOpen;
+}
+
+uint64_t ScreenKey() {
+    uint64_t nKey = OpenScreens();
+    const uint64_t anMore[] = {(uint64_t)(uintptr_t)UI::Dialog::GetActualDialog(), (uint64_t)UI::Dialog::GetDialogCounter(),
+                               (uint64_t)UI::Text::IsScrollingTextActive()};
+    for (const uint64_t nMore : anMore) {
+        nKey = (nKey ^ nMore) * 1099511628211u;
+    }
+    return nKey;
+}
+
+D2UnitStrc* HandItem() {
+    const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    return pPlayer && pPlayer->pInventory ? D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory) : nullptr;
+}
+
+void Add(PanelList* pList, const Pad::PadRect& rc, Pad::SnapGroup eGroup, int nId) {
+    if (pList->nItems < Pad::kMaxSnapItems) {
+        pList->aItems[pList->nItems++] = {rc, eGroup, nId};
+    }
+}
+
+void ItemSize(D2UnitStrc* pItem, int* pnWidth, int* pnHeight) {
+    uint8_t nWidth = 1, nHeight = 1;
+    D2Common::ITEMS::Items::GetItemsTxtWidthAndHeight(pItem, reinterpret_cast<char*>(&nWidth), reinterpret_cast<char*>(&nHeight), "", 0);
+    *pnWidth = nWidth;
+    *pnHeight = nHeight;
+}
+
+// The page of pOwner's inventory that the grid shows: its items and free cells, or the places for an item in the hand.
+void AddGrid(PanelList* pList, const D2GridScreenCoordinates& tCoords, D2UnitStrc* pOwner, eInventoryPage ePage, D2UnitStrc* pHand) {
+    if (!pOwner || !pOwner->pInventory || !tCoords.nCellWidth || !tCoords.nCellHeight) {
+        return;
+    }
+    const GridShape tGrid = {tCoords.nPixelLeft, tCoords.nTop, tCoords.nCellWidth, tCoords.nCellHeight, tCoords.nGridCols, tCoords.nGridRows};
+    const int iStart = pList->nItems;
+    if (pHand) {
+        int nWidth, nHeight;
+        ItemSize(pHand, &nWidth, &nHeight);
+        pList->nItems += ListGridPlaces(tGrid, nWidth, nHeight, pList->aItems + iStart, Pad::kMaxSnapItems - iStart);
+        if (pList->iFirst < 0 && pList->nItems > iStart) {
+            pList->iFirst = iStart;
+        }
+        return;
+    }
+    GridItem aItems[160];
+    int nItems = 0;
+    for (D2UnitStrc* pNode = D2Common::INVENTORY::Inventory::GetFirstItem(pOwner->pInventory); pNode && nItems < 160;
+         pNode = D2Common::INVENTORY::Inventory::GetNextItem(pNode)) {
+        D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pNode);
+        if (!pItem) {
+            break;
+        }
+        if (D2Common::INVENTORY::Inventory::ItemGetItemDataD2InventoryGridType(pNode) != kInInventoryGrid ||
+            D2Common::ITEMS::Items::GetContainingInventoryPage(pItem) != ePage) {
+            continue;
+        }
+        GridItem& t = aItems[nItems++];
+        t.nCol = D2Common::Units::GetXPosFromDynamicPathUnit(pItem);
+        t.nRow = D2Common::Units::GetYPosFromDynamicPathUnit(pItem);
+        ItemSize(pItem, &t.nWidth, &t.nHeight);
+    }
+    pList->nItems += ListGrid(tGrid, aItems, nItems, pList->aItems + iStart, Pad::kMaxSnapItems - iStart);
+    if (pList->iFirst < 0) {
+        int iFirst = -1;
+        for (int i = iStart; i < iStart + nItems && i < pList->nItems; i++) {
+            iFirst = iFirst < 0 || pList->aItems[i].nId < pList->aItems[iFirst].nId ? i : iFirst;
+        }
+        pList->iFirst = iFirst;
+    }
+}
+
+bool IsExpansion() {
+    return GAME::Game::CheckExpansion();
+}
+
+// The inventory's half: it is drawn beside the stash, the cube, a shop and the trade screen too.
+void AddInventory(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
+    const int nRight = UI::ui::ScreenSizeX - UI::Inv::gnPanelOffsetX, nBottom = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY;
+    const int iBody = pList->nItems;
+    const int nBody = UI::Inv::PadListBodySlots(pList->aItems + iBody, Pad::kMaxSnapItems - iBody, FALSE);
+    if (nBody == 0) {
+        return;
+    }
+    pList->nItems += nBody;
+    AddGrid(pList, UI::Inv::pInventoryGridScreenCoordinated, pPlayer, INVPAGE_INVENTORY, pHand);
+    if (pList->iFirst < 0) {
+        pList->iFirst = iBody + nBody;
+    }
+    if (pHand) {
+        return;  // the buttons close the panel or ask for gold: nothing for an item in the hand
+    }
+    for (int i = iBody; i < iBody + nBody && IsExpansion(); i++) {
+        const Pad::SnapItem& t = pList->aItems[i];
+        if (t.nId == BODYLOC_R_ARM || t.nId == BODYLOC_L_ARM) {
+            Add(pList, {t.rc.nLeft, t.rc.nTop - 0x18, t.rc.nRight, t.rc.nTop}, Pad::kSnapButton, t.nId);  // sIsMouseOverWeaponSwapSlot
+        }
+    }
+    if (!UI::ui::GetUIFlag(UI_NPCSHOP)) {
+        Add(pList, {nRight - 0xed, nBottom - 0x57, nRight - 0xd8, nBottom - 0x44}, Pad::kSnapButton, 0);   // sIsMouseOverGoldButton
+        Add(pList, {nRight - 0x12e, nBottom - 0x60, nRight - 0x10d, nBottom - 0x3f}, Pad::kSnapButton, 1);  // IsMouseOverCloseButton
+    }
+}
+
+void AddStash(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
+    const int nLeft = UI::Inv::gnPanelOffsetX, nBottom = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY;
+    AddGrid(pList, IsExpansion() ? UI::Inv::pBigBankPageGridScreenCoordinates : UI::Inv::pBankPageGridScreenCoordinates, pPlayer, INVPAGE_STASH, pHand);
+    if (pHand) {
+        return;
+    }
+    const int nGold = nBottom - (IsExpansion() ? 0x1c7 : 0x103);
+    Add(pList, {nLeft + 0x49, nGold, nLeft + 0x97, nGold + 0x12}, Pad::kSnapButton, 2);  // the gold (sIsMouseOverStashCloseBtn)
+    const int nCloseX = UI::Inv::GetGoldButtonX(), nCloseY = UI::Inv::GetGoldButtonY();
+    Add(pList, {nCloseX + 1, nCloseY - 0x22, nCloseX + 0x28, nCloseY + 5}, Pad::kSnapButton, 3);  // close (sIsMouseOverStashGoldBtn)
+}
+
+void AddCube(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
+    const int nLeft = UI::Inv::gnPanelOffsetX, nBottom = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY;
+    AddGrid(pList, UI::Inv::pTransmogrifyBoxGridScreenCoordinates, pPlayer, INVPAGE_CUBE, pHand);
+    if (pHand) {
+        return;
+    }
+    Add(pList, {nLeft + 0x91, nBottom - 0xde, nLeft + 0xb8, nBottom - 0xb7}, Pad::kSnapButton, 4);   // transmute (sCheckSomeCoords)
+    Add(pList, {nLeft + 0x114, nBottom - 0x63, nLeft + 0x13b, nBottom - 0x3c}, Pad::kSnapButton, 5);  // close (sIsMouseOverTransmuteBtn)
+}
+
+void ListPanels(PanelList* pList) {
+    pList->nItems = 0;
+    pList->iFirst = -1;
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    if (!pPlayer || UI::Dialog::GetDialogCounter() || UI::ui::GetUIFlag(UI_ESCMENU)) {
+        return;
+    }
+    D2UnitStrc* pHand = HandItem();
+    const int nBelt = UI::Panel::PadListBeltBoxes(pList->aItems, Pad::kMaxSnapItems);  // first: the open belt lies over the panels
+    pList->nItems = nBelt;
+    AddInventory(pList, pPlayer, pHand);
+    if (UI::ui::GetUIFlag(UI_STASH)) {
+        AddStash(pList, pPlayer, pHand);
+    }
+    if (UI::ui::GetUIFlag(UI_CUBE)) {
+        AddCube(pList, pPlayer, pHand);
+    }
+    if (pList->nItems == nBelt) {
+        pList->nItems = 0;
+    }
+}
+
+void PointAt(const PanelList& tList, int iItem) {
+    const Pad::PadRect& rc = tList.aItems[iItem].rc;
+    Pad::SetPointer(static_cast<float>(rc.nLeft + rc.nRight) * 0.5f, static_cast<float>(rc.nTop + rc.nBottom) * 0.5f);
+}
+
+// Whether a panel or the control panel lies there, and not the world.
+bool IsCovered(float fX, float fY) {
+    const uint32_t nBorder = UI::Path::DrawGetTypeOfBorder();  // 1: a panel on the right, 2: on the left, 3: on both
+    return fY >= static_cast<float>(UI::Inv::ScreenSizeY - 0x2f) || (nBorder & (fX >= static_cast<float>(UI::ui::ScreenSizeX) * 0.5f ? 1 : 2));
+}
+
+// An item in the hand lies where it was lifted from until the player moves on: the same press puts it back.
+void StepLift(const Pad::Intent& tIntent, const PanelList& tList, bool bHand, uint64_t nNowMs) {
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    if (s_tLift.nUntilMs && (nNowMs > s_tLift.nUntilMs || fX != s_tLift.fX || fY != s_tLift.fY)) {
+        s_tLift.nUntilMs = 0;
+    }
+    if (bHand && s_tLift.nUntilMs) {
+        const Pad::PadRect& rc = s_tLift.tFrom.rc;
+        for (int i = 0; i < tList.nItems; i++) {
+            const Pad::SnapItem& t = tList.aItems[i];
+            if (t.eGroup == Pad::kSnapGrid && t.nId == s_tLift.tFrom.nId && t.rc.nLeft >= rc.nLeft && t.rc.nTop >= rc.nTop &&
+                t.rc.nRight <= rc.nRight && t.rc.nBottom <= rc.nBottom) {
+                PointAt(tList, i);
+                break;
+            }
+        }
+        s_tLift.nUntilMs = 0;
+    }
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY);
+    if (!bHand && Pad::IsPressed(tIntent, Pad::kCmdMenuSelect) && iUnder >= 0 && tList.aItems[iUnder].eGroup == Pad::kSnapGrid) {
+        s_tLift = {tList.aItems[iUnder], fX, fY, nNowMs + kLiftMs};
+    }
+}
+
+// With an item in the hand B closes nothing, and A away from the places for it does something only in the open world: the game drops it there.
+void HoldItem(Pad::Intent* pIntent, const PanelList& tList) {
+    if (Pad::IsPressed(*pIntent, Pad::kCmdMenuBack)) {
+        pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuBack);
+        UNIT::UnitSnd::PlayPlayerSound(UNIT::Player::GetPlayerUnitUI(), kSoundCannot);
+    }
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    if (Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY) < 0 && IsCovered(fX, fY)) {
+        pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuSelect);
+    }
+}
+
+}  // namespace
+
+void LeavePanels() {
+    s_tGuard = {};
+    s_tLift = {};
+}
+
+void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
+    if (!StepGuard(&s_tGuard, ScreenKey(), false, nNowMs, pIntent) || pIntent->eDevice != Pad::kDevicePad) {
+        return;
+    }
+    s_tLift = {};
+    PanelList tList;
+    ListPanels(&tList);
+    if (tList.iFirst >= 0) {
+        PointAt(tList, tList.iFirst);
+    }
+}
+
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
-    // The panels' own snap items are still to come; without them the D-pad moves the pointer in steps.
+    PanelList tList;
+    ListPanels(&tList);
+    Pad::Intent tStep = tIntent;
+    if (tList.nItems) {
+        const bool bHand = HandItem() != nullptr;
+        StepLift(tStep, tList, bHand, nNowMs);
+        if (bHand) {
+            HoldItem(&tStep, tList);
+        }
+    }
     Pad::MenuView tView = {};
     tView.szName = "panel";
     tView.eDpad = Pad::kDpadSnap;
+    tView.pItems = tList.aItems;
+    tView.nItems = tList.nItems;
     tView.nCurrentTab = -1;
-    Pad::StepMenu(tIntent, tView, nNowMs);
+    Pad::StepMenu(tStep, tView, nNowMs);
 }
 
 int ListPanelItems(Pad::SnapItem* pItems, int nMax) {
-    return 0;
+    PanelList tList;
+    ListPanels(&tList);
+    const int nItems = tList.nItems < nMax ? tList.nItems : nMax;
+    for (int i = 0; i < nItems; i++) {
+        pItems[i] = tList.aItems[i];
+    }
+    return nItems;
 }
 
 }  // namespace D2Client::Input
