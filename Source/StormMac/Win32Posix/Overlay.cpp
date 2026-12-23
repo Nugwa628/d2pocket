@@ -1422,6 +1422,7 @@ void DrawOverlay() {
     if (!pRenderer) {
         return;
     }
+    NoteFrameDrawn();  // every path from here on ends with the game's picture on the screen
     if (IsRemapScreenOpen() || eView == kOverlayRemap) {
         DrawRemapScreen(pRenderer);
         return;
