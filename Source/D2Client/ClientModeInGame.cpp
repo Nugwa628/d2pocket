@@ -113,8 +113,13 @@ void __fastcall SetScreenResolution(DWORD RequestedScreenModeMaybe) {
         }
       case 2:
         {
+#if D2_BACKEND_POSIX
+          // 800x600, or wide (Source/D2gfx/Src/InGameSize.h).
+          D2gfx::D2GFX::GetWindowSizeByResolutionMode(2, &UI::ui::ScreenSizeX, &UI::Inv::ScreenSizeY);
+#else
           UI::ui::ScreenSizeX = 800;
           UI::Inv::ScreenSizeY = 600;
+#endif
           UI::Inv::nScreenMode = 1;
           break;
         }

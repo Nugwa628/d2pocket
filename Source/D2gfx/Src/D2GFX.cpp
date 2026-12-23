@@ -28,6 +28,7 @@
 // The Win32Posix builds (the modern Mac, Linux) render through D2Uni, the software renderer, on
 // SDL3; D2OpenGL, as the 1.14d Intel Mac renders, once it is linked in (D2_RENDERER_OPENGL).
 #include "Source/D2Uni/D2Uni.h"
+#include "Source/D2gfx/Src/InGameSize.h"
 #if D2_RENDERER_OPENGL
 #include "Source/D2OpenGL/Src/D2gfxRenderer.h"
 #endif
@@ -520,6 +521,22 @@ void __stdcall ShowOSCursor() {
 }
 #endif
 
+#if D2_BACKEND_POSIX
+// Whether mode 2 is the wide one (InGameSize.h). D2Uni only: D2OpenGL draws mode 2 at 800x600.
+static bool sIsInGameWide() {
+    return eRendererMode == RENDERER_Unused2 && InGameSize::IsWide();
+}
+
+// The wide build's window follows every mode change, windowed or not and whatever its size was:
+// the viewport and the pointer are scaled by the client size. Its place is kept.
+static void sFitClientToResolutionMode(int32_t nResolutionMode) {
+    int nWidth;
+    int nHeight;
+    GetWindowSizeByResolutionMode(nResolutionMode, &nWidth, &nHeight);
+    SetWindowPos(hwndD2GFX_Window, HWND_NOTOPMOST, 0, 0, nWidth, nHeight, 0x16);
+}
+#endif
+
 // 1.14d mac: 002b56e7
 void __stdcall GetWindowSizeByResolutionMode(int32_t nResolutionMode, int * nWidth, int * nHeight) {
     int32_t nLine;
@@ -528,9 +545,15 @@ void __stdcall GetWindowSizeByResolutionMode(int32_t nResolutionMode, int * nWid
         *nWidth = 640;
       *nHeight = 480;
       return;
-      case 1:
-
       case 2:
+#if D2_BACKEND_POSIX
+        if (sIsInGameWide()) {
+          InGameSize::Get(nWidth, nHeight);
+          return;
+        }
+#endif
+
+      case 1:
         *nWidth = 800;
       *nHeight = 600;
       return;
@@ -833,6 +856,12 @@ BOOL __stdcall ResizeWindow(int32_t nResolution, BOOL bForceResize) {
     int32_t nOldResolution = gnD2GFXResolutionMode;
     BOOL bResult = 1;
     if (nOldResolution != nResolution || bForceResize != 0) {
+#if D2_BACKEND_POSIX
+      // Modes 1 and 2 are the same picture unless mode 2 is wide.
+      if (sIsInGameWide()) {
+        bForceResize = 1;
+      }
+#endif
       if (bForceResize == 0 && ((nResolution == 2 && nOldResolution == 1) || (nResolution == 1 && nOldResolution == 2))) {
         gnD2GFXResolutionMode = nResolution;
       } else {
@@ -868,6 +897,11 @@ BOOL __stdcall ResizeWindow(int32_t nResolution, BOOL bForceResize) {
     }
 
     gnD2GFXResolutionMode = nResolution;
+#if D2_BACKEND_POSIX
+    if (sIsInGameWide()) {
+      sFitClientToResolutionMode(nResolution);
+    } else
+#endif
     if (bD2GFX_Windowed == 1) {
       tagRECT rcCurrentClient = {0};
       GetClientRect(hwndD2GFX_Window, &rcCurrentClient);
@@ -895,6 +929,12 @@ BOOL __stdcall UpdateWindowSize(int32_t nResolutionMode) {
     }
 
     gnD2GFXResolutionMode = nResolutionMode;
+#if D2_BACKEND_POSIX
+    if (sIsInGameWide()) {
+      sFitClientToResolutionMode(nResolutionMode);
+      return 1;
+    }
+#endif
     if (bD2GFX_Windowed == 1) {
       HWND hWnd = hwndD2GFX_Window;
       RECT rcClient = { 0 };
@@ -947,6 +987,13 @@ BOOL __stdcall BeginCutScene() {
       exit(-1);
     }
 
+#if D2_BACKEND_POSIX
+    // The movie's surface is 640x480, 4:3 as the menus are but not the wide game; EndCutScene
+    // resizes to the mode it goes back to.
+    if (gnD2GFXResolutionMode == 2 && sIsInGameWide()) {
+      sFitClientToResolutionMode(0);
+    }
+#endif
     BOOL bResult = RENDERER_CurrentRenderedFunctions->nfpBeginCutScene();
     return bResult;
 }
