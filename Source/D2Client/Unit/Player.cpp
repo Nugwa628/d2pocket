@@ -2,6 +2,7 @@
 
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Client/Game/Select.data.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/D2ClientStrc.h"
 #include "Source/D2Client/D2LightMapStrc.h"
@@ -1963,12 +1964,23 @@ static BOOL sPadBeginClick(D2UnderMouseStrc* pMouse, PadPhase ePhase, D2UnitStrc
     return TRUE;
 }
 
+static bool sPadIsMouseHeld() {
+    return GAME::Game::GetQueuedPrimaryClick() || GAME::Game::GetQueuedSecondaryClick();
+}
+
 // Not through the mouse's button-up handlers: they walk on to the cursor and need a player.
 static PadPressResult sPadEndPress() {
     D2UnderMouseStrc mouse;
     memset(&mouse, 0, sizeof(mouse));
     mouse.flags = 0x10;
     IsUnitNotMoving(&mouse);
+    if (sPadIsMouseHeld()) {
+      // The press state is the mouse's too: its button goes on with what it was pressed on.
+      mouse.flags = 4;
+      mouse.pTarget = GAME::Select::GetSelectedUnit();
+      IsUnitNotMoving(&mouse);
+      return PAD_PRESS_DONE;
+    }
     // The handlers leave the selection locked, which would keep the mouse from picking a unit.
     GAME::Select::ClearSelectedUnit();
     return PAD_PRESS_DONE;
@@ -2014,7 +2026,33 @@ PadMoveResult PadMove(int nX, int nY, BOOL bRun, float fMaxTiles) {
     return sMovePlayerToPosition(sPadCanRun(pPlayer, bRun) ? UNITMODEACTION_INTERACT_ALT : UNITMODEACTION_INTERACT, pPlayer, nX, nY) ? PAD_MOVE_SENT : PAD_MOVE_NO_PATH;
 }
 
+namespace {
+
+// Keeps the target of a mouse button that is held while the pad acts: the handlers select what the pad acts on, or nothing.
+class PadKeepMouseTarget {
+public:
+    PadKeepMouseTarget() = default;
+    ~PadKeepMouseTarget() {
+      if (bHeld) {
+        _Selection::eSelectedUnitType = eType;
+        _Selection::nSelectedUnitGUID = nGUID;
+        _Selection::bHasSelectedUnit = bHas;
+        _Selection::bCanSelectUnit = bLocked;
+      }
+    }
+
+private:
+    const bool bHeld = sPadIsMouseHeld();
+    const decltype(_Selection::eSelectedUnitType) eType = _Selection::eSelectedUnitType;
+    const decltype(_Selection::nSelectedUnitGUID) nGUID = _Selection::nSelectedUnitGUID;
+    const decltype(_Selection::bHasSelectedUnit) bHas = _Selection::bHasSelectedUnit;
+    const decltype(_Selection::bCanSelectUnit) bLocked = _Selection::bCanSelectUnit;
+};
+
+}  // namespace
+
 PadPressResult PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun, BOOL bStandStill) {
+    const PadKeepMouseTarget tMouse;
     if (ePhase == PAD_UP) {
       return sPadEndPress();
     }
@@ -2057,6 +2095,7 @@ PadPressResult PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, in
 
 // Straight to the interaction, not through the left click: the left skill's own target search could make it an attack.
 PadPressResult PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun) {
+    const PadKeepMouseTarget tMouse;
     if (ePhase == PAD_UP) {
       return sPadEndPress();
     }
