@@ -49,6 +49,8 @@ static uint16_t s_wszExit[] = {'E', 'X', 'I', 'T', ' ', 'D', '2', 0};
 static uint16_t s_wszCancel[] = {'C', 'A', 'N', 'C', 'E', 'L', 0};
 static uint16_t s_wszNo[] = {'N', 'O', 0};
 static uint16_t s_wszOther[] = {'E', 'X', 'I', 'T', 0};
+static uint16_t s_wszSingle[] = {'S', 'I', 'N', 'G', 'L', 'E', 0};
+static uint16_t s_wszCreate[] = {'C', 'R', 'E', 'A', 'T', 'E', 0};
 
 // ---- stand-ins for the game ----
 
@@ -68,7 +70,12 @@ void* __fastcall AllocClientMemory(size_t nSize, char*, int32_t, int32_t) { retu
 
 namespace D2Lang::StrTable::strtable {
 uint16_t* __fastcall GetLocaleString(uint16_t nString) {
-    return nString == 0x13F5 ? s_wszExit : nString == 0x13EF ? s_wszCancel : nString == 0x142F ? s_wszNo : s_wszOther;
+    return nString == 0x13F5   ? s_wszExit
+           : nString == 0x13EF ? s_wszCancel
+           : nString == 0x142F ? s_wszNo
+           : nString == 0x13F2 ? s_wszSingle
+           : nString == 0x2A50 ? s_wszCreate
+                               : s_wszOther;
 }
 }  // namespace D2Lang::StrTable::strtable
 
@@ -606,10 +613,11 @@ static BOOL __stdcall OnKeyNothing(D2ControlMsg*) {
     return 0;
 }
 
-static void TestArrow() {
+// The character list's first slot, with its selection frame on it.
+static ::D2WinImage s_tFrame;
+
+static void AddSlot() {
     static ::D2WinTextBox s_tSlot;
-    static ::D2WinImage s_tFrame;
-    ListScreen();
     memset(&s_tSlot, 0, sizeof(s_tSlot));
     s_tSlot.sControl.neD2FormType = FORM_TextBox;
     s_tSlot.sControl.dwState = 5;
@@ -633,6 +641,11 @@ static void TestArrow() {
     s_tFrame.sControl.fpOnPress = nullptr;
     WinMain_::FormsAddControlToGlobalList(&s_tSlot.sControl);
     WinMain_::FormsAddControlToGlobalList(&s_tFrame.sControl);
+}
+
+static void TestArrow() {
+    ListScreen();
+    AddSlot();
     Turn();
     Nudge();
     PointAt(137, 132);
@@ -1105,6 +1118,94 @@ static void TestStickAfterGame() {
     Tilt(0);
 }
 
+// A press made before the menu after a game was drawn must not start anything.
+static void TestEarlyPress() {
+    ListScreen();
+    AfterGame();
+    Turn();
+    CHECK(PointerIsAt(314, 309), "after a game the pointer is on Single Player");
+
+    ListScreen();
+    Set(SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Turn();
+    AfterGame();
+    Turn();
+    Hold(1000);
+    CHECK(!Pressed(kPlay), "A held from before the game answers nothing");
+    Set(SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Turn();
+    CHECK(!Pressed(kPlay), "nor does letting it go");
+
+    AfterGame();
+    Turn();
+    Wait(100);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    Wait(200);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(!Pressed(kPlay), "A 100 and 300 ms after the menu comes does nothing");
+    Wait(300);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kPlay) == 1, "600 ms after, it does");
+
+    ListScreen();
+    AfterGame();
+    Turn();
+    s_nSimMs += 2000;  // the first draw
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(!Pressed(kPlay), "A seen after a slow first draw is still too early");
+    Wait(520);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kPlay) == 1, "and one after the time acts");
+}
+
+static void TestFirstChoice() {
+    ListScreen();
+    PointAt(700, 100);
+    SingleMenu();
+    Turn();
+    CHECK(PointerIsAt(314, 309), "back on the main menu the pointer is on Single Player");
+
+    // The mouse or a finger: the pointer is theirs, on a new screen and after a game.
+    PushMouse(SDL_EVENT_MOUSE_MOTION, 700, 100);
+    ClearForms();
+    Add(kOk, 351, 337);
+    Turn();
+    SingleMenu();
+    Turn();
+    D2Win::PadForms::Leave();
+    Turn();
+    CHECK(Pad::ActiveDevice() == Pad::kDeviceMouse && PointerIsAt(700, 100), "it stays where the mouse left it");
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(PointerIsAt(314, 309) && !Pressed(kPlay), "the pad's first press off everything only brings the pointer back");
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kPlay) == 1, "the second presses");
+
+    PushMouse(SDL_EVENT_MOUSE_MOTION, 314, 418);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(PointerIsAt(314, 418) && Pressed(kOther) == 1, "one that the mouse left on a button is pressed at once");
+
+    // A fresh character list: the button for a new one, never Delete; with a character chosen, that one.
+    ListScreen();
+    SingleMenu();
+    Turn();
+    ClearForms();
+    Add(kDelete, 433, 528);
+    Add(kOk, 33, 528, 0, 0, 0x2A50);
+    Turn();
+    CHECK(PointerIsAt(83, 513), "an empty list: Create New");
+    SingleMenu();
+    Turn();
+    ClearForms();
+    Add(kDelete, 433, 528);
+    Add(kOk, 33, 528, 0, 0, 0x2A50);
+    AddSlot();
+    Turn();
+    CHECK(PointerIsAt(137, 132), "a list with a chosen character: that one");
+    Wait(520);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(s_nEnters == 1 && !Pressed(kDelete) && !Pressed(kOk), "A enters with it");
+}
+
 // No button of the front end may lie on a point where a press is cancelled: the middle column's neighbours in row 0.
 static void TestCancelPoints() {
     static const char* const kTables[] = {"D2Launch/Src/MainMenus.cpp", "D2Multi/Src/ChatDlg.cpp", "D2Multi/OOGUtilities.cpp"};
@@ -1239,6 +1340,8 @@ int RunFormsTests() {
     AttachPad();
     TestMouse();
     TestStickAfterGame();
+    TestEarlyPress();
+    TestFirstChoice();
     TestAndroidBack();
     TestHints();
     TestScreenNumber();

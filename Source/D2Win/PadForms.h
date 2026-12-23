@@ -18,7 +18,7 @@ constexpr int kMaxHints = 2;
 void Frame();
 
 // After a message loop, before its last draw, which a loading screen keeps up: no hint of the menu stays on it. The next screen comes after a
-// game: the stick counts once centred.
+// game: the stick counts once centred, and no press made before that screen is drawn answers it.
 void Leave();
 
 // Changes when another form, or a box over it, comes up, and not while a screen stays up. Each frame's goes to Pad::SetTouchScreen.

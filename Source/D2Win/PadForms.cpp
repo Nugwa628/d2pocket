@@ -44,6 +44,10 @@ constexpr int kVkEscape = 0x1B;
 constexpr uint16_t kExitGameString = 0x13F5;  // "Exit Diablo II", on the main menu's button alone
 constexpr uint16_t kCancelString = 0x13EF;
 constexpr uint16_t kNoString = 0x142F;
+constexpr uint16_t kSinglePlayerString = 0x13F2;
+constexpr uint16_t kCreateCharString = 0x2A50;  // "Create New Character", on the character list alone
+// A menu loop draws within this of its first turn: it draws every 40 ms.
+constexpr uint64_t kFirstDrawMs = 50;
 // Windows' double-click time: a second press sooner than that was meant for the screen before.
 constexpr uint64_t kNewScreenMs = 500;
 constexpr uint64_t kClicks = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse);
@@ -91,6 +95,8 @@ struct Screen {
     uint64_t nForms;
     uint64_t nPopup;
     uint64_t nHoldUntilMs;  // no clicks before this
+    uint64_t nDrawnByMs;    // nonzero after a game until the new screen has had time to be drawn
+    bool bModal;            // a box was up
     // The stick and the D-pad each on its own: a worn stick that never rests must not take the D-pad with it.
     bool bStick, bDpad;        // used in the last step
     bool bOldStick, bOldDpad;  // since before the change, in a modal box since before clicks count: no answer to what the screen shows
@@ -98,7 +104,9 @@ struct Screen {
 
 Screen gScreen;
 
-bool gbStickWaits;  // a game lies behind and the stick has not been centred since
+// Set by Leave: a menu loop has ended, so a game lies between the last screen and the next.
+bool gbAfterLoop;
+bool gbStickWaits;  // the stick has not been centred since
 
 // The controls that get input: the modal box to the list's end, or all of them.
 D2ControlStrc* ActiveForms() {
@@ -526,29 +534,50 @@ ScreenHash HashScreen() {
     return tHash;
 }
 
-// Looks for a new screen, and starts or ends the time without clicks. True when a modal box has opened.
-bool StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs) {
+// How the screen under the pad changed since the last step.
+enum Change {
+    kSameScreen,  // also when a box has closed
+    kNewScreen,
+    kNewBox,
+    kPadTakesOver,  // the mouse or a finger had the screen until now
+};
+
+// Looks for a new screen, and starts or ends the time without clicks.
+Change StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs, bool bAfterLoop) {
     const auto [nForms, nPopup] = HashScreen();
-    const bool bNewForms = gScreen.bKnown && nForms != gScreen.nForms;
+    const bool bModal = Src::D2WinMain::pFormImage != nullptr;
+    const bool bNewForms = bAfterLoop || (gScreen.bKnown && nForms != gScreen.nForms);
+    Change eChange = gScreen.bKnown ? kSameScreen : kPadTakesOver;
+    if (bNewForms) {
+        eChange = bModal ? kNewBox : gScreen.bModal && !bAfterLoop ? kSameScreen : kNewScreen;
+    }
     if (bNewForms || (gScreen.bKnown && nPopup != gScreen.nPopup)) {
         gScreen.nHoldUntilMs = nNowMs + kNewScreenMs;
         gScreen.bOldStick = gScreen.bStick;
         gScreen.bOldDpad = gScreen.bDpad;
         gTap.pFrame = nullptr;
     }
+    // After a game the first draw can take long, and a press made during it must not answer a screen nobody has seen.
+    if (bAfterLoop) {
+        gScreen.nDrawnByMs = nNowMs + kFirstDrawMs;
+    } else if (gScreen.nDrawnByMs && nNowMs >= gScreen.nDrawnByMs) {
+        gScreen.nDrawnByMs = 0;
+        gScreen.nHoldUntilMs = gScreen.nHoldUntilMs ? nNowMs + kNewScreenMs : 0;
+    }
     gScreen.bKnown = true;
+    gScreen.bModal = bModal;
     gScreen.nForms = nForms;
     gScreen.nPopup = nPopup;
     // In a modal box a slip could go from No to Yes: a push neither ends the time nor counts when it began in it.
-    const bool bHeldBack = Src::D2WinMain::pFormImage && nNowMs < gScreen.nHoldUntilMs;
+    const bool bHeldBack = bModal && nNowMs < gScreen.nHoldUntilMs;
     gScreen.bStick = tIntent.fMoveX != 0 || tIntent.fMoveY != 0;
     gScreen.bDpad = ((tIntent.nDown | tIntent.nPressed) & kDirections) != 0;
     gScreen.bOldStick = gScreen.bStick && (gScreen.bOldStick || bHeldBack);
     gScreen.bOldDpad = gScreen.bDpad && (gScreen.bOldDpad || bHeldBack);
-    if (!Src::D2WinMain::pFormImage && ((gScreen.bStick && !gScreen.bOldStick) || (gScreen.bDpad && !gScreen.bOldDpad))) {
+    if (!bModal && ((gScreen.bStick && !gScreen.bOldStick) || (gScreen.bDpad && !gScreen.bOldDpad))) {
         gScreen.nHoldUntilMs = 0;
     }
-    return bNewForms && Src::D2WinMain::pFormImage;
+    return eChange;
 }
 
 // The button the Escape key presses (InputFormEscapeKey, then the buttons' hotkeys), or nullptr.
@@ -595,6 +624,22 @@ int OnlyButton(bool (*pfnTest)(const D2ControlStrc*)) {
         }
     }
     return iOnly;
+}
+
+// The usual first choice of a screen that has one, or -1: Single Player on the main menu; on the character list the chosen character,
+// else the button for a new one. Never a button that deletes.
+int FirstChoice() {
+    int iCreate = -1;
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (gForms.apControls[i]->neD2FormType != FORM_Button) {
+            continue;
+        }
+        if (HasLabel(gForms.apControls[i], kSinglePlayerString)) {
+            return i;
+        }
+        iCreate = HasLabel(gForms.apControls[i], kCreateCharString) ? i : iCreate;
+    }
+    return iCreate >= 0 && SelectedSlot() >= 0 ? SelectedSlot() : iCreate;
 }
 
 // A new box's safe answer: its Escape button, or without one its only No or Cancel. An Escape button off the screen (the difficulty box's) is no item.
@@ -692,6 +737,8 @@ void Frame() {
     const uint64_t nNowMs = Pad::NowMs();
     Pad::Intent tIntent;
     const bool bInput = Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
+    const bool bAfterLoop = gbAfterLoop;
+    gbAfterLoop = false;
     // A stick still held from the game does not drive the menus: it counts again once it has been centred.
     gbStickWaits = gbStickWaits && (tIntent.fMoveX != 0 || tIntent.fMoveY != 0);
     if (gbStickWaits) {
@@ -709,9 +756,9 @@ void Frame() {
         return;
     }
     Pad::MenuView tView = {"front end", Pad::kDpadSnap, false, nullptr, 0, -1};
-    bool bNewBox = false;
+    Change eChange = kSameScreen;
     if (tIntent.eDevice == Pad::kDevicePad) {
-        bNewBox = StepScreen(tIntent, nNowMs);
+        eChange = StepScreen(tIntent, nNowMs, bAfterLoop);
         if (nNowMs < gScreen.nHoldUntilMs) {
             tIntent.nPressed &= ~kClicks;
         }
@@ -725,10 +772,22 @@ void Frame() {
         gScreen = {};
     }
     // This runs on every idle loop turn: at rest StepMenu sends nothing and needs no items, so the forms are not read.
-    if (bInput || gTap.pFrame || bNewBox) {
+    if (bInput || gTap.pFrame || eChange != kSameScreen) {
         ReadForms();
-        if (bNewBox) {
+        if (eChange == kNewBox) {
             PointAtSafeAnswer();
+        }
+        const int iFirst = eChange == kNewScreen || eChange == kPadTakesOver ? FirstChoice() : -1;
+        if (iFirst >= 0) {
+            float fX, fY;
+            Pad::GetPointer(&fX, &fY);
+            // A pointer that the mouse or a finger left on something stays; off everything, the pad's first press only brings it back.
+            if (eChange == kNewScreen) {
+                PointAt(gForms.aItems[iFirst].rc);
+            } else if (Pad::SnapItemAt(gForms.aItems, gForms.nItems, fX, fY) < 0) {
+                PointAt(gForms.aItems[iFirst].rc);
+                tIntent.nPressed &= ~(kClicks | kDirections);
+            }
         }
         StepBack(&tIntent);
         tView.pItems = gForms.aItems;
@@ -744,6 +803,7 @@ void Frame() {
 
 void Leave() {
     Pad::SetHints(nullptr, 0);
+    gbAfterLoop = true;
     gbStickWaits = true;
 }
 
