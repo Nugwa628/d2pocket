@@ -1070,7 +1070,8 @@ void Slot(const Pad::TouchControl& tControl, const char* szName, const Look& tLo
     const float fWidth = 2.0f * tControl.fHalfWidth, fHeight = 2.0f * tControl.fHalfHeight;
     const float fCorner = fHeight * 0.18f;
     const float fInWidth = fWidth - 2.0f * tLook.fEdge, fInHeight = fHeight - 2.0f * tLook.fEdge;
-    const float fRim = tLook.bPressed ? tLook.fRim * 2.6f : tLook.fRim;
+    constexpr float kArmedRim = 2.6f;  // times a resting rim
+    const float fRim = tLook.bPressed ? tLook.fRim * kArmedRim : tLook.fRim;
     // Names are read over the scenery, so the face is denser than a button's.
     Box(fX, fY, fInWidth, fInHeight, fCorner - tLook.fEdge,
         Fade(tLook.bPressed ? kPressedFill : kDark, SDL_min(1.0f, fOpacity * (tLook.bPressed ? 1.6f : 1.3f))));
@@ -1088,12 +1089,16 @@ void Slot(const Pad::TouchControl& tControl, const char* szName, const Look& tLo
     const float fCap = SDL_min(fHeight * (bStacked ? 0.19f : 0.24f), fWidth * 0.125f);
     const float fLeft = fX - tControl.fHalfWidth, fPad = SDL_min(fHeight, fWidth) * 0.07f + tLook.fRim;
     float fMiddle = fX, fMost = fWidth - 2.0f * fPad, fNameY = fY + fHeight * 0.14f, fStep = fHeight * 0.135f;
-    const SDL_FColor tNumber = Fade(kGold, tLook.fText);
+    const SDL_FColor tNumber = tLook.bPressed ? tInk : Fade(kGold, tLook.fText);  // gold is lost on the armed face
     if (bStacked) {
-        CentredText(tControl.szLabel, fX, fY - fHeight * 0.3f, fCap * 0.9f, fMost, tNumber);
+        CentredText(tControl.szLabel, fX, fY - fHeight * 0.28f, fCap * 0.9f, fMost, tNumber);
     } else {
-        const float fColumn = TextWidth("12", fCap) + 2.0f * fPad;
-        CentredText(tControl.szLabel, fLeft + fColumn * 0.5f, fY, fCap, fColumn, tNumber);
+        // Inside the armed rim (a box's line lies inward) and a letter's stroke, armed or not, so that nothing moves as a slot is armed.
+        const TextStyle tStyle = StyleFor(fCap);
+        const float fFrame = kArmedRim * tLook.fRim + 2.0f * tLook.fEdge + tStyle.fHalf + tStyle.fOutline;
+        const float fDigits = TextWidth("12", fCap);
+        const float fColumn = fFrame + fDigits + fPad;
+        CentredText(tControl.szLabel, fLeft + fFrame + 0.5f * fDigits, fY, fCap, fDigits, tNumber);
         fMost = fWidth - fColumn - fPad;
         fMiddle = fLeft + fColumn + fMost * 0.5f;
         fNameY = fY;
