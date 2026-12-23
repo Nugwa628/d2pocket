@@ -3,6 +3,7 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include <iterator>
 #include <math.h>
 
 #include "Source/D2Client/D2ClientRoot.h"
@@ -229,11 +230,14 @@ struct SkillPlace {
     int nY;
 };
 
-// Whether a summon can appear at a point: nothing solid on the way, nor what a skill that needs sight of the point is refused for.
+// Whether the game lets a summon be cast at a point: its own test, by the skill's lineofsight value; without one it asks for no sight.
 bool CanSummonAt(D2UnitStrc* pPlayer, int nSkillId, int nX, int nY) {
+    static constexpr int32_t kSightMasks[] = {0, 0x4, 0x1c09, 0x180, 0x804, 0x805};
     const D2SkillsTxt* pRecord = D2Common::Skills::GetLine(static_cast<eD2Skills>(nSkillId));
-    const int32_t eBlocking = COLLIDE_WALL | COLLIDE_DOOR | (pRecord && pRecord->lineofsight ? COLLIDE_BLOCK_UNITS : 0);
-    return D2Common::Skills::HasLineOfSightToUnit(nX, nY, pPlayer, eBlocking) != 0;
+    if (!pRecord || pRecord->lineofsight >= std::size(kSightMasks)) {
+        return false;
+    }
+    return pRecord->lineofsight == 0 || D2Common::Skills::HasLineOfSightToUnit(nX, nY, pPlayer, kSightMasks[pRecord->lineofsight]);
 }
 
 // False when there is nothing to use it on. The skill must be selected.
