@@ -33,7 +33,7 @@ enum PadButton : uint8_t {
     kPadPaddle2,  // upper left
     kPadPaddle3,  // lower right
     kPadPaddle4,  // lower left
-    kPadLeftStickUp,  // a stick direction is down past Settings::fStickPress, and only the stick's stronger axis
+    kPadLeftStickUp,  // the stick on the left of the pad, also under Settings::bSwapSticks; down past fStickPress, its stronger axis only
     kPadLeftStickDown,
     kPadLeftStickLeft,
     kPadLeftStickRight,
@@ -66,7 +66,7 @@ struct PadRaw {
     float afAxes[kPadAxisCount];  // sticks -1 to 1, right and down positive; triggers 0 to 1
 };
 
-// The same pad after NormalizePad.
+// The same pad after NormalizePad. Left and right are the pad's own: bSwapSticks has no effect here, so labels and bindings stay right.
 struct PadState {
     bool bConnected;
     uint32_t nButtons;  // ButtonBit mask, with the triggers and the stick directions
@@ -183,7 +183,7 @@ struct Settings {
     uint32_t nRepeatDelayMs = 400;
     uint32_t nRepeatIntervalMs = 120;
     float fPointerSpeed = 1.0f;  // a factor on the menu pointer's speed
-    bool bSwapSticks = false;    // the right stick walks, the left aims
+    bool bSwapSticks = false;    // the right stick walks and moves the menu pointer, the left aims; bindings are not swapped
     bool bLabelToggle = false;   // kCmdItemLabels flips the labels instead of showing them while held
     bool bAutoGold = false;
     bool bTouchControls = true;  // false: no touch controls, the first finger is the mouse
@@ -220,7 +220,8 @@ enum InputDevice : uint8_t {
     kDeviceTouch,
 };
 
-// One step of one source, or of the active one (ReadIntent). A zeroed Intent is "at rest".
+// One step of one source, or of the active one (ReadIntent). A zeroed Intent is "at rest". Handle nReleased before nPressed: in a step
+// where the device changes they come from different devices, and a command can be in both.
 struct Intent {
     InputDevice eDevice;
     Context eContext;    // the one it was made for
@@ -251,9 +252,10 @@ struct PadLogic;
 
 PadLogic* CreatePadLogic();  // at rest; never NULL
 void DestroyPadLogic(PadLogic* pLogic);
-// Dead zones, the trigger and stick directions as buttons, swapped sticks. NaN and a disconnected pad give rest.
+// Dead zones, and the trigger and stick directions as buttons. Sticks are not swapped here. NaN and a disconnected pad give rest.
 void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pState);
 // One step. A button down when the context changes must be released first; a command stays down until its button is up, whatever the layer.
+// bSwapSticks takes effect here, on fMove and fAim only.
 void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSettings, Context eContext, uint64_t nNowMs,
                   Intent* pIntent);
 // Lets go of everything: the next step reports it in nReleased, and buttons still down must be released first.
@@ -280,19 +282,25 @@ CaptureResult StepCapture(CaptureState* pCapture, const PadState& tState, const 
 
 // SDL's millisecond clock: the nNowMs of every call here. Pure code never reads it.
 uint64_t NowMs();
-// The device last used. Only real use changes it: input this layer makes itself does not (SendSyntheticEvent, UserInternal.h).
+// The device last used; the mouse again when the active pad leaves. Only real use changes it: input this layer makes itself does not
+// (SendSyntheticEvent, UserInternal.h).
 InputDevice ActiveDevice();
 // Real use of a device: called by the event switch for mouse, keys and fingers, by UserGamepad.cpp for a button or a tilted stick.
+// Another device's use is ignored while a pad button is down, a stick is tilted or a finger is on a touch control, so mouse jitter does
+// not stop a character. The mouse, the keyboard and a tap work in the game all the same.
 void NoteDeviceUse(InputDevice eDevice);
 // The context of the last ReadIntent; kContextMenu before the first.
 Context CurrentContext();
 bool IsPadConnected();  // any pad, used or not
 // The active pad: the first one used, until it leaves. All zero without one.
 void GetPadRaw(PadRaw* pRaw);
-// One step of the pad alone. Without a pad, or during a capture, it gives rest (and first the releases).
+// One step of the pad alone, for ReadIntent and nobody else: a second call would take the edges. Without a pad, or during a capture, it
+// gives rest (and first the releases).
 void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 // One step of pad and touch, once a frame from Input::Frame or PadForms::Frame: the active device's intent. False when all at rest.
-bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);  // a step where the device changes gives the old one's releases
+// A step where the device changes gives the old one's releases together with the new one's first press; eDevice is the new one. When the
+// context or the device changed since the last call, it calls ReleasePointer first, before ReadTouchIntent.
+bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 // Lets go of everything the pad holds: called on focus loss, and by whoever opens a modal screen.
 void ResetPad();
 
@@ -394,18 +402,20 @@ enum PadKey : uint8_t {
 bool GetGameSize(int* pnWidth, int* pnHeight);
 // The pointer in game pixels, fractions kept here: GetCursorPos can be a frame behind on desktop, where a warp comes back late.
 void GetPointer(float* pfX, float* pfY);
-// Puts the pointer there, held inside the picture, with SetCursorPos: hover follows by itself.
+// Puts the pointer there, held inside the picture, with SetCursorPos: hover follows by itself. Does nothing but keep the fraction when the
+// cursor (GetCursorPos) is on that whole pixel already: SetCursorPos posts a message each time, and the menus draw only without one.
 void SetPointer(float fX, float fY);
 // Moves the pointer by a stick's screen direction for the time since the last call; 0,0 stops the clock.
 void StepPointer(float fX, float fY, uint64_t nNowMs);
-// Presses or releases a mouse button at the pointer. Pressing one that is down does nothing.
+// Presses or releases a mouse button at the pointer. Pressing one that is down, or releasing one that is not down from here, does nothing.
 void SetPointerButton(PointerButton eButton, bool bDown);
 // Goes to a point in game pixels and presses and releases the button there.
 void ClickAt(PointerButton eButton, float fX, float fY);
 // Presses or releases a key; TapKey does both.
 void SetKey(PadKey eKey, bool bDown);
 void TapKey(PadKey eKey);
-// Releases every button and key still held from here: on a context change, a device change and focus loss.
+// Releases every button and key still held from here; none held, nothing sent. ReadIntent calls it on a context or device change, the event
+// switch on focus loss.
 void ReleasePointer();
 
 enum DpadMode : uint8_t {
@@ -481,13 +491,13 @@ struct TouchLayout {
     bool bControls;  // false: no controls, so every finger is free for the pointer (a pad is connected, or they are switched off)
 };
 
-// What the first finger off the controls does as the mouse, in this step.
+// What the first finger off the controls does as the mouse, in this step. One that comes down outside rcPicture is ignored until it lifts.
 struct TouchPointer {
     bool bActive;   // fX,fY is where it is, or was when it lifted
     float fX;       // window pixels
     float fY;
     bool bPressed;   // game: press the left button now
-    bool bReleased;  // game: release it now (also when the finger is taken away)
+    bool bReleased;  // release it now: the finger lifted, was taken away, or the context changed under it (it is then ignored until it lifts)
     bool bClick;       // menu: a tap, on its release
     bool bRightClick;  // menu: held 0.4 s
 };
@@ -537,7 +547,9 @@ constexpr int kMaxHints = 48;
 void SetHints(const Hint* pHints, int nHints);
 // Draws the touch controls, the hints or the remapping screen over the finished frame. Called by D2Uni before each present.
 void DrawOverlay();
-// Between game and window pixels, through Win32Posix_GetViewport; false without a main window.
+// Between game and window pixels, through Win32Posix_GetViewport; false, with nothing written, without a main window. WindowToGame is also
+// false for a point outside the picture, on the black bars: *pfX,*pfY then lie outside the game's size, not moved to its edge. A finger that
+// slides there from inside may still use them, as SetPointer holds the pointer inside.
 bool GameToWindow(float fX, float fY, float* pfX, float* pfY);
 bool WindowToGame(float fX, float fY, float* pfX, float* pfY);
 

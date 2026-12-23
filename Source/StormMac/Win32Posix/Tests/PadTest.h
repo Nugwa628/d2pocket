@@ -3,9 +3,11 @@
 
 #include <stdio.h>
 
+extern int g_nPadChecks;
 extern int g_nPadFailures;
 
 inline void PadCheck(bool bOk, const char* szFile, int nLine, const char* szWhat) {
+    g_nPadChecks++;
     if (!bOk) {
         printf("FAIL %s:%d: %s\n", szFile, nLine, szWhat);
         g_nPadFailures++;

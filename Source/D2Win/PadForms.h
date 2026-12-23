@@ -7,7 +7,8 @@
 
 namespace D2Win::PadForms {
 
-// The one call from the menus' message loop (MessagePump): once per turn, so many times between two drawn frames.
+// The one call from the menus' message loop (MessagePump), on each turn that finds no message, before the frame is drawn: many times
+// between two drawn frames. The loop draws only on such a turn, so a message posted by every call halves the turns that can draw.
 void Frame();
 
 }  // namespace D2Win::PadForms

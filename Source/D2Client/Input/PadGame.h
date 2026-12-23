@@ -20,8 +20,13 @@ namespace D2Client::UNIT::Player {
 enum PadPhase {
     PAD_DOWN,
     PAD_HOLD,  // every tick while the button is held
-    PAD_UP,    // always sent once after PAD_DOWN; gets past the one-click-per-frame guard
+    PAD_UP,    // always sent once after PAD_DOWN, with the same hand; see below
 };
+
+// PAD_UP only ends the press: it reads no target, point or run flag, never moves the character (stopping is a PadMove), and is safe without a
+// player. It neither checks nor sets the one-click-per-frame guard, so a PAD_DOWN may follow it in the same frame.
+// The game keeps one press state for both hands: one press is open at a time across PadSkill (either hand) and PadInteract, and its PAD_UP
+// goes out before the next PAD_DOWN.
 
 enum PadMoveResult {
     PAD_MOVE_SENT,
@@ -129,7 +134,8 @@ int ListGameHints(Pad::Hint* pHints, int nMax);
 
 // ---- Assist.cpp (W14) ----
 
-// Item labels while kCmdItemLabels is held, or flipped on its release under bLabelToggle unless a belt button was used with it.
+// Item labels while kCmdItemLabels is held, or flipped on its release under bLabelToggle unless a belt button was used with it. Frame calls it
+// after every ReadIntent, in both contexts: a release in the menu context was taken away by the change, so it ends the hold and flips nothing.
 void StepLabels(const Pad::Intent& tIntent);
 // Whether the labels are on: the game's own flag (UI_HOLDALT), never a copy.
 bool AreLabelsShown();

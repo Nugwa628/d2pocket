@@ -247,7 +247,7 @@ struct State {
         float fInX, fInY;  // the nearest point SDL lets the pointer be at
         Uint64 nTimeNs;
     };
-    Warp aWarps[16];
+    Warp aWarps[64];  // more than a second of a pointer that moves every frame
     int nWarps;
     LPARAM nLastKeyLParam;  // for WM_CHAR from text input
 

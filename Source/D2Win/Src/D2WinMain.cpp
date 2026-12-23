@@ -1318,9 +1318,6 @@ BOOL __stdcall MessagePump(pfnFramePump pfnFrameCallback)
       // out-of-game menus run this one, the game MessageGameLoop. Both calls are empty
       // outside a development or loud build.
       D2CONTROL_Pump(); D2LOUD_GuardPump();
-#if !defined(_WIN32) && D2_BACKEND_POSIX
-      PadForms::Frame();
-#endif
       BOOL hasMessage;
 #if !defined(_WIN32) && D2_MAC_CARBON
       MAC_ProcessEvents();
@@ -1335,6 +1332,9 @@ BOOL __stdcall MessagePump(pfnFramePump pfnFrameCallback)
         /* MSG * lpMsg for TranslateMessage */ TranslateMessage(&windowMsg);
         /* MSG * lpMsg for DispatchMessageA */ DispatchMessageA(&windowMsg);
       } else {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        PadForms::Frame();
+#endif
         dwSleepMs = GetTickCount();
         dwSleepMs -= TickCountB;
         TickCountB = GetTickCount();
