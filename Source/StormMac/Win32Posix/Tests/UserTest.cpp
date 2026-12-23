@@ -501,6 +501,191 @@ static void CheckRemapHeld() {
     DetachPad(tPad);
 }
 
+// Pumps and gives the remapping screen one step.
+static void StepScreen() {
+    Pad::Intent t;
+    Drain();
+    Step(&t, Pad::kContextMenu);
+    Pad::StepRemapScreen(t, Pad::NowMs());
+    Drain();
+}
+
+static void TapPad(const TestPad& tPad, SDL_GamepadButton eButton, int nTimes = 1) {
+    for (int i = 0; i < nTimes; i++) {
+        PadSet(tPad, eButton, true);
+        StepScreen();
+        PadSet(tPad, eButton, false);
+        StepScreen();
+    }
+}
+
+// What the remapping screen refuses, driven with a pad: no change may leave the player without a way out.
+static void CheckRemapRules() {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    const Pad::Settings tSaved = Pad::GetSettings();
+    TestPad tPad = AttachPad();
+    Pad::Settings tDefault;
+    Pad::DefaultSettings(&tDefault);
+    const auto Is = [](Pad::Command eCommand, int nSlot, Pad::Binding tBinding) {
+        return Pad::SameBinding(Pad::GetSettings().aaBindings[eCommand][nSlot], tBinding);
+    };
+    const Pad::Binding tNone = {};
+    // Opens it on a command's row; the pad's Down goes there, one row at a time.
+    const auto OpenAt = [&](const Pad::Settings& tSettings, Pad::Command eCommand) {
+        Pad::CloseRemapScreen();
+        Pad::SaveSettings(tSettings);
+        Pad::OpenRemapScreen();
+        StepScreen();
+        const bool bMenu = eCommand >= Pad::kFirstMenuCommand;
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, bMenu ? 1 : 0);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, eCommand - (bMenu ? Pad::kFirstMenuCommand : 0));
+    };
+
+    Begin("remap: the Escape command stays within reach");
+    Pad::Settings tLayered = tDefault;
+    tLayered.aaBindings[Pad::kCmdEscape][0] = {Pad::kPadMenu, Pad::kLayerSecond};
+    OpenAt(tLayered, Pad::kCmdSecondBar);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+    Check(Is(Pad::kCmdSecondBar, 0, {Pad::kPadLT, Pad::kLayerBase}), "Second Bar stays while Escape needs it");
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_SOUTH);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_START);
+    Check(Is(Pad::kCmdSecondBar, 0, {Pad::kPadLT, Pad::kLayerBase}), "nor can it move to Escape's own button");
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_SOUTH);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_LEFT_STICK);
+    Check(Is(Pad::kCmdSecondBar, 0, {Pad::kPadL3, Pad::kLayerBase}), "another button is fine");
+    OpenAt(tDefault, Pad::kCmdSecondBar);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+    Check(Is(Pad::kCmdSecondBar, 0, tNone), "and it can be cleared when nothing needed is on it");
+
+    Begin("remap: Second Bar and Item Labels are kept without a layer");
+    static constexpr Pad::Command kHolds[] = {Pad::kCmdSecondBar, Pad::kCmdItemLabels};
+    for (Pad::Command eCommand : kHolds) {
+        OpenAt(tDefault, eCommand);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_SOUTH);
+        PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0f);
+        StepScreen();
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+        PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -1.0f);
+        StepScreen();
+        Check(Is(eCommand, 1, {Pad::kPadX, Pad::kLayerBase}), "LT and X give X");
+        Check(Is(Pad::kCmdSkill2, 0, tNone), "taken from the command that had X");
+        Check(Is(Pad::kCmdSkill8, 0, {Pad::kPadX, Pad::kLayerSecond}), "not from the one on LT and X");
+    }
+
+    Begin("remap: the menus keep Up or Down");
+    static constexpr Pad::Command kUpDown[] = {Pad::kCmdMenuUp, Pad::kCmdMenuDown};
+    for (Pad::Command eFirst : kUpDown) {
+        const bool bUp = eFirst == Pad::kCmdMenuUp;
+        OpenAt(tDefault, eFirst);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+        Check(Is(eFirst, 0, tNone), "one of them can go");
+        TapPad(tPad, bUp ? SDL_GAMEPAD_BUTTON_DPAD_DOWN : SDL_GAMEPAD_BUTTON_DPAD_UP);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+        Check(Is(bUp ? Pad::kCmdMenuDown : Pad::kCmdMenuUp, 0, {bUp ? Pad::kPadDown : Pad::kPadUp, Pad::kLayerBase}),
+              "the other cannot");
+    }
+
+    Begin("remap: the touch controls cannot be made invisible");
+    OpenAt(tDefault, Pad::kCmdInteract);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 2);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_UP, 3);  // round the end, over the tabs: opacity is the last but one
+    const float fBefore = Pad::GetSettings().fTouchOpacity;
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 12);
+    const float fAfter = Pad::GetSettings().fTouchOpacity;
+    Check(fBefore > 0.25f && fAfter > 0.19f && fAfter < 0.21f, "opacity stops at 20 %");
+
+    Pad::CloseRemapScreen();
+    DetachPad(tPad);
+    Pad::SaveSettings(tSaved);
+}
+
+// The mouse and the keyboard while the remapping screen is open, and a pad that goes away under it.
+static void CheckRemapDevices() {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    const UINT kKeyDown = 0x0100, kKeyUp = 0x0101, kLUp = 0x0202;
+    // Keys, characters and all of the mouse.
+    const auto Input = [] {
+        int nCount = 0;
+        for (int i = 0; i < s_nLog; i++) {
+            const UINT u = s_aLog[i].uMsg;
+            nCount += (u >= 0x0100 && u <= 0x0109) || (u >= 0x0200 && u <= 0x020E);
+        }
+        return nCount;
+    };
+    const auto Key = [](SDL_Scancode nScan, SDL_Keycode nKey, bool bDown, bool bRepeat = false) {
+        PushKey(nScan, nKey, bDown, bRepeat);
+        Drain();
+    };
+
+    Begin("remap: the game gets no mouse and no keyboard");
+    Key(SDL_SCANCODE_W, SDLK_W, true);
+    PushButton(SDL_BUTTON_LEFT, true, 100, 100);
+    Drain();
+    Check(Find(kKeyDown) && Find(0x0201), "a key and a button are down before it opens");
+    Pad::OpenRemapScreen();
+    Drain();
+    s_nLog = 0;
+    Key(SDL_SCANCODE_W, SDLK_W, true, true);
+    Key(SDL_SCANCODE_Q, SDLK_Q, true);
+    Check(!(GetAsyncKeyState('Q') & 0x8000), "a key of the screen does not count as down");
+    PushText("q");
+    PushMotion(210, 120);
+    PushButton(SDL_BUTTON_RIGHT, true, 210, 120);
+    PushButton(SDL_BUTTON_RIGHT, false, 210, 120);
+    PushWheel(1, 0, 210, 120);
+    Drain();
+    Key(SDL_SCANCODE_Q, SDLK_Q, false);
+    Check(Input() == 0, "nothing reaches it");
+    Key(SDL_SCANCODE_W, SDLK_W, false);
+    PushButton(SDL_BUTTON_LEFT, false, 100, 100);
+    Drain();
+    Check(Find(kKeyUp) && Find(kLUp), "but the releases of what was down do");
+    Check(!(GetAsyncKeyState('W') & 0x8000) && !(GetAsyncKeyState(0x01) & 0x8000), "so nothing stays down");
+
+    Begin("remap: Esc closes it");
+    Key(SDL_SCANCODE_Q, SDLK_Q, true);
+    PushButton(SDL_BUTTON_RIGHT, true, 210, 120);
+    Drain();
+    Check(Pad::IsRemapScreenOpen(), "another key does not");
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true);
+    Check(!Pad::IsRemapScreenOpen(), "Esc does");
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true, true);
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, false);
+    Key(SDL_SCANCODE_Q, SDLK_Q, false);
+    PushButton(SDL_BUTTON_RIGHT, false, 210, 120);
+    Drain();
+    Check(Input() == 0, "and nothing pressed on it comes out");
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true);
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, false);
+    PushButton(SDL_BUTTON_RIGHT, true, 210, 120);
+    PushButton(SDL_BUTTON_RIGHT, false, 210, 120);
+    Drain();
+    Check(Find(kKeyDown) && Find(kKeyUp) && Find(0x0204) && Find(0x0205), "the next press is the game's again");
+
+    Begin("remap: it closes when the last pad goes");
+    TestPad tPad = AttachPad();
+    TestPad tOther = AttachPad();
+    Pad::OpenRemapScreen();
+    StepScreen();
+    DetachPad(tOther);
+    StepScreen();
+    Check(Pad::IsRemapScreenOpen(), "one of two pads goes: it stays");
+    DetachPad(tPad);
+    StepScreen();
+    Check(!Pad::IsRemapScreenOpen(), "the last one goes: it closes");
+    tPad = AttachPad();
+    Pad::OpenRemapScreen();
+    StepScreen();
+    Pad::NoteDeviceUse(Pad::kDeviceTouch);
+    Check(Pad::ActiveDevice() == Pad::kDeviceTouch, "a finger takes over");
+    DetachPad(tPad);
+    StepScreen();
+    Check(Pad::IsRemapScreenOpen(), "a finger can still work it: it stays");
+    Pad::CloseRemapScreen();
+    MoveMouse();
+}
+
 static void CheckPads() {
     // The dummy driver focuses no window, and SDL drops a press then.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -1406,6 +1591,8 @@ static int RunTests() {
 
     CheckDevices();
     CheckRemapHeld();
+    CheckRemapRules();
+    CheckRemapDevices();
     CheckPads();
     CheckPadState();
     CheckReset();
