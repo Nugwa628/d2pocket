@@ -2419,29 +2419,40 @@ uint32_t __stdcall DrawCongratz(uint32_t dwUnused) {
         sGfxData.nFrameNumber = 7;
         D2gfx::D2GFX::DrawImage(&sGfxData, UI::ui::ScreenSizeX / 2 + 0x100, UI::Inv::ScreenSizeY, -1, DRAW_SOLID, nullptr);
       } else {
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0, 0x100, -1, DRAW_SOLID, nullptr);
+#if D2_BACKEND_POSIX
+        // The picture is 800 wide: centred in a wide view, with black sides. BeginScene leaves the
+        // control bar's rows alone, so the whole screen is cleared here.
+        int nImageX = 0;
+        if (UI::ui::ScreenSizeX > 800) {
+          nImageX = (UI::ui::ScreenSizeX - 800) / 2;
+          D2gfx::D2GFX::ClearScreen(0);
+        }
+#else
+        const int nImageX = 0;
+#endif
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX, 0x100, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 1;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x100, 0x100, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x100, 0x100, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 2;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x200, 0x100, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x200, 0x100, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 3;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x300, 0x100, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x300, 0x100, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 4;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0, 0x200, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX, 0x200, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 5;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x100, 0x200, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x100, 0x200, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 6;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x200, 0x200, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x200, 0x200, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 7;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x300, 0x200, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x300, 0x200, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 8;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0, 600, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX, 600, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 9;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x100, 600, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x100, 600, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 10;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x200, 600, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x200, 600, -1, DRAW_SOLID, nullptr);
         sGfxData.nFrameNumber = 0xb;
-        D2gfx::D2GFX::DrawImage(&sGfxData, 0x300, 600, -1, DRAW_SOLID, nullptr);
+        D2gfx::D2GFX::DrawImage(&sGfxData, nImageX + 0x300, 600, -1, DRAW_SOLID, nullptr);
       }
 
       D2Win::Src::D2WinFont::SetAndReturnLastFont(3);

@@ -378,6 +378,33 @@ void __thiscall DrawSubTile(D2DrawFloorStrc * pDrawFloor, int32_t nTileX, int32_
     DrawEdgeFloorTile(pDrawFloor, nWorldX + nStepX * 2, nWorldY + nStepY * 2);
 }
 
+#if D2_BACKEND_POSIX
+// The wide view's edge fill. The three tiles DrawSubTile draws past each edge cover what 800x600
+// shows; a wider view shows more of the outside, so every tile place the view can reach outside
+// the drawn tiles' bounds gets the act's edge tile. DrawFloorTile drops the places that are off
+// the view, and moves the bounds as it draws, so they are read first.
+static void sDrawWideEdgeTiles(D2DrawFloorStrc * pDrawFloor, int nPlayerX, int nPlayerY) {
+    const int nMinX = pDrawFloor->nMinTileX;
+    const int nMaxX = pDrawFloor->nMaxTileX;
+    const int nMinY = pDrawFloor->nMinTileY;
+    const int nMaxY = pDrawFloor->nMaxTileY;
+    if (nMinX > nMaxX || nMinY > nMaxY) {
+      return;
+    }
+
+    // From the view's middle to a corner: a world unit is 16 pixels across and 8 down, on both
+    // axes. Three tiles more cover the extended view.
+    const int nReach = (UI::ui::ScreenSizeX / 32 + UI::Inv::ScreenSizeY / 16) / 2 + 15;
+    for (int nTileY = (nPlayerY - nReach) / 5 * 5; nTileY <= nPlayerY + nReach; nTileY += 5) {
+      for (int nTileX = (nPlayerX - nReach) / 5 * 5; nTileX <= nPlayerX + nReach; nTileX += 5) {
+        if (nTileX < nMinX || nTileX > nMaxX || nTileY < nMinY || nTileY > nMaxY) {
+          DrawEdgeFloorTile(pDrawFloor, nTileX, nTileY);
+        }
+      }
+    }
+}
+#endif
+
 // Client-side floor renderer: populates the per-frame D2DrawFloorStrc from the current view/state then draws all floor tiles of the current room and its adjacent rooms. Caches low-quality/perspective flags, weather splash rate, window-border type, and the player's roll seed; resets the tile bounding box; conditionally enables weather splash/recording every few frames. For each adjacent room it gets room coords and floor tiles and calls DrawFloorTile for tiles whose flag-derived layer (nFlags>>14 &7) matches the current pass (1..2), honoring the level's FloorFilter. When the level draws edges in perspective, calls DrawSubTile to fill the four boundary edges around the player position. Halts via UnrecoverableInternalErrorHalt if no player or level row.
 void __thiscall DrawFloorByViewAndFloor(D2DrawFloorStrc * pDrawFloor, D2GameViewStrc * pGameView) {
     D2RoomStrc** ppRooms;
@@ -481,6 +508,12 @@ void __thiscall DrawFloorByViewAndFloor(D2DrawFloorStrc * pDrawFloor, D2GameView
     } else {
       nPlayerY = 0;
     }
+#if D2_BACKEND_POSIX
+    if (UI::ui::ScreenSizeX > 800) {
+      sDrawWideEdgeTiles(pDrawFloor, nPlayerX, nPlayerY);
+      return;
+    }
+#endif
     if (nPlayerX - pDrawFloor->nMinTileX < nRangeMin) {
       DrawSubTile(pDrawFloor, pDrawFloor->nMinTileX - 5, nPlayerY, 0, -5);
     }

@@ -89,16 +89,16 @@ void __fastcall DrawCoordIsInCoord(int32_t nWorldX, int32_t nWorldY, uint8_t * p
     int nCellY = (nWorldY >> 3) - D2Client::Draw::LightMap::gnLightmapBufferState;
     if (nCellX < 0) {
       nCellX = 0;
-    } else if (nCellX > 0x2f) {
-      nCellX = 0x2f;
+    } else if (nCellX > D2Client::Draw::LightMap::gnLightGridCells - 1) {
+      nCellX = D2Client::Draw::LightMap::gnLightGridCells - 1;
     }
     if (nCellY < 0) {
       nCellY = 0;
-    } else if (nCellY > 0x2f) {
-      nCellY = 0x2f;
+    } else if (nCellY > D2Client::Draw::LightMap::gnLightGridCells - 1) {
+      nCellY = D2Client::Draw::LightMap::gnLightGridCells - 1;
     }
 
-    nCellX = nCellY * 0x30 + nCellX;
+    nCellX = nCellY * D2Client::Draw::LightMap::gnLightGridCells + nCellX;
     D2LightMapCellStrc* t2_r0 = &D2Client::Draw::LightMap::gaLightMapCells[nCellX];
     *pOutIntensity = t2_r0->nCellIntensity;
     if (!D2Client::Draw::LightMap::gbLightmapColorEnabled) {
@@ -553,6 +553,18 @@ static void sDrawBackgroundAncients(D2UnitStrc * pPlayerUnit) {
         sGfxData.nFrameNumber = nTileFrame3 + 4;
         D2gfx::D2GFX::DrawImage(&sGfxData, nScrollOffset - 0x100, 0x200, -1, DRAW_SOLID, nullptr);
       }
+
+#if D2_BACKEND_POSIX
+      // The four columns reach 1024 pixels from the scroll offset; a wide view needs one or two more.
+      if (UI::ui::ScreenSizeX > 800) {
+        for (int nColumn = 4; nScrollOffset + nColumn * 0x100 < UI::ui::ScreenSizeX; nColumn++) {
+          for (int nRow = 0; nRow < 3; nRow++) {
+            sGfxData.nFrameNumber = (nCloudFrame + nColumn) % 4 + nRow * 4;
+            D2gfx::D2GFX::DrawImage(&sGfxData, nScrollOffset + nColumn * 0x100, (nRow + 1) * 0x100, -1, DRAW_SOLID, nullptr);
+          }
+        }
+      }
+#endif
 
       dwResMode = D2gfx::D2GFX::GetResolutionMode();
       if (dwResMode == 2) {

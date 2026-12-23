@@ -71,7 +71,19 @@ union LIGHTMAP_ApplyStaticLightWithShadow_Slotm28 {
 
 namespace D2Client::Draw::LightMap {
 
-extern D2LightMapCellStrc gaLightMapCells[2304];
+// The light grid's side in cells, the UI player at its middle; a cell is one world unit, 16
+// pixels across and 8 down. 48 cells is 1.14d's grid; a wide view (Source/D2gfx/Src/InGameSize.h)
+// reaches past it, so there dLightMapUpdate takes the larger one. The rows are the side long.
+constexpr int kLightGridCells = 0x30;
+#if D2_BACKEND_POSIX
+constexpr int kLightGridMaxCells = 0x60;
+extern int gnLightGridCells;
+#else
+constexpr int kLightGridMaxCells = kLightGridCells;
+constexpr int gnLightGridCells = kLightGridCells;
+#endif
+
+extern D2LightMapCellStrc gaLightMapCells[kLightGridMaxCells * kLightGridMaxCells];
 
 } // namespace D2Client::Draw::LightMap
 
