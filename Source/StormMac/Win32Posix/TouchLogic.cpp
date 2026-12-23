@@ -570,6 +570,7 @@ struct TouchLogic {
     float fMoveY = 0.0f;
 
     CommandTrack aCommands[kCommandCount] = {};
+    uint64_t nCancelled = 0;  // commands whose last release, not reported yet, was taken away and not let go
 
     // Game pointer alternating press/release queue and Menu tap/long-press state.
     bool bPtrHeld = false;
@@ -657,6 +658,7 @@ static void SetCommandLive(TouchLogic* pLogic, Command eCmd, bool bLive) {
         return;
     }
     tTrack.bLiveDown = bLive;
+    pLogic->nCancelled &= ~CommandBit(eCmd);  // let go, until RecomputeAfterCancel says otherwise
     if (tTrack.nPendingEdges >= 16) {
         tTrack.nPendingEdges -= 2;
     }
@@ -684,6 +686,22 @@ static void RecomputeLiveCommands(TouchLogic* pLogic) {
     for (int c = 0; c < kCommandCount; ++c) {
         const Command eCmd = (Command)c;
         SetCommandLive(pLogic, eCmd, (nLiveMask & CommandBit(eCmd)) != 0);
+    }
+}
+
+// The same after fingers or latches were taken away: what goes up by it is marked as cancelled.
+static void RecomputeAfterCancel(TouchLogic* pLogic) {
+    uint64_t nWasLive = 0;
+    for (int c = 0; c < kCommandCount; ++c) {
+        if (pLogic->aCommands[c].bLiveDown) {
+            nWasLive |= CommandBit((Command)c);
+        }
+    }
+    RecomputeLiveCommands(pLogic);
+    for (int c = 0; c < kCommandCount; ++c) {
+        if (!pLogic->aCommands[c].bLiveDown) {
+            pLogic->nCancelled |= nWasLive & CommandBit((Command)c);
+        }
     }
 }
 
@@ -780,7 +798,7 @@ static void LiftControlFingers(TouchLogic* pLogic) {
     ClearStick(pLogic);
     pLogic->bSecondBarLatched = false;
     pLogic->bMenuShiftLatched = false;
-    RecomputeLiveCommands(pLogic);
+    RecomputeAfterCancel(pLogic);
 }
 
 static void ReleaseAllForContextOrReset(TouchLogic* pLogic, bool bClearSlots) {
@@ -800,6 +818,11 @@ static void ReleaseAllForContextOrReset(TouchLogic* pLogic, bool bClearSlots) {
 
     for (int c = 0; c < kCommandCount; ++c) {
         CommandTrack& tTrack = pLogic->aCommands[c];
+        if (tTrack.bOutDown && tTrack.bLiveDown) {
+            pLogic->nCancelled |= CommandBit((Command)c);
+        } else if (!tTrack.bOutDown) {
+            pLogic->nCancelled &= ~CommandBit((Command)c);  // its press is dropped unreported, and the release with it
+        }
         tTrack.bLiveDown = false;
         tTrack.nPendingEdges = tTrack.bOutDown ? 1 : 0;
     }
@@ -1074,7 +1097,11 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
 
         if (pSlot->eOwner == kOwnerControl) {
             *pSlot = {};
-            RecomputeLiveCommands(pLogic);
+            if (bCancel) {
+                RecomputeAfterCancel(pLogic);
+            } else {
+                RecomputeLiveCommands(pLogic);
+            }
             return true;
         }
         if (pSlot->eOwner == kOwnerStick) {
@@ -1154,6 +1181,7 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
     uint64_t nDown = 0;
     uint64_t nPressed = 0;
     uint64_t nReleased = 0;
+    uint64_t nCancelled = 0;
     for (int c = 0; c < kCommandCount; ++c) {
         CommandTrack& tTrack = pLogic->aCommands[c];
         const uint64_t nBit = CommandBit((Command)c);
@@ -1177,6 +1205,10 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
         }
         if (tTrack.bOutDown) {
             nDown |= nBit;
+        }
+        if ((nReleased & nBit) && tTrack.nPendingEdges == 0) {
+            nCancelled |= pLogic->nCancelled & nBit;
+            pLogic->nCancelled &= ~nBit;
         }
     }
 
@@ -1213,6 +1245,7 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
         pIntent->nDown = nDown;
         pIntent->nPressed = nPressed;
         pIntent->nReleased = nReleased;
+        pIntent->nCancelled = nCancelled;
         pIntent->nPressedOther = 0;
     }
 

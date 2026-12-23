@@ -610,6 +610,105 @@ static void TestCancelResetContextAndControlsOff() {
     DestroyTouchLogic(pLogic);
 }
 
+// nCancelled: the releases nobody made, each reported once and together with its release.
+static void TestCancelledReleases() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    SetTouchLayout(pLogic, MakePhoneWideLayout());
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+    TouchControl aCtrls[kMaxTouchControls];
+    const int nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    const TouchControl* pItem = FindByCmd(aCtrls, nCtrls, kCmdItemLabels);
+    const TouchControl* pSecond = FindByCmd(aCtrls, nCtrls, kCmdSecondBar);
+    PAD_CHECK(pItem && pSecond);
+    if (!pItem || !pSecond) {
+        DestroyTouchLogic(pLogic);
+        return;
+    }
+    const uint64_t nItem = CommandBit(kCmdItemLabels);
+    const uint64_t nSecond = CommandBit(kCmdSecondBar);
+    const float fX = pItem->fX, fY = pItem->fY;
+    auto Down = [&](uint64_t nId) { FeedFinger(pLogic, {nId, kFingerDown, fX, fY, 0}); };
+    auto Up = [&](uint64_t nId, FingerPhase ePhase = kFingerUp) { FeedFinger(pLogic, {nId, ePhase, fX, fY, 0}); };
+    auto Step = [&](Context eContext = kContextGame) {
+        StepTouchLogic(pLogic, eContext, 0, &tIntent, &tPtr);
+        PAD_CHECK((tIntent.nCancelled & ~tIntent.nReleased) == 0);
+    };
+    auto Gives = [&](uint64_t nReleased, uint64_t nCancelled) {
+        return tIntent.nReleased == nReleased && tIntent.nCancelled == nCancelled;
+    };
+
+    // Let go: not cancelled, also with a reset right behind it in the same step.
+    Down(1), Step(), Up(1), Step();
+    PAD_CHECK(Gives(nItem, 0));
+    Down(1), Step(), Up(1), ResetTouchLogic(pLogic), Step();
+    PAD_CHECK(Gives(nItem, 0));
+
+    // The same with a context change and with the controls switched off.
+    Down(1), Step(), Up(1), Step(kContextMenu);
+    PAD_CHECK(Gives(nItem, 0));
+    Step();
+    Down(1), Step(), Up(1), SetTouchLayout(pLogic, MakePhoneWideLayout(false)), Step();
+    PAD_CHECK(Gives(nItem, 0));
+    SetTouchLayout(pLogic, MakePhoneWideLayout()), Step();
+
+    // Focus lost while held, and only once.
+    Down(1), Step(), ResetTouchLogic(pLogic), Step();
+    PAD_CHECK(Gives(nItem, nItem));
+    Step();
+    PAD_CHECK(Gives(0, 0));
+    // The next use of the button is an ordinary one.
+    Down(1), Step(), Up(1), Step();
+    PAD_CHECK(Gives(nItem, 0));
+
+    // Android takes the finger away; the second finger on the control keeps it down.
+    Down(1), Down(2), Step(), Up(1, kFingerCancel), Step();
+    PAD_CHECK(Gives(0, 0) && tIntent.nDown == nItem);
+    Up(2, kFingerCancel), Step();
+    PAD_CHECK(Gives(nItem, nItem));
+
+    // Down and taken away within one step: the press comes first, then the cancelled release.
+    Down(1), Up(1, kFingerCancel), Step();
+    PAD_CHECK(tIntent.nPressed == nItem && Gives(0, 0));
+    Step();
+    PAD_CHECK(Gives(nItem, nItem));
+
+    // Taken away, then tapped again, all before a step: the last release is the tap's.
+    Down(1), Step(), Up(1, kFingerCancel), Down(1), Up(1), Step();
+    while (tIntent.nDown != 0 || tIntent.nPressed != 0) {
+        Step();
+    }
+    PAD_CHECK(Gives(nItem, 0));
+
+    // Down and taken away, then a reset before any step: nothing was reported, so nothing is left over for the next use.
+    Down(1), Up(1, kFingerCancel), ResetTouchLogic(pLogic), Step();
+    PAD_CHECK(tIntent.nPressed == 0 && Gives(0, 0));
+    Down(1), Step(), Up(1), Step();
+    PAD_CHECK(Gives(nItem, 0));
+
+    // A context change takes the held button and the latch.
+    FeedFinger(pLogic, {3, kFingerDown, pSecond->fX, pSecond->fY, 0});
+    FeedFinger(pLogic, {3, kFingerUp, pSecond->fX, pSecond->fY, 0});
+    Down(1), Step();
+    PAD_CHECK(tIntent.nDown == (nItem | nSecond));
+    Step(kContextMenu);
+    PAD_CHECK(Gives(nItem | nSecond, nItem | nSecond));
+    Up(1), Step(), Step();
+    PAD_CHECK(Gives(0, 0));
+
+    // A latch tapped off is let go; the controls going away take what is held.
+    for (int i = 0; i < 2; ++i) {
+        FeedFinger(pLogic, {3, kFingerDown, pSecond->fX, pSecond->fY, 0});
+        FeedFinger(pLogic, {3, kFingerUp, pSecond->fX, pSecond->fY, 0});
+        Step();
+    }
+    PAD_CHECK(Gives(nSecond, 0));
+    Down(1), Step(), SetTouchLayout(pLogic, MakePhoneWideLayout(false)), Step();
+    PAD_CHECK(Gives(nItem, nItem));
+    DestroyTouchLogic(pLogic);
+}
+
 static void TestMenuPointerAndBlackBars() {
     TouchLogic* pLogic = CreateTouchLogic();
     const TouchLayout tL = MakePhoneWideLayout();
@@ -762,6 +861,7 @@ void TestPadTouch() {
     TestStickAndMultiFinger();
     TestSlideToAimAndSecondBarLatch();
     TestCancelResetContextAndControlsOff();
+    TestCancelledReleases();
     TestMenuPointerAndBlackBars();
     TestBadInput();
 }
