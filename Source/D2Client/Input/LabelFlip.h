@@ -7,28 +7,26 @@
 
 namespace D2Client::Input {
 
-// kCmdItemLabels flips on its release, unless a belt button was used with it, a panel took it away or it was cancelled.
+// kCmdItemLabels flips on its release, unless another button was pressed with it, a panel took it away or it was cancelled.
 struct LabelButton {
     bool bHeld = false;
-    bool bBelt = false;
+    bool bUsed = false;
 
     // One frame's intent; true when it flips.
     bool Step(const ::Win32Posix::Pad::Intent& tIntent) {
         namespace Pad = ::Win32Posix::Pad;
-        constexpr uint64_t kBelt = Pad::CommandBit(Pad::kCmdBelt1) | Pad::CommandBit(Pad::kCmdBelt2) | Pad::CommandBit(Pad::kCmdBelt3) |
-                                   Pad::CommandBit(Pad::kCmdBelt4) | Pad::CommandBit(Pad::kCmdMercBelt1) | Pad::CommandBit(Pad::kCmdMercBelt2) |
-                                   Pad::CommandBit(Pad::kCmdMercBelt3) | Pad::CommandBit(Pad::kCmdMercBelt4);
-        const bool bUsesBelt = (tIntent.nPressed & kBelt) != 0;
+        constexpr uint64_t kOthers = (Pad::CommandBit(Pad::kFirstMenuCommand) - 1) & ~Pad::CommandBit(Pad::kCmdItemLabels);
+        const bool bOther = (tIntent.nPressed & kOthers) != 0;
         bool bFlip = false;
         // The release before the press: a device change can carry both in one step.
         if (Pad::IsReleased(tIntent, Pad::kCmdItemLabels)) {
-            bFlip = !(bBelt || (bHeld && bUsesBelt)) && !(tIntent.nCancelled & Pad::CommandBit(Pad::kCmdItemLabels)) &&
+            bFlip = !(bUsed || (bHeld && bOther)) && !(tIntent.nCancelled & Pad::CommandBit(Pad::kCmdItemLabels)) &&
                     tIntent.eContext != Pad::kContextMenu;
             *this = {};
         }
         if (Pad::IsDown(tIntent, Pad::kCmdItemLabels)) {
             bHeld = true;
-            bBelt = bBelt || bUsesBelt;
+            bUsed = bUsed || bOther;
         }
         return bFlip;
     }

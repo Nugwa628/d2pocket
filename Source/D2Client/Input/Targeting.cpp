@@ -406,7 +406,14 @@ void ClearTarget() {
     s_bShown = false;
 }
 
-void SelectForClick() {
+// Whether the right hand's skill can be used on an item, as Telekinesis is.
+static bool TakesItems(D2UnitStrc* pPlayer) {
+    D2SkillStrc* pSkill = pPlayer ? D2Common::Units::GetRightSkill(pPlayer) : nullptr;
+    const D2SkillsTxt* pRecord = pSkill ? D2Common::Skills::GetSkillsTxt(pSkill) : nullptr;
+    return pRecord && pRecord->TargetItem;
+}
+
+void SelectForClick(bool bRightHand) {
     const bool bAlways = AreLabelsShown() && AreLabelsAlways();
     if (!s_bShown && !bAlways) {
         return;
@@ -431,7 +438,8 @@ void SelectForClick() {
         GAME::Select::UpdateSelectedUnit();
         bFlag = bWas;
         D2UnitStrc* pUnder = GAME::Select::GetSelectedUnit();
-        if (bNamed && !(pUnder && IsEnemy(GetPlayer(), pUnder))) {
+        // A right click on a name aims at the ground there unless its skill takes items: the game would cast at the item, away from the pointer.
+        if (bNamed && (!bRightHand || TakesItems(GetPlayer())) && !(pUnder && IsEnemy(GetPlayer(), pUnder))) {
             GAME::Select::UpdateUnitSelection(pNow);
         }
         return;

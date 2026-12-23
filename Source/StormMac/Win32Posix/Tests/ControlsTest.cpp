@@ -108,6 +108,14 @@ void TestChangedWords() {
     SetBinding(&tSettings, kCmdBelt4, 0, {kPadLeft, kLayerBase});
     DescribeCross(tSettings, &tText);
     PAD_CHECK(Says(tText, "Potions 1-4", "down, up, right, left"));
+
+    // The longest names fit whole.
+    constexpr PadButton kCross[] = {kPadLeft, kPadUp, kPadRight, kPadDown};
+    for (int i = 0; i < 4; i++) {
+        SetBinding(&tSettings, (Command)(kCmdMercBelt1 + i), 0, {kCross[i], kLayerBase});
+    }
+    DescribeCross(tSettings, &tText);
+    PAD_CHECK(Says(tText, "Mercenary potion 2 (up), mercenary potion 1 (left)", "Mercenary potion 3 (right), mercenary potion 4 (down)"));
 }
 
 void TestChangedCombos() {
@@ -297,7 +305,7 @@ void TestTouchPage() {
 
 void TestPadPage() {
     static ControlsPage s_tPage;
-    char aszNames[kPadButtonCount][12];
+    char aszNames[kPadButtonCount][16];
     for (int i = 0; i < kPadButtonCount; i++) {
         snprintf(aszNames[i], sizeof(aszNames[i]), "%s", ButtonName((PadButton)i));
     }
@@ -328,7 +336,7 @@ void TestPadPage() {
 
     // The buttons at the foot are the bound ones: without Shift the way to the setup screen is the one that cannot be taken away.
     const auto FootButton = [](const Settings& tSettings, PadButton eButton) {
-        char aszLocal[kPadButtonCount][12] = {};
+        char aszLocal[kPadButtonCount][16] = {};
         LayoutPadPage({1560, 720, {0, 0, 1560, 720}, &RoughWidth}, tSettings, aszLocal, &s_tPage);
         for (int i = 0; i < s_tPage.nItems; i++) {
             const PageItem& tItem = s_tPage.aItems[i];

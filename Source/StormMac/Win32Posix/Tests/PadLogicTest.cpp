@@ -4,6 +4,7 @@
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
 #include <cmath>
+#include <initializer_list>
 #include <limits>
 
 using namespace Win32Posix::Pad;
@@ -863,6 +864,13 @@ void TestLabelButtonFlips() {
     PAD_CHECK(!tButton.Step(LabelIntent(kMerc, kMerc, kLabels)));
     Press();
     PAD_CHECK(tButton.Step(LabelIntent(0, 0, kLabels)));
+
+    // With any other button, whether it does something in that layer or not.
+    for (const Command eOther : {kCmdSkill13, kCmdSkill2, kCmdSwapWeapons, kCmdMap, kCmdSecondBar, kCmdInteract}) {
+        Press();
+        PAD_CHECK(!tButton.Step(LabelIntent(CommandBit(eOther), kLabels | CommandBit(eOther), 0)));
+        PAD_CHECK(!tButton.Step(LabelIntent(0, 0, kLabels | CommandBit(eOther))));
+    }
 
     // Taken away by a panel, or cancelled.
     Press();

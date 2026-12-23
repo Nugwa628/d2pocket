@@ -369,7 +369,7 @@ void __stdcall UnderMousePrimaryClick(D2UIMouseMsgStrc * pMsg) {
     }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-    Input::SelectForClick();
+    Input::SelectForClick(false);
 #endif
     gQueuedPrimaryClick = 1;
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
@@ -508,7 +508,7 @@ void __stdcall InputHandleRightClick(D2UIMouseMsgStrc * pMsg) {
     }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-    Input::SelectForClick();
+    Input::SelectForClick(true);
 #endif
     gQueuedSecondaryClick = 1;
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();

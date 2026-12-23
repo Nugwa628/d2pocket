@@ -55,7 +55,7 @@ bool BuildPage(Shown* pShown) {
         LayoutTouchPage(tView, tLayout.rcPicture, GetSettings(), pShown->aControls, pShown->nControls, &pShown->tPage);
         return true;
     }
-    char aszNames[kPadButtonCount][12];
+    char aszNames[kPadButtonCount][16];
     for (int i = 0; i < kPadButtonCount; i++) {
         ButtonLabel tLabel;
         GetButtonLabel((PadButton)i, &tLabel);

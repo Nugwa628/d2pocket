@@ -271,7 +271,7 @@ float ButtonRoom(PadButton eButton) {
 }
 
 // Draws an entry from fX on at a scale, or only measures it; its width.
-float DrawCombo(const Canvas& tCanvas, const Combo& tCombo, const char (*aszButtons)[12], float fX, float fY, float fScale, bool bDraw) {
+float DrawCombo(const Canvas& tCanvas, const Combo& tCombo, const char (*aszButtons)[16], float fX, float fY, float fScale, bool bDraw) {
     const float s = fScale;
     float fPen = fX;
     if (tCombo.eHolder != kPadNone) {
@@ -313,7 +313,7 @@ float DrawCombo(const Canvas& tCanvas, const Combo& tCombo, const char (*aszButt
 }
 
 // Lays the entries out in rows from fTop (the box's top) on; the rows. An entry wider than half the box has its row alone.
-int FlowCombos(const Canvas& tCanvas, const Combo* pCombos, int nCombos, const char (*aszButtons)[12], float fTop, float fScale, bool bDraw) {
+int FlowCombos(const Canvas& tCanvas, const Combo* pCombos, int nCombos, const char (*aszButtons)[16], float fTop, float fScale, bool bDraw) {
     const float fLeft = kBoxLeft + kBoxPad, fRight = kBoxLeft + kBoxWidth - kBoxPad;
     float fX = fLeft;
     int nRow = 0;
@@ -888,7 +888,7 @@ int ListCombos(const Settings& tSettings, Combo* pCombos, int nMax) {
 
 // ---- pages ----
 
-void LayoutPadPage(const PageView& tView, const Settings& tSettings, const char (*aszButtons)[12], ControlsPage* pPage) {
+void LayoutPadPage(const PageView& tView, const Settings& tSettings, const char (*aszButtons)[16], ControlsPage* pPage) {
     pPage->nItems = 0;
     pPage->bComplete = true;
     const PadRect& rcSafe = tView.rcSafe;

@@ -74,7 +74,7 @@ struct PageView {
 // What a button does, in the player's words; the second line may be empty.
 struct ControlText {
     char szFirst[80];
-    char szSecond[48];
+    char szSecond[80];
 };
 
 // One row of the box with the combinations: buttons that do something while another is held, or that the drawing has no place for.
@@ -97,7 +97,7 @@ void DescribeCross(const Settings& tSettings, ControlText* pText);
 int ListCombos(const Settings& tSettings, Combo* pCombos, int nMax);
 
 // The pad's page. aszButtons: the short name of each button of this pad.
-void LayoutPadPage(const PageView& tView, const Settings& tSettings, const char (*aszButtons)[12], ControlsPage* pPage);
+void LayoutPadPage(const PageView& tView, const Settings& tSettings, const char (*aszButtons)[16], ControlsPage* pPage);
 // The page over the touch controls on the screen, none when they are switched off. No text covers a control or another text.
 void LayoutTouchPage(const PageView& tView, const PadRect& rcPicture, const Settings& tSettings, const TouchControl* pControls, int nControls,
                      ControlsPage* pPage);
