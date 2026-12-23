@@ -2952,6 +2952,13 @@ static uint32_t gdwHostGameThreadId; D2_STATIC_GUARD_BSS(gdwHostGameThreadId, "D
     }
 
     _Message::MessageGameLoop((::fpGameLoopFunction)GameLoopFrame);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // The loop ends within a frame: one more, with the game over, lets go of what the input still holds.
+    const BOOL bExit = D2CLIENT_ExitVar3;
+    D2CLIENT_ExitVar3 = 1;
+    Input::Frame();
+    D2CLIENT_ExitVar3 = bExit;
+#endif
     GetTickCount();
     D2Sound::Src::D2SoundSmp::FreeSoundBuffer(0xb4);
     D2Client::Sound::SoundHdr::Shutdown();
