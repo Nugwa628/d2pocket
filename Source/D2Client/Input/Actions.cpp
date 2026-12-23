@@ -725,6 +725,11 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
             PressCommand(pPlayer, tIntent, static_cast<Pad::Command>(nCommand));
         }
     }
+    // A button has opened a menu, which pauses single player: the next frame steps it, and the stop still owed.
+    if (tIntent.eContext == Pad::kContextGame && GetContext() != Pad::kContextGame) {
+        ReleaseActions();
+        return;
+    }
     if (!bNewTick) {
         return;
     }
