@@ -791,8 +791,37 @@ static void CheckRemapDevices() {
     Drain();
     Check(Find(kKeyDown) && Find(kKeyUp) && Find(0x0204) && Find(0x0205), "the next press is the game's again");
 
-    Begin("remap: it closes when the last pad goes");
+    Begin("remap: a key held as it closes types nothing");
     TestPad tPad = AttachPad();
+    Pad::OpenRemapScreen();
+    StepScreen();
+    Key(SDL_SCANCODE_Q, SDLK_Q, true);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, true);
+    StepScreen();
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, false);
+    Check(!Pad::IsRemapScreenOpen(), "B closes");
+    s_nLog = 0;
+    for (int i = 0; i < 2; i++) {
+        PushKey(SDL_SCANCODE_Q, SDLK_Q, true, true);
+        PushText("q");
+        Drain();
+    }
+    Check(Input() == 0, "no repeat and no letter reaches the game");
+    PushKey(SDL_SCANCODE_W, SDLK_W, true);
+    PushText("w");
+    Drain();
+    const Logged* pChar = Find(0x0102);
+    Check(pChar && pChar->wParam == 'w', "another key types while it is held");
+    Key(SDL_SCANCODE_W, SDLK_W, false);
+    PushKey(SDL_SCANCODE_Q, SDLK_Q, true, true);
+    Key(SDL_SCANCODE_Q, SDLK_Q, false);
+    s_nLog = 0;
+    PushText("x");
+    Drain();
+    pChar = Find(0x0102);
+    Check(pChar && pChar->wParam == 'x', "and once it is up, so does text without a key");
+
+    Begin("remap: it closes when the last pad goes");
     TestPad tOther = AttachPad();
     Pad::OpenRemapScreen();
     StepScreen();

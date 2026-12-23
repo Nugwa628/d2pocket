@@ -151,6 +151,7 @@ static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
 static bool RemapScreenTakes(const SDL_Event& tEvent) {
     static bool s_abKeys[SDL_SCANCODE_COUNT];  // pressed on the screen
     static uint32_t s_nButtons;
+    static bool s_bText;  // the last key pressed was the screen's: so is what it types, until it is let go
     if (s_bSynthetic) {
         return false;
     }
@@ -166,12 +167,14 @@ static bool RemapScreenTakes(const SDL_Event& tEvent) {
         const bool bWasTaken = bTaken;
         if (tEvent.type == SDL_EVENT_KEY_UP) {
             bTaken = false;
+            s_bText = s_bText && !bWasTaken;
             return bWasTaken;
         }
         if (tKey.repeat) {
-            return bOpen || bWasTaken;
+            s_bText = bOpen || bWasTaken;
+            return s_bText;
         }
-        bTaken = bOpen;
+        bTaken = s_bText = bOpen;
         if (bOpen && (tKey.key == SDLK_ESCAPE || tKey.key == SDLK_AC_BACK)) {
             Pad::CloseRemapScreen();
         }
@@ -188,6 +191,7 @@ static bool RemapScreenTakes(const SDL_Event& tEvent) {
         return bTaken;
     }
     case SDL_EVENT_TEXT_INPUT:
+        return bOpen || s_bText;
     case SDL_EVENT_MOUSE_MOTION:
     case SDL_EVENT_MOUSE_WHEEL:
         return bOpen;
