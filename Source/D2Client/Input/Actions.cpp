@@ -783,6 +783,10 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
         ReleaseActions();
         return;
     }
+    // At once, not with the next tick: a frame drawn before that selects the item label under the finger, and this would clear it.
+    if (Pad::IsTouchPointerDown()) {
+        HideTarget();
+    }
     const bool bWalking = IsWalking(pPlayer);
     if (!bNewTick) {
         // The stick can be let go in any frame of a tick; a stop that waits for the next one costs a tile at a run.
