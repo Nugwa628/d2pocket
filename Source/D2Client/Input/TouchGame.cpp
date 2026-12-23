@@ -15,6 +15,8 @@
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
+#include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/Inventory/Inventory.h"
 #include "Source/D2Headers/d2_enums.h"
 #include "Source/D2Lang/D2Lang.h"
 #include "Source/D2gfx/Src/D2GFX.h"
@@ -99,6 +101,29 @@ void ForgetNewPoints(const Pad::Intent& tIntent) {
     }
 }
 
+bool IsCarrying() {
+    const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    return pPlayer && pPlayer->pInventory && D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory);
+}
+
+// Around the belt boxes shown now, empty without any.
+Pad::PadRect BeltRect() {
+    Pad::SnapItem aBoxes[16];
+    const int nBoxes = UI::Panel::PadListBeltBoxes(aBoxes, 16);
+    Pad::PadRect rcBelt = {};
+    for (int i = 0; i < nBoxes; i++) {
+        const Pad::PadRect& rc = aBoxes[i].rc;
+        if (i == 0) {
+            rcBelt = rc;
+        }
+        rcBelt.nLeft = rc.nLeft < rcBelt.nLeft ? rc.nLeft : rcBelt.nLeft;
+        rcBelt.nTop = rc.nTop < rcBelt.nTop ? rc.nTop : rcBelt.nTop;
+        rcBelt.nRight = rc.nRight > rcBelt.nRight ? rc.nRight : rcBelt.nRight;
+        rcBelt.nBottom = rc.nBottom > rcBelt.nBottom ? rc.nBottom : rcBelt.nBottom;
+    }
+    return rcBelt;
+}
+
 // The edit box with the keyboard, as Chat::DrawChatInput and the gold dialog show it. False when none has it.
 bool GetTextEntryBox(Pad::PadRect* pBox) {
     if (!IsTextEntryActive()) {
@@ -127,6 +152,10 @@ void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
         tView.bSkillList = bListOpen;
         tView.bNewStats = IsNewPointsButton(UI_NEWSTATS, &UI::ui::CanAllocStatPoint);
         tView.bNewSkills = IsNewPointsButton(UI_NEWSKILLS, &UI::ui::GetNewSkillPointsForClass);
+        tView.bCarrying = IsCarrying();
+        if (!tView.bCarrying && GetContext() == Pad::kContextGame) {
+            tView.rcUse = BeltRect();
+        }
         tView.nArmSlot = bListOpen && !s_bListOpen ? s_nPressedEmpty : -1;
         for (int i = 0; i < Pad::kTouchSlots; i++) {
             SlotName(i, tView.aszSlots[i]);
