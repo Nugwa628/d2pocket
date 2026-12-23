@@ -186,6 +186,7 @@ struct Settings {
     bool bSwapSticks = false;    // the right stick walks and moves the menu pointer, the left aims; bindings are not swapped
     bool bLabelToggle = false;   // kCmdItemLabels flips the labels instead of showing them while held
     bool bAutoGold = false;
+    bool bHints = true;  // the button hints (SetHints) while the pad is in use
     bool bTouchControls = true;  // false: no touch controls, the first finger is the mouse
     float fTouchScale = 1.0f;    // a factor on the controls' size
     float fTouchOpacity = 0.6f;  // 0.2 to 1: never out of sight
@@ -574,7 +575,8 @@ struct Hint {
 
 constexpr int kMaxHints = 48;
 
-// The hints to show from now on, copied; NULL, 0 for none. They are drawn only while the pad is the active device.
+// The hints to show from now on, copied; NULL, 0 for none. They are drawn only while the pad is the active device and
+// Settings::bHints is on.
 void SetHints(const Hint* pHints, int nHints);
 // Draws the touch controls, the hints or the remapping screen over the finished frame. Called by D2Uni before each present.
 void DrawOverlay();

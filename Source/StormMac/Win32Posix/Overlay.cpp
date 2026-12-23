@@ -1244,7 +1244,7 @@ static void SampleHints(const SDL_Rect& tView, float fHeight) {
 static void DrawHints(SDL_Renderer* pRenderer, bool bForced) {
     SDL_Rect tView;
     int nWidth, nHeight;
-    if ((s_nHints == 0 && !bForced) || !Picture(&tView, &nWidth, &nHeight) || !UseRenderer(pRenderer)) {
+    if ((!bForced && (s_nHints == 0 || !GetSettings().bHints)) || !Picture(&tView, &nWidth, &nHeight) || !UseRenderer(pRenderer)) {
         return;
     }
     const float fHeight = 22.0f * (float)tView.w / (float)nWidth;

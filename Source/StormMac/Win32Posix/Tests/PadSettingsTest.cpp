@@ -100,6 +100,7 @@ void TestDefaults() {
     PAD_CHECK(!tSettings.bSwapSticks);
     PAD_CHECK(!tSettings.bLabelToggle);
     PAD_CHECK(!tSettings.bAutoGold);
+    PAD_CHECK(tSettings.bHints);
     PAD_CHECK(tSettings.bTouchControls);
     PAD_CHECK(tSettings.fTouchScale == 1.0f);
     PAD_CHECK(tSettings.fTouchOpacity == 0.6f);
@@ -210,6 +211,7 @@ void TestRoundTripAndOtherSection() {
     tOut.bSwapSticks = true;
     tOut.bLabelToggle = true;
     tOut.bAutoGold = true;
+    tOut.bHints = false;
     tOut.bTouchControls = false;
     tOut.fTouchScale = 1.35f;
     tOut.fTouchOpacity = 0.85f;
@@ -243,6 +245,7 @@ void TestRoundTripAndOtherSection() {
     PAD_CHECK(tIn.bSwapSticks);
     PAD_CHECK(tIn.bLabelToggle);
     PAD_CHECK(tIn.bAutoGold);
+    PAD_CHECK(!tIn.bHints);
     PAD_CHECK(!tIn.bTouchControls);
     PAD_CHECK(NearFloat(tIn.fTouchScale, 1.35f));
     PAD_CHECK(NearFloat(tIn.fTouchOpacity, 0.85f));
@@ -354,6 +357,7 @@ void TestBadValuesAndDuplicates() {
     WritePrivateProfileStringA("Pad", "SwapSticks", "maybe", tIni.szPath);
     WritePrivateProfileStringA("Pad", "LabelToggle", "1", tIni.szPath);
     WritePrivateProfileStringA("Pad", "AutoGold", "2", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "Hints", "off?", tIni.szPath);
     WritePrivateProfileStringA("Touch", "Controls", "nope", tIni.szPath);
     WritePrivateProfileStringA("Touch", "Scale", "0.05", tIni.szPath);
     WritePrivateProfileStringA("Touch", "Opacity", "1.5", tIni.szPath);
@@ -372,7 +376,7 @@ void TestBadValuesAndDuplicates() {
 
     Settings tIn;
     int nErrors = ReadSettingsFile(tIni.szPath, &tIn);
-    PAD_CHECK(nErrors == 20);
+    PAD_CHECK(nErrors == 21);
     PAD_CHECK(tIn.fLeftDeadZone == 0.2f);
     PAD_CHECK(tIn.fRightDeadZone == 0.2f);
     PAD_CHECK(tIn.fTriggerPoint == 0.5f);
@@ -383,6 +387,7 @@ void TestBadValuesAndDuplicates() {
     PAD_CHECK(!tIn.bSwapSticks);
     PAD_CHECK(tIn.bLabelToggle);
     PAD_CHECK(!tIn.bAutoGold);
+    PAD_CHECK(tIn.bHints);
     PAD_CHECK(tIn.bTouchControls);
     PAD_CHECK(tIn.fTouchScale == 1.0f);
     PAD_CHECK(tIn.fTouchOpacity == 0.6f);

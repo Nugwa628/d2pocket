@@ -21,6 +21,7 @@ enum Option : uint8_t {
     kOptPointerSpeed,
     kOptSwapSticks,
     kOptItemLabels,
+    kOptHints,
     kOptAutoGold,
     kOptTouchControls,
     kOptTouchSize,
@@ -37,6 +38,7 @@ constexpr const char* kOptionTitles[kOptionCount] = {
     "Pointer speed",
     "Swap sticks",
     "Item labels button",
+    "Button hints",
     "Pick up gold",
     "Touch controls",
     "Touch control size",
@@ -388,6 +390,8 @@ bool* FlagOf(Settings* pSettings, int nOption) {
             return &pSettings->bSwapSticks;
         case kOptItemLabels:
             return &pSettings->bLabelToggle;
+        case kOptHints:
+            return &pSettings->bHints;
         case kOptAutoGold:
             return &pSettings->bAutoGold;
         case kOptTouchControls:

@@ -607,6 +607,7 @@ int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
     ReadBoolKey(szIniFile, "Pad", "SwapSticks", &pSettings->bSwapSticks, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "LabelToggle", &pSettings->bLabelToggle, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "AutoGold", &pSettings->bAutoGold, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "Hints", &pSettings->bHints, &nErrors);
 
     ReadBoolKey(szIniFile, "Touch", "Controls", &pSettings->bTouchControls, &nErrors);
     ReadFloatKey(szIniFile, "Touch", "Scale", 0.25f, 4.0f, &pSettings->fTouchScale, &nErrors);
@@ -638,6 +639,7 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
     SetBoolKey(&tIni, "Pad", "SwapSticks", tSettings.bSwapSticks);
     SetBoolKey(&tIni, "Pad", "LabelToggle", tSettings.bLabelToggle);
     SetBoolKey(&tIni, "Pad", "AutoGold", tSettings.bAutoGold);
+    SetBoolKey(&tIni, "Pad", "Hints", tSettings.bHints);
     SetBoolKey(&tIni, "Touch", "Controls", tSettings.bTouchControls);
     SetFloatKey(&tIni, "Touch", "Scale", tSettings.fTouchScale);
     SetFloatKey(&tIni, "Touch", "Opacity", tSettings.fTouchOpacity);
