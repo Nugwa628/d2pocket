@@ -513,13 +513,47 @@ static void TestCancelResetContextAndControlsOff() {
         PAD_CHECK(tIntent.nDown == 0 && tIntent.nPressed == 0);
     }
 
-    // kFingerCancel in menu ends without a click.
+    // kFingerCancel in menu ends without a click; in game releases control, stick, and pointer.
     FeedFinger(pLogic, {35, kFingerDown, 1200.0f, 600.0f, 100});
     StepTouchLogic(pLogic, kContextMenu, 150, &tIntent, &tPtr);
     PAD_CHECK(tPtr.bActive && !tPtr.bClick && !tPtr.bRightClick);
     FeedFinger(pLogic, {35, kFingerCancel, 1200.0f, 600.0f, 200});
     StepTouchLogic(pLogic, kContextMenu, 205, &tIntent, &tPtr);
     PAD_CHECK(!tPtr.bClick && !tPtr.bRightClick);
+
+    StepTouchLogic(pLogic, kContextGame, 210, &tIntent, &tPtr);
+    const TouchControl* pItemLbl = FindByCmd(aCtrls, nCtrls, kCmdItemLabels);
+    PAD_CHECK(pItemLbl != nullptr);
+    if (pItemLbl) {
+        FeedFinger(pLogic, {38, kFingerDown, pItemLbl->fX, pItemLbl->fY, 215});
+        FeedFinger(pLogic, {39, kFingerDown, 120.0f, 1100.0f, 216});
+        FeedFinger(pLogic, {39, kFingerMove, 300.0f, 1100.0f, 217});
+        FeedFinger(pLogic, {40, kFingerDown, 1560.0f, 600.0f, 218});
+        StepTouchLogic(pLogic, kContextGame, 220, &tIntent, &tPtr);
+        PAD_CHECK(IsDown(tIntent, kCmdItemLabels) && tIntent.fMoveX > 0.5f && tPtr.bPressed);
+
+        FeedFinger(pLogic, {38, kFingerCancel, pItemLbl->fX, pItemLbl->fY, 225});
+        FeedFinger(pLogic, {39, kFingerCancel, 300.0f, 1100.0f, 226});
+        FeedFinger(pLogic, {40, kFingerCancel, 1560.0f, 600.0f, 227});
+        StepTouchLogic(pLogic, kContextGame, 230, &tIntent, &tPtr);
+        PAD_CHECK(IsReleased(tIntent, kCmdItemLabels) && !IsDown(tIntent, kCmdItemLabels));
+        PAD_CHECK(Near(tIntent.fMoveX, 0.0f) && Near(tIntent.fMoveY, 0.0f));
+        PAD_CHECK(tPtr.bReleased && !tPtr.bPressed);
+    }
+
+    // ResetTouchLogic in game releases pointer and lets the same finger id be reused without up.
+    FeedFinger(pLogic, {41, kFingerDown, 1560.0f, 600.0f, 240});
+    StepTouchLogic(pLogic, kContextGame, 245, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bPressed);
+    ResetTouchLogic(pLogic);
+    StepTouchLogic(pLogic, kContextGame, 250, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bReleased && !tPtr.bPressed);
+    FeedFinger(pLogic, {41, kFingerDown, 1600.0f, 620.0f, 255});
+    StepTouchLogic(pLogic, kContextGame, 260, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bPressed && Near(tPtr.fX, 1600.0f));
+    FeedFinger(pLogic, {41, kFingerUp, 1600.0f, 620.0f, 265});
+    StepTouchLogic(pLogic, kContextGame, 270, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bReleased);
 
     // bControls switched off with control finger and pointer finger down: lifts control, keeps pointer.
     StepTouchLogic(pLogic, kContextGame, 300, &tIntent, &tPtr);
@@ -609,6 +643,22 @@ static void TestMenuPointerAndBlackBars() {
 
     FeedFinger(pLogic, {43, kFingerUp, 100.0f, 700.0f, 4100});
     FeedFinger(pLogic, {45, kFingerUp, 1820.0f, 700.0f, 4100});
+
+    // Game context: start on right black bar (no control) is ignored; slide from picture onto bar stays active.
+    StepTouchLogic(pLogic, kContextGame, 4200, &tIntent, &tPtr);
+    PAD_CHECK(!FeedFinger(pLogic, {46, kFingerDown, 3050.0f, 1400.0f, 4210}));
+    StepTouchLogic(pLogic, kContextGame, 4215, &tIntent, &tPtr);
+    PAD_CHECK(!tPtr.bActive && !tPtr.bPressed);
+    PAD_CHECK(!FeedFinger(pLogic, {47, kFingerDown, 1600.0f, 700.0f, 4220}));
+    StepTouchLogic(pLogic, kContextGame, 4225, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && tPtr.bPressed);
+    FeedFinger(pLogic, {47, kFingerMove, 3090.0f, 700.0f, 4230});
+    StepTouchLogic(pLogic, kContextGame, 4235, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bPressed && !tPtr.bReleased && Near(tPtr.fX, 3090.0f));
+    FeedFinger(pLogic, {47, kFingerUp, 3090.0f, 700.0f, 4240});
+    StepTouchLogic(pLogic, kContextGame, 4245, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && tPtr.bReleased && Near(tPtr.fX, 3090.0f));
+    FeedFinger(pLogic, {46, kFingerUp, 3050.0f, 1400.0f, 4250});
 
     DestroyTouchLogic(pLogic);
 }

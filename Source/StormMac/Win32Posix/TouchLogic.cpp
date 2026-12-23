@@ -266,10 +266,10 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     const float fBigR = 5.5f * fPx;
     const float fSkillR = 4.25f * fPx;
     const float fSecondR = 3.6f * fPx;
-    const float fArcR = 14.8f * fPx;
-    const float fSecondDist = 13.0f * fPx;
+    const float fArcR = 14.0f * fPx;
+    const float fSecondDist = 12.4f * fPx;
 
-    static const float kSkillAnglesDeg[5] = {170.0f, 210.0f, 250.0f, 290.0f, 330.0f};
+    static const float kSkillAnglesDeg[5] = {167.0f, 208.5f, 250.0f, 291.5f, 333.0f};
     static const int kSkillIds[5] = {kIdSkill2, kIdSkill3, kIdSkill4, kIdSkill5, kIdSkill6};
     static const Command kSkillCmds[5] = {kCmdSkill2, kCmdSkill3, kCmdSkill4, kCmdSkill5, kCmdSkill6};
     static const char* const kSkillLabels[5] = {"2", "3", "4", "5", "6"};
@@ -284,8 +284,8 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
         if (fDx + fSkillR > fMaxRight) fMaxRight = fDx + fSkillR;
         if (fDy + fSkillR > fMaxBottom) fMaxBottom = fDy + fSkillR;
     }
-    const float fSecondDx = cosf(10.0f * kDegToRad) * fSecondDist;
-    const float fSecondDy = sinf(10.0f * kDegToRad) * fSecondDist;
+    const float fSecondDx = cosf(12.0f * kDegToRad) * fSecondDist;
+    const float fSecondDy = sinf(12.0f * kDegToRad) * fSecondDist;
     if (fSecondDx + fSecondR > fMaxRight) fMaxRight = fSecondDx + fSecondR;
     if (fSecondDy + fSecondR > fMaxBottom) fMaxBottom = fSecondDy + fSecondR;
 
@@ -375,10 +375,11 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     static const int kBeltIds[4] = {kIdBelt1, kIdBelt2, kIdBelt3, kIdBelt4};
     static const Command kBeltCmds[4] = {kCmdBelt1, kCmdBelt2, kCmdBelt3, kCmdBelt4};
     static const char* const kBeltLabels[4] = {"1", "2", "3", "4"};
-    const float fBeltW = 7.5f * fPx;
-    const float fBeltH = 7.5f * fPx;
+    const float fBeltW = 7.2f * fPx;
+    const float fBeltH = 7.2f * fPx;
     const float fBeltHalfW = 0.5f * fBeltW;
     const float fBeltHalfH = 0.5f * fBeltH;
+    const float fBeltGap = 1.3f * fPx;
 
     const float fRightBarLeft = RectValid(rcPic) ? fmaxf(rcPic.fRight, rcInner.fLeft) : rcInner.fRight;
     const float fRightBarW = rcInner.fRight - fRightBarLeft;
@@ -402,10 +403,11 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     bool bBeltPlaced = false;
 
     if (fRightBarW >= fBeltW) {
-        const float fColX = fRightBarLeft + 0.5f * fRightBarW;
+        const float fColX = (fRightBarW >= 2.0f * fBeltW + fGap) ? (fRightBarLeft + 0.5f * fRightBarW)
+                                                                 : (rcInner.fRight - fBeltHalfW);
         for (int i = 0; i < 4; ++i) {
             aBelt[i] = MakeControl(kBeltIds[i], kTouchBar, kBeltCmds[i], fColX,
-                                   rcInner.fTop + fBeltHalfH + (float)i * (fBeltH + fGap), fBeltHalfW, fBeltHalfH,
+                                   rcInner.fTop + fBeltHalfH + (float)i * (fBeltH + fBeltGap), fBeltHalfW, fBeltHalfH,
                                    kBeltLabels[i]);
         }
         if (ClusterClearForBelt(aBelt, 4)) {
@@ -464,7 +466,7 @@ static bool TryLayoutMenu(const TouchLayout& tLayout, const RectF& rcBounds, con
 
     const float fEscW = 9.5f * fPx;
     const float fEscH = 7.5f * fPx;
-    const float fShiftW = 11.5f * fPx;
+    const float fShiftW = 10.5f * fPx;
     const float fShiftH = 7.5f * fPx;
     const float fGearR = 4.0f * fPx;
 
