@@ -86,6 +86,7 @@ struct CommandTrack {
     bool bOutDown;
     bool bLiveDown;
     uint8_t nPendingEdges;
+    uint32_t nCancelledEdges;  // bit n: the n-th pending edge is a release that was taken away, not let go
 };
 
 static bool IsFiniteCoord(float fX, float fY) {
@@ -99,7 +100,8 @@ static bool SameRect(const PadRect& tA, const PadRect& tB) {
 static bool SameLayout(const TouchLayout& tA, const TouchLayout& tB) {
     return tA.nWindowWidth == tB.nWindowWidth && tA.nWindowHeight == tB.nWindowHeight &&
            SameRect(tA.rcSafe, tB.rcSafe) && SameRect(tA.rcPicture, tB.rcPicture) &&
-           tA.fPixelsPerMm == tB.fPixelsPerMm && tA.fScale == tB.fScale && tA.bControls == tB.bControls;
+           tA.fPixelsPerMm == tB.fPixelsPerMm && tA.fScale == tB.fScale && tA.bControls == tB.bControls &&
+           tA.bMenuKeys == tB.bMenuKeys;
 }
 
 static RectF ClampRectToWindow(const PadRect& rc, int nW, int nH) {
@@ -624,7 +626,6 @@ struct TouchLogic {
     float fMoveY = 0.0f;
 
     CommandTrack aCommands[kCommandCount] = {};
-    uint64_t nCancelled = 0;  // commands whose last release, not reported yet, was taken away and not let go
 
     // Game pointer alternating press/release queue and Menu tap/long-press state.
     bool bPtrHeld = false;
@@ -650,7 +651,7 @@ struct TouchLogic {
 namespace {
 
 static const TouchControl* CurrentControls(const TouchLogic* pLogic, int* pnCount) {
-    if (!pLogic->bLayoutValid || !pLogic->tLayout.bControls) {
+    if (!pLogic->bLayoutValid) {
         *pnCount = 0;
         return nullptr;
     }
@@ -703,6 +704,11 @@ static const char* EffectiveLabelForControl(const TouchLogic* pLogic, const Touc
     return tCtrl.szLabel;
 }
 
+static void TakeEdges(CommandTrack* pTrack, int nEdges) {
+    pTrack->nPendingEdges = (uint8_t)(pTrack->nPendingEdges - nEdges);
+    pTrack->nCancelledEdges >>= nEdges;
+}
+
 static void SetCommandLive(TouchLogic* pLogic, Command eCmd, bool bLive) {
     if (eCmd >= kCommandCount) {
         return;
@@ -712,9 +718,8 @@ static void SetCommandLive(TouchLogic* pLogic, Command eCmd, bool bLive) {
         return;
     }
     tTrack.bLiveDown = bLive;
-    pLogic->nCancelled &= ~CommandBit(eCmd);  // let go, until RecomputeAfterCancel says otherwise
     if (tTrack.nPendingEdges >= 16) {
-        tTrack.nPendingEdges -= 2;
+        TakeEdges(&tTrack, 2);
     }
     tTrack.nPendingEdges++;
 }
@@ -753,8 +758,9 @@ static void RecomputeAfterCancel(TouchLogic* pLogic) {
     }
     RecomputeLiveCommands(pLogic);
     for (int c = 0; c < kCommandCount; ++c) {
-        if (!pLogic->aCommands[c].bLiveDown) {
-            pLogic->nCancelled |= nWasLive & CommandBit((Command)c);
+        CommandTrack& tTrack = pLogic->aCommands[c];
+        if (!tTrack.bLiveDown && (nWasLive & CommandBit((Command)c))) {
+            tTrack.nCancelledEdges |= 1u << (tTrack.nPendingEdges - 1);
         }
     }
 }
@@ -872,13 +878,11 @@ static void ReleaseAllForContextOrReset(TouchLogic* pLogic, bool bClearSlots) {
 
     for (int c = 0; c < kCommandCount; ++c) {
         CommandTrack& tTrack = pLogic->aCommands[c];
-        if (tTrack.bOutDown && tTrack.bLiveDown) {
-            pLogic->nCancelled |= CommandBit((Command)c);
-        } else if (!tTrack.bOutDown) {
-            pLogic->nCancelled &= ~CommandBit((Command)c);  // its press is dropped unreported, and the release with it
-        }
+        // One release is left of a press that was reported: taken away now, or as the last one waiting was. Without one, nothing is.
+        const bool bCancelled = tTrack.bLiveDown || (tTrack.nPendingEdges > 0 && (tTrack.nCancelledEdges >> (tTrack.nPendingEdges - 1)) != 0);
         tTrack.bLiveDown = false;
         tTrack.nPendingEdges = tTrack.bOutDown ? 1 : 0;
+        tTrack.nCancelledEdges = tTrack.bOutDown && bCancelled ? 1u : 0u;
     }
 
     pLogic->bPtrHeld = false;
@@ -998,7 +1002,7 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
     pLogic->tForb = ComputeForbidden(pLogic->rcPic);
     pLogic->bLayoutValid = true;
 
-    if (!tLayout.bControls || !RectValid(pLogic->rcBounds)) {
+    if ((!tLayout.bControls && !tLayout.bMenuKeys) || !RectValid(pLogic->rcBounds)) {
         pLogic->nGameControls = 0;
         pLogic->nMenuControls = 0;
         if (bWasControls || !tLayout.bControls) {
@@ -1007,10 +1011,24 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
         return;
     }
 
-    pLogic->fGameScale = SearchScale(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, true,
-                                     pLogic->aGameControls, &pLogic->nGameControls);
+    pLogic->nGameControls = 0;
+    if (tLayout.bControls) {
+        pLogic->fGameScale = SearchScale(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, true,
+                                         pLogic->aGameControls, &pLogic->nGameControls);
+    } else if (bWasControls) {
+        LiftControlFingers(pLogic);
+    }
     pLogic->fMenuScale = SearchScale(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, false,
                                      pLogic->aMenuControls, &pLogic->nMenuControls);
+    if (!tLayout.bControls) {
+        int nKept = 0;
+        for (int i = 0; i < pLogic->nMenuControls; ++i) {
+            if (pLogic->aMenuControls[i].nId != kIdMenuShift) {
+                pLogic->aMenuControls[nKept++] = pLogic->aMenuControls[i];
+            }
+        }
+        pLogic->nMenuControls = nKept;
+    }
 
     if (pLogic->nGameControls == 0 && pLogic->eContext == kContextGame) {
         LiftControlFingers(pLogic);
@@ -1051,7 +1069,8 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
         }
         FingerSlot* pExisting = FindFinger(pLogic, tEvent.nFinger);
         if (pExisting) {
-            return pExisting->eOwner == kOwnerControl || pExisting->eOwner == kOwnerStick;
+            // Its up was lost: the old touch was taken away, and this is a new one.
+            FeedFinger(pLogic, {tEvent.nFinger, kFingerCancel, pExisting->fX, pExisting->fY, tEvent.nTimeMs});
         }
         FingerSlot* pSlot = AllocFinger(pLogic);
         if (!pSlot) {
@@ -1243,26 +1262,21 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
             if (tTrack.nPendingEdges >= 1) {
                 nPressed |= nBit;
                 tTrack.bOutDown = true;
-                tTrack.nPendingEdges -= 1;
+                TakeEdges(&tTrack, 1);
             }
-        } else {
+        } else if (tTrack.nPendingEdges >= 1) {
+            nReleased |= nBit;
+            nCancelled |= tTrack.nCancelledEdges & 1u ? nBit : 0;
             if (tTrack.nPendingEdges >= 2) {
-                nReleased |= nBit;
                 nPressed |= nBit;
-                tTrack.bOutDown = true;
-                tTrack.nPendingEdges -= 2;
-            } else if (tTrack.nPendingEdges == 1) {
-                nReleased |= nBit;
+                TakeEdges(&tTrack, 2);
+            } else {
                 tTrack.bOutDown = false;
-                tTrack.nPendingEdges -= 1;
+                TakeEdges(&tTrack, 1);
             }
         }
         if (tTrack.bOutDown) {
             nDown |= nBit;
-        }
-        if ((nReleased & nBit) && tTrack.nPendingEdges == 0) {
-            nCancelled |= pLogic->nCancelled & nBit;
-            pLogic->nCancelled &= ~nBit;
         }
     }
 
@@ -1387,22 +1401,16 @@ int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMa
         tOut.eCommand = EffectiveCommandForControl(pLogic, pStatic[i]);
         CopyLabel(tOut.szLabel, EffectiveLabelForControl(pLogic, pStatic[i]));
 
-        bool bPressed = false;
-        if (tOut.nId == kIdSecondBar && pLogic->bSecondBarLatched) {
-            bPressed = true;
-        } else if (tOut.nId == kIdMenuShift && pLogic->bMenuShiftLatched) {
-            bPressed = true;
-        }
-        if (!bPressed) {
-            for (int f = 0; f < kMaxFingers; ++f) {
-                if (pLogic->aFingers[f].bUsed && pLogic->aFingers[f].eOwner == kOwnerControl &&
-                    pLogic->aFingers[f].nControlId == tOut.nId) {
-                    bPressed = true;
-                    break;
-                }
+        tOut.bFinger = false;
+        for (int f = 0; f < kMaxFingers; ++f) {
+            if (pLogic->aFingers[f].bUsed && pLogic->aFingers[f].eOwner == kOwnerControl &&
+                pLogic->aFingers[f].nControlId == tOut.nId) {
+                tOut.bFinger = true;
+                break;
             }
         }
-        tOut.bPressed = bPressed;
+        tOut.bPressed = tOut.bFinger || (tOut.nId == kIdSecondBar && pLogic->bSecondBarLatched) ||
+                        (tOut.nId == kIdMenuShift && pLogic->bMenuShiftLatched);
         tOut.fKnobX = 0.0f;
         tOut.fKnobY = 0.0f;
         pControls[nWritten++] = tOut;
@@ -1414,6 +1422,7 @@ int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMa
         TouchControl tStick = MakeControl(kIdStick, kTouchStick, kNoCommand, pLogic->fStickX, pLogic->fStickY,
                                           fStickR, fStickR, "");
         tStick.bPressed = true;
+        tStick.bFinger = true;
         tStick.fKnobX = pLogic->fStickKnobX;
         tStick.fKnobY = pLogic->fStickKnobY;
         pControls[nWritten++] = tStick;

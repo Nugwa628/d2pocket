@@ -5,6 +5,7 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include <math.h>
+#include <initializer_list>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -707,8 +708,21 @@ static void TestCancelledReleases() {
     Step();
     PAD_CHECK(Gives(nItem, nItem));
 
+    // Taken away and touched again in one step: that release was taken away, the next one is let go.
+    Down(1), Step(), Up(1, kFingerCancel), Down(1), Step();
+    PAD_CHECK(Gives(nItem, nItem) && tIntent.nPressed == nItem && tIntent.nDown == nItem);
+    Up(1), Step();
+    PAD_CHECK(Gives(nItem, 0));
+
+    // The same with a down whose up was lost: a cancel and a new down.
+    Down(1), Step(), Down(1), Step();
+    PAD_CHECK(Gives(nItem, nItem) && tIntent.nPressed == nItem && tIntent.nDown == nItem);
+    Up(1), Step();
+    PAD_CHECK(Gives(nItem, 0) && tIntent.nDown == 0);
+
     // Taken away, then tapped again, all before a step: the last release is the tap's.
     Down(1), Step(), Up(1, kFingerCancel), Down(1), Up(1), Step();
+    PAD_CHECK(Gives(nItem, nItem));
     while (tIntent.nDown != 0 || tIntent.nPressed != 0) {
         Step();
     }
@@ -739,6 +753,137 @@ static void TestCancelledReleases() {
     PAD_CHECK(Gives(nSecond, 0));
     Down(1), Step(), SetTouchLayout(pLogic, MakePhoneWideLayout(false)), Step();
     PAD_CHECK(Gives(nItem, nItem));
+    DestroyTouchLogic(pLogic);
+}
+
+// Nothing walks on after the stick's finger was taken away.
+static void TestStickStops() {
+    const float fX = 200.0f, fY = 1000.0f;
+    for (int nCase = 0; nCase < 4; ++nCase) {
+        TouchLogic* pLogic = CreateTouchLogic();
+        SetTouchLayout(pLogic, MakePhoneWideLayout());
+        Intent tIntent = {};
+        TouchPointer tPtr = {};
+        StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+        FeedFinger(pLogic, {1, kFingerDown, fX, fY, 0});
+        FeedFinger(pLogic, {1, kFingerMove, fX + 100.0f, fY - 100.0f, 0});
+        StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+        PAD_CHECK(tIntent.fMoveX > 0.0f && tIntent.fMoveY < 0.0f);
+
+        Context eContext = kContextGame;
+        if (nCase == 0) {
+            ResetTouchLogic(pLogic);  // focus loss
+        } else if (nCase == 1) {
+            eContext = kContextMenu;
+        } else if (nCase == 2) {
+            SetTouchLayout(pLogic, MakePhoneWideLayout(false));
+        } else {
+            FeedFinger(pLogic, {1, kFingerDown, fX, fY, 0});  // its up was lost: from the new place, at rest
+        }
+        StepTouchLogic(pLogic, eContext, 0, &tIntent, &tPtr);
+        PAD_CHECK(tIntent.fMoveX == 0.0f && tIntent.fMoveY == 0.0f);
+        // Back in the game with the controls on, and the finger still down.
+        SetTouchLayout(pLogic, MakePhoneWideLayout());
+        StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+        PAD_CHECK(tIntent.fMoveX == 0.0f && tIntent.fMoveY == 0.0f);
+        DestroyTouchLogic(pLogic);
+    }
+}
+
+// The controls switched off by the player: Esc and the gear stay in menus, and nothing in the game.
+static void TestMenuKeysOnly() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    TouchLayout tL = MakePhoneWideLayout();
+    SetTouchLayout(pLogic, tL);
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    TouchControl aCtrls[kMaxTouchControls], aAll[kMaxTouchControls];
+    auto Step = [&](Context eContext) {
+        StepTouchLogic(pLogic, eContext, 0, &tIntent, &tPtr);
+        return ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    };
+    Step(kContextMenu);
+    const int nAll = ListTouchControls(pLogic, aAll, kMaxTouchControls);
+    const TouchControl* pShift = FindByCmd(aAll, nAll, kCmdMenuShift);
+    PAD_CHECK(pShift && nAll == 3);
+
+    // Held in the game as they go off.
+    Step(kContextGame);
+    const TouchControl* pMap = FindByCmd(aCtrls, ListTouchControls(pLogic, aCtrls, kMaxTouchControls), kCmdMap);
+    PAD_CHECK(pMap && FeedFinger(pLogic, {1, kFingerDown, pMap->fX, pMap->fY, 0}));
+    Step(kContextGame);
+    tL.bControls = false;
+    tL.bMenuKeys = true;
+    SetTouchLayout(pLogic, tL);
+    PAD_CHECK(Step(kContextGame) == 0);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdMap) && tIntent.nCancelled == tIntent.nReleased);
+    PAD_CHECK(!FeedFinger(pLogic, {2, kFingerDown, 200.0f, 1000.0f, 0}));  // no stick either
+    FeedFinger(pLogic, {1, kFingerUp, 0.0f, 0.0f, 0});
+    FeedFinger(pLogic, {2, kFingerUp, 0.0f, 0.0f, 0});
+
+    const int nKeys = Step(kContextMenu);
+    PAD_CHECK(nKeys == 2 && !FindByCmd(aCtrls, nKeys, kCmdMenuShift));
+    for (Command eCommand : {kCmdMenuBack, kCmdMenuRemap}) {
+        const TouchControl* pKey = FindByCmd(aCtrls, nKeys, eCommand);
+        const TouchControl* pOld = FindByCmd(aAll, nAll, eCommand);
+        PAD_CHECK(pKey && pOld && pKey->fX == pOld->fX && pKey->fY == pOld->fY);
+        if (pKey) {
+            const float fX = pKey->fX, fY = pKey->fY;
+            PAD_CHECK(FeedFinger(pLogic, {3, kFingerDown, fX, fY, 0}));
+            SetTouchLayout(pLogic, tL);
+            Step(kContextMenu);
+            PAD_CHECK(tIntent.nPressed == CommandBit(eCommand));
+            FeedFinger(pLogic, {3, kFingerUp, fX, fY, 0});
+            Step(kContextMenu);
+            PAD_CHECK(tIntent.nReleased == CommandBit(eCommand) && tIntent.nCancelled == 0);
+        }
+    }
+    if (pShift) {
+        PAD_CHECK(!FeedFinger(pLogic, {4, kFingerDown, pShift->fX, pShift->fY, 0}));
+        FeedFinger(pLogic, {4, kFingerUp, pShift->fX, pShift->fY, 0});
+    }
+    // Another device takes over: none are left, and none are hit.
+    tL.bMenuKeys = false;
+    SetTouchLayout(pLogic, tL);
+    PAD_CHECK(Step(kContextMenu) == 0);
+    for (int i = 0; i < nAll; ++i) {
+        PAD_CHECK(!FeedFinger(pLogic, {5, kFingerDown, aAll[i].fX, aAll[i].fY, 0}));
+        FeedFinger(pLogic, {5, kFingerUp, aAll[i].fX, aAll[i].fY, 0});
+    }
+    DestroyTouchLogic(pLogic);
+}
+
+// A latch is pressed without a finger, and only a finger keeps the other devices out.
+static void TestFingerAndLatch() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    SetTouchLayout(pLogic, MakePhoneWideLayout());
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    TouchControl aCtrls[kMaxTouchControls];
+    for (Context eContext : {kContextGame, kContextMenu}) {
+        const Command eLatch = eContext == kContextGame ? kCmdSecondBar : kCmdMenuShift;
+        StepTouchLogic(pLogic, eContext, 0, &tIntent, &tPtr);
+        auto Look = [&] { return FindByCmd(aCtrls, ListTouchControls(pLogic, aCtrls, kMaxTouchControls), eLatch); };
+        const TouchControl* pLatch = Look();
+        PAD_CHECK(pLatch && !pLatch->bPressed && !pLatch->bFinger);
+        if (!pLatch) {
+            continue;
+        }
+        const float fX = pLatch->fX, fY = pLatch->fY;
+        FeedFinger(pLogic, {1, kFingerDown, fX, fY, 0});
+        pLatch = Look();
+        PAD_CHECK(pLatch && pLatch->bPressed && pLatch->bFinger);
+        FeedFinger(pLogic, {1, kFingerUp, fX, fY, 0});
+        pLatch = Look();
+        PAD_CHECK(pLatch && pLatch->bPressed && !pLatch->bFinger);
+        ResetTouchLogic(pLogic);
+        pLatch = Look();
+        PAD_CHECK(pLatch && !pLatch->bPressed);
+    }
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+    FeedFinger(pLogic, {2, kFingerDown, 200.0f, 1000.0f, 0});
+    const TouchControl* pStick = FindByShape(aCtrls, ListTouchControls(pLogic, aCtrls, kMaxTouchControls), kTouchStick);
+    PAD_CHECK(pStick && pStick->bFinger);
     DestroyTouchLogic(pLogic);
 }
 
@@ -860,15 +1005,15 @@ static void TestBadInput() {
     PAD_CHECK(!FeedFinger(pLogic, {999, kFingerUp, 500.0f, 500.0f, 30}));
     PAD_CHECK(!FeedFinger(pLogic, {999, kFingerCancel, 500.0f, 500.0f, 35}));
 
-    // Duplicate down of the same id, then NaN on move and NaN on up still lifts cleanly.
+    // A second down of the same id is a new touch at its place, and NaN on move and on up still lifts it cleanly.
     PAD_CHECK(!FeedFinger(pLogic, {101, kFingerDown, 1560.0f, 600.0f, 40}));
     PAD_CHECK(!FeedFinger(pLogic, {101, kFingerDown, 1660.0f, 600.0f, 45}));
     StepTouchLogic(pLogic, kContextGame, 50, &tIntent, &tPtr);
-    PAD_CHECK(tPtr.bPressed && Near(tPtr.fX, 1560.0f));
+    PAD_CHECK(tPtr.bPressed && Near(tPtr.fX, 1660.0f));
     FeedFinger(pLogic, {101, kFingerMove, NAN, 600.0f, 55});
     FeedFinger(pLogic, {101, kFingerUp, NAN, NAN, 60});
     StepTouchLogic(pLogic, kContextGame, 65, &tIntent, &tPtr);
-    PAD_CHECK(tPtr.bReleased && Near(tPtr.fX, 1560.0f));
+    PAD_CHECK(tPtr.bReleased && Near(tPtr.fX, 1660.0f));
 
     // More fingers than slots (32 fingers at once) must be harmless.
     for (uint64_t f = 200; f < 232; ++f) {
@@ -896,6 +1041,9 @@ void TestPadTouch() {
     TestSlideToAimAndSecondBarLatch();
     TestCancelResetContextAndControlsOff();
     TestCancelledReleases();
+    TestStickStops();
+    TestMenuKeysOnly();
+    TestFingerAndLatch();
     TestMenuPointerAndBlackBars();
     TestBadInput();
 }
