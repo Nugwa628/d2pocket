@@ -29,7 +29,11 @@ constexpr uint64_t kDirections = Pad::CommandBit(Pad::kCmdMenuUp) | Pad::Command
                                  Pad::CommandBit(Pad::kCmdMenuRight);
 constexpr uint64_t kShoulders = Pad::CommandBit(Pad::kCmdMenuPrevTab) | Pad::CommandBit(Pad::kCmdMenuNextTab);
 
+constexpr uint64_t kListDrawnMs = 100;  // the skill list's icons are where its last draw put them: some frames after it opened
+
 uint64_t s_nPressScreen;  // ScreenKey() where the click held now began
+uint64_t s_nListMs;       // when the skill list opened, 0 while it is closed
+bool s_bListPlaced;       // the pointer was put on its first skill, or the player moved it
 
 bool IsOpen(eD2UIvars eScreen) {
     return UI::ui::GetUIFlag(eScreen) != 0;
@@ -59,6 +63,29 @@ void AddSkillTree(PanelList* pList) {
         if (pList->aItems[i].eGroup == Pad::kSnapTab && pList->aItems[i].nId == UI::SpellSel::PadGetSkillTreeTab()) {
             pList->iFirst = i;
         }
+    }
+}
+
+void AddSkillList(PanelList* pList) {
+    pList->nItems += UI::SpellSel::PadListSkillList(pList->aItems + pList->nItems, Pad::kMaxSnapItems - pList->nItems);
+}
+
+// The skill list starts on its first skill, once that is drawn.
+void StepSkillList(const Pad::Intent& tIntent, uint64_t nNowMs) {
+    if (!IsOpen(UI_SKILLSELECT)) {
+        s_nListMs = 0;
+        s_bListPlaced = false;
+        return;
+    }
+    s_nListMs = s_nListMs ? s_nListMs : nNowMs;
+    s_bListPlaced = s_bListPlaced || (tIntent.nPressed & kDirections) || tIntent.fMoveX != 0.0f || tIntent.fMoveY != 0.0f;
+    if (s_bListPlaced || nNowMs - s_nListMs < kListDrawnMs || tIntent.eDevice != Pad::kDevicePad) {
+        return;
+    }
+    Pad::SnapItem tFirst;
+    if (UI::SpellSel::PadListSkillList(&tFirst, 1) == 1) {
+        s_bListPlaced = true;
+        PointAt(tFirst.rc);
     }
 }
 
@@ -192,16 +219,20 @@ void StepShoulders(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy,
 void AddPages(PanelList* pList) {
     AddStatScreen(pList);
     AddSkillTree(pList);
+    AddSkillList(pList);
     AddTravel(pList);
 }
 
-void StepPages(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, Pad::MenuView* pView, uint64_t) {
+void StepPages(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, Pad::MenuView* pView, uint64_t nNowMs) {
+    StepSkillList(*pIntent, nNowMs);
     HoldClick(pIntent);
     StepShoulders(pIntent, tList, bHandBusy, pView);
 }
 
 void LeavePages() {
     s_nPressScreen = 0;
+    s_nListMs = 0;
+    s_bListPlaced = false;
 }
 
 uint64_t PageKey(bool bTabs) {
