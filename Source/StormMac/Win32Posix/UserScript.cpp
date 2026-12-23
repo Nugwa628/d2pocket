@@ -30,6 +30,7 @@
 //   <ms> exit <code>            call exit(code) on the main thread, as the game's fatal paths do
 //   <ms> pad <button> down|up   a button of a virtual gamepad, by its ButtonName; the triggers
 //                               and stick directions move their axis all the way
+//   <ms> pad unplug             takes that pad away; the next pad or axis step plugs in a new one
 //   <ms> axis <name> <value>    an axis of that pad, by SDL's name ("leftx", "righttrigger"):
 //                               sticks -1 to 1, right and down positive; triggers 0 to 1
 //   <ms> finger <id> down|move|up <x> <y>
@@ -238,6 +239,14 @@ bool AttachPad(Script& s) {
     return s.pPad != nullptr;
 }
 
+void UnplugPad(Script& s) {
+    if (s.pPad) {
+        SDL_DetachVirtualJoystick(SDL_GetJoystickID(s.pPad));
+        SDL_CloseJoystick(s.pPad);
+        s.pPad = nullptr;
+    }
+}
+
 // What a button's step moves on the pad, in PadButton's order: a button, or an axis to nDown and back.
 struct PadControl {
     int nButton;  // SDL_GamepadButton, or SDL_GAMEPAD_BUTTON_INVALID for an axis
@@ -363,7 +372,8 @@ void RunScript() {
     }
     while (s.nNext < s.nSteps && s.aSteps[s.nNext].nAtMs <= nNow) {
         const Step& t = s.aSteps[s.nNext];
-        bool bPadStep = !strcmp(t.szVerb, "pad") || !strcmp(t.szVerb, "axis");
+        bool bUnplug = !strcmp(t.szVerb, "pad") && !strcmp(t.szArg, "unplug");
+        bool bPadStep = !bUnplug && (!strcmp(t.szVerb, "pad") || !strcmp(t.szVerb, "axis"));
         // The next pump's events open a new pad; a step that moved it before then would send none.
         if (bPadStep && !s.pPad && AttachPad(s)) {
             return;
@@ -393,6 +403,8 @@ void RunScript() {
         } else if (!strcmp(t.szVerb, "exit")) {
             // The game's fatal path: exit() from the main thread while its other threads run.
             exit(atoi(t.szArg));
+        } else if (bUnplug) {
+            UnplugPad(s);
         } else if (bPadStep) {
             if (s.pPad) {
                 t.szVerb[0] == 'p' ? PadButtonStep(s, t) : PadAxisStep(s, t);
