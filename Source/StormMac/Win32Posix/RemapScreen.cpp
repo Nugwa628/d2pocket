@@ -31,8 +31,18 @@ enum Option : uint8_t {
 
 constexpr const char* kTabTitles[kTabCount] = {"Game", "Menus", "Options"};
 constexpr const char* kOptionTitles[kOptionCount] = {
-    "Left stick dead zone", "Right stick dead zone", "Trigger point",      "Pointer speed",         "Swap sticks",      "Item labels button",
-    "Pick up gold",         "Touch controls",        "Touch control size", "Touch control opacity", "Reset to defaults"};
+    "Left stick dead zone",
+    "Right stick dead zone",
+    "Trigger point",
+    "Pointer speed",
+    "Swap sticks",
+    "Item labels button",
+    "Pick up gold",
+    "Touch controls",
+    "Touch control size",
+    "Touch control opacity",
+    "Reset to defaults",
+};
 
 constexpr int kRows = 6;  // of a list, on the screen at once
 constexpr int kTabRow = -1;  // Screen::nRow when the tabs themselves are chosen
@@ -313,7 +323,7 @@ void StepCaptureWait(uint64_t nNowMs) {
 
 struct Number {
     float* pfValue;
-    float fPerUnit;  // steps in 1.0; a value is steps / fPerUnit, which hits the ini's limits exactly (18 / 20 is 0.9f, 18 * 0.05f is not)
+    float fPerUnit;  // a value is its steps divided by this: 18 / 20 is exactly the ini's limit 0.9f, 18 * 0.05f is above it
     int nMin;        // in steps
     int nMax;
 };
