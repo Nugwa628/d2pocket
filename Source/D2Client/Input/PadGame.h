@@ -206,6 +206,10 @@ namespace D2Client::UI::Inv {
 int PadListBodySlots(::Win32Posix::Pad::SnapItem* pItems, int nMax, BOOL bMercenary);
 // Whether a click with pItem in the hand uses it up in a free socket of pInto.
 BOOL PadGoesIntoSocket(D2UnitStrc* pItem, D2UnitStrc* pInto);
+// The tabs of the open shop that have goods (kSnapTab), then its buttons (kSnapButton).
+int PadListShop(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+// The open tab's nId, -1 while no shop is open.
+int PadGetShopTab();
 }  // namespace D2Client::UI::Inv
 
 namespace D2Client::UI::Hireables {

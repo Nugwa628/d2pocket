@@ -80,6 +80,13 @@ uint64_t OpenScreens() {
     return nOpen;
 }
 
+// The open tab, and whether there are any goods yet: they come after the shop itself.
+uint64_t ShopKey() {
+    Pad::SnapItem tFirst;
+    const bool bGoods = UI::Inv::PadListShop(&tFirst, 1) && tFirst.eGroup == Pad::kSnapTab;
+    return static_cast<uint64_t>(UI::Inv::PadGetShopTab()) << 1 | static_cast<uint64_t>(bGoods);
+}
+
 }  // namespace
 
 uint64_t ScreenKey(bool bTabs) {
@@ -91,7 +98,8 @@ uint64_t ScreenKey(bool bTabs) {
     const uint64_t anMore[] = {(uint64_t)(uintptr_t)pDialog, (uint64_t)UI::Dialog::GetDialogCounter(), pDialog ? (uint64_t)(uint32_t)pDialog->nTickcount : 0,
                                pDialog ? (uint64_t)(uint32_t)pDialog->nSubCounter : 0,
                                pDialog ? (uint64_t)(uintptr_t)pDialog->aStringData[0].fpOnClick : 0,
-                               (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, PageKey(bTabs)};
+                               (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, PageKey(bTabs),
+                               bTabs ? ShopKey() : 0};
     for (const uint64_t nMore : anMore) {
         nKey = (nKey ^ nMore) * 1099511628211u;
     }
@@ -263,6 +271,35 @@ void AddCube(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
     Add(pList, {nLeft + 0x114, nBottom - 0x63, nLeft + 0x13b, nBottom - 0x3c}, Pad::kSnapButton, 5);  // close (sIsMouseOverTransmuteBtn)
 }
 
+// The goods are for buying only: an item in the hand is sold at once by a click on them, so they are no place for it.
+void AddShop(PanelList* pList, D2UnitStrc* pHand) {
+    if (pHand) {
+        return;
+    }
+    const int iShop = pList->nItems, nTab = UI::Inv::PadGetShopTab();
+    pList->nItems += UI::Inv::PadListShop(pList->aItems + iShop, Pad::kMaxSnapItems - iShop);
+    pList->iFirst = iShop < pList->nItems ? iShop : pList->iFirst;  // a gambler's goods lie on a page without a tab: the buy button
+    for (int i = iShop; i < pList->nItems; i++) {
+        if (pList->aItems[i].eGroup == Pad::kSnapTab && pList->aItems[i].nId == nTab) {
+            pList->iFirst = i;
+        }
+    }
+    const int iGoods = pList->nItems;
+    int nNpc;
+    if (UI::npcmenu::GetInteractedUnitGuid(&nNpc)) {
+        AddGrid(pList, UI::Inv::pNpcInventoryGridScreenCoordinates, UNIT::CUnit::UnitGetFromId(nNpc, UNIT_MONSTER), static_cast<eInventoryPage>(nTab),
+                nullptr);
+    }
+    const int nListed = pList->nItems;
+    pList->nItems = iGoods;
+    for (int i = iGoods; i < nListed; i++) {
+        if (s_anListed[i] != -1) {  // an empty place is good for nothing here
+            pList->aItems[pList->nItems++] = pList->aItems[i];
+        }
+    }
+    std::fill(s_anListed + iShop, s_anListed + nListed, -1);  // never to the hand
+}
+
 void AddMercenary(PanelList* pList, D2UnitStrc* pHand) {
     const int iBody = pList->nItems;
     pList->nItems += UI::Inv::PadListBodySlots(pList->aItems + iBody, Pad::kMaxSnapItems - iBody, TRUE);
@@ -292,7 +329,49 @@ void AddScreen(PanelList* pList, D2UnitStrc* pHand) {
 bool IsSpendingBox() {
     const D2DialogStrc* pTop = UI::Dialog::GetActualDialog();
     const D2NpcMenuStateStrc& t = UI::npcmenu::gNpcMenuState;
-    return IsGoldBoxOpen() || (pTop && UI::Dialog::GetDialogCounter() && (pTop == t.pTransactionConfirmDialog || pTop == t.pActionConfirmDialog));
+    return IsGoldBoxOpen() || (pTop && UI::Dialog::GetDialogCounter() && (pTop == t.pTransactionConfirmDialog || pTop == t.pActionConfirmDialog ||
+                                                                         pTop == t.pMercListDialog));
+}
+
+constexpr int kFirstRow = 100;  // the nId of the hirelings' list's first row; below that are the lines of its box
+
+// The rows of the hirelings' list that show, as HitTestItem has them.
+void AddRows(PanelList* pList, const ::ListBoxImplementation& tBox) {
+    int nTop = tBox.nPosY + 0xc;
+    const int nVisible = tBox.nFirstVisibleIndex + tBox.nVisibleRows;
+    for (int i = tBox.nFirstVisibleIndex; i < tBox.nItemCount && i < nVisible; i++) {
+        int nBottom = nTop;
+        for (const auto& wszText : tBox.aItems[i].wszText) {
+            nBottom += wszText[0] ? tBox.nLineHeight : 0;
+        }
+        Add(pList, {tBox.nPosX + 1, nTop + 1, tBox.nScrollBarX - 0xe, nBottom}, Pad::kSnapRow, kFirstRow + i);
+        nTop = nBottom + tBox.nItemSpacing;
+    }
+}
+
+// From the last row that shows, down scrolls while there are more, and up from the first one: the pointer stays and has the next row under it.
+void ScrollRows(Pad::Intent* pIntent, const PanelList& tList) {
+    const D2NpcMenuStateStrc& tNpc = UI::npcmenu::gNpcMenuState;
+    if (!tNpc.pMercListBox || UI::Dialog::GetActualDialog() != tNpc.pMercListDialog) {
+        return;
+    }
+    ::ListBoxImplementation* pBox = tNpc.pMercListBox->pImplementation;
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY), nRow = iUnder < 0 ? -1 : tList.aItems[iUnder].nId - kFirstRow;
+    if (nRow < 0) {
+        return;
+    }
+    if (Pad::IsPressed(*pIntent, Pad::kCmdMenuDown) && nRow == pBox->nFirstVisibleIndex + pBox->nVisibleRows - 1 && nRow + 1 < pBox->nItemCount) {
+        pBox->nSelectedIndex = nRow;
+        pBox->pVtable->OnDownArrow(pBox, nullptr);
+        pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuDown);
+    }
+    if (Pad::IsPressed(*pIntent, Pad::kCmdMenuUp) && nRow == pBox->nFirstVisibleIndex && nRow > 0) {
+        pBox->nSelectedIndex = nRow;
+        pBox->pVtable->OnUpArrow(pBox, nullptr);
+        pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuUp);
+    }
 }
 
 // The lines of the box on top that can be clicked, by sHandleMouseUpEvent. A box that spends opens on its last line, which cancels.
@@ -300,6 +379,10 @@ void ListBox(PanelList* pList) {
     const D2DialogStrc* pDialog = UI::Dialog::GetActualDialog();
     if (!pDialog || IsGoldBoxOpen()) {
         return;
+    }
+    const D2NpcMenuStateStrc& tNpc = UI::npcmenu::gNpcMenuState;
+    if (pDialog == tNpc.pMercListDialog && tNpc.pMercListBox) {
+        AddRows(pList, *tNpc.pMercListBox->pImplementation);
     }
     const bool bSpends = IsSpendingBox();
     int nBase = pDialog->pCoords2.y;
@@ -330,6 +413,9 @@ void ListPanels(PanelList* pList) {
     AddInventory(pList, pPlayer, pHand);
     if (UI::ui::GetUIFlag(UI_STASH)) {
         AddStash(pList, pPlayer, pHand);
+    }
+    if (UI::ui::GetUIFlag(UI_NPCSHOP)) {
+        AddShop(pList, pHand);
     }
     if (UI::ui::GetUIFlag(UI_CUBE)) {
         AddCube(pList, pPlayer, pHand);
@@ -422,7 +508,8 @@ bool IsHandBusy(uint64_t nNowMs) {
 
 // A is about to lift what lies under the pointer.
 void NoteSent(const Pad::Intent& tIntent, const PanelList& tList, uint64_t nNowMs) {
-    if (!Pad::IsPressed(tIntent, Pad::kCmdMenuSelect) || HandItem() || Cursor::GetItemType() == 6 || Cursor::GetItemType() == 8) {  // these two use it
+    if (!Pad::IsPressed(tIntent, Pad::kCmdMenuSelect) || HandItem() || Cursor::GetItemType() == 6 || Cursor::GetItemType() == 8 ||
+        UI::Inv::CanReturnToShop()) {  // the cursor uses it, or a shop's button sells or repairs it
         return;
     }
     float fX, fY;
@@ -589,7 +676,7 @@ void PlacePointer(bool bBoxClosed) {
     PanelList tList;
     ListPanels(&tList);
     if (tList.iFirst >= 0) {
-        if (UI::Dialog::GetDialogCounter()) {
+        if (UI::Dialog::GetDialogCounter() && tList.aItems[tList.iFirst].nId < kFirstRow) {
             UI::Dialog::SetSelectedLine(UI::Dialog::GetActualDialog(), tList.aItems[tList.iFirst].nId);  // a new box takes no moves for 80 ms
         }
         PointAt(tList, tList.iFirst);
@@ -667,7 +754,8 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     tView.eDpad = Pad::kDpadSnap;
     tView.pItems = tList.aItems;
     tView.nItems = tList.nItems;
-    tView.nCurrentTab = -1;
+    tView.nCurrentTab = IsTextOnTop() || bBusy ? -1 : UI::Inv::PadGetShopTab();
+    ScrollRows(&tStep, tList);
     StepPages(&tStep, tList, bBusy, &tView, nNowMs);
 
     // The pointer moves first: a click counts by the point it lands on.

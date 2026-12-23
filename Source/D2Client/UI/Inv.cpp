@@ -9323,6 +9323,32 @@ int PadListBodySlots(::Win32Posix::Pad::SnapItem* pItems, int nMax, BOOL bMercen
 BOOL PadGoesIntoSocket(D2UnitStrc* pItem, D2UnitStrc* pInto) {
     return ItemCanTheseBeSocketed(pItem, pInto) != 0;
 }
+
+int PadGetShopTab() {
+    return ui::GetUIFlag(UI_NPCSHOP) ? CurrentInventoryPage : -1;
+}
+
+// As InputInventoryLeftClick tests them: a tab reaches a pixel into the next one drawn, a button is a pixel smaller than its picture.
+int PadListShop(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || !ui::GetUIFlag(UI_NPCSHOP)) {
+      return 0;
+    }
+    int nCount = 0;
+    const int nBottom = ScreenSizeY + gnPanelOffsetY, nHalf = ui::ScreenSizeX / 2;
+    for (int i = 0; i < (int)_countof(gaNpcShopTabs) && nCount < nMax; ++i) {
+      if (gaNpcShopTabs[i].nHasItems) {
+        const int nRight = gnPanelOffsetX + (i + 1) * 0x50 + (i < 3 ? 1 : 0);
+        pItems[nCount++] = {{gnPanelOffsetX + i * 0x50 + (i ? 1 : 0), nBottom - 0x1df, nRight < nHalf ? nRight : nHalf, nBottom - 0x1c0}, ::Win32Posix::Pad::kSnapTab, i};
+      }
+    }
+    for (int i = 0; i < gaNpcShopButtonTable[0] && nCount < nMax; ++i) {
+      if (gaNpcShopButtons[i].nSelectedState == 1) {
+        const int nLeft = gnPanelOffsetX + NPCButtonArray[CurrentNpcButtonSelection * 4 + i];
+        pItems[nCount++] = {{nLeft + 1, nBottom - 0x6c, nLeft + 0x2d, nBottom - 0x41}, ::Win32Posix::Pad::kSnapButton, i};
+      }
+    }
+    return nCount;
+}
 #endif
 
 } // namespace D2Client::UI::Inv
