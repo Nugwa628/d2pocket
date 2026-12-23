@@ -5,7 +5,166 @@
 
 namespace Win32Posix {
 
+namespace Pad {
+
+namespace {
+
+enum PointerAct : uint8_t {
+    kActPress,
+    kActRelease,
+    kActClick,
+    kActRightClick,
+};
+
+struct PointerStep {
+    PointerAct eAct;
+    float fX, fY;  // game pixels
+};
+
+struct Touch {
+    TouchLogic* pLogic;
+    bool bTouched;  // a finger has been on the screen
+    Context eContext;  // of the last step, as the device
+    InputDevice eDevice;
+
+    // What the pointer finger still has to do as the mouse, one act a step.
+    PointerStep aSteps[32];
+    int nSteps;
+    bool bMoved;      // the pointer is where aSteps[0] acts, since the step before
+    bool bOpen;       // the last press taken from the logic has had no release yet
+    bool bDown;       // the game has the press
+    bool bLost;       // the press was ended for the finger, which counts for nothing until it lifts
+    bool bPointing;   // IsTouchPointerDown
+    bool bTap;        // the pointer went to a menu tap in this step
+    float fX, fY;     // where the finger was last, game pixels
+
+    TouchView tView;
+    bool bView;  // set since the last step
+    bool bSlots;
+};
+
+Touch& T() {
+    static Touch t = {CreateTouchLogic()};
+    return t;
+}
+
+// The game reads what is under the cursor once a frame, after this step and after the window messages of the one before: a press in the step
+// after its move is the first that finds it.
+void Queue(PointerAct eAct, float fX, float fY) {
+    Touch& t = T();
+    // The last place is kept for the release of a press.
+    if (t.nSteps + (eAct == kActRelease ? 0 : 1) >= (int)SDL_arraysize(t.aSteps)) {
+        return;
+    }
+    t.bOpen = eAct == kActPress || (t.bOpen && eAct != kActRelease);
+    t.aSteps[t.nSteps++] = {eAct, fX, fY};
+}
+
+void TakeStep() {
+    Touch& t = T();
+    SDL_memmove(&t.aSteps[0], &t.aSteps[1], (size_t)--t.nSteps * sizeof(t.aSteps[0]));
+    t.bMoved = false;
+}
+
+// Drops what has not reached the game yet.
+void DropPointer() {
+    Touch& t = T();
+    t.bLost = t.bLost || t.bOpen;
+    t.nSteps = 0;
+    t.bMoved = false;
+    t.bOpen = false;
+    t.bDown = false;
+    t.bTap = false;
+}
+
+void Act(const PointerStep& tStep) {
+    Touch& t = T();
+    switch (tStep.eAct) {
+    case kActPress:
+        SetPointer(tStep.fX, tStep.fY);  // a mouse may have moved it since
+        SetPointerButton(kPointerLeft, true);
+        t.bDown = true;
+        break;
+    case kActRelease:
+        SetPointer(tStep.fX, tStep.fY);
+        SetPointerButton(kPointerLeft, false);
+        t.bDown = false;
+        break;
+    case kActClick:
+        ClickAt(kPointerLeft, tStep.fX, tStep.fY);
+        break;
+    case kActRightClick:
+        ClickAt(kPointerRight, tStep.fX, tStep.fY);
+        break;
+    }
+}
+
+// Takes what the logic says of the finger, in game pixels. True while the finger is the mouse.
+bool TakePointer(const TouchPointer& tPointer) {
+    Touch& t = T();
+    if (!tPointer.bActive) {
+        t.bLost = false;
+        return false;
+    }
+    WindowToGame(tPointer.fX, tPointer.fY, &t.fX, &t.fY);  // off the picture too: SetPointer holds it inside
+    if (tPointer.bReleased) {
+        if (t.bOpen) {
+            Queue(kActRelease, t.fX, t.fY);
+        }
+        t.bLost = false;
+    }
+    if (tPointer.bPressed) {
+        t.bLost = false;
+        Queue(kActPress, t.fX, t.fY);
+    }
+    if (tPointer.bClick || tPointer.bRightClick) {
+        Queue(tPointer.bClick ? kActClick : kActRightClick, t.fX, t.fY);
+    }
+    return !t.bLost;
+}
+
+void StepPointerFinger(const TouchPointer& tPointer) {
+    Touch& t = T();
+    const bool bFinger = TakePointer(tPointer);
+    const bool bActed = t.nSteps > 0 && (t.bMoved || t.aSteps[0].eAct == kActRelease);
+    if (bActed) {
+        const PointerStep tStep = t.aSteps[0];
+        TakeStep();
+        Act(tStep);
+    }
+    if (t.nSteps > 0 && t.aSteps[0].eAct != kActRelease) {
+        SetPointer(t.aSteps[0].fX, t.aSteps[0].fY);
+        t.bMoved = true;
+        t.bTap = t.aSteps[0].eAct == kActClick;
+    } else if (t.nSteps == 0 && bFinger && !tPointer.bReleased) {
+        SetPointer(t.fX, t.fY);
+    }
+    t.bPointing = bFinger || bActed || t.nSteps > 0 || t.bDown;
+}
+
+}  // namespace
+
+}  // namespace Pad
+
 void OnSdlFinger(const SDL_TouchFingerEvent& tFinger) {
+    HWND hWnd = MainWindow();
+    SDL_Window* pWindow = hWnd ? Win32Posix_GetSdlWindow(hWnd) : nullptr;
+    int nWidth = 0, nHeight = 0;
+    if (!pWindow || !SDL_GetWindowSizeInPixels(pWindow, &nWidth, &nHeight)) {
+        return;
+    }
+    Pad::FingerEvent tEvent = {};
+    tEvent.nFinger = tFinger.fingerID;
+    tEvent.ePhase = tFinger.type == SDL_EVENT_FINGER_DOWN     ? Pad::kFingerDown
+                    : tFinger.type == SDL_EVENT_FINGER_MOTION ? Pad::kFingerMove
+                    : tFinger.type == SDL_EVENT_FINGER_UP     ? Pad::kFingerUp
+                                                              : Pad::kFingerCancel;
+    tEvent.fX = tFinger.x * (float)nWidth;
+    tEvent.fY = tFinger.y * (float)nHeight;
+    // A scripted finger has no time of its own.
+    tEvent.nTimeMs = tFinger.timestamp ? tFinger.timestamp / SDL_NS_PER_MS : Pad::NowMs();
+    Pad::T().bTouched = true;
+    Pad::FeedFinger(Pad::T().pLogic, tEvent);
 }
 
 namespace Pad {
@@ -65,39 +224,101 @@ bool GetTouchLayout(TouchLayout* pLayout) {
     pLayout->fPixelsPerMm = PixelsPerMm(pWindow);
     pLayout->fScale = GetSettings().fTouchScale;
     pLayout->bControls = true;
+    int nGameWidth = 0;
+    if (!GetGameSize(&nGameWidth, &pLayout->nGameHeight)) {
+        pLayout->nGameHeight = 0;
+    }
     return true;
 }
 
 void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
-    *pIntent = {};
-    pIntent->eDevice = kDeviceTouch;
-    pIntent->eContext = eContext;
+    Touch& t = T();
+    // ReadIntent has let go of the button (ReleasePointer).
+    if (eContext != t.eContext || ActiveDevice() != t.eDevice) {
+        DropPointer();
+    }
+    t.eContext = eContext;
+    t.eDevice = ActiveDevice();
+    t.bTap = false;
+
+    const bool bView = t.bView;
+    t.bView = false;
+    const bool bHadSlots = t.bSlots;
+    t.bSlots = bView && t.tView.bSkillList;
+    TouchLayout tLayout;
+    if (GetTouchLayout(&tLayout)) {
+        const bool bPad = IsPadConnected();
+        tLayout.bControls = GetSettings().bTouchControls && !bPad;
+        tLayout.bMenuKeys = !GetSettings().bTouchControls && !bPad && t.eDevice == kDeviceTouch;
+        tLayout.bGear = bView && t.tView.bEscMenu;
+        tLayout.bSlots = t.bSlots;
+        SetTouchLayout(t.pLogic, tLayout);
+    }
+    TouchPointer tPointer;
+    StepTouchLogic(t.pLogic, eContext, nNowMs, pIntent, &tPointer);
+    if (t.bSlots && !bHadSlots) {
+        ArmTouchSlot(t.pLogic, t.tView.nArmSlot);
+    }
+
+    if (IsRemapScreenOpen()) {
+        DropPointer();
+        t.bPointing = false;
+        if (tPointer.bClick) {
+            TapRemapScreen(tPointer.fX, tPointer.fY);
+        }
+        return;
+    }
+    StepPointerFinger(tPointer);
 }
 
 int GetTouchControls(TouchControl* pControls, int nMax) {
-    return 0;
+#ifdef __ANDROID__
+    const bool bShown = true;
+#else
+    const bool bShown = T().bTouched;
+#endif
+    return bShown && !IsPadConnected() ? ListTouchControls(T().pLogic, pControls, nMax) : 0;
 }
 
 bool IsTouchPointerDown() {
-    return ActiveDevice() == kDeviceTouch;  // no finger reaches the controls yet: each one is the mouse
+    return T().bPointing;
 }
 
 void ResetTouch() {
+    // Where the finger was: ReleasePointer would let go at the picture's top, and the character would walk there.
+    if (T().bDown) {
+        SetPointerButton(kPointerLeft, false);
+    }
+    DropPointer();
+    T().bLost = false;
+    ResetTouchLogic(T().pLogic);
 }
 
 void SetTouchView(const TouchView& tView) {
+    T().tView = tView;
+    T().bView = true;
 }
 
 const char* TouchSlotName(int nSlot) {
-    return "";
+    return nSlot >= 0 && nSlot < kTouchSlots ? T().tView.aszSlots[nSlot] : "";
 }
 
 int GetTouchSlot() {
-    return -1;
+    return ArmedTouchSlot(T().pLogic);
 }
 
 bool GetTouchTap(float* pfX, float* pfY, bool bTake) {
-    return false;
+    Touch& t = T();
+    if (!t.bTap) {
+        return false;
+    }
+    *pfX = t.aSteps[0].fX;
+    *pfY = t.aSteps[0].fY;
+    if (bTake) {
+        TakeStep();
+        t.bTap = false;
+    }
+    return true;
 }
 
 }  // namespace Pad

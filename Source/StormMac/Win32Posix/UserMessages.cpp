@@ -115,6 +115,19 @@ void SendSyntheticEvent(const SDL_Event& tEvent) {
     s_bSynthetic = bOuter;
 }
 
+// SDL's own mouse for a finger, on a desktop: TouchControls makes ours.
+static bool IsFingerMouse(const SDL_Event& tEvent) {
+    switch (tEvent.type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        return tEvent.motion.which == SDL_TOUCH_MOUSEID;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        return tEvent.button.which == SDL_TOUCH_MOUSEID;
+    default:
+        return false;
+    }
+}
+
 // Real mouse and keyboard use takes control from the pad. D2_POSIX_SCRIPT stands for a person, so its events count.
 static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
     if (s_bSynthetic) {
@@ -128,16 +141,12 @@ static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
         }
         break;
     case SDL_EVENT_MOUSE_MOTION:
-        // SDL's own mouse for a finger, or a warp of ours that SDL reports as motion.
-        if (tEvent.motion.which == SDL_TOUCH_MOUSEID || IsWarpEcho(tEvent.motion)) {
+        // A warp of ours that SDL reports as motion.
+        if (IsWarpEcho(tEvent.motion)) {
             return;
         }
         break;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
-        if (tEvent.button.which == SDL_TOUCH_MOUSEID) {
-            return;
-        }
-        break;
     case SDL_EVENT_MOUSE_WHEEL:
         break;
     default:
@@ -200,13 +209,45 @@ static bool RemapScreenTakes(const SDL_Event& tEvent) {
     }
 }
 
+// The front end says it in every turn of its loop that finds no message, and a game never does. Turns, not time: a stall has none.
+constexpr int kBackQuitsTurns = 10;
+static bool s_bBackQuits;
+static int s_nBackQuitsTurns;  // without a message, since it was said
+
+namespace Pad {
+
+void SetBackQuits(bool bQuits) {
+    s_bBackQuits = bQuits;
+    s_nBackQuitsTurns = 0;
+}
+
+}  // namespace Pad
+
+static void NoteIdleTurn() {
+    if (s_bBackQuits && ++s_nBackQuitsTurns > kBackQuitsTurns) {
+        s_bBackQuits = false;
+    }
+}
+
+// Android's Back where Escape would quit. A release goes where its press went.
+static bool IsBackDropped(const SDL_Event& tEvent) {
+    static bool s_bDropped;
+    if ((tEvent.type != SDL_EVENT_KEY_DOWN && tEvent.type != SDL_EVENT_KEY_UP) || tEvent.key.key != SDLK_AC_BACK) {
+        return false;
+    }
+    if (tEvent.type == SDL_EVENT_KEY_DOWN && !tEvent.key.repeat) {
+        s_bDropped = s_bBackQuits;
+    }
+    return s_bDropped;
+}
+
 void TranslateSdlEvent(const SDL_Event& tEvent) {
     State& g = G();
-    if (OnMacCommandEvent(tEvent)) {
+    if (IsFingerMouse(tEvent) || OnMacCommandEvent(tEvent)) {
         return;
     }
     NoteMouseOrKeyUse(tEvent);
-    if (RemapScreenTakes(tEvent)) {
+    if (RemapScreenTakes(tEvent) || IsBackDropped(tEvent)) {
         return;
     }
     switch (tEvent.type) {
@@ -497,7 +538,13 @@ BOOL PeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax
         return FALSE;
     }
     PumpSdl();
-    return TakeMessage(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, (wRemoveMsg & PM_REMOVE) != 0);
+    if (TakeMessage(lpMsg, hWnd, wMsgFilterMin, wMsgFilterMax, (wRemoveMsg & PM_REMOVE) != 0)) {
+        return TRUE;
+    }
+    if (!hWnd && !wMsgFilterMin && !wMsgFilterMax && OnPumpThread()) {
+        NoteIdleTurn();
+    }
+    return FALSE;
 }
 
 // TakeMessage hands out a posted WM_QUIT whatever the filter, as Windows does, so one peek

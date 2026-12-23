@@ -811,6 +811,60 @@ static void CheckRemapDevices() {
     Key(SDL_SCANCODE_AC_BACK, SDLK_AC_BACK, false);
     Check(Input() == 0, "and is not the game's Escape too");
 
+    Begin("Android's Back where Escape would quit");
+    // Escape's scancode: only Android's table has Back's own.
+    Pad::SetBackQuits(true);
+    s_nLog = 0;
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
+    PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true, true);
+    Pad::SetBackQuits(false);
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
+    Check(Input() == 0, "is dropped, with its repeat and its release");
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
+    Pad::SetBackQuits(true);
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
+    Check(Find(kKeyDown) && Find(kKeyUp), "a press that got through has its release");
+    s_nLog = 0;
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true);
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, false);
+    Check(Find(kKeyDown) && Find(kKeyUp), "a keyboard's Escape still arrives");
+    Pad::OpenRemapScreen();
+    Drain();
+    s_nLog = 0;
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
+    Check(!Pad::IsRemapScreenOpen() && Input() == 0, "and Back still closes the remapping screen");
+    const auto Back = [&] {
+        s_nLog = 0;
+        PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
+        PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
+        Drain();
+        return Input() != 0;
+    };
+    Pad::SetBackQuits(true);
+    SDL_Delay(2000);
+    Check(!Back(), "a stall does not end it");
+    Pad::SetBackQuits(true);
+    for (int i = 0; i < 40; i++) {
+        PostMessageA(Win32Posix::MainWindow(), 0x0401, 1, 0);
+    }
+    Drain();
+    Check(!Back(), "nor do many messages in one turn");
+    Pad::SetBackQuits(true);
+    for (int i = 0; i < 11; i++) {
+        Drain();
+    }
+    Check(Back(), "turns of a loop that never says it do");
+    Pad::SetBackQuits(true);
+    for (int i = 0; i < 40; i++) {
+        Drain();
+        Pad::SetBackQuits(true);
+    }
+    Check(!Back(), "said again each turn, it stays");
+    Pad::SetBackQuits(false);
+    Check(Back(), "and ends at once when taken back");
+    Pad::SetBackQuits(false);
+
     Begin("remap: a key held as it closes types nothing");
     TestPad tPad = AttachPad();
     Pad::OpenRemapScreen();
@@ -1393,6 +1447,391 @@ static void CheckPadState() {
     Step(&t);
 }
 
+// ---- fingers ----
+
+static uint64_t s_nAheadMs;  // added to the clock for fingers and steps, so that no test waits
+
+static void Finger(SDL_EventType nType, SDL_FingerID nFinger, float fX, float fY) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = nType;
+    e.tfinger.timestamp = SDL_MS_TO_NS(Pad::NowMs() + s_nAheadMs);
+    e.tfinger.windowID = s_nWindowId;
+    e.tfinger.touchID = 1;
+    e.tfinger.fingerID = nFinger;
+    e.tfinger.x = fX / (float)kClientWidth;
+    e.tfinger.y = fY / (float)kClientHeight;
+    SDL_PushEvent(&e);
+}
+
+static void FingerTap(float fX, float fY) {
+    Finger(SDL_EVENT_FINGER_DOWN, 1, fX, fY);
+    Finger(SDL_EVENT_FINGER_UP, 1, fX, fY);
+}
+
+// One turn of the game's loop: the window's messages, then the frame's step. The log holds what the messages of this turn were.
+static void Turn(Pad::Intent* pIntent, Pad::Context eContext = Pad::kContextGame) {
+    s_nLog = 0;
+    Drain();
+    Pad::ReadIntent(eContext, Pad::NowMs() + s_nAheadMs, pIntent);
+}
+
+static int CountMsg(UINT uMsg) {
+    int nCount = 0;
+    for (int i = 0; i < s_nLog; i++) {
+        nCount += s_aLog[i].uMsg == uMsg;
+    }
+    return nCount;
+}
+
+static int CountButtons() {
+    return CountMsg(0x0201) + CountMsg(0x0202) + CountMsg(0x0203) + CountMsg(0x0204) + CountMsg(0x0205);
+}
+
+static bool IsAt(UINT uMsg, int nX, int nY) {
+    const Logged* p = Find(uMsg);
+    return p && (int)(uint16_t)p->lParam == nX && (int)(uint16_t)(p->lParam >> 16) == nY;
+}
+
+static bool FindTouchControl(Pad::Command eCommand, Pad::TouchControl* pControl) {
+    Pad::TouchControl aControls[Pad::kMaxTouchControls];
+    const int nControls = Pad::GetTouchControls(aControls, Pad::kMaxTouchControls);
+    for (int i = 0; i < nControls; i++) {
+        if (aControls[i].eCommand == eCommand) {
+            *pControl = aControls[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+static void SettleFingers(Pad::Context eContext) {
+    Pad::Intent t;
+    for (int i = 0; i < 4; i++) {
+        Turn(&t, eContext);
+    }
+}
+
+static void CheckGameFingers() {
+    const UINT kMove = 0x0200, kLDown = 0x0201, kLUp = 0x0202;
+    Pad::Intent t;
+    MoveMouse();
+    FingerTap(320, 100);
+    SettleFingers(Pad::kContextGame);
+
+    Begin("finger: a tap shorter than a step");
+    FingerTap(330, 240);
+    Turn(&t);
+    Check(Pad::ActiveDevice() == Pad::kDeviceTouch && Pad::IsTouchPointerDown() && CountButtons() == 0, "first only the move");
+    Turn(&t);
+    Check(IsAt(kMove, 330, 240) && CountButtons() == 0, "which arrives with no button");
+    Check(Pad::IsTouchPointerDown(), "the finger has the pointer");
+    Turn(&t);
+    Check(IsAt(kLDown, 330, 240) && CountButtons() == 1 && Pad::IsTouchPointerDown(), "then the press");
+    Turn(&t);
+    Check(IsAt(kLUp, 330, 240) && CountButtons() == 1, "then the release");
+    Check(!Pad::IsTouchPointerDown(), "and the pointer is free again");
+    Turn(&t);
+    Check(CountButtons() == 0, "nothing after it");
+
+    Begin("finger: two taps in one step");
+    FingerTap(330, 240);
+    FingerTap(400, 200);
+    int nDown = 0, nUp = 0;
+    bool bOrder = true;
+    for (int i = 0; i < 12; i++) {
+        Turn(&t);
+        for (int j = 0; j < s_nLog; j++) {
+            nDown += s_aLog[j].uMsg == kLDown || s_aLog[j].uMsg == 0x0203;
+            nUp += s_aLog[j].uMsg == kLUp;
+            bOrder = bOrder && nDown - nUp >= 0 && nDown - nUp <= 1;
+        }
+    }
+    Check(nDown == 2 && nUp == 2 && bOrder, "two presses and two releases, in turn");
+
+    Begin("finger: held and moved");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    for (int i = 0; i < 3; i++) {
+        Turn(&t);
+    }
+    Check(CountMsg(kLDown) == 1, "pressed");
+    Finger(SDL_EVENT_FINGER_MOTION, 1, 420, 180);
+    Turn(&t);
+    Turn(&t);
+    Check(IsAt(kMove, 420, 180) && CountButtons() == 0 && Pad::IsTouchPointerDown(), "the pointer follows, still down");
+    Finger(SDL_EVENT_FINGER_UP, 1, 420, 180);
+    Turn(&t);
+    Turn(&t);
+    Check(IsAt(kLUp, 420, 180) && CountButtons() == 1, "let go where it lifts");
+    SettleFingers(Pad::kContextGame);
+
+    Begin("finger: taken away by the system");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    for (int i = 0; i < 3; i++) {
+        Turn(&t);
+    }
+    Finger(SDL_EVENT_FINGER_CANCELED, 1, 330, 240);
+    Turn(&t);
+    Turn(&t);
+    Check(CountMsg(kLUp) == 1 && !Pad::IsTouchPointerDown(), "the button goes up");
+    SettleFingers(Pad::kContextGame);
+
+    Begin("finger: the window loses the focus");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    for (int i = 0; i < 3; i++) {
+        Turn(&t);
+    }
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    Turn(&t);
+    Check(IsAt(kLUp, 330, 240) && CountButtons() == 1, "the release arrives, where the finger was");
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    Finger(SDL_EVENT_FINGER_UP, 1, 330, 240);
+    Turn(&t);
+    Turn(&t);
+    Turn(&t);
+    Check(CountButtons() == 0 && !Pad::IsTouchPointerDown(), "the finger's own end does nothing more");
+
+    // k: the steps the finger has had, so the press is waiting, sent, or arrived.
+    for (int k = 1; k <= 3; k++) {
+        for (int j = 0; j < 2; j++) {
+            Begin(j ? "finger: down as the mouse takes over" : "finger: down as a menu opens");
+            Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+            nDown = nUp = 0;
+            const auto Count = [&](Pad::Context eContext) {
+                Turn(&t, eContext);
+                nDown += CountMsg(kLDown) + CountMsg(0x0203);
+                nUp += CountMsg(kLUp);
+            };
+            for (int i = 0; i < k; i++) {
+                Count(Pad::kContextGame);
+            }
+            if (j) {
+                PushMotion(100, (float)(100 + k));
+            }
+            const Pad::Context eAfter = j ? Pad::kContextGame : Pad::kContextMenu;
+            for (int i = 0; i < 4; i++) {
+                Count(eAfter);
+            }
+            Finger(SDL_EVENT_FINGER_UP, 1, 330, 240);
+            for (int i = 0; i < 4; i++) {
+                Count(eAfter);
+            }
+            char sz[96];
+            snprintf(sz, sizeof(sz), "after %d steps: %d down, %d up", k, nDown, nUp);
+            Check(nDown == (k > 1) && nUp == nDown && !Pad::IsTouchPointerDown(), sz);
+            SettleFingers(Pad::kContextGame);
+        }
+    }
+}
+
+static void CheckMenuFingers() {
+    const UINT kMove = 0x0200, kLDown = 0x0201, kLUp = 0x0202, kRDown = 0x0204, kRUp = 0x0205;
+    Pad::Intent t;
+    FingerTap(320, 100);
+    SettleFingers(Pad::kContextMenu);
+
+    Begin("finger: a tap in a menu");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    for (int i = 0; i < 3; i++) {
+        Turn(&t, Pad::kContextMenu);
+        Check(CountButtons() == 0, "no button while the finger is down");
+    }
+    Finger(SDL_EVENT_FINGER_UP, 1, 330, 240);
+    Turn(&t, Pad::kContextMenu);
+    float fX = 0, fY = 0;
+    Check(Pad::GetTouchTap(&fX, &fY, false) && fX == 330 && fY == 240, "the tap can be taken in the step before its click");
+    Turn(&t, Pad::kContextMenu);
+    Check(CountButtons() == 0 && !Pad::GetTouchTap(&fX, &fY, false), "for that step only");
+    Turn(&t, Pad::kContextMenu);
+    Check(IsAt(kLDown, 330, 240) && IsAt(kLUp, 330, 240) && CountButtons() == 2, "a click on the release");
+    SettleFingers(Pad::kContextMenu);
+
+    Begin("finger: a tap that is taken");
+    FingerTap(330, 240);
+    Turn(&t, Pad::kContextMenu);
+    Check(Pad::GetTouchTap(&fX, &fY, true) && !Pad::GetTouchTap(&fX, &fY, true), "once");
+    for (int i = 0; i < 4; i++) {
+        Turn(&t, Pad::kContextMenu);
+        Check(CountButtons() == 0, "is no click");
+    }
+
+    Begin("finger: 0.4 s in a menu");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    Turn(&t, Pad::kContextMenu);
+    s_nAheadMs += 390;
+    Turn(&t, Pad::kContextMenu);
+    s_nAheadMs += 20;
+    int nRight = 0, nLeft = 0;
+    for (int i = 0; i < 4; i++) {
+        Turn(&t, Pad::kContextMenu);
+        nRight += CountMsg(kRDown) == 1 && CountMsg(kRUp) == 1 && IsAt(kRDown, 330, 240);
+        nLeft += CountMsg(kLDown) + CountMsg(kLUp);
+    }
+    Finger(SDL_EVENT_FINGER_UP, 1, 330, 240);
+    for (int i = 0; i < 4; i++) {
+        Turn(&t, Pad::kContextMenu);
+        nRight += CountMsg(kRDown);
+        nLeft += CountMsg(kLDown) + CountMsg(kLUp);
+    }
+    Check(nRight == 1 && nLeft == 0, "one right click, and none on the release");
+
+    Begin("finger: a drag in a menu");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    Turn(&t, Pad::kContextMenu);
+    Finger(SDL_EVENT_FINGER_MOTION, 1, 400, 200);
+    Turn(&t, Pad::kContextMenu);
+    s_nAheadMs += 1000;
+    Turn(&t, Pad::kContextMenu);
+    Check(IsAt(kMove, 400, 200) && CountButtons() == 0, "moves the pointer");
+    Finger(SDL_EVENT_FINGER_UP, 1, 400, 200);
+    for (int i = 0; i < 4; i++) {
+        Turn(&t, Pad::kContextMenu);
+        Check(CountButtons() == 0, "and never clicks");
+    }
+
+    Begin("finger: taps on the remapping screen");
+    Pad::OpenRemapScreen();
+    SettleFingers(Pad::kContextMenu);
+    int nToGame = 0;
+    // Done is on the right of the title: nothing else there changes a setting.
+    for (int nX = 632; nX > 320 && Pad::IsRemapScreenOpen(); nX -= 16) {
+        FingerTap((float)nX, 24);
+        for (int i = 0; i < 3; i++) {
+            Turn(&t, Pad::kContextMenu);
+            nToGame += CountButtons();
+        }
+    }
+    Check(!Pad::IsRemapScreenOpen(), "Done closes it");
+    Pad::CloseRemapScreen();
+    SettleFingers(Pad::kContextMenu);
+    Check(nToGame == 0 && CountButtons() == 0, "the game gets none of them");
+}
+
+static void CheckFingerControls() {
+    Pad::Intent t;
+    Pad::TouchControl tControl;
+    FingerTap(320, 100);
+    SettleFingers(Pad::kContextGame);
+
+    Begin("fingers: the stick and a skill at once");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 100, 280);
+    Finger(SDL_EVENT_FINGER_MOTION, 1, 160, 280);
+    Turn(&t);
+    Check(t.fMoveX > 0.9f && t.fMoveY == 0.0f, "the stick walks");
+    Check(FindTouchControl(Pad::kCmdSkill2, &tControl), "a skill button");
+    Finger(SDL_EVENT_FINGER_DOWN, 2, tControl.fX, tControl.fY);
+    Turn(&t);
+    Check(t.fMoveX > 0.9f && Pad::IsPressed(t, Pad::kCmdSkill2), "and the skill is pressed meanwhile");
+    Finger(SDL_EVENT_FINGER_UP, 2, tControl.fX, tControl.fY);
+    Turn(&t);
+    Check(t.fMoveX > 0.9f && Pad::IsReleased(t, Pad::kCmdSkill2), "and let go");
+    Finger(SDL_EVENT_FINGER_UP, 1, 160, 280);
+    Turn(&t);
+    Turn(&t);
+    Check(t.fMoveX == 0.0f && CountButtons() == 0 && !Pad::IsTouchPointerDown(), "neither is the mouse");
+
+    Begin("fingers: the mouse SDL makes of one");
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
+    e.button.windowID = s_nWindowId;
+    e.button.which = SDL_TOUCH_MOUSEID;
+    e.button.button = SDL_BUTTON_LEFT;
+    e.button.down = true;
+    e.button.clicks = 1;
+    SDL_PushEvent(&e);
+    e.type = SDL_EVENT_MOUSE_BUTTON_UP;
+    e.button.down = false;
+    SDL_PushEvent(&e);
+    Turn(&t);
+    Check(CountButtons() == 0 && Pad::ActiveDevice() == Pad::kDeviceTouch, "is dropped");
+
+    Begin("fingers: the names of the skill slots");
+    Pad::TouchView tView = {};
+    tView.bSkillList = true;
+    SDL_strlcpy(tView.aszSlots[2], "Slot", sizeof(tView.aszSlots[2]));
+    Pad::SetTouchView(tView);
+    Turn(&t);
+    Check(strcmp(Pad::TouchSlotName(2), "Slot") == 0 && !*Pad::TouchSlotName(-1) && !*Pad::TouchSlotName(Pad::kTouchSlots),
+          "of the last view, never NULL");
+
+    Begin("fingers: a pad hides the controls");
+    TestPad tPad = AttachPad();
+    Turn(&t);
+    Check(!FindTouchControl(Pad::kCmdEscape, &tControl), "with one connected");
+    DetachPad(tPad);
+    Turn(&t);
+    Check(FindTouchControl(Pad::kCmdEscape, &tControl), "and shown again without");
+}
+
+// A latched second bar keeps no other device out; a finger on a control does.
+static void CheckLatch() {
+    Pad::Intent t;
+    for (int k = 0; k < 3; k++) {
+        for (int j = 0; j < 2; j++) {
+            const Pad::Context eContext = j ? Pad::kContextMenu : Pad::kContextGame;
+            const Pad::Command eLatch = j ? Pad::kCmdMenuShift : Pad::kCmdSecondBar;
+            // Attached last: the controls are hidden with a pad, and so is the latch.
+            Begin(k == 0 ? "latch: mouse" : k == 1 ? "latch: key" : "latch: pad");
+            MoveMouse();
+            FingerTap(320, 100);
+            SettleFingers(eContext);
+            Pad::TouchControl tControl = {};
+            Check(FindTouchControl(eLatch, &tControl), "the latching control");
+            Finger(SDL_EVENT_FINGER_DOWN, 1, tControl.fX, tControl.fY);
+            Turn(&t, eContext);
+            Check(t.nDown & Pad::CommandBit(eLatch), "latched");
+            TestPad tPad = {};
+            if (k == 2) {
+                Finger(SDL_EVENT_FINGER_UP, 1, tControl.fX, tControl.fY);
+                Turn(&t, eContext);
+                tPad = AttachPad();
+            }
+            const auto Use = [&] {
+                if (k == 0) {
+                    MoveMouse();
+                } else if (k == 1) {
+                    PushKey(SDL_SCANCODE_Q, SDLK_Q, true);
+                    PushKey(SDL_SCANCODE_Q, SDLK_Q, false);
+                    Drain();
+                } else {
+                    PadSet(tPad, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+                    PadSet(tPad, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
+                }
+            };
+            if (k < 2) {
+                Use();
+                Check(Pad::ActiveDevice() == Pad::kDeviceTouch, "a finger on the control keeps it out");
+                Turn(&t, eContext);
+                Check(t.nDown & Pad::CommandBit(eLatch), "and the latch stays");
+                Finger(SDL_EVENT_FINGER_UP, 1, tControl.fX, tControl.fY);
+                Turn(&t, eContext);
+                Check(Pad::ActiveDevice() == Pad::kDeviceTouch && (t.nDown & Pad::CommandBit(eLatch)), "latched without a finger");
+            }
+            Use();
+            Check(Pad::ActiveDevice() == (k == 2 ? Pad::kDevicePad : Pad::kDeviceMouse), "a latch alone does not");
+            Turn(&t, eContext);
+            Check(!(t.nDown & Pad::CommandBit(eLatch)), "and is cleared");
+            if (k == 2) {
+                DetachPad(tPad);
+            }
+            FingerTap(320, 100);
+            SettleFingers(eContext);
+            Check(FindTouchControl(eLatch, &tControl) && !tControl.bPressed, "still so when the fingers come back");
+        }
+    }
+    MoveMouse();
+    SettleFingers(Pad::kContextGame);
+}
+
+static void CheckFingers() {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    CheckGameFingers();
+    CheckMenuFingers();
+    CheckFingerControls();
+    CheckLatch();
+}
+
 static int RunTests() {
     WNDCLASSA tClass;
     memset(&tClass, 0, sizeof(tClass));
@@ -1767,6 +2206,7 @@ static int RunTests() {
     Drain();
 
     CheckDevices();
+    CheckFingers();
     CheckRemapHeld();
     CheckRemapRules();
     CheckRemapDevices();
