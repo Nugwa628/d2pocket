@@ -6,6 +6,7 @@
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Input/ControlsGame.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
@@ -130,7 +131,7 @@ void Frame() {
 }
 
 bool IsOverlayOpen() {
-    if (Pad::IsRemapScreenOpen()) {
+    if (Pad::IsRemapScreenOpen() || Pad::IsControlsScreenOpen()) {
         return true;
     }
     static const eD2UIvars kMenus[] = {UI_ESCMENU, UI_CONFIG, UI_SKILLSELECT, UI_CHATBOX, UI_MSGLOG, UI_HELPSCREEN, UI_QUESTSCROLL, UI_NPCMENU, UI_MPTRADE};

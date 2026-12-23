@@ -102,6 +102,7 @@ void TestDefaults() {
     PAD_CHECK(tSettings.bLabelsShown);
     PAD_CHECK(tSettings.bAutoGold);
     PAD_CHECK(tSettings.bHints);
+    PAD_CHECK(tSettings.bShowControls && !tSettings.bControlsSeenPad && !tSettings.bControlsSeenTouch);
     PAD_CHECK(tSettings.bTouchControls);
     PAD_CHECK(tSettings.fTouchScale == 1.0f);
     PAD_CHECK(tSettings.fTouchOpacity == 0.6f);
@@ -214,6 +215,9 @@ void TestRoundTripAndOtherSection() {
     tOut.bLabelsShown = false;
     tOut.bAutoGold = false;
     tOut.bHints = false;
+    tOut.bShowControls = false;
+    tOut.bControlsSeenPad = true;
+    tOut.bControlsSeenTouch = true;
     tOut.bTouchControls = false;
     tOut.fTouchScale = 1.35f;
     tOut.fTouchOpacity = 0.85f;
@@ -249,6 +253,7 @@ void TestRoundTripAndOtherSection() {
     PAD_CHECK(!tIn.bLabelsShown);
     PAD_CHECK(!tIn.bAutoGold);
     PAD_CHECK(!tIn.bHints);
+    PAD_CHECK(!tIn.bShowControls && tIn.bControlsSeenPad && tIn.bControlsSeenTouch);
     PAD_CHECK(!tIn.bTouchControls);
     PAD_CHECK(NearFloat(tIn.fTouchScale, 1.35f));
     PAD_CHECK(NearFloat(tIn.fTouchOpacity, 0.85f));

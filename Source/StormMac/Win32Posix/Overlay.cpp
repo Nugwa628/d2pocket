@@ -21,6 +21,11 @@ constexpr SDL_FColor kDark = {0.07f, 0.055f, 0.04f, 1.0f};
 constexpr SDL_FColor kPressedFill = {0.55f, 0.40f, 0.19f, 1.0f};
 constexpr SDL_FColor kKnobFill = {0.30f, 0.23f, 0.15f, 1.0f};
 constexpr SDL_FColor kInk = {0.0f, 0.0f, 0.0f, 1.0f};
+constexpr SDL_FColor kSoft = {0.76f, 0.69f, 0.53f, 1.0f};
+constexpr SDL_FColor kPageFill = {0.051f, 0.039f, 0.031f, 1.0f};
+constexpr SDL_FColor kPageBoxFill = {0.09f, 0.067f, 0.047f, 1.0f};
+constexpr SDL_FColor kPageRim = {0.62f, 0.478f, 0.24f, 1.0f};
+constexpr SDL_FColor kBodyFill = {0.114f, 0.086f, 0.063f, 1.0f};
 
 SDL_FColor Fade(SDL_FColor tColor, float fAlpha) {
     tColor.a *= SDL_clamp(fAlpha, 0.0f, 1.0f);
@@ -183,6 +188,8 @@ enum SpriteKind : uint8_t {
     kSpriteBoxLine,    // the same, d: width of the line
     kSpriteGlyph,      // a: codepoint, b: cap height, c: half stroke
     kSpriteIcon,       // a: icon, b: size, c: half stroke
+    kSpriteLine,       // a: width, b: height, c: half stroke; from the top left to the bottom right
+    kSpriteBody,       // a: width, b: 1 for its line; the left half of a pad's outline
 };
 
 struct Sprite {
@@ -338,17 +345,17 @@ void RasterPath(int nWidth, int nHeight, float fHalf) {
     }
 }
 
-// One textured quad; nX,nY is its top left, whole pixels.
-void Quad(const Sprite& tSprite, int nX, int nY, SDL_FColor tColor, bool bMirrorX = false, bool bMirrorY = false) {
+// The part tFrom of the sprite over tTo, whole pixels.
+void Piece(const Sprite& tSprite, SDL_Rect tFrom, SDL_Rect tTo, SDL_FColor tColor, bool bMirrorX, bool bMirrorY) {
     if (s_nQuads >= kMaxQuads) {
         Flush();
     }
     SDL_Vertex* p = s_aVertices + s_nQuads * 4;
-    float fLeft = (float)nX, fTop = (float)nY;
-    float fRight = (float)(nX + tSprite.nWidth), fBottom = (float)(nY + tSprite.nHeight);
-    float fU0 = (float)tSprite.nX / kAtlasSize, fV0 = (float)tSprite.nY / kAtlasSize;
-    float fU1 = (float)(tSprite.nX + tSprite.nWidth) / kAtlasSize;
-    float fV1 = (float)(tSprite.nY + tSprite.nHeight) / kAtlasSize;
+    float fLeft = (float)tTo.x, fTop = (float)tTo.y;
+    float fRight = (float)(tTo.x + tTo.w), fBottom = (float)(tTo.y + tTo.h);
+    float fU0 = (float)(tSprite.nX + tFrom.x) / kAtlasSize, fV0 = (float)(tSprite.nY + tFrom.y) / kAtlasSize;
+    float fU1 = (float)(tSprite.nX + tFrom.x + tFrom.w) / kAtlasSize;
+    float fV1 = (float)(tSprite.nY + tFrom.y + tFrom.h) / kAtlasSize;
     if (bMirrorX) {
         float f = fU0;
         fU0 = fU1, fU1 = f;
@@ -362,6 +369,12 @@ void Quad(const Sprite& tSprite, int nX, int nY, SDL_FColor tColor, bool bMirror
     p[2] = {{fRight, fBottom}, tColor, {fU1, fV1}};
     p[3] = {{fLeft, fBottom}, tColor, {fU0, fV1}};
     s_nQuads++;
+}
+
+// One textured quad; nX,nY is its top left, whole pixels.
+void Quad(const Sprite& tSprite, int nX, int nY, SDL_FColor tColor, bool bMirrorX = false, bool bMirrorY = false) {
+    Piece(tSprite, {0, 0, tSprite.nWidth, tSprite.nHeight}, {nX, nY, tSprite.nWidth, tSprite.nHeight}, tColor,
+          bMirrorX, bMirrorY);
 }
 
 int Round(float f) {
@@ -454,11 +467,48 @@ void Shade(float fX, float fY, float fRadius, SDL_FColor tColor) {
     Centred(ShapeSprite(kSpriteShade, Quarters(fRadius), 0, 0, 0), fX, fY, tColor);
 }
 
+// A box too large for one sprite: its corners, and their inner pixels stretched between them.
+void LargeBox(SpriteKind eKind, float fX, float fY, float fWidth, float fHeight, float fCorner, float fLine,
+              SDL_FColor tColor) {
+    int nCutX = SDL_max((int)(fWidth / 2.0f - fCorner - fLine) - 2, 0);
+    int nCutY = SDL_max((int)(fHeight / 2.0f - fCorner - fLine) - 2, 0);
+    const Sprite* pSprite = ShapeSprite(eKind, Quarters(fWidth - 2.0f * (float)nCutX),
+                                        Quarters(fHeight - 2.0f * (float)nCutY), Quarters(fCorner), Quarters(fLine));
+    if (!pSprite || !(tColor.a > 0.0f)) {
+        return;
+    }
+    int nX = Round(fX), nY = Round(fY), nWide = pSprite->nWidth, nHigh = pSprite->nHeight;
+    const int anX[4] = {nX - nCutX - nWide, nX - nCutX, nX + nCutX, nX + nCutX + nWide};
+    const int anY[4] = {nY - nCutY - nHigh, nY - nCutY, nY + nCutY, nY + nCutY + nHigh};
+    for (int nRow = 0; nRow < 3; nRow++) {
+        for (int nColumn = 0; nColumn < 3; nColumn++) {
+            SDL_Rect tTo = {anX[nColumn], anY[nRow], anX[nColumn + 1] - anX[nColumn], anY[nRow + 1] - anY[nRow]};
+            bool bMiddle = nRow == 1 && nColumn == 1;
+            if (tTo.w <= 0 || tTo.h <= 0 || (bMiddle && eKind == kSpriteBoxLine)) {
+                continue;
+            }
+            SDL_Rect tFrom = {nColumn == 1 ? nWide - 1 : 0, nRow == 1 ? nHigh - 1 : 0, nColumn == 1 ? 1 : nWide,
+                              nRow == 1 ? 1 : nHigh};
+            Piece(*pSprite, tFrom, tTo, tColor, nColumn == 2, nRow == 2);
+        }
+    }
+}
+
+constexpr float kLargeBox = 512.0f;
+
 void Box(float fX, float fY, float fWidth, float fHeight, float fCorner, SDL_FColor tColor) {
+    if (fWidth > kLargeBox || fHeight > kLargeBox) {
+        LargeBox(kSpriteBox, fX, fY, fWidth, fHeight, fCorner, 0.0f, tColor);
+        return;
+    }
     Mirrored(ShapeSprite(kSpriteBox, Quarters(fWidth), Quarters(fHeight), Quarters(fCorner), 0), fX, fY, tColor);
 }
 
 void BoxLine(float fX, float fY, float fWidth, float fHeight, float fCorner, float fLine, SDL_FColor tColor) {
+    if (fWidth > kLargeBox || fHeight > kLargeBox) {
+        LargeBox(kSpriteBoxLine, fX, fY, fWidth, fHeight, fCorner, fLine, tColor);
+        return;
+    }
     Mirrored(ShapeSprite(kSpriteBoxLine, Quarters(fWidth), Quarters(fHeight), Quarters(fCorner), Quarters(fLine)), fX,
              fY, tColor);
 }
@@ -761,6 +811,8 @@ enum Icon : uint8_t {
     kIconPsCircle,
     kIconPsSquare,
     kIconPsTriangle,
+    kIconView,
+    kIconMenu,
     kIconCount,
 };
 
@@ -790,6 +842,8 @@ constexpr const char* kIcons[] = {
     "@0 0 0.95 0.95 0 360",
     "-0.82 -0.82 0.82 -0.82 0.82 0.82 -0.82 0.82 -0.82 -0.82",
     "0 -0.98 0.92 0.64 -0.92 0.64 0 -0.98",
+    "0.33 -0.22 0.33 -0.89 -1 -0.89 -1 0.22 -0.33 0.22|-0.33 -0.22 1 -0.22 1 0.89 -0.33 0.89 -0.33 -0.22",
+    "-1 -0.67 1 -0.67|-1 0 1 0|-1 0.67 1 0.67",
 };
 static_assert(sizeof(kIcons) / sizeof(kIcons[0]) == kIconCount, "one path for each icon");
 
@@ -931,6 +985,31 @@ void Label(const Pad::ButtonLabel& tLabel, float fX, float fY, float fHeight) {
     default:
         break;
     }
+}
+
+// View and Menu carry a picture on the pad, not a word.
+bool IsPictured(Pad::PadButton eButton) {
+    return eButton == Pad::kPadView || eButton == Pad::kPadMenu;
+}
+
+float ButtonWidth(Pad::PadButton eButton, float fHeight) {
+    Pad::ButtonLabel tLabel;
+    Pad::GetButtonLabel(eButton, &tLabel);
+    return IsPictured(eButton) ? fHeight : LabelWidth(tLabel, fHeight);
+}
+
+void ButtonFace(Pad::PadButton eButton, float fX, float fY, float fHeight) {
+    if (!IsPictured(eButton)) {
+        Pad::ButtonLabel tLabel;
+        Pad::GetButtonLabel(eButton, &tLabel);
+        Label(tLabel, fX, fY, fHeight);
+        return;
+    }
+    const float fR = fHeight / 2.0f, fEdge = SDL_max(1.0f, fHeight * 0.04f);
+    Disc(fX, fY, fR, Fade(kInk, 0.75f));
+    Disc(fX, fY, fR - fEdge, Fade(kDark, 0.86f));
+    Ring(fX, fY, fR - fEdge, SDL_max(1.25f, fHeight * 0.065f), kGold);
+    DrawIcon(eButton == Pad::kPadView ? kIconView : kIconMenu, fX, fY, fR * 0.46f, SDL_max(0.6f, fHeight * 0.032f), kBone);
 }
 
 // ---- touch controls ----
@@ -1236,7 +1315,223 @@ int ForcedControls(Pad::OverlayView eView, Pad::TouchControl* pControls, int nMa
     return Pad::ListTouchControls(s_pLogic, pControls, nMax);
 }
 
+// ---- the Controls screen's page ----
+
+void Stroke(float fX, float fY, float fToX, float fToY, float fWidth, SDL_FColor tColor) {
+    const float fHalf = 0.5f * fWidth;
+    const int nWidth = Quarters(fabsf(fToX - fX)), nHeight = Quarters(fabsf(fToY - fY));
+    const uint64_t nKey = SpriteKey(kSpriteLine, nWidth, nHeight, Round(fHalf * 16.0f), 0);
+    Sprite* pSlot = nullptr;
+    const Sprite* pSprite = FindSprite(nKey, &pSlot);
+    if (!pSprite) {
+        const float fW = (float)nWidth / 4.0f, fH = (float)nHeight / 4.0f;
+        const int nAcross = (int)ceilf(fW + 2.0f * fHalf) + 2, nDown = (int)ceilf(fH + 2.0f * fHalf) + 2;
+        if (nAcross > kMaxSprite || nDown > kMaxSprite) {
+            const float fMidX = 0.5f * (fX + fToX), fMidY = 0.5f * (fY + fToY);
+            Stroke(fX, fY, fMidX, fMidY, fWidth, tColor);
+            Stroke(fMidX, fMidY, fToX, fToY, fWidth, tColor);
+            return;
+        }
+        s_tPath.Clear();
+        s_tPath.Begin();
+        s_tPath.Add(0.5f * ((float)nAcross - fW), 0.5f * ((float)nDown - fH));
+        s_tPath.Add(0.5f * ((float)nAcross + fW), 0.5f * ((float)nDown + fH));
+        RasterPath(nAcross, nDown, fHalf);
+        pSprite = AddSprite(nKey, nAcross, nDown);
+    }
+    if (pSprite) {
+        Quad(*pSprite, Round(0.5f * (fX + fToX - (float)pSprite->nWidth)), Round(0.5f * (fY + fToY - (float)pSprite->nHeight)), tColor,
+             (fToX - fX) * (fToY - fY) < 0.0f);
+    }
+}
+
+// The outline's left half, a unit being its whole width of 604: cubic curves, from the top's middle round to the bottom's.
+constexpr SDL_FPoint kBodyStart = {302, 12};
+constexpr SDL_FPoint kBodyCurves[][3] = {
+    {{280, 12}, {260, 12}, {238, 12}}, {{202, -2}, {122, 0}, {82, 30}},       {{30, 76}, {-6, 212}, {0, 280}},
+    {{4, 332}, {56, 340}, {92, 302}},  {{124, 268}, {152, 244}, {186, 242}}, {{225, 242}, {264, 242}, {302, 242}},
+};
+constexpr float kBodyWidth = 604.0f;
+constexpr float kBodyHeight = 330.0f;
+
+const Sprite* BodySprite(float fWidth, bool bLine) {
+    const uint64_t nKey = SpriteKey(kSpriteBody, Quarters(fWidth), bLine, 0, 0);
+    Sprite* pSlot = nullptr;
+    if (const Sprite* pFound = FindSprite(nKey, &pSlot)) {
+        return pFound;
+    }
+    const float fUnit = fWidth / kBodyWidth, fHalf = bLine ? SDL_max(0.75f, 2.0f * fUnit) : 0.0f;
+    const int nPad = (int)ceilf(fHalf) + 2;
+    const int nWidth = (int)ceilf(0.5f * fWidth) + nPad, nHeight = (int)ceilf(kBodyHeight * fUnit) + 2 * nPad;
+    if (nWidth > kMaxSprite || nHeight > kMaxSprite) {
+        return nullptr;
+    }
+    constexpr int kSteps = 24;
+    SDL_FPoint aPoints[SDL_arraysize(kBodyCurves) * kSteps + 1];
+    int nPoints = 0;
+    const auto Put = [&](float fX, float fY) { aPoints[nPoints++] = {(float)nWidth - 0.5f * fWidth + fX * fUnit, (float)nPad + (fY + 1.0f) * fUnit}; };
+    SDL_FPoint tFrom = kBodyStart;
+    Put(tFrom.x, tFrom.y);
+    for (const SDL_FPoint (&aCurve)[3] : kBodyCurves) {
+        for (int i = 1; i <= kSteps; i++) {
+            const float t = (float)i / kSteps, k = 1.0f - t;
+            const float a = k * k * k, b = 3.0f * k * k * t, c = 3.0f * k * t * t, d = t * t * t;
+            Put(a * tFrom.x + b * aCurve[0].x + c * aCurve[1].x + d * aCurve[2].x, a * tFrom.y + b * aCurve[0].y + c * aCurve[1].y + d * aCurve[2].y);
+        }
+        tFrom = aCurve[2];
+    }
+    // The distance is taken only near the line: the sprite is too large to ask every segment for every pixel.
+    static float s_afNear[kMaxSprite * kMaxSprite];
+    constexpr float kFar = 1e9f;
+    for (int i = 0; i < nWidth * nHeight; i++) {
+        s_afNear[i] = kFar;
+    }
+    for (int i = 1; i < nPoints; i++) {
+        const SDL_FPoint tA = aPoints[i - 1], tB = aPoints[i];
+        const int nLeft = SDL_max(0, (int)(SDL_min(tA.x, tB.x) - fHalf) - 2), nRight = SDL_min(nWidth - 1, (int)(SDL_max(tA.x, tB.x) + fHalf) + 2);
+        const int nTop = SDL_max(0, (int)(SDL_min(tA.y, tB.y) - fHalf) - 2), nBottom = SDL_min(nHeight - 1, (int)(SDL_max(tA.y, tB.y) + fHalf) + 2);
+        for (int nY = nTop; nY <= nBottom; nY++) {
+            for (int nX = nLeft; nX <= nRight; nX++) {
+                float& fNear = s_afNear[nY * nWidth + nX];
+                fNear = SDL_min(fNear, SegmentDistance((float)nX + 0.5f, (float)nY + 0.5f, tA, tB));
+            }
+        }
+    }
+    for (int nY = 0; nY < nHeight; nY++) {
+        const float fY = (float)nY + 0.5f;
+        float afCross[SDL_arraysize(aPoints)];
+        int nCross = 0;
+        for (int i = 1; i < nPoints; i++) {
+            const SDL_FPoint tA = aPoints[i - 1], tB = aPoints[i];
+            if ((tA.y > fY) != (tB.y > fY)) {
+                afCross[nCross++] = tA.x + (fY - tA.y) * (tB.x - tA.x) / (tB.y - tA.y);
+            }
+        }
+        for (int nX = 0; nX < nWidth; nX++) {
+            const float fNear = s_afNear[nY * nWidth + nX];
+            // Counted to the left: the right side is open, where the other half goes on.
+            int nLeftOf = 0;
+            for (int i = 0; i < nCross; i++) {
+                nLeftOf += afCross[i] < (float)nX + 0.5f;
+            }
+            const bool bInside = (nLeftOf & 1) != 0;
+            PutPixel(nY * nWidth + nX, Coverage(bLine ? fNear - fHalf : bInside ? -fNear : fNear));
+        }
+    }
+    return AddSprite(nKey, nWidth, nHeight);
+}
+
+void Body(float fX, float fY, float fWidth) {
+    for (int i = 0; i < 2; i++) {
+        if (const Sprite* pSprite = BodySprite(fWidth, i == 1)) {
+            const int nX = Round(fX), nY = Round(fY - 0.5f * (float)pSprite->nHeight);
+            const SDL_FColor tColor = i ? kGold : kBodyFill;
+            Quad(*pSprite, nX - pSprite->nWidth, nY, tColor);
+            Quad(*pSprite, nX, nY, tColor, true);
+        }
+    }
+}
+
+// A box with a gold rim, as the drawing's keys have it.
+void RimmedBox(float fX, float fY, float fWidth, float fHeight, float fCorner, float fLine, SDL_FColor tFill, SDL_FColor tRim) {
+    Box(fX, fY, fWidth, fHeight, fCorner, tFill);
+    BoxLine(fX, fY, fWidth, fHeight, fCorner, fLine, tRim);
+}
+
+void Item(const Pad::PageItem& tItem, float fUnit) {
+    static constexpr SDL_FColor kInks[] = {kBone, kSoft, kGold, kBright};
+    const float fX = tItem.fX, fY = tItem.fY, fLine = SDL_max(1.25f, 3.0f * fUnit);
+    switch (tItem.eShape) {
+    case Pad::kPageText:
+        Text(tItem.szText, fX, fY, tItem.fHeight, kInks[tItem.eInk]);
+        break;
+    case Pad::kPageLine:
+        Stroke(fX, fY, tItem.fToX, tItem.fToY, tItem.fHeight, Fade(kGold, 0.75f));
+        break;
+    case Pad::kPageBox:
+        Box(fX, fY, tItem.fWidth, tItem.fHeight, 12.0f * fUnit, kPageBoxFill);
+        break;
+    case Pad::kPageFrame:
+        RimmedBox(fX, fY, tItem.fWidth, tItem.fHeight, 13.0f * fUnit, fLine, kDark, kGold);
+        break;
+    case Pad::kPageRim:
+        BoxLine(fX, fY, tItem.fWidth, tItem.fHeight, 10.0f * fUnit, fLine, kPageRim);
+        break;
+    case Pad::kPageBody:
+        Body(fX, fY, tItem.fWidth);
+        break;
+    case Pad::kPageStick: {
+        const float fR = 0.5f * tItem.fHeight;
+        Disc(fX, fY, fR, kDark);
+        Ring(fX, fY, fR, fLine, kGold);
+        Disc(fX, fY, fR * 0.6f, kKnobFill);
+        Ring(fX, fY, fR * 0.6f, SDL_max(1.0f, 2.0f * fUnit), kGold);
+        break;
+    }
+    case Pad::kPageCross:
+        DrawIcon(kIconPlus, fX, fY, 0.5f * tItem.fHeight, 0.0f, kDark);
+        DrawIcon(kIconPlusLine, fX, fY, 0.5f * tItem.fHeight, 0.5f * fLine, kGold);
+        break;
+    case Pad::kPageButton: {
+        Pad::ButtonLabel tLabel;
+        Pad::GetButtonLabel(tItem.eButton, &tLabel);
+        if (tItem.fWidth > 0.0f && tLabel.eShape == Pad::kLabelBar) {
+            RimmedBox(fX, fY, tItem.fWidth, tItem.fHeight, tItem.fHeight * 0.32f, fLine, kDark, kGold);
+            CentredText(tLabel.szText, fX, fY, tItem.fHeight * 0.42f, tItem.fWidth * 0.8f, kBone);
+        } else {
+            ButtonFace(tItem.eButton, fX, fY, tItem.fHeight);
+        }
+        break;
+    }
+    case Pad::kPageDashes: {
+        constexpr int kDashes = 26;
+        const float fR = 0.5f * tItem.fHeight;
+        for (int i = 0; i < kDashes; i++) {
+            const float fFrom = 2.0f * SDL_PI_F * (float)i / kDashes, fTo = fFrom + SDL_PI_F / kDashes;
+            Stroke(fX + fR * cosf(fFrom), fY + fR * sinf(fFrom), fX + fR * cosf(fTo), fY + fR * sinf(fTo), fLine, kGold);
+        }
+        const float fKx = fX + 0.23f * fR, fKy = fY - 0.18f * fR;
+        Disc(fKx, fKy, 0.44f * fR, kKnobFill);
+        Ring(fKx, fKy, 0.44f * fR, fLine, kGold);
+        break;
+    }
+    case Pad::kPageTap: {
+        const float fR = 0.5f * tItem.fHeight;
+        Disc(fX, fY, fR * 0.46f, kBright);
+        Ring(fX, fY, fR, fLine, Fade(kBright, 0.7f));
+        break;
+    }
+    }
+}
+
 }  // namespace
+
+float OverlayTextWidth(const char* szText, float fHeight) {
+    return TextWidth(szText, fHeight);
+}
+
+void DrawControlsPage(SDL_Renderer* pRenderer, const Pad::ControlsPage& tPage, const Pad::TouchControl* pControls, int nControls, bool bDimmed) {
+    int nWidth = 0, nHeight = 0;
+    if (!SDL_GetCurrentRenderOutputSize(pRenderer, &nWidth, &nHeight) || !UseRenderer(pRenderer)) {
+        return;
+    }
+    const SDL_FColor tFill = bDimmed ? Fade(kInk, 0.62f) : kPageFill;
+    const float fRight = (float)nWidth, fBottom = (float)nHeight;
+    const SDL_Vertex aCorners[4] = {{{0, 0}, tFill, {}}, {{fRight, 0}, tFill, {}}, {{fRight, fBottom}, tFill, {}}, {{0, fBottom}, tFill, {}}};
+    constexpr int kFan[6] = {0, 1, 2, 0, 2, 3};
+    SDL_BlendMode eBlend = SDL_BLENDMODE_NONE;
+    SDL_GetRenderDrawBlendMode(pRenderer, &eBlend);
+    SDL_SetRenderDrawBlendMode(pRenderer, SDL_BLENDMODE_BLEND);
+    SDL_RenderGeometry(pRenderer, nullptr, aCorners, 4, kFan, 6);
+    SDL_SetRenderDrawBlendMode(pRenderer, eBlend);
+    for (int i = 0; i < nControls; i++) {
+        Control(pControls[i], nHeight, 1.0f, nullptr);  // at full strength: nothing of the dimmed game shows through
+    }
+    for (int i = 0; i < tPage.nItems; i++) {
+        Item(tPage.aItems[i], tPage.fUnit);
+    }
+    Flush();
+}
 
 void DrawButtonLabel(SDL_Renderer* pRenderer, const Pad::ButtonLabel& tLabel, float fX, float fY, float fHeight) {
     if (fHeight > 0.0f && UseRenderer(pRenderer)) {
@@ -1259,8 +1554,10 @@ namespace Pad {
 static OverlayView s_eForced = kOverlayAuto;
 static Hint s_aHints[kMaxHints];
 static int s_nHints;
+static bool s_bHintBox;
 
-void SetHints(const Hint* pHints, int nHints) {
+void SetHints(const Hint* pHints, int nHints, bool bBox) {
+    s_bHintBox = bBox;
     s_nHints = pHints ? SDL_clamp(nHints, 0, kMaxHints) : 0;
     if (s_nHints > 0) {
         memcpy(s_aHints, pHints, (size_t)s_nHints * sizeof(Hint));
@@ -1312,9 +1609,10 @@ static OverlayView EnvironmentView() {
     if (!sz || !*sz) {
         return kOverlayAuto;
     }
-    static constexpr const char* kNames[] = {"touchgame", "touchmenu", "hints", "remap"};
-    static constexpr OverlayView kViews[] = {kOverlayTouchGame, kOverlayTouchMenu, kOverlayHints, kOverlayRemap};
-    for (int i = 0; i < 4; i++) {
+    static constexpr const char* kNames[] = {"touchgame", "touchmenu", "hints", "remap", "controlspad", "controlstouch"};
+    static constexpr OverlayView kViews[] = {kOverlayTouchGame, kOverlayTouchMenu,   kOverlayHints,
+                                             kOverlayRemap,     kOverlayControlsPad, kOverlayControlsTouch};
+    for (int i = 0; i < (int)SDL_arraysize(kViews); i++) {
         if (!strcmp(sz, kNames[i])) {
             return kViews[i];
         }
@@ -1340,14 +1638,18 @@ static Binding FirstBinding(const Settings& tSettings, Command eCommand) {
     return {};
 }
 
-// A label centred on fX, the layer's button before it, the text after it.
+// A label centred on fX, the layer's button before it, the text after it. ePictured: View or Menu, drawn as on the pad.
 static void HintAt(const ButtonLabel& tLabel, const ButtonLabel* pLayer, const char* szText, float fX, float fY,
-                   float fHeight) {
-    float fHalf = LabelWidth(tLabel, fHeight) / 2.0f;
+                   float fHeight, PadButton ePictured = kPadNone) {
+    float fHalf = (IsPictured(ePictured) ? fHeight : LabelWidth(tLabel, fHeight)) / 2.0f;
     if (pLayer) {
         Label(*pLayer, fX - fHalf - fHeight * 0.1f - LabelWidth(*pLayer, fHeight) / 2.0f, fY, fHeight);
     }
-    Label(tLabel, fX, fY, fHeight);
+    if (IsPictured(ePictured)) {
+        ButtonFace(ePictured, fX, fY, fHeight);
+    } else {
+        Label(tLabel, fX, fY, fHeight);
+    }
     Text(szText, fX + fHalf + fHeight * 0.24f, fY, fHeight * 0.52f, kBone);
 }
 
@@ -1400,6 +1702,15 @@ static void DrawHints(SDL_Renderer* pRenderer, bool bForced) {
         SampleHints(tView, fHeight);
     }
     const Settings& tSettings = GetSettings();
+    if (s_nHints > 0 && s_bHintBox) {
+        const Hint& tLast = s_aHints[s_nHints - 1];
+        float fLeft, fRight, fY;
+        if (GameToWindow((float)s_aHints[0].nX, (float)s_aHints[0].nY, &fLeft, &fY) && GameToWindow((float)tLast.nX, (float)tLast.nY, &fRight, &fY)) {
+            fLeft -= fHeight * 0.95f;
+            fRight += fHeight * 1.2f + TextWidth(tLast.szText, fHeight * 0.52f);
+            Box(0.5f * (fLeft + fRight), fY, fRight - fLeft, fHeight * 1.5f, fHeight * 0.4f, Fade(kInk, 0.55f));
+        }
+    }
     for (int i = 0; i < s_nHints; i++) {
         const Hint& tHint = s_aHints[i];
         Binding tBinding = tHint.eCommand < kCommandCount ? FirstBinding(tSettings, tHint.eCommand) : Binding{};
@@ -1416,7 +1727,7 @@ static void DrawHints(SDL_Renderer* pRenderer, bool bForced) {
                 GetButtonLabel(tHeld.eButton, &tLayer);
             }
         }
-        HintAt(tLabel, tLayer.eShape != kLabelNone ? &tLayer : nullptr, tHint.szText, fX, fY, fHeight);
+        HintAt(tLabel, tLayer.eShape != kLabelNone ? &tLayer : nullptr, tHint.szText, fX, fY, fHeight, tBinding.eButton);
     }
     Flush();
 }
@@ -1432,6 +1743,10 @@ void DrawOverlay() {
     NoteFrameDrawn();  // every path from here on ends with the game's picture on the screen
     if (IsRemapScreenOpen() || eView == kOverlayRemap) {
         DrawRemapScreen(pRenderer);
+        return;
+    }
+    if (IsControlsScreenOpen() || eView == kOverlayControlsPad || eView == kOverlayControlsTouch) {
+        DrawControlsScreen(pRenderer);
         return;
     }
     if (eView == kOverlayHints || (eView == kOverlayAuto && ActiveDevice() == kDevicePad)) {

@@ -68,9 +68,11 @@ buttons are skills, belt, map, inventory and the rest. They hide while a control
 
 In menus and panels the D-pad jumps from place to place, A clicks, X is the right click and B goes back.
 
-The gear button in the game menu opens the screen where every button can be changed, and where the button
-hints, the touch controls with their size and opacity, automatic gold pickup and the item names (always, or only
-while the button is held) are switched. A mouse and a keyboard work as in the original.
+The game menu's "Controls" (also View there, or the gear by touch) shows what every button does now; it opens by
+itself the first time in a town. From it, or with "Change buttons" in the menu, comes the screen where every button
+can be changed, and where the button hints, the touch controls with their size and opacity, automatic gold pickup
+and the item names (always, or only while the button is held) are switched. A mouse and a keyboard work as in the
+original.
 
 The rest of this file is Redivivus's own README.
 

@@ -336,7 +336,7 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     t.bSlots = bView && t.tView.bSkillList;
     TouchLayout tLayout;
     if (GetTouchLayout(&tLayout)) {
-        const bool bNone = IsPadConnected() || IsRemapScreenOpen();  // that screen covers the controls: they must not take its taps
+        const bool bNone = IsPadConnected() || IsRemapScreenOpen() || IsControlsScreenOpen();  // those screens cover the controls: they must not take their taps
         tLayout.bControls = GetSettings().bTouchControls && !bNone;  // hidden ones too: the finger after the one that shows them finds them
         tLayout.bMenuKeys = !GetSettings().bTouchControls && !bNone && t.eDevice == kDeviceTouch;
         tLayout.bGear = bView && t.tView.bEscMenu;
@@ -351,12 +351,12 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
         ArmTouchSlot(t.pLogic, t.tView.nArmSlot);
     }
 
-    if (IsRemapScreenOpen()) {
+    if (IsRemapScreenOpen() || IsControlsScreenOpen()) {
         DropPointer();
         t.bPointing = false;
-        // A long press is a tap here: the screen has no right click.
+        // A long press is a tap here: the screens have no right click.
         if ((tPointer.bClick || tPointer.bRightClick) && !IsStale({kActClick, tPointer.fX, tPointer.fY, tPointer.nDownMs})) {
-            TapRemapScreen(tPointer.fX, tPointer.fY);
+            (IsRemapScreenOpen() ? TapRemapScreen : TapControlsScreen)(tPointer.fX, tPointer.fY);
         }
         return;
     }
@@ -371,6 +371,10 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
 
 int GetTouchControls(TouchControl* pControls, int nMax) {
     return !T().bHidden && !IsPadConnected() ? ListTouchControls(T().pLogic, pControls, nMax) : 0;
+}
+
+bool IsTouchInUse() {
+    return !T().bHidden;
 }
 
 void NoteMouseUse() {

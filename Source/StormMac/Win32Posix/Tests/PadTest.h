@@ -21,3 +21,4 @@ void TestPadSettings();
 void TestPadSnap();
 void TestPadTouch();
 void TestPadTarget();
+void TestControls();

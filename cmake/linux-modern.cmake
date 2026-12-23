@@ -296,6 +296,8 @@ add_executable(d2_pad_test EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadSnapTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTouchTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTargetTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/ControlsTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/ControlsLogic.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PadLogic.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PadSettings.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/SnapLogic.cpp"

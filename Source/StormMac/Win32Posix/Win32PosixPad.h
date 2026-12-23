@@ -135,7 +135,7 @@ enum Command : uint8_t {
     kCmdMenuDown,
     kCmdMenuLeft,
     kCmdMenuRight,
-    kCmdMenuRemap,  // the remapping screen, from the Esc menu only
+    kCmdMenuRemap,  // the Controls screen, from the Esc menu only, and from there the remapping screen
     kCommandCount,
     kFirstMenuCommand = kCmdMenuSelect,
     kNoCommand = 0xFF,
@@ -188,6 +188,9 @@ struct Settings {
     bool bLabelsShown = true;    // what the last flip left
     bool bAutoGold = true;
     bool bHints = true;  // the button hints (SetHints) while the pad is in use
+    bool bShowControls = true;  // the Controls screen opens by itself once for the pad and once for touch
+    bool bControlsSeenPad = false;  // it has
+    bool bControlsSeenTouch = false;
     bool bTouchControls = true;  // false: no touch controls, the first finger is the mouse
     float fTouchScale = 1.0f;    // a factor on the controls' size
     float fTouchOpacity = 0.6f;  // 0.2 to 1: never out of sight
@@ -475,7 +478,7 @@ enum TouchShape : uint8_t {
     kTouchCircle,
     kTouchBar,
     kTouchStick,  // a ring with a knob
-    kTouchGear,   // opens the remapping screen
+    kTouchGear,   // opens the Controls screen
     kTouchSlot,   // a skill slot above the open skill list; eCommand kCmdSkill1 + n, which it never gives as a command
 };
 
@@ -497,6 +500,8 @@ struct TouchControl {
 };
 
 constexpr int kMaxTouchControls = 32;
+constexpr float kStickZoneMaxXFrac = 0.40f;  // of the window: a thumb left of this and below the next is the stick
+constexpr float kStickZoneMinYFrac = 0.40f;
 constexpr int kTouchSlots = 12;  // the skills on the screen's buttons: 1 to 6, and 7 to 12 on the second bar
 
 // What the layout is made for; the same input gives the same layout.
@@ -582,6 +587,8 @@ inline bool IsTouchMainShown() {
     }
     return false;
 }
+// Whether the touch controls are the player's: not before the first finger on a desktop, nor after the mouse was used until the next finger.
+bool IsTouchInUse();
 // Whether a finger off the controls is the mouse now: the game's own selection and clicks then apply, as with a mouse.
 bool IsTouchPointerDown();
 // A real mouse moved, clicked or turned its wheel: the controls go. A key is no reason, as Android's screen keyboard sends keys too. Called
@@ -630,9 +637,9 @@ struct Hint {
 constexpr int kMaxHints = 48;
 
 // The hints to show from now on, copied; NULL, 0 for none. They are drawn only while the pad is the active device and
-// Settings::bHints is on.
-void SetHints(const Hint* pHints, int nHints);
-// Draws the touch controls, the hints or the remapping screen over the finished frame. Called by D2Uni before each present.
+// Settings::bHints is on; bBox: with one dark box behind them all.
+void SetHints(const Hint* pHints, int nHints, bool bBox = false);
+// Draws the touch controls, the hints, the Controls screen or the remapping screen over the finished frame. Called by D2Uni before each present.
 void DrawOverlay();
 // Between game and window pixels, through Win32Posix_GetViewport; false, with nothing written, without a main window. WindowToGame is also
 // false for a point outside the picture, on the black bars: *pfX,*pfY then lie outside the game's size, not moved to its edge. A finger that
@@ -650,9 +657,11 @@ enum OverlayView : uint8_t {
     kOverlayTouchMenu,
     kOverlayHints,
     kOverlayRemap,
+    kOverlayControlsPad,
+    kOverlayControlsTouch,
 };
 void ForceOverlay(OverlayView eView);
-// The view in force: ForceOverlay's, else D2_PAD_OVERLAY's ("touchgame", "touchmenu", "hints", "remap"), else auto.
+// The view in force: ForceOverlay's, else D2_PAD_OVERLAY's ("touchgame", "touchmenu", "hints", "remap", "controlspad", "controlstouch"), else auto.
 OverlayView ForcedOverlay();
 
 // ---- the remapping screen (RemapScreen.cpp) ----

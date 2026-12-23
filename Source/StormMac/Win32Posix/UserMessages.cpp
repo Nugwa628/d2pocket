@@ -174,16 +174,26 @@ static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
     }
 }
 
-// The remapping screen keeps the mouse and the keyboard from the game while it is open, and Esc closes it. A release goes
+// The event is in the window's points, the screen's boxes are in pixels.
+static void ClickControlsScreen(const SDL_MouseButtonEvent& tButton) {
+    SDL_Window* pWindow = SDL_GetWindowFromID(tButton.windowID);
+    int nWidth, nHeight, nPixelWidth, nPixelHeight;
+    if (SDL_GetWindowSize(pWindow, &nWidth, &nHeight) && SDL_GetWindowSizeInPixels(pWindow, &nPixelWidth, &nPixelHeight) && nWidth > 0 && nHeight > 0) {
+        Pad::TapControlsScreen(tButton.x * nPixelWidth / nWidth, tButton.y * nPixelHeight / nHeight);
+    }
+}
+
+// The Controls and remapping screens keep the mouse and the keyboard from the game while one is open, and Esc closes it. A release goes
 // where its press went, so the game neither misses one nor gets one whose press it did not see.
-static bool RemapScreenTakes(const SDL_Event& tEvent) {
+static bool ScreenTakes(const SDL_Event& tEvent) {
     static bool s_abKeys[SDL_SCANCODE_COUNT];  // pressed on the screen
     static uint32_t s_nButtons;
     static bool s_bText;  // the last key pressed was the screen's: so is what it types, until it is let go
     if (s_bSynthetic) {
         return false;
     }
-    const bool bOpen = Pad::IsRemapScreenOpen();
+    const bool bControls = Pad::IsControlsScreenOpen() && !Pad::IsRemapScreenOpen();
+    const bool bOpen = bControls || Pad::IsRemapScreenOpen();
     switch (tEvent.type) {
     case SDL_EVENT_WINDOW_FOCUS_LOST:  // what is let go elsewhere never arrives
         SDL_zeroa(s_abKeys);
@@ -209,7 +219,7 @@ static bool RemapScreenTakes(const SDL_Event& tEvent) {
         }
         bTaken = s_bText = bOpen;
         if (bOpen && (tKey.key == SDLK_ESCAPE || tKey.key == SDLK_AC_BACK)) {
-            Pad::CloseRemapScreen();
+            (bControls ? Pad::LeaveControlsScreen : Pad::CloseRemapScreen)();
         }
         return bOpen;
     }
@@ -220,6 +230,8 @@ static bool RemapScreenTakes(const SDL_Event& tEvent) {
         s_nButtons &= ~nBit;
         if (tEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN && bOpen) {
             s_nButtons |= nBit;
+        } else if (bTaken && bControls && tEvent.button.button == SDL_BUTTON_LEFT) {
+            ClickControlsScreen(tEvent.button);
         }
         return bTaken;
     }
@@ -354,7 +366,7 @@ void TranslateSdlEvent(const SDL_Event& tEvent) {
         return;
     }
     NoteMouseOrKeyUse(tEvent);
-    if (RemapScreenTakes(tEvent) || TakeBack(tEvent)) {
+    if (ScreenTakes(tEvent) || TakeBack(tEvent)) {
         return;
     }
     switch (tEvent.type) {

@@ -707,6 +707,9 @@ int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
     ReadBoolKey(szIniFile, "Pad", "LabelsShown", &pSettings->bLabelsShown, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "AutoGold", &pSettings->bAutoGold, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "Hints", &pSettings->bHints, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "ShowControls", &pSettings->bShowControls, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "ControlsSeenPad", &pSettings->bControlsSeenPad, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "ControlsSeenTouch", &pSettings->bControlsSeenTouch, &nErrors);
 
     ReadBoolKey(szIniFile, "Touch", "Controls", &pSettings->bTouchControls, &nErrors);
     ReadFloatKey(szIniFile, "Touch", "Scale", 0.25f, 4.0f, &pSettings->fTouchScale, &nErrors);
@@ -741,6 +744,9 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
     SetBoolKey(&tIni, "Pad", "LabelsShown", tSettings.bLabelsShown);
     SetBoolKey(&tIni, "Pad", "AutoGold", tSettings.bAutoGold);
     SetBoolKey(&tIni, "Pad", "Hints", tSettings.bHints);
+    SetBoolKey(&tIni, "Pad", "ShowControls", tSettings.bShowControls);
+    SetBoolKey(&tIni, "Pad", "ControlsSeenPad", tSettings.bControlsSeenPad);
+    SetBoolKey(&tIni, "Pad", "ControlsSeenTouch", tSettings.bControlsSeenTouch);
     SetUint32Key(&tIni, "Pad", kVersionKey, kVersion);
     SetBoolKey(&tIni, "Touch", "Controls", tSettings.bTouchControls);
     SetFloatKey(&tIni, "Touch", "Scale", tSettings.fTouchScale);

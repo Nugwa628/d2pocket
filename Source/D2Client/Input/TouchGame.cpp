@@ -8,6 +8,7 @@
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Input/ControlsGame.h"
 #include "Source/D2Client/UI/Editbox/EditBoxWrapper.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SkillDesc.h"
@@ -44,7 +45,7 @@ TakenTap s_tTaken;
 bool s_bPublished;          // PublishTouch was called in this frame
 bool s_bListOpen;           // in the last frame
 int s_nPressedEmpty = -1;   // the empty slot whose button went down in the last frame
-bool s_bRemapping;          // the remapping screen was open at the end of the last frame
+bool s_bRemapping;          // the remapping or the Controls screen was open at the end of the last frame
 
 // The game's own name of the slot's skill, cut to the buffer between two characters; empty for an empty slot.
 void SlotName(int nSlot, char (&szName)[32]) {
@@ -168,6 +169,7 @@ void PublishTouch(bool bPlaying) {
     tView.nArmSlot = -1;
     tView.bLoading = !bPlaying;
     if (bPlaying) {
+        PublishEscLines();
         const bool bListOpen = UI::ui::GetUIFlag(UI_SKILLSELECT);
         tView.bEscMenu = UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG);
         tView.bSkillList = bListOpen;
@@ -183,8 +185,8 @@ void PublishTouch(bool bPlaying) {
         for (int i = 0; i < Pad::kTouchSlots; i++) {
             SlotName(i, tView.aszSlots[i]);
         }
-        // The remapping screen lies over the Esc menu, so the game itself does not know of it.
-        Pad::SetTouchScreen(ScreenKey(false) ^ (Pad::IsRemapScreenOpen() ? 1 : 0));
+        // The remapping and Controls screens lie over the game, which does not know of them.
+        Pad::SetTouchScreen(ScreenKey(false) ^ (Pad::IsRemapScreenOpen() ? 1 : 0) ^ (Pad::IsControlsScreenOpen() ? 2 : 0));
     }
     Pad::SetTouchView(tView);
     s_bPublished = true;
@@ -215,10 +217,10 @@ bool StepRemapping(const Pad::Intent& tIntent, bool bPlaying, uint64_t nNowMs) {
         } else {
             Pad::CloseRemapScreen();  // the game was left, or the menu under it went away
         }
-    } else if (!bWasOpen && bEscMenu && Pad::IsPressed(tIntent, Pad::kCmdMenuRemap)) {
-        Pad::OpenRemapScreen();
+    } else {
+        StepControls(tIntent, bPlaying, bWasOpen, nNowMs);
     }
-    s_bRemapping = Pad::IsRemapScreenOpen();
+    s_bRemapping = Pad::IsRemapScreenOpen() || Pad::IsControlsScreenOpen();
     // Also in the frame it closes: the button that closed it is still in this intent.
     return bWasOpen || s_bRemapping;
 }

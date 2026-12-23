@@ -16,6 +16,7 @@
 #include "Source/D2Common/D2Common.globals.h"
 #include "Source/D2Common/Skills/Skills.h"
 #include "Source/D2Lang/D2Lang.h"
+#include "Source/StormMac/Win32Posix/Win32PosixControls.h"
 
 namespace D2Client::Input {
 
@@ -153,9 +154,14 @@ void ListMenuHints(HintList* pList) {
                                           {Pad::kCmdMenuClose, "Close"}};  // the skill list: B is one of the buttons that take a skill
     static constexpr RowHint kPortrait[] = {{Pad::kCmdMenuSelect, "Mercenary"}, {Pad::kCmdMenuBack, "Close"}};
     static constexpr RowHint kGive[] = {{Pad::kCmdMenuSelect, "Give"}, {Pad::kCmdMenuClose, "Close"}};
+    static constexpr RowHint kEsc[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuRemap, "Controls"}, {Pad::kCmdMenuBack, "Back"}};
     const auto IsOpen = [](eD2UIvars eScreen) { return UI::ui::GetUIFlag(eScreen) != 0; };
     if (IsOpen(UI_SKILLSELECT)) {
         ListRow(pList, kSkills, 5);
+        return;
+    }
+    if (IsOpen(UI_ESCMENU) && !IsOpen(UI_CONFIG)) {
+        ListRow(pList, kEsc, 3);
         return;
     }
     const bool bAlone = !IsOpen(UI_NPCSHOP) && !IsOpen(UI_ESCMENU) && !UI::Dialog::GetDialogCounter() && !UI::Text::IsScrollingTextActive();
@@ -184,7 +190,7 @@ int ListGameHints(Pad::Hint* pHints, int nMax) {
     HintList tList = {pHints, nMax, 0};
     if (GetContext() == Pad::kContextGame) {
         ListWorldHints(&tList);
-    } else if (!Pad::IsRemapScreenOpen()) {
+    } else if (!Pad::IsRemapScreenOpen() && !Pad::IsControlsScreenOpen()) {
         ListMenuHints(&tList);
     }
     return tList.nCount;
@@ -192,7 +198,8 @@ int ListGameHints(Pad::Hint* pHints, int nMax) {
 
 void StepHints(bool bPlaying) {
     Pad::Hint aHints[Pad::kMaxHints];
-    Pad::SetHints(aHints, bPlaying ? ListGameHints(aHints, Pad::kMaxHints) : 0);
+    const int nHints = bPlaying ? ListGameHints(aHints, Pad::kMaxHints) : 0;
+    Pad::SetHints(aHints, nHints, bPlaying && UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG));
 }
 
 }  // namespace D2Client::Input

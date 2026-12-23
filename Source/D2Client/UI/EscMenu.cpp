@@ -27,6 +27,7 @@
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/UI/EscMenu.data.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/ControlsGame.h"
 #include "Source/D2Client/Input/PadGame.h"
 #endif
 
@@ -58644,6 +58645,31 @@ static DC6 * gpEscMenuOptSkullDC6 = 0; D2_STATIC_GUARD(gpEscMenuOptSkullDC6, "gp
 static int SizeCurrentSelectedEscMenuItem = 0; D2_STATIC_GUARD(SizeCurrentSelectedEscMenuItem, "SizeCurrentSelectedEscMenuItem");
 
 namespace D2Client::UI::EscMenu {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// The main page with one or two lines of ours on top: copies of the original table, which stays as it is.
+static D2EscMenuHeaderStrc gaPadMainHeaders[2];
+static D2EscMenuItemStrc gaPadMainTables[2][5];
+
+static int PadOwnLines() {
+    return gpEscMenuCurrentTable == gaPadMainTables[0] ? 1 : gpEscMenuCurrentTable == gaPadMainTables[1] ? 2 : 0;
+}
+
+// Half of our lines higher, so the original ones keep their places.
+static int PadCenterY() {
+    return (Inv::ScreenSizeY - 0x50) / 2 - gpEscMenuItemCount->nVerticalSpacing * PadOwnLines() / 2;
+}
+
+// In the game's large font: the original lines are pictures of their words.
+static void PadDrawOwnLine(int nLine, int nBottomY) {
+    constexpr int kFont42 = 3, kLower = 6;  // its letters end that far above the ones of the pictures
+    static uint16_t s_awszLines[2][16] = {{'C', 'O', 'N', 'T', 'R', 'O', 'L', 'S'},
+                                          {'C', 'H', 'A', 'N', 'G', 'E', ' ', 'B', 'U', 'T', 'T', 'O', 'N', 'S'}};
+    uint16_t* wszLine = s_awszLines[nLine];
+    const int nLastFont = D2Win::Src::D2WinFont::SetAndReturnLastFont(kFont42);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszLine, (ui::ScreenSizeX - D2Win::Src::D2WinFont::DrawText0(wszLine)) / 2, nBottomY + kLower, 0, 0);
+    D2Win::Src::D2WinFont::SetAndReturnLastFont(nLastFont);
+}
+#endif
 
 static int __stdcall sSliderGetValueFromPosition(int32_t nMinPos, int32_t nCurrentPos, D2EscMenuItemStrc * pSliderItem, int32_t nMaxPos) {
     float fStepCount = (float)(uint32_t)(pSliderItem->nSubImageCount - 1);
@@ -59001,6 +59027,9 @@ static int32_t sGetItemIndexFromMouseY(int32_t nParam) {
     int nItemCount = gpEscMenuItemCount->nItemCount;
     int nHalfHeight = gpEscMenuItemCount->nVerticalSpacing * nItemCount / 2;
     int nCenterY = (Inv::ScreenSizeY - 0x50) / 2;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    nCenterY = PadCenterY();
+#endif
     int32_t nFoundIndex = -1;
     if (nParam > nCenterY - nHalfHeight && nParam < nCenterY + nHalfHeight) {
       for (int i = 0; i < nItemCount; i++) {
@@ -59589,6 +59618,12 @@ void __stdcall DrawEscMenu() {
     int nMouseX = Cursor::GetMouseX();
     int nMouseY = Cursor::GetMouseY();
     int nMenuTopY = (Inv::ScreenSizeY - 0x50) / 2 - gpEscMenuItemCount->nVerticalSpacing * gpEscMenuItemCount->nItemCount / 2;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (::Win32Posix::Pad::IsControlsScreenOpen()) {
+      return;  // its words would show between the lit buttons
+    }
+    nMenuTopY = PadCenterY() - gpEscMenuItemCount->nVerticalSpacing * gpEscMenuItemCount->nItemCount / 2;
+#endif
     if (gnEscMenuLastMouseY != nMouseY || gnEscMenuLastMouseX != nMouseX) {
       gnEscMenuLastMouseY = nMouseY;
       gnEscMenuLastMouseX = nMouseX;
@@ -59627,6 +59662,12 @@ void __stdcall DrawEscMenu() {
       switch (gpEscMenuCurrentTable[nItemIndex].nMenuItemType) {
         case -1:
         case 0:
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          if (nItemIndex < PadOwnLines()) {
+            PadDrawOwnLine(nItemIndex, nItemBottomY);
+            break;
+          }
+#endif
           D2Win::Src::D2WinFont::ImageDrawDC6ImageOnScreen(gpEscMenuCurrentTable[nItemIndex].pDC6Main, ui::ScreenSizeX / 2, nItemBottomY, 1, eDrawMode, -1);
           break;
         case 1:
@@ -59807,6 +59848,38 @@ void __fastcall ESCMENU_CancelQuitToDesktop(D2EscMenuItemStrc * pItem, D2UIMouse
 #endif
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+static void __fastcall PadClickOwnLine(D2EscMenuItemStrc * pItem, D2UIMouseMsgStrc * pMsg) {
+    Input::AskForControls(pItem != gpEscMenuCurrentTable);
+}
+
+void PadSetOwnLines(int nLines) {
+    const int nOwn = PadOwnLines();
+    if (nLines == nOwn || (!nOwn && gpEscMenuCurrentTable != gaEscMenuMainTable) || !ui::GetUIFlag(UI_ESCMENU)) {
+      return;
+    }
+    // A line of ours that goes away gives way to the first one left.
+    const int nOriginal = gnEscMenuSelectedIndex - nOwn;
+    gnEscMenuSelectedIndex = nOriginal >= 0 ? nOriginal + nLines : gnEscMenuSelectedIndex < nLines ? gnEscMenuSelectedIndex : 0;
+    if (!nLines) {
+      gpEscMenuItemCount = &gEscMenuHeaderInitData;
+      gpEscMenuCurrentTable = gaEscMenuMainTable;
+      return;
+    }
+    D2EscMenuHeaderStrc* pHeader = &gaPadMainHeaders[nLines - 1];
+    D2EscMenuItemStrc* pTable = gaPadMainTables[nLines - 1];
+    *pHeader = gEscMenuHeaderInitData;
+    pHeader->nItemCount += nLines;
+    for (int i = 0; i < nLines; i++) {
+      pTable[i] = {};
+      pTable[i].fpClickCallback = PadClickOwnLine;
+    }
+    for (int i = 0; i < gEscMenuHeaderInitData.nItemCount; i++) {
+      pTable[nLines + i] = gaEscMenuMainTable[i];
+    }
+    gpEscMenuItemCount = pHeader;
+    gpEscMenuCurrentTable = pTable;
+}
+
 int PadGetEscMenuItem(const void** ppPage) {
     const BOOL bOpen = ui::GetUIFlag(UI_ESCMENU) && gpEscMenuItemCount && gpEscMenuCurrentTable;
     *ppPage = bOpen ? gpEscMenuCurrentTable : nullptr;
@@ -59821,7 +59894,7 @@ int PadListEscMenu(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
     }
     const int nItemCount = gpEscMenuItemCount->nItemCount;
     const int nHalfHeight = gpEscMenuItemCount->nVerticalSpacing * nItemCount / 2;
-    const int nCenterY = (Inv::ScreenSizeY - 0x50) / 2;
+    const int nCenterY = PadCenterY();
     int nCount = 0;
     for (int i = 0; i < nItemCount && nCount < nMax; i++) {
       const D2EscMenuItemStrc* pItem = &gpEscMenuCurrentTable[i];

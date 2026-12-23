@@ -13,6 +13,7 @@
 // fd_set are not Winsock's (Win32PosixSockets.h).
 #include <SDL3/SDL.h>
 
+#include "Source/StormMac/Win32Posix/Win32PosixControls.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 namespace Win32Posix {
@@ -372,6 +373,10 @@ void DrawRemapScreen(SDL_Renderer* pRenderer);
 void DrawButtonLabel(SDL_Renderer* pRenderer, const Pad::ButtonLabel& tLabel, float fX, float fY, float fHeight);  // its centre
 // fX,fY is the text's left middle; returns its width.
 float DrawOverlayText(SDL_Renderer* pRenderer, const char* szText, float fX, float fY, float fHeight, SDL_FColor tColor);
+float OverlayTextWidth(const char* szText, float fHeight);
+// The Controls screen's page: over all of the window, or with pControls lit over the dimmed picture.
+void DrawControlsPage(SDL_Renderer* pRenderer, const Pad::ControlsPage& tPage, const Pad::TouchControl* pControls, int nControls, bool bDimmed);
+void DrawControlsScreen(SDL_Renderer* pRenderer);  // ControlsScreen.cpp
 
 // ---- UserMac.cpp ----
 void ReadMacSettings();  // once SDL's video is up: the settings, and the menu bar

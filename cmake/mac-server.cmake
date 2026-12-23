@@ -51,7 +51,7 @@ endforeach()
 # SDL3 units and the AppKit menu bar. No SDL and no AppKit at build or run time.
 set(D2_SERVER_POSIX_SDL_UNITS UserWindow UserMessages UserKeys UserMouse UserDisplay UserScript
     UserClipboard UserGDI UserString UserMac GameData DirectSound UserGamepad PadPointer TouchControls
-    Overlay RemapScreen)
+    Overlay RemapScreen ControlsScreen)
 set(_srv_posix ${_posix_kernel} ${_posix_rest})
 foreach(_unit IN LISTS D2_SERVER_POSIX_SDL_UNITS)
     list(FILTER _srv_posix EXCLUDE REGEX "/Win32Posix/${_unit}\\.cpp$")
