@@ -1370,6 +1370,9 @@ BOOL __stdcall MessagePump(pfnFramePump pfnFrameCallback)
       }
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    PadForms::Leave();
+#endif
     RendererDrawOutOfGameScene();
     if (!ghwndMsgHook) {
       gbMessageLoopActive = 1;

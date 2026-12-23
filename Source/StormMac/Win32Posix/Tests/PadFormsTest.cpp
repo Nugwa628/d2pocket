@@ -1067,10 +1067,32 @@ static void TestCancelPoints() {
     }
 }
 
-// FormsWndProc stands in for the game's InputFormMouseHandler, so whether that one calls OnMouseUp, before its buttons get the release and only
-// here, is read from the source.
-static void TestHookCall() {
-    static const char* const kLines[] = {
+// Whether D2WinMain.cpp has these lines, in this order and alone on theirs, in the function the first opens; szNotBefore must not come
+// between them.
+static bool SourceHas(const char* const* aszLines, size_t nLines, const char* szNotBefore) {
+    FILE* pFile = fopen(D2_TEST_SOURCE_DIR "/D2Win/Src/D2WinMain.cpp", "r");
+    size_t nFound = 0;
+    int nBefore = 0;
+    char szLine[2048];
+    while (pFile && nFound < nLines && fgets(szLine, sizeof(szLine), pFile)) {
+        const char* pText = szLine + strspn(szLine, " \t");
+        const size_t nLength = strcspn(pText, "\r\n");
+        const bool bIsNext = nLength == strlen(aszLines[nFound]) && !strncmp(pText, aszLines[nFound], nLength);
+        nBefore += !bIsNext && nFound > 0 && szNotBefore && strstr(pText, szNotBefore) != nullptr;
+        nFound += bIsNext;
+        if (nFound > 0 && szLine[0] == '}') {
+            break;  // the function's end
+        }
+    }
+    if (pFile) {
+        fclose(pFile);
+    }
+    return nFound == nLines && !nBefore;
+}
+
+// The test has its own handler and loop, so the game's two calls are read from the source.
+static void TestHookCalls() {
+    static const char* const kRelease[] = {
         "void __stdcall InputFormMouseHandler(D2UIMouseMsgStrc * pMsg) {",
         "case 0x202:",
         "case 0x205:",
@@ -1079,24 +1101,17 @@ static void TestHookCall() {
         "#endif",
         "pControl->fpMouse((D2ControlMsg*)pMsg);",
     };
-    FILE* pFile = fopen(D2_TEST_SOURCE_DIR "/D2Win/Src/D2WinMain.cpp", "r");
-    size_t nFound = 0;
-    int nCallsBefore = 0;
-    char szLine[2048];
-    while (pFile && nFound < SDL_arraysize(kLines) && fgets(szLine, sizeof(szLine), pFile)) {
-        const char* pText = szLine + strspn(szLine, " \t");
-        const size_t nLength = strcspn(pText, "\r\n");
-        const bool bIsNext = nLength == strlen(kLines[nFound]) && !strncmp(pText, kLines[nFound], nLength);
-        nCallsBefore += !bIsNext && nFound > 0 && strstr(pText, "->fpMouse(") != nullptr;
-        nFound += bIsNext;
-        if (nFound > 0 && szLine[0] == '}') {
-            break;  // the handler's end
-        }
-    }
-    if (pFile) {
-        fclose(pFile);
-    }
-    CHECK(nFound == SDL_arraysize(kLines) && !nCallsBefore, "the game's mouse handler calls OnMouseUp before its buttons get a release");
+    CHECK(SourceHas(kRelease, SDL_arraysize(kRelease), "->fpMouse("),
+          "the game's mouse handler calls OnMouseUp before its buttons get a release");
+    static const char* const kLoop[] = {
+        "BOOL __stdcall MessagePump(pfnFramePump pfnFrameCallback)",
+        "PadForms::Frame();",
+        "RendererDrawOutOfGameScene();",
+        "PadForms::Leave();",
+        "#endif",
+        "RendererDrawOutOfGameScene();",
+    };
+    CHECK(SourceHas(kLoop, SDL_arraysize(kLoop), nullptr), "the menus' loop calls Leave after it ends, before its last draw");
 }
 
 static void AttachPad() {
@@ -1159,7 +1174,7 @@ int RunFormsTests() {
     TestAndroidBack();
     TestHints();
     TestCancelPoints();
-    TestHookCall();
+    TestHookCalls();
     char szIni[sizeof(szInstall) + 32];
     snprintf(szIni, sizeof(szIni), "%s/Win32Posix.ini", szInstall);
     remove(szIni);

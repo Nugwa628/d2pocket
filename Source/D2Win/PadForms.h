@@ -17,6 +17,9 @@ constexpr int kMaxHints = 2;
 // between two drawn frames. The loop draws only on such a turn, so a message posted by every call halves the turns that can draw.
 void Frame();
 
+// After a message loop, before its last draw, which a loading screen keeps up: no hint of the menu stays on it.
+void Leave();
+
 // The button hints of the screen as it stands, along its bottom edge: Select, and Back where B does something. Returns their number.
 int ListHints(Win32Posix::Pad::Hint (&aHints)[kMaxHints]);
 

@@ -720,6 +720,10 @@ void Frame() {
     Pad::StepMenu(tIntent, tView, nNowMs);
 }
 
+void Leave() {
+    Pad::SetHints(nullptr, 0);
+}
+
 void OnMouseUp(uint32_t nWParam) {
     if (!(nWParam & Pad::kOwnReleaseFlag)) {
         return;
