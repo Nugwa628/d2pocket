@@ -13,6 +13,7 @@
 #include "Source/D2Client/Game/Msg.h"
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/UI/CmdTbl.h"
+#include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/PlrSkills.h"
@@ -653,7 +654,7 @@ void PressCommand(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command 
         UI::SpellSel::PadSkillSlot tSlot;
         if (UI::SpellSel::PadGetSkillSlot(eCommand - Pad::kCmdSkill1, &tSlot)) {
             BeginPress(pPlayer, tIntent, eCommand);
-        } else if (tSlot.nSkillId == -1) {
+        } else if (tSlot.nSkillId == -1 && !UI::ui::GetUIFlag(UI_SKILLSELECT)) {  // open already: another empty button pressed in this step did it
             CmdToggleSkillSelect();
         }
         return;
