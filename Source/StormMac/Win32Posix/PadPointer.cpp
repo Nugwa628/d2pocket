@@ -108,11 +108,11 @@ void PostMouse(const Wnd* pWnd, UINT uMsg, WPARAM wParam, int nX, int nY) {
 }
 
 // As OnSdlMouseButton, but with our mark, and at any point: the cursor stays where it is.
-void PostRelease(const Wnd* pWnd, PointerButton eButton, int nX, int nY) {
+void PostRelease(const Wnd* pWnd, PointerButton eButton, int nX, int nY, uint32_t nMark = kOwnReleaseFlag) {
     const BYTE nVk = eButton == kPointerRight ? kVkRButton : kVkLButton;
     SetAsyncKey(nVk, false);
     G().abKeyState[nVk] &= (BYTE)~0x80;
-    PostMouse(pWnd, eButton == kPointerRight ? kWmRButtonUp : kWmLButtonUp, MouseKeyFlags() | kOwnReleaseFlag, nX, nY);
+    PostMouse(pWnd, eButton == kPointerRight ? kWmRButtonUp : kWmLButtonUp, MouseKeyFlags() | nMark, nX, nY);
 }
 
 // Lets go of a held button without its click: a release where nothing takes it, after a move there, as many handlers test the last move's place.
@@ -130,7 +130,7 @@ void CancelButton(PointerButton eButton) {
     // Top edge, next to the middle: in both side panels but on nothing; beside them a release ends the choice of an item to identify (char.cpp).
     const int nOutX = pWnd->nClientWidth / 2 + (s_tPointer.abLeftHalf[eButton] ? -1 : 1);
     PostMouse(pWnd, kWmMouseMove, MouseKeyFlags(), nOutX, 0);
-    PostRelease(pWnd, eButton, nOutX, 0);
+    PostRelease(pWnd, eButton, nOutX, 0, kOwnReleaseFlag | kOwnCancelFlag);
     PostMouse(pWnd, kWmMouseMove, MouseKeyFlags(), (int)fX, (int)fY);
 }
 

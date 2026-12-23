@@ -453,6 +453,17 @@ void __stdcall ProcessPrimaryClickImmediate() {
 // WM_LBUTTONUP handler: forwards to ProcessPrimaryClickImmediate.
 // 1.14d mac: 00072064
 void __stdcall InputHandlePrimaryClickUp(D2UIMouseMsgStrc * pMsg) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // A press that was taken away is only forgotten: the character does not go on to the cursor.
+    if (pMsg->nWParam & Win32Posix::Pad::kOwnCancelFlag) {
+      gnPrimaryClickState = 0x10;
+      gQueuedPrimaryClick = 0;
+      gnQueuedPrimaryClickX = 0;
+      gbMouseButtonEventPending = 0;
+      UNIT::Player::PadSkill(TRUE, UNIT::Player::PAD_UP, nullptr, 0, 0, FALSE, FALSE);
+      return;
+    }
+#endif
     ProcessPrimaryClickImmediate();
 }
 

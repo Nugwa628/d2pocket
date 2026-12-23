@@ -708,6 +708,28 @@ bool IsPlaying() {
     return GetPlayerUnitUI() && GAME::Game::ServerLoadingComplete && !GAME::Game::GetExitFlag3();
 }
 
+// A finger's walk ends when a menu takes the finger away, as the stick's does: it becomes a walk whose stop is owed.
+void TakeFingerWalk() {
+    D2UnitStrc* pPlayer = GetPlayerUnitUI();
+    if (!IsPlaying() || Pad::ActiveDevice() != Pad::kDeviceTouch || GetContext() != Pad::kContextMenu || !GAME::Game::GetQueuedPrimaryClick()) {
+        return;
+    }
+    GAME::Game::ClearQueuedClicks();  // the release comes only after this frame
+    if (!IsWalking(pPlayer) || IsActionQueued(pPlayer)) {
+        return;
+    }
+    s_tWalk = {};
+    s_tWalk.bActive = true;
+    s_tWalk.tGoal = WalkGoal(pPlayer);
+    s_tWalk.tEnd = WalkEnd(pPlayer);
+    const float fX = static_cast<float>(s_tWalk.tGoal.nX - PlayerX(pPlayer));
+    const float fY = static_cast<float>(s_tWalk.tGoal.nY - PlayerY(pPlayer));
+    const float fLength = hypotf(fX, fY);
+    if (fLength > 0.0f) {
+        s_tWalk.tWay = {fX / fLength, fY / fLength};
+    }
+}
+
 }  // namespace
 
 void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
@@ -764,6 +786,7 @@ void ReleaseActions() {
     EndPress();
     s_tApproach = {};
     HideTarget();
+    TakeFingerWalk();
     // Ticks start again in the next game. The mouse taking over leaves the stop owed: the character would walk on by itself.
     if (!IsPlaying()) {
         s_tWalk = {};

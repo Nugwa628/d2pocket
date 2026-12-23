@@ -216,7 +216,7 @@ void TestCancel(float fX, bool bQueued, bool bRight) {
     CHECK(s_nSeen == 4);
     CHECK(SawAt(0, bRight ? kWmRButtonDown : kWmLButtonDown, nHeld, (int)fX, 220));
     CHECK(SawAt(1, kWmMouseMove, nHeld, nOutX, 0));
-    CHECK(SawAt(2, bRight ? kWmRButtonUp : kWmLButtonUp, kOwnReleaseFlag, nOutX, 0));
+    CHECK(SawAt(2, bRight ? kWmRButtonUp : kWmLButtonUp, kOwnReleaseFlag | kOwnCancelFlag, nOutX, 0));
     CHECK(SawAt(3, kWmMouseMove, 0, (int)fX, 220));
     CHECK(!s_tPanel.nClicksByRelease && !s_tPanel.nClicksByMove);
     CHECK(!G().hCapture && IsKeyUp(bRight ? kVkRButton : kVkLButton));
@@ -236,7 +236,7 @@ void TestCancelKeepsHalf() {
     s_nSeen = 0;
     ReleasePointer();
     Drain();
-    CHECK(s_nSeen == 3 && SawAt(0, kWmMouseMove, kMkLeft, 399, 0) && SawAt(1, kWmLButtonUp, kOwnReleaseFlag, 399, 0));
+    CHECK(s_nSeen == 3 && SawAt(0, kWmMouseMove, kMkLeft, 399, 0) && SawAt(1, kWmLButtonUp, kOwnReleaseFlag | kOwnCancelFlag, 399, 0));
     CHECK(SawAt(2, kWmMouseMove, 0, 700, 300) && IsPointerAt(700.5f, 300.25f));
 
     Begin("both buttons held");
@@ -307,7 +307,7 @@ void TestOtherButtonsWhileHeld() {
     Drain();
     CHECK(!s_tPanel.nClicksByRelease && !s_tPanel.nClicksByMove);
     // The driver reports the warp to the tab as one more move at the end.
-    CHECK(s_nSeen <= 7 && SawAt(2, kWmLButtonUp, kOwnReleaseFlag, 399, 0) && SawAt(3, kWmMouseMove, 0, 260, 65));
+    CHECK(s_nSeen <= 7 && SawAt(2, kWmLButtonUp, kOwnReleaseFlag | kOwnCancelFlag, 399, 0) && SawAt(3, kWmMouseMove, 0, 260, 65));
     CHECK(SawAt(4, kWmLButtonDown, kMkLeft, 260, 65) && SawAt(5, kWmLButtonUp, kOwnReleaseFlag, 260, 65));
 
     Begin("X while A is held");
