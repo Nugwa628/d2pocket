@@ -300,14 +300,13 @@ void ClearSlot() {
     Accept(tNew);
 }
 
-uint32_t HeldButtons() {
+// As the capture reads them: with the stick directions, and a trigger held until it is well below its press point.
+uint32_t HeldButtons(uint32_t nWas) {
     PadRaw tRaw;
     GetPadRaw(&tRaw);
-    uint32_t nButtons = tRaw.nButtons;
-    float fPoint = GetSettings().fTriggerPoint;
-    nButtons |= tRaw.afAxes[kAxisLeftTrigger] > fPoint ? ButtonBit(kPadLT) : 0u;
-    nButtons |= tRaw.afAxes[kAxisRightTrigger] > fPoint ? ButtonBit(kPadRT) : 0u;
-    return nButtons;
+    PadState tState;
+    NormalizePad(tRaw, GetSettings(), &tState, nWas);
+    return tState.nButtons;
 }
 
 void BeginCapture() {
@@ -318,7 +317,7 @@ void BeginCapture() {
     StartCapture(ContextOf(CommandOfRow(s_tScreen.eTab, s_tScreen.nRow)));
     s_tScreen.bCapture = true;
     s_tScreen.nCaptureEnd = NowMs() + kCaptureMs;
-    s_tScreen.nCaptureHeld = HeldButtons();
+    s_tScreen.nCaptureHeld = HeldButtons(0);
     s_tScreen.szMessage[0] = '\0';
 }
 
@@ -331,7 +330,7 @@ void StepCaptureWait(uint64_t nNowMs) {
     Binding tBinding;
     switch (PollCapture(&tBinding)) {
         case kCaptureWaiting: {
-            uint32_t nHeld = HeldButtons();
+            uint32_t nHeld = HeldButtons(s_tScreen.nCaptureHeld);
             if (nHeld & ~s_tScreen.nCaptureHeld) {
                 s_tScreen.nCaptureEnd = nNowMs + kCaptureMs;
             }
