@@ -245,6 +245,9 @@
 #include "Source/D2Lang/Unicode/UNISYS.inline.h"
 #include "Source/D2Launch/Src/MainMenus.h"
 #include "Source/D2Headers/D2UnitAccess.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PagePlaces.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -1334,5 +1337,28 @@ void __stdcall DrawStatWindowI() {
       }
     }
 }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadListStatScreen(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    if (!pItems || !pPlayer || !GetUIFlag(UI_STATSCREEN)) {
+      return 0;
+    }
+
+    int nCount = 0;
+    const int nBaseY = Inv::gnPanelOffsetY + Inv::ScreenSizeY;
+    if (D2Common::Stats::StatsEx::GetUnitStat(pPlayer, UNITSTAT_statpts, 0)) {
+      for (int nBtnIdx = 0; nBtnIdx < (int)_countof(gaStatScreenButtons) && nCount < nMax; nBtnIdx++) {
+        const int nX = gaStatScreenButtons[nBtnIdx].nX + Inv::gnPanelOffsetX;
+        const int nY = gaStatScreenButtons[nBtnIdx].nY + nBaseY;
+        pItems[nCount++] = {{nX + 1, nY - 0x1f6 + 1, nX + 0x28, nY - 0x1e0}, ::Win32Posix::Pad::kSnapOther, (int)gaStatScreenButtons[nBtnIdx].nStatId};
+      }
+    }
+    if (nCount < nMax) {
+      pItems[nCount++] = {{Inv::gnPanelOffsetX + 0x80, nBaseY - 0x5c, Inv::gnPanelOffsetX + 0xa0 + 1, nBaseY - 0x3c + 1}, ::Win32Posix::Pad::kSnapButton, 0};
+    }
+    return nCount;
+}
+#endif
 
 } // namespace D2Client::UI::ui
