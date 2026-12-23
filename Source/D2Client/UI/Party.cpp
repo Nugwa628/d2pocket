@@ -24,6 +24,9 @@
 #include "Source/D2Client/UI/Help.data.h"
 #include "Source/D2Client/UI/Party.data.h"
 #include "Source/D2Common/Units/Units.inline.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PagePlaces.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -1323,6 +1326,32 @@ void __stdcall DrawPartyWindow() {
     nMouseX = Inv::gnPanelOffsetX + 0x125;
     D2Win::Src::D2WinFont::TextTooltipSetAttributes(D2Lang::StrTable::strtable::GetLocaleString(0x102f), nMouseX, nMouseY, nTooltipFlag, nTooltipFlag2);
 }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadListParty(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || nMax <= 0 || !ui::GetUIFlag(UI_PARTYSCREEN)) {
+      return 0;
+    }
+
+    const int nOffX = Inv::gnPanelOffsetX;
+    const int nOffY = -Inv::gnPanelOffsetY;
+    int nCount = 0;
+    pItems[nCount++] = {{nOffX + 0x116, 0x185 + nOffY, nOffX + 0x136 + 1, 0x1a5 + nOffY + 1}, ::Win32Posix::Pad::kSnapButton, 0};
+    D2RosterStrc* pRoster = GAME::Roster::GetNextRosterPlayer(nullptr);
+    if (pRoster && nCount < nMax && GAME::Roster::GetRosterPartyId(pRoster) != 0xffff) {
+      pItems[nCount++] = {{nOffX + 0xe3, 0x18 + nOffY, nOffX + 0x118, 0x23 + nOffY}, ::Win32Posix::Pad::kSnapButton, 1};
+    }
+    for (D2UiPartyStrc* pRow = pUiParty; pRow; pRow = pRow->pNext) {
+      for (int i = 0; i < (int)_countof(pRow->pPartyButtons) && nCount < nMax; ++i) {
+        const D2UiPartyBoxStrc& tBox = pRow->pPartyButtons[i];
+        const int nX = nOffX + tBox.nX;
+        const int nY = nOffY + tBox.nY;
+        pItems[nCount++] = {{nX, nY - 0x14, nX + (tBox.bIsPartyButton ? 0x35 : 0x14) + 1, nY + 1}, ::Win32Posix::Pad::kSnapOther, (int)tBox.nButtonType};
+      }
+    }
+    return nCount;
+}
+#endif
 
 static void * keep_0049a060 = (0 ? (sInitPartyButtonStruct(*(uint32_t *)0, *(uint32_t *)0, *(uint32_t *)0, *(uint32_t *)0, *(uint32_t *)0, *(uint32_t *)0, *(uint32_t *)0, *(uint32_t * *)0), (void *)0) : (void *)0);
 static void * keep_0049bb40 = (0 ? (ShowPartyButtonPressed(*(D2UiPartyStrc * *)0, *(int32_t *)0), (void *)0) : (void *)0);

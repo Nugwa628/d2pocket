@@ -23,6 +23,9 @@
 #include "Source/D2Win/Src/D2WinFont.h"
 #include "Source/D2gfx/Src/D2GFX.h"
 #include "Source/Storm/Storm.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PagePlaces.h"
+#endif
 
 namespace D2Client::UI::ui {
 
@@ -1537,6 +1540,29 @@ void __stdcall InputConfigMouseWheelScroll(D2UIMouseMsgStrc * pMsg) {
 void StaticInitGnUICtrlConfigScrollPosition() {
     gnUICtrlConfigScrollPosition = (WindowSizeY - 0x1a4) / 2 + 0x2f;
 }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadListKeyConfig(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || !GetUIFlag(UI_CONFIG)) {
+      return 0;
+    }
+
+    int nCount = 0;
+    for (int i = 0; i < (int)_countof(g_UIConfigTabTable) && nCount < nMax; ++i) {
+      const auto& aBounds = g_UIConfigTabTable[i].aBounds;
+      pItems[nCount++] = {{(int)aBounds[0], (int)aBounds[2], (int)aBounds[1] + 1, (int)aBounds[3] + 1}, ::Win32Posix::Pad::kSnapButton, i};
+    }
+    return nCount;
+}
+
+BOOL PadIsBindingKey() {
+    return GetUIFlag(UI_CONFIG) && gbUICtrlConfigKeyBindMode;
+}
+
+BOOL PadIsLastConfigRow() {
+    return g_ControlConfigUIState >= gnUICtrlConfigTotalRows - 1;
+}
+#endif
 
 static void * keep_004a4a00 = (0 ? (IsMouseOverControlConfigTab(*(int32_t *)0, *(int32_t *)0), (void *)0) : (void *)0);
 static void * keep_004a4a80 = (0 ? (IsMouseOverActiveControlConfigButton(*(int32_t *)0, *(int32_t *)0), (void *)0) : (void *)0);

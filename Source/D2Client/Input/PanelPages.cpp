@@ -7,6 +7,7 @@
 #include "Source/D2Client/Input/PagePlaces.h"
 #include "Source/D2Client/Input/PanelTravel.h"
 #include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.data.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/QuestLog.h"
@@ -33,10 +34,17 @@ constexpr uint64_t kListDrawnMs = 100;  // the skill list's icons are where its 
 
 uint64_t s_nPressScreen;  // ScreenKey() where the click held now began
 uint64_t s_nListMs;       // when the skill list opened, 0 while it is closed
+bool s_bListDrawn;        // its icons are where the list says
 bool s_bListPlaced;       // the pointer was put on its first skill, or the player moved it
 
 bool IsOpen(eD2UIvars eScreen) {
     return UI::ui::GetUIFlag(eScreen) != 0;
+}
+
+bool IsPointerLeft() {
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    return fX < static_cast<float>(UI::ui::ScreenSizeX) * 0.5f;
 }
 
 // ---- the places ----
@@ -48,7 +56,7 @@ void AddStatScreen(PanelList* pList) {
         return;
     }
     pList->nItems += nPlaces;
-    if (pList->iFirst < 0) {
+    if (pList->iFirst < 0 && pList->nItems < Pad::kMaxSnapItems) {
         pList->iFirst = pList->nItems;
     }
     const int nLeft = UI::Inv::gnPanelOffsetX, nTop = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 0x1e0;
@@ -67,19 +75,25 @@ void AddSkillTree(PanelList* pList) {
 }
 
 void AddSkillList(PanelList* pList) {
-    pList->nItems += UI::SpellSel::PadListSkillList(pList->aItems + pList->nItems, Pad::kMaxSnapItems - pList->nItems);
+    pList->nItems += !s_bListDrawn ? 0 : UI::SpellSel::PadListSkillList(pList->aItems + pList->nItems, Pad::kMaxSnapItems - pList->nItems);
 }
 
 // The skill list starts on its first skill, once that is drawn.
-void StepSkillList(const Pad::Intent& tIntent, uint64_t nNowMs) {
+void StepSkillList(Pad::Intent* pIntent, uint64_t nNowMs) {
     if (!IsOpen(UI_SKILLSELECT)) {
         s_nListMs = 0;
+        s_bListDrawn = false;
         s_bListPlaced = false;
         return;
     }
     s_nListMs = s_nListMs ? s_nListMs : nNowMs;
-    s_bListPlaced = s_bListPlaced || (tIntent.nPressed & kDirections) || tIntent.fMoveX != 0.0f || tIntent.fMoveY != 0.0f;
-    if (s_bListPlaced || nNowMs - s_nListMs < kListDrawnMs || tIntent.eDevice != Pad::kDevicePad) {
+    if (nNowMs - s_nListMs < kListDrawnMs) {
+        pIntent->nPressed &= ~kDirections;
+        return;
+    }
+    s_bListPlaced = s_bListPlaced || (s_bListDrawn && ((pIntent->nPressed & kDirections) || pIntent->fMoveX != 0.0f || pIntent->fMoveY != 0.0f));
+    s_bListDrawn = true;
+    if (s_bListPlaced || pIntent->eDevice != Pad::kDevicePad) {
         return;
     }
     Pad::SnapItem tFirst;
@@ -89,10 +103,83 @@ void StepSkillList(const Pad::Intent& tIntent, uint64_t nNowMs) {
     }
 }
 
+// It opens on its close button: a click on a player's row can make an enemy.
+void AddParty(PanelList* pList) {
+    const int iStart = pList->nItems;
+    pList->nItems += UI::Party::PadListParty(pList->aItems + iStart, Pad::kMaxSnapItems - iStart);
+    if (pList->iFirst < 0 && pList->nItems > iStart) {
+        pList->iFirst = iStart;
+    }
+}
+
+// It opens on its heading, where the pointer is out of the way: the arrow keys choose in the list.
+void AddKeyConfig(PanelList* pList) {
+    const int iStart = pList->nItems;
+    pList->nItems += UI::ui::PadListKeyConfig(pList->aItems + iStart, Pad::kMaxSnapItems - iStart);
+    if (pList->nItems == iStart) {
+        return;
+    }
+    const Pad::PadRect& rc = pList->aItems[iStart].rc;
+    pList->iFirst = pList->iFirst < 0 ? pList->nItems : pList->iFirst;
+    Add(pList, {rc.nLeft, rc.nTop - 0x149, rc.nRight, rc.nTop - 0x129}, Pad::kSnapOther, -1);
+}
+
+// The D-pad is the arrow keys and A is Enter in the list; RB, or down from the last row, goes to the buttons, LB or up back to the list. While
+// a key is awaited every key or click would be bound, so then only B does something, as Escape.
+void StepKeyConfig(Pad::Intent* pIntent, const PanelList& tList) {
+    if (!IsOpen(UI_CONFIG) || pIntent->eDevice != Pad::kDevicePad) {
+        return;
+    }
+    const Pad::Intent tStep = *pIntent;
+    int iAccept = -1, iHeading = -1;
+    for (int i = 0; i < tList.nItems; i++) {
+        iAccept = tList.aItems[i].eGroup == Pad::kSnapButton && tList.aItems[i].nId == 2 ? i : iAccept;
+        iHeading = tList.aItems[i].eGroup == Pad::kSnapOther && tList.aItems[i].nId == -1 ? i : iHeading;
+    }
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY);
+    pIntent->nPressed &= ~(kShoulders | Pad::CommandBit(Pad::kCmdMenuUse) | Pad::CommandBit(Pad::kCmdMenuShift));
+    if (iUnder >= 0 && tList.aItems[iUnder].eGroup == Pad::kSnapButton && !UI::ui::PadIsBindingKey()) {
+        pIntent->nPressed &= ~(Pad::CommandBit(Pad::kCmdMenuUp) | Pad::CommandBit(Pad::kCmdMenuDown));
+        if (iHeading >= 0 && (Pad::IsPressed(tStep, Pad::kCmdMenuUp) || Pad::IsPressed(tStep, Pad::kCmdMenuPrevTab))) {
+            PointAt(tList, iHeading);
+        }
+        return;
+    }
+    pIntent->nPressed &= ~(kDirections | Pad::CommandBit(Pad::kCmdMenuSelect));
+    if (UI::ui::PadIsBindingKey()) {
+        return;
+    }
+    if (iAccept >= 0 && (Pad::IsPressed(tStep, Pad::kCmdMenuNextTab) || (Pad::IsPressed(tStep, Pad::kCmdMenuDown) && UI::ui::PadIsLastConfigRow()))) {
+        PointAt(tList, iAccept);
+        return;
+    }
+    static const struct {
+        Pad::Command eCommand;
+        Pad::PadKey eKey;
+    } kKeys[] = {{Pad::kCmdMenuUp, Pad::kKeyUp}, {Pad::kCmdMenuDown, Pad::kKeyDown}, {Pad::kCmdMenuLeft, Pad::kKeyLeft},
+                 {Pad::kCmdMenuRight, Pad::kKeyRight}, {Pad::kCmdMenuSelect, Pad::kKeyEnter}};
+    for (const auto& t : kKeys) {
+        if (Pad::IsPressed(tStep, t.eCommand)) {
+            Pad::TapKey(t.eKey);
+        }
+    }
+}
+
+// A closes a text as B does: a click would do it only away from the one who speaks, or on the close button.
+void StepTexts(Pad::Intent* pIntent) {
+    const bool bText = UI::Text::IsScrollingTextActive() || IsOpen(UI_QUESTSCROLL) || IsOpen(UI_HELPSCREEN) || IsOpen(UI_MSGLOG);
+    if (bText && pIntent->eDevice == Pad::kDevicePad && Pad::IsPressed(*pIntent, Pad::kCmdMenuSelect)) {
+        pIntent->nPressed ^= Pad::CommandBit(Pad::kCmdMenuSelect);
+        pIntent->nPressed |= Pad::CommandBit(Pad::kCmdMenuBack);
+    }
+}
+
 // ---- a click that spends ----
 
-// A point goes where the button is let go, so a click counts only where it began: the pointer stays while it is held, and one that began on another
-// screen is taken away. Shift, which spends every stat point at once, is not for the pad's button here.
+// A point goes where the button is let go, so a click counts only where it began: with the sheet or the tree open the pointer stays while it is
+// held, and one that began on another screen is taken away. Shift, which spends every stat point at once, is not for the pad's button there.
 void HoldClick(Pad::Intent* pIntent) {
     const uint64_t nScreen = ScreenKey();
     const uint64_t nHeld = (pIntent->nDown | pIntent->nPressed) & kClicks;
@@ -102,16 +189,15 @@ void HoldClick(Pad::Intent* pIntent) {
         s_nPressScreen = nScreen;
         Pad::ReleasePointer();
     }
-    float fX, fY;
-    Pad::GetPointer(&fX, &fY);
-    const bool bLeft = fX < static_cast<float>(UI::ui::ScreenSizeX) * 0.5f;
-    const bool bStats = bLeft && IsOpen(UI_STATSCREEN);
-    if (nHeld && (bStats || (!bLeft && IsOpen(UI_SKILLTREE)))) {
+    if (nHeld && (IsOpen(UI_STATSCREEN) || IsOpen(UI_SKILLTREE))) {
         pIntent->nPressed &= ~kDirections;
         pIntent->fMoveX = 0.0f;
         pIntent->fMoveY = 0.0f;
     }
-    if (bStats && pIntent->eDevice == Pad::kDevicePad) {
+    if ((nHeld | pIntent->nReleased) & kClicks) {
+        pIntent->nPressed &= ~kShoulders;
+    }
+    if (IsOpen(UI_STATSCREEN) && pIntent->eDevice == Pad::kDevicePad) {
         pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuShift);
         Pad::SetKey(Pad::kKeyShift, false);
     }
@@ -124,9 +210,7 @@ constexpr int kRingPanels = 4;
 
 // Where the pointer is, when a panel is open on both sides.
 int CurrentInRing() {
-    float fX, fY;
-    Pad::GetPointer(&fX, &fY);
-    const bool bLeft = fX < static_cast<float>(UI::ui::ScreenSizeX) * 0.5f;
+    const bool bLeft = IsPointerLeft();
     int iCurrent = -1;
     for (int i = 0; i < kRingPanels; i++) {
         const bool bOnLeft = kRing[i] == UI_STATSCREEN || kRing[i] == UI_QUESTSCREEN;
@@ -163,19 +247,30 @@ void StepRing(int nStep) {
     }
 }
 
-// The open tab of the panel LB and RB walk, -1 for none.
-int OpenTab() {
-    const int iCurrent = CurrentInRing();
-    return iCurrent >= 0 && kRing[iCurrent] == UI_SKILLTREE ? UI::SpellSel::PadGetSkillTreeTab() : -1;
-}
-
-bool HasTabBeyond(const PanelList& tList, int nTab, int nStep) {
-    for (int i = 0; i < tList.nItems; i++) {
-        if (tList.aItems[i].eGroup == Pad::kSnapTab && (nStep > 0 ? tList.aItems[i].nId > nTab : tList.aItems[i].nId < nTab)) {
+// By a click on the skill tree's next tab; false when there is none that way.
+bool StepTreeTab(int nStep) {
+    Pad::SnapItem aItems[Pad::kMaxSnapItems];
+    const int nItems = UI::SpellSel::PadListSkillTree(aItems, Pad::kMaxSnapItems);
+    const int nTab = UI::SpellSel::PadGetSkillTreeTab() + nStep;
+    for (int i = 0; i < nItems; i++) {
+        if (aItems[i].eGroup == Pad::kSnapTab && aItems[i].nId == nTab) {
+            const Pad::PadRect& rc = aItems[i].rc;
+            Pad::ClickAt(Pad::kPointerLeft, static_cast<float>(rc.nLeft + rc.nRight) * 0.5f, static_cast<float>(rc.nTop + rc.nBottom) * 0.5f);
             return true;
         }
     }
     return false;
+}
+
+// A box, a text or a screen of its own over the panels, or one that has no tabs and no place in the ring.
+bool IsCoveredByAnother() {
+    static const eD2UIvars kScreens[] = {UI_SKILLSELECT, UI_CHATBOX, UI_CONFIG, UI_QUESTSCROLL, UI_RECIPESCROLL, UI_PARTYSCREEN, UI_MSGLOG, UI_HELPSCREEN};
+    for (const eD2UIvars eScreen : kScreens) {
+        if (IsOpen(eScreen)) {
+            return true;
+        }
+    }
+    return UI::Dialog::GetDialogCounter() || UI::Text::IsScrollingTextActive() || UI::npcmenu::IsAnyNpcDialogOpen();
 }
 
 // With one of these open the panels belong together, and LB and RB only walk its tabs.
@@ -189,8 +284,9 @@ bool IsRingLocked() {
     return false;
 }
 
-void StepShoulders(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, Pad::MenuView* pView) {
-    if (!(pIntent->nPressed & kShoulders)) {
+// LB and RB walk the tabs of the panel on the pointer's side, then the ring.
+void StepShoulders(Pad::Intent* pIntent, bool bHandBusy, const Pad::MenuView& tView) {
+    if (!(pIntent->nPressed & kShoulders) || tView.nCurrentTab != -1 || IsCoveredByAnother()) {
         return;
     }
     if (bHandBusy) {
@@ -198,18 +294,14 @@ void StepShoulders(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy,
         UNIT::UnitSnd::PlayPlayerSound(UNIT::Player::GetPlayerUnitUI(), kSoundCannot);
         return;
     }
-    if (pView->nCurrentTab != -1 || UI::Text::IsScrollingTextActive() || UI::npcmenu::IsAnyNpcDialogOpen()) {
-        return;
-    }
     const int nStep = Pad::IsPressed(*pIntent, Pad::kCmdMenuNextTab) ? 1 : -1;
     const int iCurrent = CurrentInRing();
-    if ((IsOpen(UI_WAYPOINT) || (iCurrent >= 0 && kRing[iCurrent] == UI_QUESTSCREEN)) && StepTravelTab(nStep)) {
+    const eD2UIvars eCurrent = IsOpen(UI_WAYPOINT) && (IsPointerLeft() || !IsOpen(UI_SKILLTREE)) ? UI_WAYPOINT : iCurrent >= 0 ? kRing[iCurrent] : UI_GAME;
+    Pad::ReleasePointer();  // nothing held goes over to what opens now
+    if (((eCurrent == UI_WAYPOINT || eCurrent == UI_QUESTSCREEN) && StepTravelTab(nStep)) || (eCurrent == UI_SKILLTREE && StepTreeTab(nStep))) {
         return;
     }
-    const int nTab = OpenTab();
-    if (nTab != -1 && (IsRingLocked() || HasTabBeyond(tList, nTab, nStep))) {
-        pView->nCurrentTab = nTab;
-    } else if (!IsRingLocked()) {
+    if (!IsRingLocked()) {
         StepRing(nStep);
     }
 }
@@ -220,18 +312,29 @@ void AddPages(PanelList* pList) {
     AddStatScreen(pList);
     AddSkillTree(pList);
     AddSkillList(pList);
+    AddParty(pList);
+    AddKeyConfig(pList);
+    // Beside a second panel the pointer stays on the side it is on when these change their tab.
+    const int iFirst = pList->iFirst;
+    if (IsPointerLeft() && (IsOpen(UI_WAYPOINT) || IsOpen(UI_QUESTSCREEN))) {
+        pList->iFirst = -1;
+    }
     AddTravel(pList);
+    pList->iFirst = pList->iFirst < 0 ? iFirst : pList->iFirst;
 }
 
 void StepPages(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, Pad::MenuView* pView, uint64_t nNowMs) {
-    StepSkillList(*pIntent, nNowMs);
+    StepSkillList(pIntent, nNowMs);
+    StepTexts(pIntent);
+    StepKeyConfig(pIntent, tList);
     HoldClick(pIntent);
-    StepShoulders(pIntent, tList, bHandBusy, pView);
+    StepShoulders(pIntent, bHandBusy, *pView);
 }
 
 void LeavePages() {
     s_nPressScreen = 0;
     s_nListMs = 0;
+    s_bListDrawn = false;
     s_bListPlaced = false;
 }
 
