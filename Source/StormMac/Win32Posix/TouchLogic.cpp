@@ -202,14 +202,19 @@ struct ForbiddenSet {
     bool bHasBottom;
 };
 
-static ForbiddenSet ComputeForbidden(const RectF& rcPic) {
+static float GameHeight(const TouchLayout& tLayout) {
+    return (float)(tLayout.nGameHeight > 0 ? tLayout.nGameHeight : kDefaultGameHeight);
+}
+
+// The panel at the bottom is as many game pixels high at any game height; fGameHeight turns them into the picture's.
+static ForbiddenSet ComputeForbidden(const RectF& rcPic, float fGameHeight) {
     ForbiddenSet tSet = {};
     if (!RectValid(rcPic)) {
         return tSet;
     }
     const float fPicW = rcPic.fRight - rcPic.fLeft;
     const float fPicH = rcPic.fBottom - rcPic.fTop;
-    const float fS = fPicH / 600.0f;
+    const float fS = fPicH / fGameHeight;
     tSet.rcBottomBar = {rcPic.fLeft, rcPic.fBottom - 56.0f * fS, rcPic.fRight, rcPic.fBottom};
     tSet.rcLeftGlobe = {rcPic.fLeft, rcPic.fBottom - 104.0f * fS, rcPic.fLeft + 120.0f * fS, rcPic.fBottom};
     tSet.rcRightGlobe = {rcPic.fRight - 120.0f * fS, rcPic.fBottom - 104.0f * fS, rcPic.fRight, rcPic.fBottom};
@@ -543,10 +548,9 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     // "+Stat" and "+Skill": a pair in the highest clear spot right of the middle, away from the chat lines at the top left (UI/Text.cpp).
     const RectF rcTop = RectValid(rcPic) ? rcPic : rcInner;
     const float fPicH = rcTop.fBottom - rcTop.fTop;
-    const float fGameHeight = (float)(tLayout.nGameHeight > 0 ? tLayout.nGameHeight : kDefaultGameHeight);
     const float fMiddle = 0.5f * (rcTop.fLeft + rcTop.fRight);
     // Best just right of a monster's name (UI/ui.cpp DrawMonsterHealthBar), else as near to that as there is room.
-    const float fBestLeft = fMiddle + kMonsterNameHalfWidth * fPicH / fGameHeight;
+    const float fBestLeft = fMiddle + kMonsterNameHalfWidth * fPicH / GameHeight(tLayout);
     float fUpW = kLevelUpWidthMm * fPx;
     float fUpH = kLevelUpHeightMm * fPx;
     float fRowLeft = 0.0f;
@@ -692,8 +696,7 @@ static int LayoutSlots(const TouchLayout& tLayout, const RectF& rcBounds, const 
     const float fLeft = fmaxf(fmaxf(rcArea.fLeft, rcBounds.fLeft), tEsc.fX + tEsc.fHalfWidth) + fGap;
     const float fRight = fminf(fminf(rcArea.fRight, rcBounds.fRight), tGear.fX - tGear.fHalfWidth) - fGap;
     const float fTop = fmaxf(rcArea.fTop + fGap, rcBounds.fTop + kTouchSlopMm * fPx);  // a small margin: height is short at 480
-    const float fGameHeight = (float)(tLayout.nGameHeight > 0 ? tLayout.nGameHeight : kDefaultGameHeight);
-    const float fListTop = fmaxf(0.0f, 1.0f - kSkillListReach / fGameHeight);  // of the picture's height
+    const float fListTop = fmaxf(0.0f, 1.0f - kSkillListReach / GameHeight(tLayout));  // of the picture's height
     const float fEnd = rcArea.fTop + fListTop * (rcArea.fBottom - rcArea.fTop) - fGap;
     const float fWidth = fminf(kSlotWidthMm * fPx,
                                (2.0f * fminf(fCx - fLeft, fRight - fCx) - (float)(kSlotsInRow - 1) * fGap) / (float)kSlotsInRow);
@@ -1220,7 +1223,7 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
 
     pLogic->rcBounds = ClampRectToWindow(tLayout.rcSafe, tLayout.nWindowWidth, tLayout.nWindowHeight);
     pLogic->rcPic = ClampRectToWindow(tLayout.rcPicture, tLayout.nWindowWidth, tLayout.nWindowHeight);
-    pLogic->tForb = ComputeForbidden(pLogic->rcPic);
+    pLogic->tForb = ComputeForbidden(pLogic->rcPic, GameHeight(tLayout));
     pLogic->bLayoutValid = true;
 
     if ((!tLayout.bControls && !tLayout.bMenuKeys) || !RectValid(pLogic->rcBounds)) {

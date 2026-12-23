@@ -2083,6 +2083,56 @@ static void TestLevelUpFingers() {
     }
 }
 
+// The panel at the bottom takes more of a 640x480 game's picture: no control lies on it there either.
+static void TestKeepOutAtGameHeight() {
+    struct Row {
+        int nW;
+        int nH;
+        PadRect rcSafe;
+        PadRect rcPic;
+        float fPxPerMm;
+    };
+    static const Row kRows[] = {
+        {640, 480, {0, 0, 640, 480}, {0, 0, 640, 480}, 3.78f},
+        {800, 600, {0, 0, 800, 600}, {0, 0, 800, 600}, 3.78f},
+        {3120, 1440, {0, 0, 3120, 1440}, {600, 0, 2520, 1440}, 22.05f},
+        {3120, 1440, {145, 84, 3015, 1328}, {600, 0, 2520, 1440}, 22.05f},
+        {3120, 1440, {105, 84, 2975, 1328}, {600, 0, 2520, 1440}, 22.05f},
+        {1280, 720, {0, 0, 1280, 720}, {160, 0, 1120, 720}, 10.1f},
+        {2560, 1600, {0, 0, 2560, 1600}, {213, 0, 2347, 1600}, 10.4f},
+    };
+    for (const Row& tRow : kRows) {
+        for (int nTenths = 5; nTenths <= 15; ++nTenths) {
+            TouchLayout tL = {};
+            tL.nWindowWidth = tRow.nW;
+            tL.nWindowHeight = tRow.nH;
+            tL.rcSafe = tRow.rcSafe;
+            tL.rcPicture = tRow.rcPic;
+            tL.fPixelsPerMm = tRow.fPxPerMm;
+            tL.fScale = 0.1f * (float)nTenths;
+            tL.bControls = tL.bGear = tL.bSlots = tL.bNewStats = tL.bNewSkills = true;
+            tL.nGameHeight = 480;
+            Rig t(tL);
+            const float fS = (float)(tL.rcPicture.nBottom - tL.rcPicture.nTop) / 480.0f;
+            const float fLeft = (float)tL.rcPicture.nLeft, fRight = (float)tL.rcPicture.nRight;
+            const float fBottom = (float)tL.rcPicture.nBottom;
+            for (int nContext = 0; nContext < 2; ++nContext) {
+                t.eContext = nContext ? kContextMenu : kContextGame;
+                t.Step();
+                PAD_CHECK(t.nCtrls == (nContext ? 15 : 18));
+                for (int i = 0; i < t.nCtrls; ++i) {
+                    const TouchControl& c = t.aCtrls[i];
+                    const float fL = c.fX - c.fHalfWidth, fR = c.fX + c.fHalfWidth;
+                    const float fT = c.fY - c.fHalfHeight, fB = c.fY + c.fHalfHeight;
+                    PAD_CHECK(!RectsOverlapF(fL, fT, fR, fB, fLeft, fBottom - 56.0f * fS, fRight, fBottom));
+                    PAD_CHECK(!RectsOverlapF(fL, fT, fR, fB, fLeft, fBottom - 104.0f * fS, fLeft + 120.0f * fS, fBottom));
+                    PAD_CHECK(!RectsOverlapF(fL, fT, fR, fB, fRight - 120.0f * fS, fBottom - 104.0f * fS, fRight, fBottom));
+                }
+            }
+        }
+    }
+}
+
 }  // namespace
 
 void TestPadTouch() {
@@ -2108,6 +2158,7 @@ void TestPadTouch() {
     TestPointerDownTimes();
     TestLevelUpPlaces();
     TestLevelUpFingers();
+    TestKeepOutAtGameHeight();
 }
 
 #else
