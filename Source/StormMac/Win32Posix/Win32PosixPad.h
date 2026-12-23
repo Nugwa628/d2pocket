@@ -188,7 +188,7 @@ struct Settings {
     bool bAutoGold = false;
     bool bTouchControls = true;  // false: no touch controls, the first finger is the mouse
     float fTouchScale = 1.0f;    // a factor on the controls' size
-    float fTouchOpacity = 0.6f;  // 0 to 1
+    float fTouchOpacity = 0.6f;  // 0.2 to 1: never out of sight
     Binding aaBindings[kCommandCount][kBindingsPerCommand];
 };
 
@@ -480,6 +480,7 @@ struct TouchControl {
     float fHalfHeight;
     char szLabel[8];    // UTF-8
     bool bPressed;      // a finger is on it, or it is latched
+    bool bFinger;       // a finger is on it: only that keeps the other devices out
     float fKnobX;       // the stick's knob from the centre, -1 to 1
     float fKnobY;
 };
@@ -495,6 +496,9 @@ struct TouchLayout {
     float fPixelsPerMm;
     float fScale;    // Settings::fTouchScale
     bool bControls;  // false: no controls, so every finger is free for the pointer (a pad is connected, or they are switched off)
+    // Without bControls: still Esc and the gear in menus, the way back to the setting. Whoever calls SetTouchLayout for the real fingers sets
+    // it (ReadTouchIntent), while Settings::bTouchControls is off and touch is the active device; GetTouchLayout leaves it false.
+    bool bMenuKeys;
 };
 
 // What the first finger off the controls does as the mouse, in this step. One that comes down outside rcPicture is ignored until it lifts.
