@@ -110,9 +110,19 @@ bool IsFriend(uint32_t nTargets, D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
     return (nTargets & kTargetPet && UNIT::CUnit::SkillIsTargetOwnedPet(pPlayer, pUnit)) || (nTargets & kTargetAlly && UNIT::CUnit::SkillIsTargetAlliedUnit(pPlayer, pUnit));
 }
 
-// Iron Golem takes only what the item table allows, the test Select.cpp makes for it.
+// Iron Golem takes only what the item table allows, as Select.cpp tests it; Telekinesis picks up only what SrvDoFuncTelekenis lists.
 bool IsUsableItem(int nSkillId, D2UnitStrc* pUnit) {
-    return UnitGetType(pUnit) == UNIT_ITEM && (nSkillId != SKILL_IronGolem || D2Common::ITEMS::Items::GetBitFieldAnd0x02(UnitGetClass(pUnit)));
+    if (UnitGetType(pUnit) != UNIT_ITEM) {
+        return false;
+    }
+    if (nSkillId == SKILL_IronGolem) {
+        return D2Common::ITEMS::Items::GetBitFieldAnd0x02(UnitGetClass(pUnit)) != 0;
+    }
+    if (nSkillId == SKILL_Telekinesis) {
+        const auto eTypes = {ITEMTYPE_Scroll, ITEMTYPE_Gold, ITEMTYPE_MissilePotion, ITEMTYPE_Missile, ITEMTYPE_Potion, ITEMTYPE_Key};
+        return std::any_of(eTypes.begin(), eTypes.end(), [&](auto eType) { return D2Common::ITEMS::Items::ITEMSIsA(pUnit, eType); });
+    }
+    return true;
 }
 
 bool IsOwnCorpse(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
@@ -235,6 +245,7 @@ bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo) {
     tFlags.bNeedsSight = pRecord->lineofsight != 0;
     tFlags.bSummons = pRecord->summon >= 0;
     tFlags.bClientEffect = pRecord->cltdofunc != 0;
+    tFlags.nSkillId = pRecord->skill;
 
     pInfo->nSkillId = pRecord->skill;
     pInfo->eKind = ClassifySkill(tFlags);
@@ -270,6 +281,12 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
     if (tSkill.nTargets & kTargetEnemy && !IsInTown(pPlayer)) {
         if (D2UnitStrc* pEnemy = Pick([&](D2UnitStrc* pUnit, InteractClass*) { return IsEnemy(pPlayer, pUnit); })) {
             return pEnemy;
+        }
+    }
+
+    if (tSkill.nTargets & kTargetObject) {
+        if (D2UnitStrc* pObject = Pick([](D2UnitStrc* pUnit, InteractClass*) { return UnitGetType(pUnit) == UNIT_OBJECT; })) {
+            return pObject;
         }
     }
 

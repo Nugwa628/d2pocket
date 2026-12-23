@@ -181,32 +181,41 @@ void TestSkillKinds() {
     tAttack.bWeaponIsRanged = true;
     PAD_CHECK(IsSkill(tAttack, kSkillRanged, kTargetEnemy, kRangedTiles));
 
+    PAD_CHECK(IsSkill({.nRange = 1, .bSearchEnemyXY = true, .bTargetableOnly = true, .bTargetItem = true}, kSkillMelee, kTargetEnemy, kMeleeTiles));  // Kick
+
     PAD_CHECK(IsSkill({.nRange = 2, .bLeftSkill = true}, kSkillRanged, kTargetEnemy, kRangedTiles));                                              // Magic Arrow
     PAD_CHECK(IsSkill({.bLeftSkill = true}, kSkillRanged, kTargetEnemy, kRangedTiles));                                                           // Fire Bolt
     PAD_CHECK(IsSkill({.bLeftSkill = true, .bNeedsSight = true, .bClientEffect = true}, kSkillRanged, kTargetEnemy, kRangedTiles));               // Tornado
     PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetPet = true, .bTargetAlly = true}, kSkillRanged, kTargetEnemy | kTargetPet | kTargetAlly, kRangedTiles));  // Holy Bolt
-    PAD_CHECK(IsSkill({.bTargetItem = true, .bInTown = true}, kSkillRanged, kTargetEnemy | kTargetItem, kRangedTiles));                           // Telekinesis
     PAD_CHECK(IsSkill({.bSearchEnemyNear = true}, kSkillRanged, kTargetEnemy, kRangedTiles));                                                     // Taunt
+    PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bNeedsSight = true, .bSummons = true}, kSkillRanged, kTargetEnemy, kRangedTiles));               // Bone Prison
+    PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bNeedsSight = true, .bClientEffect = true}, kSkillRanged, kTargetEnemy, kRangedTiles));          // Attract
     PAD_CHECK(IsSkill({.nRange = 2, .bSearchEnemyNear = true, .bTargetableOnly = true, .bNeedsSight = true, .bClientEffect = true}, kSkillRanged, kTargetEnemy, kRangedTiles));  // Psychic Hammer
     PAD_CHECK(IsSkill({.nRange = 2, .bLeftSkill = true, .bSearchEnemyNear = true, .bWarp = true}, kSkillRanged, kTargetEnemy, kRangedTiles));     // Dragon Flight
-    PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetableOnly = true, .bClientEffect = true}, kSkillRanged, kTargetEnemy, kMeleeTiles));            // Whirlwind
+    PAD_CHECK(IsSkill({.bLeftSkill = true, .bSearchEnemyXY = true, .bTargetableOnly = true, .bClientEffect = true, .nSkillId = 107}, kSkillRanged, kTargetEnemy, kMeleeTiles));  // Charge
 
     PAD_CHECK(IsSkill({.bSearchOpenXY = true, .bNeedsSight = true, .bClientEffect = true}, kSkillGround, kTargetEnemy, kRangedTiles));  // Blizzard
     PAD_CHECK(IsSkill({.bNeedsSight = true, .bClientEffect = true}, kSkillGround, kTargetEnemy, kRangedTiles));                         // Decrepify
     PAD_CHECK(IsSkill({.bNeedsSight = true, .bSummons = true}, kSkillGround, kTargetEnemy, kRangedTiles));                              // Hydra
-    PAD_CHECK(IsSkill({.bSummons = true}, kSkillGround, kTargetEnemy, kRangedTiles));                                                   // Shadow Master
     PAD_CHECK(IsSkill({.nRange = 2, .bNeedsSight = true, .bSummons = true}, kSkillGround, kTargetEnemy, kRangedTiles));                 // Death Sentry
-    PAD_CHECK(IsSkill({.bWarp = true}, kSkillOpenGround, 0, 0));                                                                        // Teleport
+    PAD_CHECK(IsSkill({.nRange = 2, .bSearchEnemyXY = true, .bClientEffect = true}, kSkillGround, kTargetEnemy, kRangedTiles));          // Mind Blast
+
+    PAD_CHECK(IsSkill({.bWarp = true}, kSkillOpenGround, 0, 0));                                                                             // Teleport
+    PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetableOnly = true, .bClientEffect = true, .nSkillId = 151}, kSkillOpenGround, 0, 0));       // Whirlwind
+    PAD_CHECK(IsSkill({.bLeftSkill = true, .bClientEffect = true, .nSkillId = 132}, kSkillOpenGround, 0, 0));                                // Leap
 
     PAD_CHECK(IsSkill({.bClientEffect = true}, kSkillSelf, 0, 0));  // Nova
     PAD_CHECK(IsSkill({.bInTown = true}, kSkillSelf, 0, 0));        // Frozen Armor
     PAD_CHECK(IsSkill({.bNeedsSight = true}, kSkillSelf, 0, 0));    // Static Field
+    PAD_CHECK(IsSkill({.bInTown = true, .bNeedsSight = true, .bSummons = true}, kSkillSelf, 0, 0));  // Valkyrie
+    PAD_CHECK(IsSkill({.bInTown = true, .bSummons = true}, kSkillSelf, 0, 0));                      // Shadow Master
 
     PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bTargetCorpse = true, .bSummons = true, .bClientEffect = true}, kSkillOnTarget, kTargetCorpse, kRangedTiles));  // Raise Skeleton
     PAD_CHECK(IsSkill({.nRange = 1, .bSearchEnemyNear = true, .bTargetCorpse = true}, kSkillOnTarget, kTargetCorpse, kMeleeTiles));                              // Find Item
     PAD_CHECK(IsSkill({.bTargetPet = true, .bTargetAlly = true, .bInTown = true}, kSkillOnTarget, kTargetPet | kTargetAlly | kTargetSelf, kRangedTiles));        // Enchant
     PAD_CHECK(IsSkill({.nRange = 2, .bTargetableOnly = true, .bTargetPet = true}, kSkillOnTarget, kTargetPet, kRangedTiles));                                    // Unsummon
     PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bTargetItem = true, .bNeedsSight = true, .bSummons = true}, kSkillOnTarget, kTargetItem, kRangedTiles));       // Iron Golem
+    PAD_CHECK(IsSkill({.bTargetItem = true, .bInTown = true}, kSkillOnTarget, kTargetEnemy | kTargetObject | kTargetItem, kRangedTiles));                         // Telekinesis
 }
 
 }  // namespace

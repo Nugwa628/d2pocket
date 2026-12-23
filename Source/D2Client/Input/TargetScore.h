@@ -37,6 +37,7 @@ struct SkillFlags {
     bool bNeedsSight;      // LineOfSight: the place aimed at must be in sight
     bool bSummons;         // names a monster to summon
     bool bClientEffect;    // cltdofunc: draws something where it lands, as the curses do
+    int nSkillId;          // only for the two skills no flag tells apart
 };
 
 enum SkillKind : uint8_t {
@@ -44,9 +45,9 @@ enum SkillKind : uint8_t {
     kSkillMelee,
     kSkillRanged,
     kSkillGround,      // aimed at the ground (Blizzard, Meteor)
-    kSkillOpenGround,  // moves the caster to open ground (Teleport): enemies are ignored
+    kSkillOpenGround,  // moves the caster to open ground (Teleport, Leap, Whirlwind): enemies are ignored
     kSkillSelf,        // cast at once, no target
-    kSkillOnTarget,    // needs a corpse, pet, ally or item (SkillInfo::nTargets)
+    kSkillOnTarget,    // needs a corpse, pet, ally, object or item (SkillInfo::nTargets)
     kSkillAura,        // selected only
 };
 
@@ -58,6 +59,7 @@ enum TargetFlag : uint32_t {
     kTargetAlly = 8,
     kTargetSelf = 16,  // the caster will do when no ally is near
     kTargetItem = 32,
+    kTargetObject = 64,
 };
 
 constexpr int kRangedTiles = 24;

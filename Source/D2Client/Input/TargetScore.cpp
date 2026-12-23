@@ -11,6 +11,9 @@ namespace D2Client::Input {
 namespace {
 
 constexpr float kDegree = 3.14159265f / 180.0f;
+// These cross the crowd to a place; aimed at a monster beside the player, Whirlwind is one plain attack and Leap gets nowhere.
+constexpr int kLeapId = 132;
+constexpr int kWhirlwindId = 151;
 
 bool IsZero(Direction2 tDir) {
     return tDir.fX == 0.0f && tDir.fY == 0.0f;
@@ -62,16 +65,24 @@ SkillKind ClassifySkill(const SkillFlags& tFlags) {
         return kSkillAura;
     }
     // Teleport; Dragon Flight warps too, but to an enemy, and is a left skill.
-    if (tFlags.bWarp && !tFlags.bLeftSkill) {
+    if ((tFlags.bWarp && !tFlags.bLeftSkill) || tFlags.nSkillId == kLeapId || tFlags.nSkillId == kWhirlwindId) {
         return kSkillOpenGround;
     }
-    // Holy Bolt takes allies too but is a left skill, an attack; Telekinesis takes items but summons nothing from them, as Iron Golem does.
+    // Holy Bolt takes allies too but is a left skill, an attack; Kick takes items but is a melee attack.
     const bool bNeedsFriend = (tFlags.bTargetPet || tFlags.bTargetAlly) && !tFlags.bLeftSkill;
-    if (tFlags.bTargetCorpse || bNeedsFriend || (tFlags.bTargetItem && tFlags.bSummons)) {
+    if (tFlags.bTargetCorpse || bNeedsFriend || (tFlags.bTargetItem && tFlags.nRange == 0)) {
         return kSkillOnTarget;
     }
-    // Before the range, since the assassin's sentries say "ranged". Sight alone is not enough: Static Field asks for it and needs no aim.
-    if (tFlags.nRange == 4 || tFlags.bSearchOpenXY || (!tFlags.bLeftSkill && (tFlags.bSummons || (tFlags.bNeedsSight && tFlags.bClientEffect && tFlags.nRange == 0)))) {
+    // Bone Prison, Attract and Taunt do nothing without a unit, though two of them look like ground spells.
+    if (tFlags.nRange == 0 && tFlags.bSearchEnemyNear) {
+        return kSkillRanged;
+    }
+    // Before the range, since Mind Blast and the assassin's sentries say "ranged".
+    if (tFlags.nRange == 4 || tFlags.bSearchOpenXY || (tFlags.nRange == 2 && tFlags.bSearchEnemyXY)) {
+        return kSkillGround;
+    }
+    // A summon allowed in town follows its owner, wherever it appears. Sight alone is not enough for the rest: Static Field asks for it and needs no aim.
+    if (!tFlags.bLeftSkill && ((tFlags.bSummons && !tFlags.bInTown) || (tFlags.bNeedsSight && tFlags.bClientEffect && tFlags.nRange == 0))) {
         return kSkillGround;
     }
 
@@ -83,8 +94,8 @@ SkillKind ClassifySkill(const SkillFlags& tFlags) {
         case 3:
             return tFlags.bWeaponIsRanged ? kSkillRanged : kSkillMelee;
     }
-    // The left hand takes attacks only. Taunt and Telekinesis are the right-hand ones that need somebody.
-    return tFlags.bLeftSkill || tFlags.bSearchEnemyNear || tFlags.bTargetItem ? kSkillRanged : kSkillSelf;
+    // The left hand takes attacks only.
+    return tFlags.bLeftSkill ? kSkillRanged : kSkillSelf;
 }
 
 uint32_t SkillTargets(const SkillFlags& tFlags) {
@@ -96,7 +107,8 @@ uint32_t SkillTargets(const SkillFlags& tFlags) {
         case kSkillRanged:
             return kTargetEnemy | nOthers;
         case kSkillOnTarget:
-            return nOthers | (tFlags.bTargetAlly ? kTargetSelf : 0);
+            // Telekinesis works on whatever it reaches, Iron Golem on an item alone.
+            return nOthers | (tFlags.bTargetAlly ? kTargetSelf : 0) | (tFlags.bTargetItem && !tFlags.bSummons ? kTargetEnemy | kTargetObject : 0);
         default:
             return 0;
     }
@@ -107,7 +119,7 @@ int SkillRangeTiles(const SkillFlags& tFlags) {
         case kSkillMelee:
             return kMeleeTiles;
         case kSkillRanged:
-            // Charge, Whirlwind and Leap Attack carry the character to the enemy, as a melee attack does.
+            // Charge and Leap Attack carry the character to the enemy, as a melee attack does.
             return tFlags.nRange == 0 && tFlags.bTargetableOnly ? kMeleeTiles : kRangedTiles;
         case kSkillGround:
             return kRangedTiles;
