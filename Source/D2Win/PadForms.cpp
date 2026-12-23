@@ -8,6 +8,7 @@
 #include "Source/D2CMP/D2CMP.h"
 #include "Source/D2Client/D2ControlStrc.h"
 #include "Source/D2Client/D2GfxDataStrc.h"
+#include "Source/D2Lang/D2Lang.h"
 #include "Source/D2Launch/Src/MainMenus.h"
 #include "Source/D2Multi/Src/ChatDlg.h"
 #include "Source/D2Win/D2Win.globals.h"
@@ -35,7 +36,10 @@ namespace {
 namespace Pad = Win32Posix::Pad;
 
 constexpr int kMaxFrames = 4;
+constexpr int kVkEscape = 0x1B;
+constexpr uint16_t kExitGameString = 0x13F5;  // "Exit Diablo II", on the main menu's button alone
 constexpr uint64_t kClicks = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse);
+constexpr uint64_t kBacks = Pad::CommandBit(Pad::kCmdMenuBack) | Pad::CommandBit(Pad::kCmdMenuClose);
 
 // The controls of this call that take a click, in the game's own order: the first one under a point gets it.
 struct Forms {
@@ -70,6 +74,11 @@ struct Tap {
 };
 
 Tap gTap;
+
+// The controls that get input: the modal box to the list's end, or all of them.
+D2ControlStrc* ActiveForms() {
+    return Src::D2WinMain::pFormImage ? Src::D2WinMain::pFormImage : Src::D2WinMain::pFormsList;
+}
 
 bool IsUsable(const D2ControlStrc* pControl) {
     const uint32_t dwState = (uint32_t)pControl->dwState;
@@ -313,8 +322,7 @@ void ReadForms() {
         AddPopup();
         return;
     }
-    D2ControlStrc* pFirst = Src::D2WinMain::pFormImage ? Src::D2WinMain::pFormImage : Src::D2WinMain::pFormsList;
-    for (D2ControlStrc* pControl = pFirst; pControl; pControl = pControl->pNext) {
+    for (D2ControlStrc* pControl = ActiveForms(); pControl; pControl = pControl->pNext) {
         AddControl(pControl);
     }
     JoinBlankBoxes();
@@ -458,6 +466,64 @@ void StepCharList(Pad::Intent* pIntent, Pad::MenuView* pView) {
     }
 }
 
+// The button the Escape key presses (InputFormEscapeKey, then the buttons' hotkeys), or nullptr.
+const D2ControlStrc* EscapeButton() {
+    const D2ControlStrc* pByHotkey = nullptr;
+    for (const D2ControlStrc* pControl = ActiveForms(); pControl; pControl = pControl->pNext) {
+        if (pControl->neD2FormType != FORM_Button || !IsUsable(pControl)) {
+            continue;
+        }
+        if (pControl == Src::D2WinMain::gpEscapeButton) {
+            return pControl;
+        }
+        if (!pByHotkey && ((const ::D2WinButton*)pControl)->nHotkeyVK == kVkEscape) {
+            pByHotkey = pControl;
+        }
+    }
+    return pByHotkey;
+}
+
+bool QuitsGame(const D2ControlStrc* pButton) {
+    const uint16_t* wszLabel = ((const ::D2WinButton*)pButton)->wszLabel;
+    const uint16_t* wszExit = D2Lang::StrTable::strtable::GetLocaleString(kExitGameString);
+    int i = 0;
+    while (wszLabel[i] && wszLabel[i] == wszExit[i]) {
+        i++;
+    }
+    return i > 0 && wszLabel[i] == wszExit[i];
+}
+
+// B is Escape, but it never quits the game, and it presses the only button of a box that has no key for it.
+void StepBack(Pad::Intent* pIntent) {
+    if (!(pIntent->nPressed & kBacks)) {
+        return;
+    }
+    if (const D2ControlStrc* pEscape = EscapeButton()) {
+        if (QuitsGame(pEscape)) {
+            pIntent->nPressed &= ~kBacks;
+        }
+        return;
+    }
+    if (!Src::D2WinMain::pFormImage) {
+        return;
+    }
+    int iOnly = -1;
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (gForms.apControls[i]->neD2FormType != FORM_Button) {
+            continue;
+        }
+        if (iOnly >= 0) {
+            return;
+        }
+        iOnly = i;
+    }
+    if (iOnly >= 0) {
+        const Pad::PadRect& rc = gForms.aItems[iOnly].rc;
+        pIntent->nPressed &= ~kBacks;
+        Pad::ClickAt(Pad::kPointerLeft, (float)((rc.nLeft + rc.nRight) / 2), (float)((rc.nTop + rc.nBottom) / 2));
+    }
+}
+
 }  // namespace
 
 void Frame() {
@@ -473,6 +539,7 @@ void Frame() {
     // This runs on every idle loop turn: at rest StepMenu sends nothing and needs no items, so the forms are not read.
     if (bInput || gTap.pFrame) {
         ReadForms();
+        StepBack(&tIntent);
         tView.pItems = gForms.aItems;
         tView.nItems = gForms.nItems;
         if (HasCharList()) {
