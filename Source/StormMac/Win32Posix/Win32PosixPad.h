@@ -232,6 +232,8 @@ struct Intent {
     uint64_t nDown;      // CommandBit masks: held now
     uint64_t nPressed;   // went down in this step; for the menu directions, their repeats too
     uint64_t nReleased;  // went up in this step, or was taken away by a context change, a reset or a disconnect
+    uint64_t nCancelled;  // the part of nReleased that was taken away, not let go: 0 when nReleased is. To end a press or a walk both are the
+                          // same; a toggle that acts on the release ignores a cancelled one
     uint64_t nPressedOther;  // commands of the other context whose button went down, by that context's own layers: the skill list assigns by these
 };
 

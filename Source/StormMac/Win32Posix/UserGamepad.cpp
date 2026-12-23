@@ -296,6 +296,7 @@ bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     if (bNewDevice || eContext != s_eContext) {
         ReleasePointer();
     }
+    const InputDevice eOldDevice = s_eLastDevice;
     s_eContext = eContext;
     s_eLastDevice = eDevice;
 
@@ -312,7 +313,10 @@ bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     pIntent->eDevice = eDevice;
     pIntent->eContext = eContext;
     if (bNewDevice) {
+        // The old device's button may have gone up in this very step: that one was let go.
+        const Intent tOld = eOldDevice == kDevicePad ? tPad : eOldDevice == kDeviceTouch ? tTouch : Intent{};
         pIntent->nReleased |= s_nHeld;
+        pIntent->nCancelled |= s_nHeld & ~(tOld.nReleased & ~tOld.nCancelled);
     }
     s_nHeld = pIntent->nDown;
     return pIntent->nDown || pIntent->nPressed || pIntent->nReleased || pIntent->nPressedOther ||

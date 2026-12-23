@@ -500,7 +500,7 @@ static void CheckPads() {
     Check(Step(&t) && !Pad::IsPressed(t, eA) && Pad::IsDown(t, eA), "and held");
     DetachPad(tPad);
     Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nDown && !t.nPressed, "released when the pad leaves");
-    Check(t.eDevice == Pad::kDeviceMouse, "as the mouse's step");
+    Check(t.eDevice == Pad::kDeviceMouse && t.nCancelled == t.nReleased, "as the mouse's step, and cancelled");
     Check(!Step(&t) && !t.nDown && !t.nReleased, "then at rest");
 
     Begin("intent: a tap between two steps");
@@ -508,7 +508,7 @@ static void CheckPads() {
     PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true, false);
     PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
     Check(Step(&t) && Pad::IsPressed(t, eA), "is a press");
-    Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nDown, "and then a release");
+    Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nCancelled && !t.nDown, "and then a release");
 
     Begin("intent: the device changes");
     PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
@@ -517,6 +517,7 @@ static void CheckPads() {
     MoveMouse();
     Check(Step(&t) && t.eDevice == Pad::kDeviceMouse && Pad::IsReleased(t, eA) && !t.nDown,
           "the mouse's first step releases what the pad held");
+    Check(!t.nCancelled, "which was let go, not cancelled");
     Check(!Step(&t), "once");
     PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
     Check(Step(&t) && t.eDevice == Pad::kDevicePad && Pad::IsPressed(t, eA), "back to the pad with its first press");
@@ -535,6 +536,7 @@ static void CheckPads() {
     PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
     Drain();
     Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nDown, "released");
+    Check(t.nCancelled == t.nReleased, "and cancelled");
     Check(!Step(&t), "and not pressed again while held");
     PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
     Step(&t);

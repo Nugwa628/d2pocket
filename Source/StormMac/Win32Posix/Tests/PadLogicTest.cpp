@@ -337,6 +337,36 @@ void TestLeftStickMenuNavigationAndRepeat() {
     DestroyPadLogic(pLogic);
 }
 
+// What was taken away and what was let go.
+void TestCancelledReleases() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+    const uint64_t nBit = CommandBit(kCmdInteract);
+    PadRaw tDown = ConnectedRaw(), tUp = ConnectedRaw();
+    tDown.nButtons = ButtonBit(kPadA);
+    uint64_t nNow = 0;
+    const auto Take = [&](const PadRaw& tRaw, Context eContext) { return StepRaw(pLogic, tRaw, tSettings, eContext, nNow += 16); };
+    const auto IsRelease = [&](const Intent& t, bool bCancelled) { return t.nReleased == nBit && t.nCancelled == (bCancelled ? nBit : 0u); };
+
+    Take(tDown, kContextGame);
+    PAD_CHECK(IsRelease(Take(tUp, kContextGame), false));  // let go
+    PAD_CHECK(Take(tUp, kContextGame).nCancelled == 0u);
+
+    Take(tDown, kContextGame);
+    ResetPadLogic(pLogic);  // the focus is lost, and the button goes up before the next step
+    PAD_CHECK(IsRelease(Take(tUp, kContextGame), true));
+    PAD_CHECK(Take(tUp, kContextGame).nCancelled == 0u);
+
+    Take(tDown, kContextGame);
+    PAD_CHECK(IsRelease(Take(tDown, kContextMenu), true));
+    Take(tUp, kContextMenu);
+    Take(tUp, kContextGame);
+
+    Take(tDown, kContextGame);
+    PAD_CHECK(IsRelease(Take(PadRaw{}, kContextGame), true));  // unplugged
+    DestroyPadLogic(pLogic);
+}
+
 void TestContextChangeRequiresRelease() {
     const Settings tSettings = MakeTestSettings();
     PadLogic* pLogic = CreatePadLogic();
@@ -723,6 +753,7 @@ void TestPadLogic() {
     TestMenuCommandsOncePerPress();
     TestMenuDirectionRepeatAndLongFrame();
     TestLeftStickMenuNavigationAndRepeat();
+    TestCancelledReleases();
     TestContextChangeRequiresRelease();
     TestRebindingAndSettingsApply();
     TestLayersPriorityFallbackAndMenus();

@@ -318,6 +318,7 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
 
     if (!tState.bConnected) {
         pIntent->nReleased = pLogic->nPendingRelease | pLogic->nDown;
+        pIntent->nCancelled = pIntent->nReleased;
         pLogic->nPendingRelease = 0u;
         pLogic->nDown = 0u;
         pLogic->nPrevButtons = 0u;
@@ -365,7 +366,8 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
 
     const uint64_t nPrevDown = pLogic->nDown;
     uint64_t nPressed = nDown & ~nPrevDown;
-    const uint64_t nReleased = pLogic->nPendingRelease | (nPrevDown & ~nDown);
+    const uint64_t nCancelled = pLogic->nPendingRelease;
+    const uint64_t nReleased = nCancelled | (nPrevDown & ~nDown);
     pLogic->nPendingRelease = 0u;
 
     const uint64_t nDelayMs = tSettings.nRepeatDelayMs;
@@ -419,6 +421,7 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     pIntent->nDown = nDown;
     pIntent->nPressed = nPressed;
     pIntent->nReleased = nReleased;
+    pIntent->nCancelled = nCancelled;
     pIntent->nPressedOther = nPressedOther;
 }
 
