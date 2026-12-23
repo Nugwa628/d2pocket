@@ -35,6 +35,7 @@ namespace {
 namespace Pad = Win32Posix::Pad;
 
 constexpr int kMaxFrames = 4;
+constexpr uint64_t kClicks = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse);
 
 // The controls of this call that take a click, in the game's own order: the first one under a point gets it.
 struct Forms {
@@ -424,10 +425,10 @@ Pad::PadKey ArrowKey(Pad::Direction eDirection) {
 }
 
 // In the character list the D-pad is the arrow keys and A on the selected character is Enter; beside the list it snaps.
-void StepCharList(const Pad::Intent& tIntent, Pad::MenuView* pView) {
+void StepCharList(Pad::Intent* pIntent, Pad::MenuView* pView) {
     const Tap tTap = gTap;
     gTap.pFrame = nullptr;
-    if (tTap.pFrame == gForms.apFrames[0] && tIntent.fMoveX == 0 && tIntent.fMoveY == 0) {
+    if (tTap.pFrame == gForms.apFrames[0] && pIntent->fMoveX == 0 && pIntent->fMoveY == 0) {
         if (SameListView(tTap.tBefore, ReadListView())) {
             LeaveList(tTap.eDirection);  // the arrow could not move the selection that way
         } else if (SelectedSlot() >= 0) {
@@ -439,13 +440,14 @@ void StepCharList(const Pad::Intent& tIntent, Pad::MenuView* pView) {
     Pad::GetPointer(&fX, &fY);
     const int iUnder = Pad::SnapItemAt(gForms.aItems, gForms.nItems, fX, fY);
     const int iSelected = SelectedSlot();
-    const Pad::Direction eDirection = PressedDirection(tIntent);
+    const Pad::Direction eDirection = PressedDirection(*pIntent);
     if (iUnder >= 0 && gForms.abSlot[iUnder]) {
         pView->eDpad = Pad::kDpadNone;
         pView->bSelectIsEnter = iUnder == iSelected;
         if (eDirection != Pad::kDirNone) {
             gTap = {gForms.apFrames[0], eDirection, ReadListView()};
             Pad::TapKey(ArrowKey(eDirection));
+            pIntent->nPressed &= ~kClicks;  // the selection moves only with the message: a click would still take the old one
         }
     } else if (eDirection != Pad::kDirNone) {
         const int iTarget = Pad::FindSnap(gForms.aItems, gForms.nItems, fX, fY, eDirection);
@@ -474,7 +476,7 @@ void Frame() {
         tView.pItems = gForms.aItems;
         tView.nItems = gForms.nItems;
         if (HasCharList()) {
-            StepCharList(tIntent, &tView);
+            StepCharList(&tIntent, &tView);
         } else {
             gTap.pFrame = nullptr;
         }
