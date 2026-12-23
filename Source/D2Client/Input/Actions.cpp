@@ -13,6 +13,7 @@
 #include "Source/D2Client/UI/CmdTbl.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Client/Unit/PlrSkills.h"
 #include "Source/D2Client/Unit/UnitMode.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
 #include "Source/D2Common/Collision.h"
@@ -49,6 +50,7 @@ constexpr int kEnemyFirstTiles = 6;
 constexpr int kPointTiles = 10;    // where a skill lands with nothing to aim at
 constexpr int kMaxPointTiles = 18;
 constexpr uint16_t kSoundCannot = 0x14;  // PlayPlayerSound's "impossible"
+constexpr int kCannotUseYet = 8;         // CanUseSkillCheck's answer during a skill's cast delay
 
 struct SkillRef {
     int nSkillId = -1;
@@ -71,7 +73,14 @@ struct Press {
     bool bLeftHand = false;
     bool bOpen = false;      // its PAD_DOWN is in: PAD_HOLD from here on
     bool bTaken = false;     // it has acted
+    bool bRefused = false;   // the game turned its last try down: the left stick walks on
     bool bReleased = false;
+};
+
+// Where the character was last told to go; what the path search made of it can lie elsewhere.
+struct Goal {
+    int nX;
+    int nY;
 };
 
 // What the left stick last asked for.
@@ -127,6 +136,20 @@ bool IsWalking(const D2UnitStrc* pPlayer) {
     return eMode == eD2PlayerAnimMode_ns::Walk || eMode == eD2PlayerAnimMode_ns::Run || eMode == eD2PlayerAnimMode_ns::TownWalk;
 }
 
+bool IsStanding(const D2UnitStrc* pPlayer) {
+    const auto eMode = UnitGetMode(pPlayer);
+    return eMode == eD2PlayerAnimMode_ns::Neutral || eMode == eD2PlayerAnimMode_ns::TownNeutral;
+}
+
+Goal WalkGoal(const D2UnitStrc* pPlayer) {
+    const D2DynamicPathStrc* pPath = pPlayer->pPath.pDynamicPath;
+    return {pPath->tPrevTargetCoord.nX, pPath->tPrevTargetCoord.nY};
+}
+
+bool SameGoal(const Goal& tA, const Goal& tB) {
+    return tA.nX == tB.nX && tA.nY == tB.nY;
+}
+
 bool IsActionQueued(const D2UnitStrc* pPlayer) {
     return pPlayer->pUnitData.pUnitDataPlayer && pPlayer->pUnitData.pUnitDataPlayer->bHasPendingInteract;
 }
@@ -137,6 +160,11 @@ bool IsMouseButtonHeld() {
 
 bool HoldsItem(const D2UnitStrc* pPlayer) {
     return D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory) != nullptr;
+}
+
+// Whether the character does something else since tBefore was its goal: an action, or another walk. A refusal is silent.
+bool HasActed(const D2UnitStrc* pPlayer, const Goal& tBefore) {
+    return IsActionQueued(pPlayer) || !(IsWalking(pPlayer) || IsStanding(pPlayer)) || !SameGoal(WalkGoal(pPlayer), tBefore);
 }
 
 // As PadSkill and PadInteract test it.
@@ -159,8 +187,12 @@ void EndPress() {
     s_tPress = {};
 }
 
+D2SkillStrc* HandSkill(D2UnitStrc* pPlayer, bool bLeftHand) {
+    return bLeftHand ? D2Common::Units::GetLeftSkill(pPlayer) : D2Common::Units::GetRightSkill(pPlayer);
+}
+
 SkillRef SelectedSkill(D2UnitStrc* pPlayer, bool bLeftHand) {
-    D2SkillStrc* pSkill = bLeftHand ? D2Common::Units::GetLeftSkill(pPlayer) : D2Common::Units::GetRightSkill(pPlayer);
+    D2SkillStrc* pSkill = HandSkill(pPlayer, bLeftHand);
     return pSkill ? SkillRef{static_cast<int>(D2Common::Skills::GetSkillId(pSkill, __FILE__, __LINE__)), D2Common::Skills::GetOwnerGUID(pSkill)} : SkillRef{};
 }
 
@@ -322,6 +354,7 @@ bool PlaceSkill(D2UnitStrc* pPlayer, const SkillInfo& tSkill, const Aim& tAim, U
 enum UseResult {
     kUseWait,  // the character is busy: try again next tick
     kUseTaken,
+    kUseRefused,  // not here or not now, by the game's rules: try again next tick, and walk meanwhile
     kUseOver,  // nothing more to do for this press
 };
 
@@ -366,10 +399,25 @@ UseResult UseSkill(D2UnitStrc* pPlayer, const Aim& tAim, uint32_t nTick) {
         return kUseOver;
     }
     s_tPress.bLeftHand = tInfo.bLeftHand;
+    const Goal tGoal = WalkGoal(pPlayer);
+    const bool bApproaching = s_tPress.bTaken && !s_tPress.bRefused && IsWalking(pPlayer);
     // Without a target a left-hand skill must stand still, or Leap, Charge and Inferno turn into a walk.
     const PadPressResult eResult = PadSkill(tInfo.bLeftHand, s_tPress.bOpen ? PAD_HOLD : PAD_DOWN, tPlace.pUnit, tPlace.nX, tPlace.nY, GAME::Game::GetGlobalAlwaysRun(), tPlace.pUnit == nullptr);
     s_tPress.bOpen = s_tPress.bOpen || eResult != PAD_PRESS_NONE;
-    return eResult == PAD_PRESS_DONE ? kUseTaken : kUseWait;
+    if (eResult != PAD_PRESS_DONE) {
+        return kUseWait;
+    }
+    if (bApproaching || HasActed(pPlayer, tGoal)) {
+        return kUseTaken;
+    }
+    // Held on after a cast, the button waits for the next one; the character stands meanwhile.
+    if (s_tPress.bTaken && !s_tPress.bRefused && UNIT::PlrSkills::CanUseSkillCheck(pPlayer, HandSkill(pPlayer, tInfo.bLeftHand)) == kCannotUseYet) {
+        return kUseWait;
+    }
+    // Closed, so that the next try is a PAD_DOWN again: PAD_HOLD on a unit does nothing while the character walks.
+    PadSkill(tInfo.bLeftHand, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
+    s_tPress.bOpen = false;
+    return kUseRefused;
 }
 
 UseResult UseInteract(D2UnitStrc* pPlayer) {
@@ -403,13 +451,16 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
         return;
     }
 
+    const Goal tGoal = WalkGoal(pPlayer);
     const UseResult eResult = s_tPress.eKind == kPressInteract ? UseInteract(pPlayer) : UseSkill(pPlayer, AimOf(tIntent), nTick);
     if (eResult == kUseTaken) {
         s_tPress.bTaken = true;
-        s_tWalk.bActive = false;
+        // An interaction in reach leaves the character walking: its stop is still owed.
+        s_tWalk.bActive = s_tWalk.bActive && !HasActed(pPlayer, tGoal);
         s_tApproach = {ScreenToWorld(tIntent.fMoveX, tIntent.fMoveY), nTick};
     }
-    if (eResult == kUseOver || (s_tPress.bTaken && s_tPress.bReleased)) {
+    s_tPress.bRefused = eResult == kUseRefused;
+    if (eResult == kUseOver || ((s_tPress.bTaken || s_tPress.bRefused) && s_tPress.bReleased)) {
         EndPress();
     }
 }
@@ -485,8 +536,8 @@ WayPoint PathAhead(D2UnitStrc* pPlayer, float fTiles) {
 }
 
 // A move to a point close ahead, on the path first (straight on there may be a wall), takes the place of the long one.
-void StopWalk(D2UnitStrc* pPlayer, uint32_t nTick) {
-    if (!IsWalking(pPlayer) || IsActionQueued(pPlayer) || IsMouseButtonHeld()) {
+void StopWalk(D2UnitStrc* pPlayer, bool bWalking, uint32_t nTick) {
+    if (!bWalking || IsActionQueued(pPlayer) || IsMouseButtonHeld()) {
         s_tWalk.bActive = false;
         return;
     }
@@ -511,16 +562,18 @@ void StopWalk(D2UnitStrc* pPlayer, uint32_t nTick) {
     s_tWalk.nStopTick = nTick;
 }
 
-void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) {
-    if (s_tPress.eKind != kPressNone) {
-        return;
-    }
+// bWalking: when the tick began. A refused press can stop the client's character alone, until the next tick.
+void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, bool bWalking, uint32_t nTick) {
     const Direction2 tDir = ScreenToWorld(tIntent.fMoveX, tIntent.fMoveY);
     if (IsZero(tDir)) {
         s_tApproach = {};
         if (s_tWalk.bActive) {
-            StopWalk(pPlayer, nTick);
+            StopWalk(pPlayer, bWalking, nTick);
         }
+        return;
+    }
+    // While a button acts, the stick only aims.
+    if (s_tPress.eKind != kPressNone && !s_tPress.bRefused) {
         return;
     }
 
@@ -533,7 +586,7 @@ void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) {
 
     const uint32_t nSince = nTick - s_tWalk.nTick;
     const bool bChanged = DegreesBetween(s_tWalk.tDir, tDir) > kTurnDegrees || s_tWalk.bRun != (GAME::Game::GetGlobalAlwaysRun() != 0) ||
-                          (s_tWalk.bSent && !IsWalking(pPlayer));
+                          (s_tWalk.bSent && !bWalking);
     if (!s_tWalk.bActive || nSince >= kMoveTicks || (bChanged && nSince >= kMinMoveTicks)) {
         SendWalk(pPlayer, tDir, nTick);
     }
@@ -663,9 +716,10 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
         return;
     }
 
+    const bool bWalking = IsWalking(pPlayer);
     StepAuraReturn(pPlayer, nTick);  // before a waiting press opens
     StepPress(pPlayer, tIntent, nTick);
-    StepWalk(pPlayer, tIntent, nTick);
+    StepWalk(pPlayer, tIntent, bWalking, nTick);
     StepShownTarget(pPlayer, tIntent);
     if (tIntent.eContext == Pad::kContextGame) {
         StepAutoGold(nTick, s_tPress.eKind != kPressNone || IsActionQueued(pPlayer));
