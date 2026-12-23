@@ -27,7 +27,7 @@ ScoreInput Input(Direction2 tFacing, Direction2 tAim = kNoStick, int nCurrent = 
 
 template <int N>
 int Enemy(const Candidate (&aCandidates)[N], const ScoreInput& tInput) {
-    return PickEnemy(aCandidates, N, tInput);
+    return PickTarget(aCandidates, N, tInput);
 }
 
 template <int N>
@@ -89,7 +89,7 @@ void TestNearestEnemy() {
     const Candidate aRange[] = {At(11, 0)};
     PAD_CHECK(Enemy(aRange, Input(kPlusX, kNoStick, -1, kRangedTiles)) == 0);
     PAD_CHECK(Enemy(aRange, Input(kPlusX, kNoStick, -1, kMeleeTiles)) == -1);
-    PAD_CHECK(PickEnemy(nullptr, 0, Input(kPlusX)) == -1);
+    PAD_CHECK(PickTarget(nullptr, 0, Input(kPlusX)) == -1);
 
     const Candidate aOnTop[] = {At(0, 0), At(1, 1)};
     PAD_CHECK(Enemy(aOnTop, Input(kPlusX)) == 0);
@@ -146,6 +146,24 @@ void TestHeldEnemy() {
     PAD_CHECK(Enemy(aAround, Input(kPlusX, kPlusX, 0)) == 0);
     PAD_CHECK(Enemy(aAround, Input(kPlusX, kPlusY, 0)) == 1);
     PAD_CHECK(Enemy(aNewcomer, Input(kPlusX, kNoStick, 2)) == 1);  // an index past the list is no target
+}
+
+// Telekinesis takes enemies, objects and items, in that order; one held so far stays, whatever comes near.
+void TestHeldOther() {
+    const auto Ranked = [](Candidate tCandidate, TargetRank eRank) {
+        tCandidate.eRank = eRank;
+        return tCandidate;
+    };
+    const Candidate aAround[] = {Ranked(At(8, 0), kRankObject), Ranked(At(0, 6), kRankOther), Ranked(At(9, 9), kRankEnemy)};
+    PAD_CHECK(Enemy(aAround, Input(kPlusX)) == 2);
+    PAD_CHECK(Enemy(aAround, Input(kPlusX, kNoStick, 0)) == 0);
+    PAD_CHECK(Enemy(aAround, Input(kPlusX, kNoStick, 1)) == 1);
+    PAD_CHECK(Enemy(aAround, Input(kPlusX, OnScreen(90), 0)) == 2);          // the right stick points at the enemy
+    PAD_CHECK(Enemy(aAround, Input(kPlusX, kNoStick, 0, 7)) == 1);           // the object has left the range
+    PAD_CHECK(PickTarget(aAround, 2, Input(kPlusY)) == 0);                   // an object goes before a nearer item
+    const Candidate aWall[] = {Ranked(At(3, 0), kRankOther), Ranked(At(9, 0, true), kRankEnemy)};
+    PAD_CHECK(Enemy(aWall, Input(kPlusX)) == 1);
+    PAD_CHECK(Enemy(aWall, Input(kPlusX, kNoStick, 0)) == 0);
 }
 
 void TestInteractables() {
@@ -257,6 +275,7 @@ void TestPadTarget() {
     TestBlockedEnemy();
     TestRightStick();
     TestHeldEnemy();
+    TestHeldOther();
     TestInteractables();
     TestSkillKinds();
     TestTownSummons();

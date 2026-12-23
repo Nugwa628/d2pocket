@@ -156,7 +156,7 @@ Direction2 TurnDirection(Direction2 tDir, float fDegrees) {
     return {tDir.fX * fCos - tDir.fY * fSin, tDir.fX * fSin + tDir.fY * fCos};
 }
 
-int PickEnemy(const Candidate* pCandidates, int nCandidates, const ScoreInput& tInput) {
+int PickTarget(const Candidate* pCandidates, int nCandidates, const ScoreInput& tInput) {
     if (tInput.nCurrent >= 0 && tInput.nCurrent < nCandidates && IsAllowed(pCandidates[tInput.nCurrent], tInput)) {
         return tInput.nCurrent;
     }
@@ -164,10 +164,13 @@ int PickEnemy(const Candidate* pCandidates, int nCandidates, const ScoreInput& t
     // The right stick has said which way, so facing decides nothing then.
     const float fTieTiles = IsZero(tInput.tAim) ? tInput.fTieTiles : 0.0f;
     const auto bBetter = [&](const Candidate& a, const Candidate& b) { return Alignment(a, tInput.tFacing) > Alignment(b, tInput.tFacing); };
-    for (const bool bBlocked : {false, true}) {
-        const int nBest = PickNear(pCandidates, nCandidates, fTieTiles, [&](const Candidate& c) { return c.bBlocked == bBlocked && IsAllowed(c, tInput); }, bBetter);
-        if (nBest >= 0) {
-            return nBest;
+    for (int nRank = 0; nRank < kRankCount; nRank++) {
+        for (const bool bBlocked : {false, true}) {
+            const auto bUse = [&](const Candidate& c) { return c.eRank == nRank && c.bBlocked == bBlocked && IsAllowed(c, tInput); };
+            const int nBest = PickNear(pCandidates, nCandidates, fTieTiles, bUse, bBetter);
+            if (nBest >= 0) {
+                return nBest;
+            }
         }
     }
     return -1;

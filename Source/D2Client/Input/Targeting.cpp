@@ -170,7 +170,7 @@ void ListCandidates(D2UnitStrc* pPlayer, int nRangeTiles, CandidateList* pList, 
             }
             Candidate tCandidate = {};
             const Direction2 tOffset = OffsetTo(pPlayer, pUnit);
-            if (hypotf(tOffset.fX, tOffset.fY) > nRangeTiles || !bAccept(pUnit, &tCandidate.eClass) || !UNIT::CUnit::HitTestScreen(pUnit, 0, 0, nullptr) || !IsOnScreen(pUnit)) {
+            if (hypotf(tOffset.fX, tOffset.fY) > nRangeTiles || !bAccept(pUnit, &tCandidate) || !UNIT::CUnit::HitTestScreen(pUnit, 0, 0, nullptr) || !IsOnScreen(pUnit)) {
                 continue;
             }
             tCandidate.fX = tOffset.fX;
@@ -263,40 +263,41 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
         return nullptr;
     }
 
+    ScoreInput tInput = {};
+    tInput.tFacing = MoveOrFacing(pPlayer, tAim);
+    tInput.tAim = ScreenToWorld(tAim.fAimX, tAim.fAimY);
     const D2UnitStrc* pCurrent = FindUnit(tCurrent);
-    const auto Pick = [&](auto bAccept) -> D2UnitStrc* {
-        CandidateList tList;
-        ListCandidates(pPlayer, tSkill.nRangeTiles, &tList, bAccept);
-        ScoreInput tInput = {};
-        tInput.tFacing = MoveOrFacing(pPlayer, tAim);
-        tInput.tAim = ScreenToWorld(tAim.fAimX, tAim.fAimY);
-        tInput.nCurrent = static_cast<int>(std::find(tList.apUnits, tList.apUnits + tList.nCount, pCurrent) - tList.apUnits);
-        tInput.fRangeTiles = static_cast<float>(tSkill.nRangeTiles);
-        tInput.fTieTiles = kTieTiles;
-        tInput.fConeDegrees = kConeDegrees;
-        const int nPick = PickEnemy(tList.aCandidates, tList.nCount, tInput);
-        return nPick < 0 ? nullptr : tList.apUnits[nPick];
-    };
+    if (pCurrent == pPlayer && tSkill.nTargets & kTargetSelf && tInput.tAim.fX == 0.0f && tInput.tAim.fY == 0.0f) {
+        return pPlayer;
+    }
 
     // A town lets nobody be attacked, but its other players pass for enemies in CanInteractWith.
-    if (tSkill.nTargets & kTargetEnemy && !IsInTown(pPlayer)) {
-        if (D2UnitStrc* pEnemy = Pick([&](D2UnitStrc* pUnit, InteractClass*) { return IsEnemy(pPlayer, pUnit); })) {
-            return pEnemy;
-        }
-    }
-
-    if (tSkill.nTargets & kTargetObject) {
-        if (D2UnitStrc* pObject = Pick([](D2UnitStrc* pUnit, InteractClass*) { return UnitGetType(pUnit) == UNIT_OBJECT; })) {
-            return pObject;
-        }
-    }
-
+    const bool bEnemies = tSkill.nTargets & kTargetEnemy && !IsInTown(pPlayer);
     const D2SkillsTxt* pRecord = D2Common::Skills::GetLine(static_cast<eD2Skills>(tSkill.nSkillId));
     const int nSelectProc = tSkill.nTargets & kTargetCorpse && pRecord ? pRecord->SelectProc : 0;
-    D2UnitStrc* pOther = Pick([&](D2UnitStrc* pUnit, InteractClass*) {
+    CandidateList tList;
+    ListCandidates(pPlayer, tSkill.nRangeTiles, &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) {
+        if (bEnemies && IsEnemy(pPlayer, pUnit)) {
+            pCandidate->eRank = kRankEnemy;
+            return true;
+        }
+        if (tSkill.nTargets & kTargetObject && UnitGetType(pUnit) == UNIT_OBJECT) {
+            pCandidate->eRank = kRankObject;
+            return true;
+        }
+        pCandidate->eRank = kRankOther;
         return IsUsableCorpse(nSelectProc, pPlayer, pUnit) || IsFriend(tSkill.nTargets, pPlayer, pUnit) || (tSkill.nTargets & kTargetItem && IsUsableItem(tSkill.nSkillId, pUnit));
     });
-    return pOther || !(tSkill.nTargets & kTargetSelf) ? pOther : pPlayer;
+
+    tInput.nCurrent = static_cast<int>(std::find(tList.apUnits, tList.apUnits + tList.nCount, pCurrent) - tList.apUnits);
+    tInput.fRangeTiles = static_cast<float>(tSkill.nRangeTiles);
+    tInput.fTieTiles = kTieTiles;
+    tInput.fConeDegrees = kConeDegrees;
+    const int nPick = PickTarget(tList.aCandidates, tList.nCount, tInput);
+    if (nPick >= 0) {
+        return tList.apUnits[nPick];
+    }
+    return tSkill.nTargets & kTargetSelf ? pPlayer : nullptr;
 }
 
 D2UnitStrc* FindInteractable(const Aim& tAim, bool bLabelsShown) {
@@ -306,7 +307,7 @@ D2UnitStrc* FindInteractable(const Aim& tAim, bool bLabelsShown) {
     }
 
     CandidateList tList;
-    ListCandidates(pPlayer, kInteractTiles, &tList, [&](D2UnitStrc* pUnit, InteractClass* pClass) { return ClassifyInteractable(pPlayer, pUnit, pClass); });
+    ListCandidates(pPlayer, kInteractTiles, &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) { return ClassifyInteractable(pPlayer, pUnit, &pCandidate->eClass); });
     ScoreInput tInput = {};
     tInput.tFacing = MoveOrFacing(pPlayer, tAim);
     tInput.nCurrent = -1;
@@ -323,7 +324,7 @@ bool IsEnemyWithin(int nTiles) {
         return false;
     }
     CandidateList tList;
-    ListCandidates(pPlayer, nTiles, &tList, [&](D2UnitStrc* pUnit, InteractClass*) { return IsEnemy(pPlayer, pUnit); });
+    ListCandidates(pPlayer, nTiles, &tList, [&](D2UnitStrc* pUnit, Candidate*) { return IsEnemy(pPlayer, pUnit); });
     return tList.nCount > 0;
 }
 

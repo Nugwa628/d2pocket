@@ -92,11 +92,19 @@ enum InteractClass : uint8_t {  // breaks a near-tie the facing does not
     kInteractItem,
 };
 
+enum TargetRank : uint8_t {  // for a skill that takes several kinds: any of an earlier one goes before all later ones
+    kRankEnemy,
+    kRankObject,
+    kRankOther,  // a corpse, pet, ally or item
+    kRankCount,
+};
+
 struct Candidate {
     float fX;  // from the player, tiles
     float fY;
     bool bBlocked;           // a wall is between
     InteractClass eClass;    // for PickInteractable only
+    TargetRank eRank = kRankEnemy;  // for PickTarget only
 };
 
 struct ScoreInput {
@@ -109,8 +117,8 @@ struct ScoreInput {
     bool bItemsFirst;      // item labels are held
 };
 
-// The index of the enemy to use, -1 for none in range (or none in the cone when tAim is set). nCurrent is kept while it is allowed.
-int PickEnemy(const Candidate* pCandidates, int nCandidates, const ScoreInput& tInput);
+// The unit to use a skill on, by index; -1 for none in range, or none in tAim's cone. nCurrent is kept while it is allowed, whatever its rank.
+int PickTarget(const Candidate* pCandidates, int nCandidates, const ScoreInput& tInput);
 // The same for things to interact with; tAim, fConeDegrees and nCurrent are not read.
 int PickInteractable(const Candidate* pCandidates, int nCandidates, const ScoreInput& tInput);
 
