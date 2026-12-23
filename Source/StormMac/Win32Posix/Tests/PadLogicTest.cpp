@@ -2,5 +2,684 @@
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
+#include <cmath>
+#include <limits>
+
+using namespace Win32Posix::Pad;
+
+namespace {
+
+bool Near(float fA, float fB, float fEps = 1e-4f) {
+    return std::fabs(fA - fB) < fEps;
+}
+
+Settings MakeTestSettings() {
+    Settings t;
+    t.aaBindings[kCmdInteract][0] = {kPadA, kLayerBase};
+    t.aaBindings[kCmdSkill2][0] = {kPadX, kLayerBase};
+    t.aaBindings[kCmdSkill3][0] = {kPadB, kLayerBase};
+    t.aaBindings[kCmdSkill6][0] = {kPadRT, kLayerBase};
+    t.aaBindings[kCmdSkill7][0] = {kPadA, kLayerSecond};
+    t.aaBindings[kCmdSkill8][0] = {kPadX, kLayerSecond};
+    t.aaBindings[kCmdSecondBar][0] = {kPadLT, kLayerBase};
+    t.aaBindings[kCmdItemLabels][0] = {kPadLB, kLayerBase};
+    t.aaBindings[kCmdBelt1][0] = {kPadLeft, kLayerBase};
+    t.aaBindings[kCmdMercBelt1][0] = {kPadLeft, kLayerLabels};
+    t.aaBindings[kCmdMap][0] = {kPadView, kLayerBase};
+    t.aaBindings[kCmdInventory][0] = {kPadUp, kLayerSecond};
+    t.aaBindings[kCmdMenuSelect][0] = {kPadA, kLayerBase};
+    t.aaBindings[kCmdMenuBack][0] = {kPadB, kLayerBase};
+    t.aaBindings[kCmdMenuUse][0] = {kPadX, kLayerBase};
+    t.aaBindings[kCmdMenuPrevTab][0] = {kPadLB, kLayerBase};
+    t.aaBindings[kCmdMenuNextTab][0] = {kPadRB, kLayerBase};
+    t.aaBindings[kCmdMenuUp][0] = {kPadUp, kLayerBase};
+    t.aaBindings[kCmdMenuUp][1] = {kPadLeftStickUp, kLayerBase};
+    t.aaBindings[kCmdMenuDown][0] = {kPadDown, kLayerBase};
+    t.aaBindings[kCmdMenuDown][1] = {kPadLeftStickDown, kLayerBase};
+    t.aaBindings[kCmdMenuLeft][0] = {kPadLeft, kLayerBase};
+    t.aaBindings[kCmdMenuLeft][1] = {kPadLeftStickLeft, kLayerBase};
+    t.aaBindings[kCmdMenuRight][0] = {kPadRight, kLayerBase};
+    t.aaBindings[kCmdMenuRight][1] = {kPadLeftStickRight, kLayerBase};
+    return t;
+}
+
+PadRaw ConnectedRaw() {
+    PadRaw tRaw = {};
+    tRaw.bConnected = true;
+    return tRaw;
+}
+
+Intent StepRaw(PadLogic* pLogic, const PadRaw& tRaw, const Settings& tSettings, Context eContext, uint64_t nNowMs) {
+    PadState tState = {};
+    NormalizePad(tRaw, tSettings, &tState);
+    Intent tIntent = {};
+    StepPadLogic(pLogic, tState, tSettings, eContext, nNowMs, &tIntent);
+    return tIntent;
+}
+
+void TestButtonBitsMask() {
+    const PadButton aeButtons[16] = {
+        kPadA, kPadB, kPadX, kPadY, kPadLB, kPadRB, kPadLT, kPadRT,
+        kPadView, kPadMenu, kPadL3, kPadR3, kPadUp, kPadDown, kPadLeft, kPadRight,
+    };
+    for (int i = 0; i < 16; ++i) {
+        PAD_CHECK(ButtonBit(aeButtons[i]) == (1u << i));
+    }
+
+    const Settings tSettings = MakeTestSettings();
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadA) | ButtonBit(kPadRight) | ButtonBit(kPadR3) | 0xF0000000u;
+    PadState tState = {};
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.nButtons == (ButtonBit(kPadA) | ButtonBit(kPadRight) | ButtonBit(kPadR3)));
+
+    tRaw.nButtons &= ~ButtonBit(kPadA);
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.nButtons == (ButtonBit(kPadRight) | ButtonBit(kPadR3)));
+}
+
+void TestStickDeadzoneAndRescale() {
+    Settings tSettings = MakeTestSettings();
+    PadState tState = {};
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftX] = 0.1f;
+    tRaw.afAxes[kAxisLeftY] = 0.1f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.fLeftX == 0.0f && tState.fLeftY == 0.0f);
+
+    tRaw.afAxes[kAxisLeftX] = 0.2f;
+    tRaw.afAxes[kAxisLeftY] = 0.0f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.fLeftX == 0.0f && tState.fLeftY == 0.0f);
+
+    tRaw.afAxes[kAxisLeftX] = -0.6f;
+    tRaw.afAxes[kAxisLeftY] = 0.0f;
+    tRaw.afAxes[kAxisRightY] = 1.0f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(Near(tState.fLeftX, -0.5f) && tState.fLeftY == 0.0f);
+    PAD_CHECK(Near(tState.fRightY, 1.0f) && tState.fRightX == 0.0f);
+
+    tRaw.afAxes[kAxisLeftX] = 1.0f;
+    tRaw.afAxes[kAxisLeftY] = 1.0f;
+    NormalizePad(tRaw, tSettings, &tState);
+    const float fLen = std::hypot(tState.fLeftX, tState.fLeftY);
+    PAD_CHECK(fLen <= 1.0f + 1e-6f && Near(fLen, 1.0f) && Near(tState.fLeftX, tState.fLeftY));
+
+    const float fNaN = std::numeric_limits<float>::quiet_NaN();
+    const float fInf = std::numeric_limits<float>::infinity();
+    tRaw.afAxes[kAxisLeftX] = fNaN;
+    tRaw.afAxes[kAxisLeftY] = 0.5f;
+    tRaw.afAxes[kAxisRightX] = 0.5f;
+    tRaw.afAxes[kAxisRightY] = fInf;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.fLeftX == 0.0f && tState.fLeftY == 0.0f);
+    PAD_CHECK(tState.fRightX == 0.0f && tState.fRightY == 0.0f);
+
+    tSettings.fLeftDeadZone = 0.0f;
+    tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftX] = 5.0f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(Near(tState.fLeftX, 1.0f) && tState.fLeftY == 0.0f);
+}
+
+void TestTriggersAndStickDirections() {
+    const Settings tSettings = MakeTestSettings();
+    PadState tState = {};
+    PadRaw tRaw = ConnectedRaw();
+
+    const float fNaN = std::numeric_limits<float>::quiet_NaN();
+    tRaw.afAxes[kAxisLeftTrigger] = -0.2f;
+    tRaw.afAxes[kAxisRightTrigger] = fNaN;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.fLeftTrigger == 0.0f && tState.fRightTrigger == 0.0f);
+    PAD_CHECK((tState.nButtons & (ButtonBit(kPadLT) | ButtonBit(kPadRT))) == 0u);
+
+    tRaw.afAxes[kAxisLeftTrigger] = 1.5f;
+    tRaw.afAxes[kAxisRightTrigger] = 0.3f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.fLeftTrigger == 1.0f && Near(tState.fRightTrigger, 0.3f));
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadLT)) != 0u);
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadRT)) == 0u);
+
+    tRaw.afAxes[kAxisRightTrigger] = 0.8f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadRT)) != 0u);
+
+    tRaw.afAxes[kAxisRightTrigger] = 0.0f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadRT)) == 0u);
+
+    // Stronger axis only, and never two direction bits on an exact diagonal.
+    tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftX] = 0.95f;
+    tRaw.afAxes[kAxisLeftY] = 0.55f;
+    tRaw.afAxes[kAxisRightX] = -0.9f;
+    tRaw.afAxes[kAxisRightY] = -0.9f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadLeftStickRight)) != 0u);
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadLeftStickDown)) == 0u);
+    const uint32_t nRightDirs = tState.nButtons & (ButtonBit(kPadRightStickUp) | ButtonBit(kPadRightStickDown) |
+                                                   ButtonBit(kPadRightStickLeft) | ButtonBit(kPadRightStickRight));
+    PAD_CHECK(nRightDirs != 0u && (nRightDirs & (nRightDirs - 1u)) == 0u);
+}
+
+void TestNormalizeDoesNotSwapSticks() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.bSwapSticks = true;
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftX] = 1.0f;
+    tRaw.afAxes[kAxisRightY] = -1.0f;
+    PadState tState = {};
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(Near(tState.fLeftX, 1.0f) && tState.fLeftY == 0.0f);
+    PAD_CHECK(tState.fRightX == 0.0f && Near(tState.fRightY, -1.0f));
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadLeftStickRight)) != 0u);
+    PAD_CHECK((tState.nButtons & ButtonBit(kPadRightStickUp)) != 0u);
+}
+
+void TestDisconnectedPadRests() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadA);
+    tRaw.afAxes[kAxisLeftX] = 1.0f;
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 0);
+    PAD_CHECK(IsDown(tIntent, kCmdInteract) && Near(tIntent.fMoveX, 1.0f));
+
+    tRaw.bConnected = false;
+    PadState tState = {};
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(!tState.bConnected && tState.nButtons == 0u && tState.fLeftX == 0.0f);
+
+    StepPadLogic(pLogic, tState, tSettings, kContextGame, 16, &tIntent);
+    PAD_CHECK(tIntent.nDown == 0u && tIntent.nPressed == 0u && tIntent.nPressedOther == 0u);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdInteract));
+    PAD_CHECK(tIntent.fMoveX == 0.0f && tIntent.fMoveY == 0.0f && tIntent.fAimX == 0.0f && tIntent.fAimY == 0.0f);
+
+    StepPadLogic(pLogic, tState, tSettings, kContextGame, 32, &tIntent);
+    PAD_CHECK(tIntent.nDown == 0u && tIntent.nPressed == 0u && tIntent.nReleased == 0u);
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestGameEdgesWithTriggerAndButton() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisRightTrigger] = 1.0f;
+    tRaw.nButtons = ButtonBit(kPadView);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+    PAD_CHECK(tIntent.nPressed == (CommandBit(kCmdSkill6) | CommandBit(kCmdMap)));
+    PAD_CHECK(tIntent.nDown == (CommandBit(kCmdSkill6) | CommandBit(kCmdMap)));
+    PAD_CHECK(tIntent.nReleased == 0u);
+
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 32);
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nReleased == 0u);
+    PAD_CHECK(tIntent.nDown == (CommandBit(kCmdSkill6) | CommandBit(kCmdMap)));
+
+    tRaw.afAxes[kAxisRightTrigger] = 0.0f;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 48);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdSkill6));
+    PAD_CHECK(tIntent.nDown == CommandBit(kCmdMap));
+    PAD_CHECK(tIntent.nPressed == 0u);
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestMenuCommandsOncePerPress() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadA) | ButtonBit(kPadRB);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 16);
+    PAD_CHECK(tIntent.nPressed == (CommandBit(kCmdMenuSelect) | CommandBit(kCmdMenuNextTab)));
+    PAD_CHECK(tIntent.nDown == (CommandBit(kCmdMenuSelect) | CommandBit(kCmdMenuNextTab)));
+
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 32);
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nReleased == 0u);
+
+    tRaw.nButtons = 0u;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 48);
+    PAD_CHECK(tIntent.nReleased == (CommandBit(kCmdMenuSelect) | CommandBit(kCmdMenuNextTab)));
+
+    tRaw.nButtons = ButtonBit(kPadB) | ButtonBit(kPadLB);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 64);
+    PAD_CHECK(tIntent.nPressed == (CommandBit(kCmdMenuBack) | CommandBit(kCmdMenuPrevTab)));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestMenuDirectionRepeatAndLongFrame() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadDown);
+    uint64_t nNow = 1000;
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuDown));
+
+    uint64_t anFired[16] = {};
+    int nFired = 0;
+    for (int i = 0; i < 80; ++i) {
+        nNow += 16;
+        tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+        if (IsPressed(tIntent, kCmdMenuDown) && nFired < 16) {
+            anFired[nFired++] = nNow - 1000;
+        }
+    }
+    PAD_CHECK(nFired >= 7);
+    PAD_CHECK(anFired[0] >= 400 && anFired[0] < 416);
+    for (int i = 1; i < nFired; ++i) {
+        const uint64_t nGap = anFired[i] - anFired[i - 1];
+        PAD_CHECK(nGap >= 104 && nGap <= 136);
+    }
+
+    tRaw.nButtons = 0u;
+    nNow += 16;
+    StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    nNow += 5000;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(tIntent.nPressed == 0u);
+
+    tRaw.nButtons = ButtonBit(kPadDown);
+    nNow += 16;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuDown));
+    nNow += 200;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(tIntent.nPressed == 0u);
+
+    // Long frame gives one repeat, not a burst on the next normal frame.
+    tRaw.nButtons = ButtonBit(kPadUp);
+    nNow += 16;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(IsPressed(tIntent, kCmdMenuUp));
+    nNow += 3000;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuUp));
+    nNow += 16;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(tIntent.nPressed == 0u);
+    nNow += 3000;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuUp));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestLeftStickMenuNavigationAndRepeat() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftX] = 0.3f;
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 16);
+    PAD_CHECK(tIntent.nPressed == 0u);
+
+    tRaw.afAxes[kAxisLeftX] = 0.95f;
+    tRaw.afAxes[kAxisLeftY] = 0.55f;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 32);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuRight));
+
+    tRaw.afAxes[kAxisLeftX] = 0.0f;
+    tRaw.afAxes[kAxisLeftY] = -1.0f;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 48);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuUp));
+
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 548);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuUp));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestContextChangeRequiresRelease() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadA);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdInteract));
+
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 32);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdInteract));
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nDown == 0u && tIntent.nPressedOther == 0u);
+
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 48);
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nDown == 0u && tIntent.nReleased == 0u);
+
+    tRaw.nButtons = 0u;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 64);
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nDown == 0u);
+
+    tRaw.nButtons = ButtonBit(kPadA);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 80);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuSelect));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestRebindingAndSettingsApply() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.aaBindings[kCmdMenuSelect][0] = {kPadX, kLayerBase};
+    tSettings.aaBindings[kCmdMenuUse][0] = {kPadNone, kLayerBase};
+
+    PadLogic* pLogic = CreatePadLogic();
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadA);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 16);
+    PAD_CHECK(tIntent.nPressed == 0u);
+
+    tRaw.nButtons = 0u;
+    StepRaw(pLogic, tRaw, tSettings, kContextMenu, 32);
+
+    tRaw.nButtons = ButtonBit(kPadX);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 48);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuSelect));
+
+    tRaw.nButtons = 0u;
+    tRaw.afAxes[kAxisRightX] = 0.4f;
+    tSettings.fRightDeadZone = 0.5f;
+    PadState tState = {};
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.fRightX == 0.0f);
+
+    tSettings.fRightDeadZone = 0.1f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.fRightX > 0.0f);
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestLayersPriorityFallbackAndMenus() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.aaBindings[kCmdMercBelt1][0] = {kPadX, kLayerLabels};
+    // Put a non-base binding on a menu command to confirm menus ignore layers.
+    tSettings.aaBindings[kCmdMenuRemap][0] = {kPadY, kLayerSecond};
+
+    PadLogic* pLogic = CreatePadLogic();
+    PadRaw tRaw = ConnectedRaw();
+
+    // Both layer buttons held: kLayerSecond wins over kLayerLabels.
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    tRaw.nButtons = ButtonBit(kPadLB);
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+    tRaw.nButtons = ButtonBit(kPadLB) | ButtonBit(kPadX);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 32);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdSkill8));
+
+    // Unbound button on held layer falls back to base layer.
+    tRaw.nButtons = ButtonBit(kPadLB) | ButtonBit(kPadX) | ButtonBit(kPadView);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 48);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMap));
+
+    // Release LT and X, keep LB held: kLayerLabels applies.
+    tRaw.afAxes[kAxisLeftTrigger] = 0.0f;
+    tRaw.nButtons = ButtonBit(kPadLB);
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 64);
+    tRaw.nButtons = ButtonBit(kPadLB) | ButtonBit(kPadX);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 80);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMercBelt1));
+
+    // Menus have only the base layer.
+    tRaw = ConnectedRaw();
+    StepRaw(pLogic, tRaw, tSettings, kContextMenu, 96);
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    StepRaw(pLogic, tRaw, tSettings, kContextMenu, 112);
+    tRaw.nButtons = ButtonBit(kPadY);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 128);
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nDown == 0u);
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestCommandStaysDownAcrossLayerChanges() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    // Start on second layer, release LT while A stays held: kCmdSkill7 stays down.
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+
+    tRaw.nButtons = ButtonBit(kPadA);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 32);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdSkill7));
+    PAD_CHECK(IsDown(tIntent, kCmdSkill7));
+
+    tRaw.afAxes[kAxisLeftTrigger] = 0.0f;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 48);
+    PAD_CHECK(IsDown(tIntent, kCmdSkill7));
+    PAD_CHECK(!IsDown(tIntent, kCmdInteract));
+    PAD_CHECK(tIntent.nPressed == 0u);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdSecondBar));
+
+    tRaw.nButtons = 0u;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 64);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdSkill7));
+    PAD_CHECK(tIntent.nDown == 0u);
+
+    // Start on base layer, then press LT while A stays held: kCmdInteract stays down.
+    tRaw.nButtons = ButtonBit(kPadA);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 80);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdInteract));
+
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 96);
+    PAD_CHECK(IsDown(tIntent, kCmdInteract) && !IsDown(tIntent, kCmdSkill7));
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdSecondBar));
+    PAD_CHECK(tIntent.nReleased == 0u);
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestTwoButtonsOneCommand() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.aaBindings[kCmdSkill1][0] = {kPadY, kLayerBase};
+    tSettings.aaBindings[kCmdSkill1][1] = {kPadRB, kLayerBase};
+
+    PadLogic* pLogic = CreatePadLogic();
+    PadRaw tRaw = ConnectedRaw();
+
+    tRaw.nButtons = ButtonBit(kPadY);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdSkill1) && IsDown(tIntent, kCmdSkill1));
+
+    tRaw.nButtons = ButtonBit(kPadY) | ButtonBit(kPadRB);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 32);
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nReleased == 0u && IsDown(tIntent, kCmdSkill1));
+
+    tRaw.nButtons = ButtonBit(kPadRB);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 48);
+    PAD_CHECK(tIntent.nPressed == 0u && tIntent.nReleased == 0u && IsDown(tIntent, kCmdSkill1));
+
+    tRaw.nButtons = 0u;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 64);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdSkill1) && tIntent.nDown == 0u);
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestPressedOtherUsesOtherContextLayers() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    // In menu context, holding LT + pressing A fires menu select and game's second-layer Skill7.
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 16);
+    PAD_CHECK(tIntent.nPressed == 0u);
+    PAD_CHECK(tIntent.nPressedOther == CommandBit(kCmdSecondBar));
+
+    tRaw.nButtons = ButtonBit(kPadA);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 32);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuSelect));
+    PAD_CHECK(tIntent.nPressedOther == CommandBit(kCmdSkill7));
+
+    // Holding A does not repeat nPressedOther.
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 48);
+    PAD_CHECK(tIntent.nPressedOther == 0u);
+
+    // RT is unbound in menus, but reports kCmdSkill6 in nPressedOther.
+    tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisRightTrigger] = 1.0f;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 64);
+    PAD_CHECK(tIntent.nPressed == 0u);
+    PAD_CHECK(tIntent.nPressedOther == CommandBit(kCmdSkill6));
+
+    // In game context, pressing A reports kCmdMenuSelect in nPressedOther.
+    tRaw = ConnectedRaw();
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 80);
+    tRaw.nButtons = ButtonBit(kPadA);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 96);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdInteract));
+    PAD_CHECK(tIntent.nPressedOther == CommandBit(kCmdMenuSelect));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestSwapSticksMoveAndAimOnly() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.bSwapSticks = true;
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftX] = 1.0f;
+    tRaw.afAxes[kAxisRightY] = -1.0f;
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 16);
+    PAD_CHECK(tIntent.fMoveX == 0.0f && Near(tIntent.fMoveY, -1.0f));
+    PAD_CHECK(Near(tIntent.fAimX, 1.0f) && tIntent.fAimY == 0.0f);
+    // Physical left stick right still triggers kPadLeftStickRight -> kCmdMenuRight.
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuRight));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestResetPadLogic() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadA);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+    PAD_CHECK(IsDown(tIntent, kCmdInteract));
+
+    ResetPadLogic(pLogic);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 32);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdInteract));
+    PAD_CHECK(tIntent.nDown == 0u && tIntent.nPressed == 0u);
+
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 48);
+    PAD_CHECK(tIntent.nDown == 0u && tIntent.nPressed == 0u && tIntent.nReleased == 0u);
+
+    tRaw.nButtons = 0u;
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 64);
+    tRaw.nButtons = ButtonBit(kPadA);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 80);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdInteract) && IsDown(tIntent, kCmdInteract));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestStepCapture() {
+    Settings tSettings = MakeTestSettings();
+    PadState tState = {};
+    Binding tOut = {};
+
+    // Disconnect cancels capture.
+    CaptureState tCap = {};
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureCancelled);
+
+    // Must see all buttons up before arming.
+    tCap = {};
+    tState.bConnected = true;
+    tState.nButtons = ButtonBit(kPadA);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureWaiting);
+    PAD_CHECK(!tCap.bArmed);
+
+    tState.nButtons = 0u;
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureWaiting);
+    PAD_CHECK(tCap.bArmed);
+
+    // Plain button captures immediately on base layer.
+    tState.nButtons = ButtonBit(kPadX);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureDone);
+    PAD_CHECK(SameBinding(tOut, {kPadX, kLayerBase}));
+
+    // Layer button held + another button captures on that layer (second wins over labels).
+    tCap = {};
+    tState.nButtons = 0u;
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureWaiting);
+    tState.nButtons = ButtonBit(kPadLT);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureWaiting);
+    tState.nButtons = ButtonBit(kPadLT) | ButtonBit(kPadLB) | ButtonBit(kPadA);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureDone);
+    PAD_CHECK(SameBinding(tOut, {kPadA, kLayerSecond}));
+
+    // Labels layer button + another button captures on kLayerLabels.
+    tCap = {};
+    tState.nButtons = 0u;
+    StepCapture(&tCap, tState, tSettings, kContextGame, &tOut);
+    tState.nButtons = ButtonBit(kPadLB);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureWaiting);
+    tState.nButtons = ButtonBit(kPadLB) | ButtonBit(kPadLeft);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureDone);
+    PAD_CHECK(SameBinding(tOut, {kPadLeft, kLayerLabels}));
+
+    // Layer button pressed and released alone captures itself on base layer.
+    tCap = {};
+    tState.nButtons = 0u;
+    StepCapture(&tCap, tState, tSettings, kContextGame, &tOut);
+    tState.nButtons = ButtonBit(kPadLT);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureWaiting);
+    tState.nButtons = 0u;
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureDone);
+    PAD_CHECK(SameBinding(tOut, {kPadLT, kLayerBase}));
+
+    // Menu context has no layers: LB captures immediately on press.
+    tCap = {};
+    tState.nButtons = 0u;
+    StepCapture(&tCap, tState, tSettings, kContextMenu, &tOut);
+    tState.nButtons = ButtonBit(kPadLB);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextMenu, &tOut) == kCaptureDone);
+    PAD_CHECK(SameBinding(tOut, {kPadLB, kLayerBase}));
+
+    // Layer buttons follow tSettings, not hard-coded LT/LB.
+    tSettings.aaBindings[kCmdSecondBar][0] = {kPadRB, kLayerBase};
+    tCap = {};
+    tState.nButtons = 0u;
+    StepCapture(&tCap, tState, tSettings, kContextGame, &tOut);
+    tState.nButtons = ButtonBit(kPadRB);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureWaiting);
+    tState.nButtons = ButtonBit(kPadRB) | ButtonBit(kPadA);
+    PAD_CHECK(StepCapture(&tCap, tState, tSettings, kContextGame, &tOut) == kCaptureDone);
+    PAD_CHECK(SameBinding(tOut, {kPadA, kLayerSecond}));
+}
+
+}  // namespace
+
 void TestPadLogic() {
+    TestButtonBitsMask();
+    TestStickDeadzoneAndRescale();
+    TestTriggersAndStickDirections();
+    TestNormalizeDoesNotSwapSticks();
+    TestDisconnectedPadRests();
+    TestGameEdgesWithTriggerAndButton();
+    TestMenuCommandsOncePerPress();
+    TestMenuDirectionRepeatAndLongFrame();
+    TestLeftStickMenuNavigationAndRepeat();
+    TestContextChangeRequiresRelease();
+    TestRebindingAndSettingsApply();
+    TestLayersPriorityFallbackAndMenus();
+    TestCommandStaysDownAcrossLayerChanges();
+    TestTwoButtonsOneCommand();
+    TestPressedOtherUsesOtherContextLayers();
+    TestSwapSticksMoveAndAimOnly();
+    TestResetPadLogic();
+    TestStepCapture();
 }
