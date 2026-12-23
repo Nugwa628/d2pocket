@@ -2137,6 +2137,27 @@ static void CheckFingers() {
     CheckLatch();
 }
 
+// The state of launch: only before the first SetBackQuits and HoldBack of the process.
+static void CheckLaunchBack() {
+    const auto Back = [] {
+        s_nLog = 0;
+        PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
+        PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
+        Drain();
+        return Find(0x0100) != nullptr;  // WM_KEYDOWN
+    };
+    Begin("Android's Back at launch");
+    Check(!Back(), "does nothing");
+    SDL_Delay(5100);
+    Check(!Back(), "however long the launch takes");
+    for (int i = 0; i < 20; i++) {
+        Drain();  // as a game's loop: no front end speaks
+    }
+    Check(!Back(), "nor at once when a loop runs without the front end");
+    SDL_Delay(5100);
+    Check(Back(), "but 5 s later");
+}
+
 static int RunTests() {
     WNDCLASSA tClass;
     memset(&tClass, 0, sizeof(tClass));
@@ -2172,6 +2193,7 @@ static int RunTests() {
     Check(pWindow != nullptr, "an SDL window behind the HWND");
     s_nWindowId = pWindow ? SDL_GetWindowID(pWindow) : 0;
     Drain();
+    CheckLaunchBack();  // before anything has reported for the front end
 
     Begin("keys: a, with text input");
     PushKey(SDL_SCANCODE_A, SDLK_A, true);
