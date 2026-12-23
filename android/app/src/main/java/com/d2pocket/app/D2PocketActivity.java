@@ -21,6 +21,18 @@ public class D2PocketActivity extends SDLActivity {
         return new String[] { "SDL3", "main" };
     }
 
+    /**
+     * The game's command line. The in-game view is 16:9; the boolean extra "nowide" keeps it 4:3:
+     * adb shell am start -n com.d2pocket.app/.D2PocketActivity --ez nowide true
+     */
+    @Override
+    protected String[] getArguments() {
+        if (getIntent() != null && getIntent().getBooleanExtra("nowide", false)) {
+            return new String[] { "-nowide" };
+        }
+        return super.getArguments();
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         // Export app storage paths before super.onCreate() loads libmain.so so C++ .init_array
