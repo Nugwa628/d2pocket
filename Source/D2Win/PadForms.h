@@ -17,7 +17,8 @@ constexpr int kMaxHints = 2;
 // between two drawn frames. The loop draws only on such a turn, so a message posted by every call halves the turns that can draw.
 void Frame();
 
-// After a message loop, before its last draw, which a loading screen keeps up: no hint of the menu stays on it.
+// After a message loop, before its last draw, which a loading screen keeps up: no hint of the menu stays on it. The next screen comes after a
+// game: the stick counts once centred.
 void Leave();
 
 // Changes when another form, or a box over it, comes up, and not while a screen stays up. Each frame's goes to Pad::SetTouchScreen.

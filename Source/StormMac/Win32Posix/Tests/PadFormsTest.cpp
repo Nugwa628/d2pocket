@@ -1065,6 +1065,46 @@ static void TestAfterHotkey() {
     CHECK(Pressed(kOk) == 1 && Pressed(kOther) == 1, "A elsewhere presses that button alone");
 }
 
+// The main menu with its Single Player button.
+static void SingleMenu() {
+    ClearForms();
+    Add(kPlay, 264, 324, 0, 0, 0x13F2);
+    Add(kOther, 264, 433);
+    Add(kExit, 264, 568, 0x1B, 0, 0x13F5);
+}
+
+static void Hold(int nMs) {
+    for (int i = 0; i < nMs; i += 100) {
+        Wait(100);
+    }
+}
+
+// The menus after a game: Leave ends one loop, and the next screen is the first of another.
+static void AfterGame() {
+    D2Win::PadForms::Leave();
+    SingleMenu();
+}
+
+static void TestStickAfterGame() {
+    ListScreen();
+    Tilt(1);
+    AfterGame();
+    Turn();
+    PointAt(314, 309);
+    Hold(1000);
+    CHECK(PointerIsAt(314, 309), "a stick held from the game does not move it");
+    Tap(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
+    Hold(300);
+    CHECK(PointerIsAt(314, 418), "the D-pad moves it meanwhile");
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kOther) == 1, "and A presses there");
+    Tilt(0);
+    Tilt(1);
+    Hold(200);
+    CHECK(!PointerIsAt(314, 418), "once centred, the stick moves it again");
+    Tilt(0);
+}
+
 // No button of the front end may lie on a point where a press is cancelled: the middle column's neighbours in row 0.
 static void TestCancelPoints() {
     static const char* const kTables[] = {"D2Launch/Src/MainMenus.cpp", "D2Multi/Src/ChatDlg.cpp", "D2Multi/OOGUtilities.cpp"};
@@ -1198,6 +1238,7 @@ int RunFormsTests() {
     TestRelease(SDL_GAMEPAD_BUTTON_WEST);
     AttachPad();
     TestMouse();
+    TestStickAfterGame();
     TestAndroidBack();
     TestHints();
     TestScreenNumber();

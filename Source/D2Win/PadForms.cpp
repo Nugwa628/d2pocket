@@ -98,6 +98,8 @@ struct Screen {
 
 Screen gScreen;
 
+bool gbStickWaits;  // a game lies behind and the stick has not been centred since
+
 // The controls that get input: the modal box to the list's end, or all of them.
 D2ControlStrc* ActiveForms() {
     return Src::D2WinMain::pFormImage ? Src::D2WinMain::pFormImage : Src::D2WinMain::pFormsList;
@@ -690,6 +692,11 @@ void Frame() {
     const uint64_t nNowMs = Pad::NowMs();
     Pad::Intent tIntent;
     const bool bInput = Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
+    // A stick still held from the game does not drive the menus: it counts again once it has been centred.
+    gbStickWaits = gbStickWaits && (tIntent.fMoveX != 0 || tIntent.fMoveY != 0);
+    if (gbStickWaits) {
+        tIntent.fMoveX = tIntent.fMoveY = 0;
+    }
     StepTextEntry();
     const bool bRemap = Pad::IsRemapScreenOpen();
     Pad::SetBackQuits(!bRemap && EscapeQuits(EscapeButton()));  // while the remapping screen is open, Escape closes that
@@ -737,6 +744,7 @@ void Frame() {
 
 void Leave() {
     Pad::SetHints(nullptr, 0);
+    gbStickWaits = true;
 }
 
 void OnMouseUp(uint32_t nWParam) {
