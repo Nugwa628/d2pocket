@@ -8,6 +8,7 @@
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Game/Msg.h"
 #include "Source/D2Client/Game/Select.h"
+#include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
@@ -1927,6 +1928,37 @@ Result StepTrace(Run&) {
     return kPassed;
 }
 
+// escmenu: one press opens the Esc menu while the label button is held and the labels are shown. All in one tick: the open menu stops the game.
+Result StepEscMenu(Run&) {
+    const uint32_t nTick = GAME::Game::GetEntryIndex();
+    Pad::Intent tHeld = {};
+    tHeld.eContext = Pad::kContextGame;
+    tHeld.nDown = tHeld.nPressed = Pad::CommandBit(Pad::kCmdItemLabels);
+    StepLabels(tHeld);
+    StepActions(tHeld, nTick, false);
+    const bool bLabels = AreLabelsShown();
+
+    tHeld.nPressed = Pad::CommandBit(Pad::kCmdEscape);
+    tHeld.nDown |= tHeld.nPressed;
+    StepLabels(tHeld);
+    StepActions(tHeld, nTick, false);
+    const bool bOpen = UI::ui::GetUIFlag(UI_ESCMENU) != 0;
+    if (bOpen) {
+        UI::EscMenu::RestoreUIState(1);
+    }
+
+    Pad::Intent tReleased = {};
+    tReleased.eContext = Pad::kContextGame;
+    tReleased.nReleased = tHeld.nDown;
+    StepLabels(tReleased);
+    StepActions(tReleased, nTick, false);
+    Log("labels %s before the press, menu %s after it", bLabels ? "shown" : "hidden", bOpen ? "open" : "closed");
+    if (!bLabels) {
+        return kNotHere;  // with the toggle setting the labels come on the release
+    }
+    return bOpen ? kPassed : kFailed;
+}
+
 struct StepEntry {
     const char* szVerb;
     Result (*pfnStep)(Run&);
@@ -1940,7 +1972,7 @@ constexpr StepEntry kSteps[] = {
     {"hit", StepHit},   {"within", StepWithin}, {"finditem", StepFindItem}, {"findnpc", StepFindNpc},
     {"hero", StepHero}, {"skill", StepSkill},   {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
     {"dummy", StepDummy}, {"corpse", StepCorpse}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
-    {"trace", StepTrace},
+    {"trace", StepTrace}, {"escmenu", StepEscMenu},
 };
 
 const StepEntry* FindStep(const char* szVerb) {

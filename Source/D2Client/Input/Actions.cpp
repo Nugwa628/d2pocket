@@ -537,6 +537,10 @@ void PressCommand(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command 
             CmdToggleSkillSelect();
             break;
         case Pad::kCmdEscape:
+            // Shown labels count as an open panel: the game would only hide them, and a held label button shows them again at once.
+            if (AreLabelsShown()) {
+                CmdReleaseHoldAltAndClearSelection();
+            }
             UI::CmdTbl::ShowEscMenu();
             break;
         default:
