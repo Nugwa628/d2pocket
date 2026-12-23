@@ -248,7 +248,7 @@ BOOL QDCreateSurface(int nResolution, int nDepth) {
     int nRowBytes;
 
     UniEngineSetResolution();
-    UniSpriteSetResolution(nResolution);
+    UniSpriteSetResolution(gaQDScreenWidths[nResolution]);
     gnUniScreenWidth = gaQDScreenWidths[nResolution];
     gnUniScreenHeight = gaQDScreenHeights[nResolution];
     if (QDCreateContext(gnUniScreenWidth, gnUniScreenHeight, nDepth) || !gpQDWindow) {

@@ -145,7 +145,7 @@ void __fastcall UniDrawImageFast(D2GfxDataStrc * pData, int nPosX, int nPosY, BY
 void __fastcall UniDebugFillBackBuffer(int nPosX, int nPosY);
 
 // uniSprite.cpp
-void UniSpriteSetResolution(BOOL bLarge);
+void UniSpriteSetResolution(int nWidth);
 BYTE * UniGetPaletteTable(int nDrawMode, int * pnTableKind);
 
 // uniCore.cpp

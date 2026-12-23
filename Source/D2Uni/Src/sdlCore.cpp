@@ -10,8 +10,9 @@
 // draws it linear into the viewport.
 //
 // Ours, not reconstructed: no Mac build has an SDL back end. It keeps the QuickDraw back end's
-// (qdCore.cpp) shape - the surface teardown, the 640x480 and 800x600 buffers, the cutscene
-// surface at 32 bits, the palette compare - so the shared slots see the same state.
+// (qdCore.cpp) shape - the surface teardown, the 640x480 and 800x600 buffers (and 1068x600 for a
+// wide game, InGameSize.h), the cutscene surface at 32 bits, the palette compare - so the shared
+// slots see the same state.
 //
 // Byte order. The 8-bit buffer is one byte per pixel and the palette entries are bytes, so
 // neither has an order. The converted frame is written as 32-bit ARGB words (alpha in the top
@@ -30,6 +31,7 @@
 #include <string.h>
 
 #include "Source/D2Uni/Src/uniInternal.h"
+#include "Source/D2gfx/Src/InGameSize.h"
 
 static_assert(SDL_BYTEORDER == SDL_LIL_ENDIAN,
               "the Bink cutscene surface (B, G, R, A bytes) is read as ARGB8888 words");
@@ -48,9 +50,24 @@ enum : UINT {
     kSdlWmMButtonDown = 0x0207,
 };
 
-// Window and back buffer sizes by resolution (0 = 640x480, 1 = 800x600), as QuickDraw's.
-static const int gaSdlScreenWidths[2] = {640, 800};
-static const int gaSdlScreenHeights[2] = {480, 600};
+// The back buffer's size by resolution: 0 = 640x480 and 1 = 800x600, as QuickDraw's; 2 is the
+// game's, 800x600 or wide (InGameSize.h). False when there is no such resolution.
+static bool sSdlScreenSize(int nResolution, int * pnWidth, int * pnHeight) {
+    switch (nResolution) {
+        case 0:
+            *pnWidth = 640;
+            *pnHeight = 480;
+            return true;
+        case 1:
+            *pnWidth = 800;
+            *pnHeight = 600;
+            return true;
+        case 2:
+            D2gfx::InGameSize::Get(pnWidth, pnHeight);
+            return true;
+    }
+    return false;
+}
 
 static HWND ghSdlWindow;               // the game window the surface was made for
 static SDL_Renderer * gpSdlRenderer;
@@ -128,15 +145,16 @@ static void sSdlDestroyRenderer() {
 // Builds the back buffer (8 bits, or 32 for a cutscene) at the resolution, the texture it is
 // converted into, and the renderer on the game window when there is none yet.
 static BOOL sSdlCreateSurface(int nResolution, int nDepth) {
-    if (nResolution < 0 || nResolution > 1) {
+    int nWidth, nHeight;
+    if (!sSdlScreenSize(nResolution, &nWidth, &nHeight)) {
         LogPrintf("SDLCreateSurface: *** No %d resolution.", nResolution);
         return 0;
     }
 
     UniEngineSetResolution();
-    UniSpriteSetResolution(nResolution);
-    gnUniScreenWidth = gaSdlScreenWidths[nResolution];
-    gnUniScreenHeight = gaSdlScreenHeights[nResolution];
+    UniSpriteSetResolution(nWidth);
+    gnUniScreenWidth = nWidth;
+    gnUniScreenHeight = nHeight;
 
     SDL_Window * pWindow = Win32Posix_GetSdlWindow(ghSdlWindow);
     if (!pWindow) {

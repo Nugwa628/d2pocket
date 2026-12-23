@@ -133,11 +133,14 @@ BOOL __stdcall UniCloseSurface() {
 }
 
 // ppc 1.10b: 10058d20 (1.00 10088010, 1.13d 1005ed90, carbon 1.10b 103a81d0, carbon 1.13d 103d7960)
-// Mac slot 9 / Windows 9 ResizeWindow. Resolution 2 is treated as 1.
+// Mac slot 9 / Windows 9 ResizeWindow. Resolution 2 is treated as 1, except by SDL, whose
+// resolution 2 can be wider (InGameSize.h).
 BOOL __fastcall UniChangeRes(HWND hWnd, BOOL nResolution) {
+#if !D2_BACKEND_POSIX
     if (nResolution == 2) {
         nResolution = 1;
     }
+#endif
     gbUniCutsceneQuit = 1;
 #if D2_BACKEND_POSIX
     if (gnUniMode == UNIMODE_SDL) {
@@ -222,11 +225,14 @@ BOOL __fastcall UniSetOption(int nOption, intptr_t nValue) {
 }
 
 // ppc 1.10b: 10058b90 (1.00 10087ea8, 1.13d 1005ec00, carbon 1.10b 103a7ff0, carbon 1.13d 103d7780)
-// Mac slot 3 / Windows 3 CreateWindow (D2gfx's "GFXCreateSurface"). Resolution 2 is treated as 1.
+// Mac slot 3 / Windows 3 CreateWindow (D2gfx's "GFXCreateSurface"). Resolution 2 is treated as 1,
+// except by SDL.
 BOOL __fastcall UniCreateSurface(HWND hWnd, int nResolution) {
+#if !D2_BACKEND_POSIX
     if (nResolution == 2) {
         nResolution = 1;
     }
+#endif
 #if D2_BACKEND_POSIX
     if (gnUniMode == UNIMODE_SDL) {
         return SdlCreateSurface(hWnd, nResolution);
@@ -245,9 +251,11 @@ BOOL __fastcall UniCreateSurface(HWND hWnd, int nResolution) {
 // ppc 1.10b: 10058af0 (1.00 10087e1c, 1.13d 1005eb60, carbon 1.10b 103a7f30, carbon 1.13d 103d76c0)
 // Mac slot 5 / Windows 5.
 void __fastcall UniEndCutScene(HWND hWnd, int nResolution, int bRelease) {
+#if !D2_BACKEND_POSIX
     if (nResolution == 2) {
         nResolution = 1;
     }
+#endif
 #if D2_BACKEND_POSIX
     if (gnUniMode == UNIMODE_SDL) {
         SdlEndCutScene(hWnd, nResolution, bRelease);

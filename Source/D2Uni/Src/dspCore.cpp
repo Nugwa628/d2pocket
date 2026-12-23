@@ -187,7 +187,7 @@ static BOOL DSpActivateSurface(int nResolution, int nDepth) {
     int nRowBytes;
 
     UniEngineSetResolution();
-    UniSpriteSetResolution(nResolution);
+    UniSpriteSetResolution(gaDSpScreenWidths[nResolution]);
     int nBufferHeight = gaDSpBufferHeights[nResolution];
     int nBufferWidth = gaDSpBufferWidths[nResolution];
     gnUniScreenWidth = gaDSpScreenWidths[nResolution];

@@ -4,6 +4,9 @@
 // and checks three things: the 8-bit back buffer against what each slot must have written (the
 // sprite against a decoder of its own), the screenshot slot's RGB against the palette, and the
 // presented ARGB pixels read back from the SDL renderer, at 1:1 and scaled into a larger window.
+// Then the resolution goes 2 -> 1 -> 2 as a game is entered, left and entered again: the buffer,
+// the sprite clip and the picture's shape on screen follow. That runs twice, the second time in a
+// child process with -wide on its command line, where resolution 2 is 1068x600 (InGameSize.h).
 //
 // Headless: SDL_VIDEODRIVER=dummy ./d2_uni_test   (the default when --live is not given)
 // Live:     ./d2_uni_test --live [seconds] [shot.bmp]   a real window, animated, vsync on; the
@@ -23,6 +26,7 @@
 #include <string.h>
 
 #include "Source/D2Uni/Src/uniInternal.h"
+#include "Source/D2gfx/Src/InGameSize.h"
 #include "Source/D2CMP/Src/CelCmp.h"
 #include "Source/D2CMP/Src/SpriteCache.h"
 #include "Source/D2Win/DC6.h"
@@ -402,6 +406,91 @@ static uint32_t Argb(BYTE nIndex) {
            s_aPalette[nIndex].peBlue;
 }
 
+// Changes the resolution as D2gfx's ResizeWindow does - the client, then the surface - and checks
+// what follows it.
+static void CheckResolution(D2RendererFunctionsStrc * pTable, HWND hWnd, D2GfxDataStrc * pSprite, int nResolution,
+                            int nWidth, int nHeight) {
+    printf("resolution %d: %dx%d\n", nResolution, nWidth, nHeight);
+    SetWindowPos(hWnd, nullptr, 0, 0, nWidth, nHeight, 0x16);
+    CHECK(pTable->nfpResizeWindow(hWnd, nResolution), "ResizeWindow %d", nResolution);
+    int nScreenWidth = 0, nScreenHeight = 0;
+    pTable->nfpGetScreenSize(&nScreenWidth, &nScreenHeight);
+    CHECK(nScreenWidth == nWidth && nScreenHeight == nHeight, "screen %dx%d", nScreenWidth, nScreenHeight);
+    CHECK(gpUniBackBuffer && gnUniBackBufferWidth == nWidth && gnUniBackBufferHeight == nHeight, "back buffer %dx%d",
+          gnUniBackBufferWidth, gnUniBackBufferHeight);
+    if (!gpUniBackBuffer || gnUniBackBufferWidth != nWidth || gnUniBackBufferHeight != nHeight) {
+        return;
+    }
+
+    // A sprite half over the right edge: drawn up to the last column, and not wrapped to the next row.
+    const DC6Block * pBlock = pSprite->pDC6->pBlocks[0];
+    const int nX = nWidth - pBlock->nWidth / 2;
+    pTable->nfpBeginScene(1, 0, 0, 0);
+    pTable->nfpClearScreen(0);
+    pTable->nfpDrawImage(pSprite, nX, 300, 0xFF, 5, nullptr);
+    pTable->fpEndScene1();
+    pTable->fpEndScene2();
+    BYTE * pExpected = (BYTE *)calloc((size_t)nWidth, (size_t)nHeight);
+    DecodeFrame(pBlock, pExpected, nWidth, nX + pBlock->nOffsetX, 300 + pBlock->nOffsetY, nHeight);
+    int nDrawn = 0;
+    for (int i = 0; i < nWidth * nHeight; i++) {
+        nDrawn += pExpected[i] != 0;
+    }
+    CHECK(nDrawn > 0 && memcmp(pExpected, gpUniBackBuffer, (size_t)nWidth * (size_t)nHeight) == 0,
+          "the sprite at the right edge (%d pixels)", nDrawn);
+
+    // On screen: 1:1 in a window of its size, then centred in a phone's shape with its aspect kept.
+    SDL_Window * pWindow = Win32Posix_GetSdlWindow(hWnd);
+    SDL_Surface * pShot = nullptr;
+    CHECK(ReadPresented(pWindow, &pShot), "SDL_RenderReadPixels: %s", SDL_GetError());
+    if (pShot) {
+        CHECK(pShot->w == nWidth && pShot->h == nHeight, "output %dx%d", pShot->w, pShot->h);
+        int nBad = 0;
+        for (int y = 0; y < nHeight && pShot->h == nHeight; y++) {
+            for (int x = 0; x < nWidth && pShot->w == nWidth; x++) {
+                nBad += PixelAt(pShot, x, y) != Argb(pExpected[y * nWidth + x]);
+            }
+        }
+        CHECK(nBad == 0, "%d presented pixels differ", nBad);
+        SDL_DestroySurface(pShot);
+    }
+    free(pExpected);
+
+    SDL_SetWindowSize(pWindow, 1560, 720);
+    MSG tMsg;
+    while (PeekMessageA(&tMsg, nullptr, 0, 0, PM_REMOVE)) {
+        DispatchMessageA(&tMsg);
+    }
+    RECT tClient = {};
+    GetClientRect(hWnd, &tClient);
+    CHECK(tClient.right == nWidth && tClient.bottom == nHeight, "client %dx%d", (int)tClient.right,
+          (int)tClient.bottom);
+    int nVx = 0, nVy = 0, nVw = 0, nVh = 0;
+    CHECK(Win32Posix_GetViewport(hWnd, &nVx, &nVy, &nVw, &nVh), "Win32Posix_GetViewport");
+    printf("viewport in a 1560x720 window: %d,%d %dx%d\n", nVx, nVy, nVw, nVh);
+    CHECK(nVh == 720 && abs(nVw * nHeight - nVh * nWidth) < nHeight, "the picture's shape (%dx%d)", nVw, nVh);
+    CHECK(abs(nVx * 2 + nVw - 1560) <= 1, "centred (%d, %d wide)", nVx, nVw);
+    SDL_SetWindowSize(pWindow, nWidth, nHeight);
+    while (PeekMessageA(&tMsg, nullptr, 0, 0, PM_REMOVE)) {
+        DispatchMessageA(&tMsg);
+    }
+}
+
+// The command line's word for the size, away from the process's own.
+static void CheckWideSwitch() {
+    using D2gfx::InGameSize::HasArg;
+    using D2gfx::InGameSize::IsWideCommandLine;
+    CHECK(HasArg("\"C:\\Game.exe\" -w -wide", "-wide") && HasArg("Game.exe -WIDE", "-wide"), "-wide is found");
+    CHECK(!HasArg("Game.exe -widescreen", "-wide") && !HasArg("Game.exe -nowide", "-wide") &&
+              !HasArg("Game.exe -name x-wide", "-wide") && !HasArg("", "-wide") && !HasArg(nullptr, "-wide"),
+          "only as a word of its own");
+    CHECK(IsWideCommandLine("Game.exe -wide"), "-wide");
+    CHECK(!IsWideCommandLine("Game.exe -nowide") && !IsWideCommandLine("Game.exe -wide -nowide"), "-nowide wins");
+#ifndef __ANDROID__
+    CHECK(!IsWideCommandLine("Game.exe -w"), "off by default");
+#endif
+}
+
 static LRESULT __stdcall TestWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
     return DefWindowProcA(hWnd, uMsg, wParam, lParam);
 }
@@ -410,6 +499,7 @@ int main(int argc, char ** argv) {
     bool bLive = argc > 1 && strcmp(argv[1], "--live") == 0;
     int nSeconds = bLive && argc > 2 ? atoi(argv[2]) : 5;
     const char * szShot = bLive && argc > 3 ? argv[3] : nullptr;
+    bool bWideChild = argc > 1 && strcmp(argv[1], "-wide") == 0;
     if (!bLive) {
         SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "dummy");
     }
@@ -516,7 +606,7 @@ int main(int argc, char ** argv) {
         }
         printf("live: %d frames in %d s (%s)\n", nFrame, nSeconds,
                SDL_GetRendererName(SDL_GetRenderer(pWindow)));
-    } else {
+    } else if (!bWideChild) {
         DrawScene(pTable, &tSprite, 0);
 
         // The 8-bit back buffer, slot by slot.
@@ -611,6 +701,16 @@ int main(int argc, char ** argv) {
         }
     }
 
+    if (!bLive) {
+        CheckWideSwitch();
+        CHECK(D2gfx::InGameSize::IsWide() == bWideChild, "wide only with -wide");
+        const int nInGameWidth = bWideChild ? 1068 : 800;
+        CheckResolution(pTable, hWnd, &tSprite, 2, nInGameWidth, 600);
+        CheckResolution(pTable, hWnd, &tSprite, 1, 800, 600);
+        CheckResolution(pTable, hWnd, &tSprite, 2, nInGameWidth, 600);
+        CheckResolution(pTable, hWnd, &tSprite, 0, 640, 480);
+    }
+
     CHECK(pTable->nfpDestroyWindow(), "DestroyWindow (UniCloseSurface)");
     CHECK(gpUniBackBuffer == nullptr && gnUniScreenWidth == 0, "the surface is down");
     CHECK(pTable->nfpRelease(), "Release");
@@ -618,7 +718,17 @@ int main(int argc, char ** argv) {
     free(pDc6);
     free(pFile);
 
-    printf("%d checks, %d failures\n", s_nChecks, s_nFailures);
+    if (!bLive && !bWideChild) {
+        fflush(stdout);
+        const char * aszChild[] = {argv[0], "-wide", nullptr};
+        SDL_Process * pChild = SDL_CreateProcess(aszChild, false);
+        int nExit = -1;
+        CHECK(pChild && SDL_WaitProcess(pChild, true, &nExit) && nExit == 0, "the -wide run: exit %d %s", nExit,
+              SDL_GetError());
+        SDL_DestroyProcess(pChild);
+    }
+
+    printf("%s%d checks, %d failures\n", bWideChild ? "-wide: " : "", s_nChecks, s_nFailures);
     return s_nFailures ? 1 : 0;
 }
 

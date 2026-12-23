@@ -183,15 +183,11 @@ BYTE * UniGetPaletteTable(int nDrawMode, int * pnTableKind) {
 }
 
 // ppc 1.10b: 10055d80 (1.00 10084cec, 1.13d 1005bec0, carbon 1.10b 103a4d30, carbon 1.13d 103d45a0)
-// The D2DDraw RendererSetHorizontalBounds twin.
-void UniSpriteSetResolution(BOOL bLarge) {
-    if (!bLarge) {
-        gnUniSpriteClipLeft = 0;
-        gnUniSpriteClipRight = 0x280;
-        return;
-    }
+// The D2DDraw RendererSetHorizontalBounds twin, which takes the resolution and clips at 640 or
+// 800; this takes the surface's width, which the SDL back end can make wider.
+void UniSpriteSetResolution(int nWidth) {
     gnUniSpriteClipLeft = 0;
-    gnUniSpriteClipRight = 800;
+    gnUniSpriteClipRight = nWidth;
 }
 
 // ppc 1.10b: 10055c00 (1.13d 1005bd10, carbon 1.10b 103a4bb0, carbon 1.13d 103d43f0)
