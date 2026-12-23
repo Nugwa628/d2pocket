@@ -5,6 +5,7 @@
 
 #include <iterator>
 #include <math.h>
+#include <stdlib.h>
 
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/Game/Game.h"
@@ -14,8 +15,11 @@
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitMode.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
+#include "Source/D2Common/Collision.h"
+#include "Source/D2Common/D2RoomStrc.h"
 #include "Source/D2Common/D2SkillsTxt.h"
 #include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/DataTbls/MonsterTbls.h"
 #include "Source/D2Common/Inventory/Inventory.h"
 #include "Source/D2Common/Skills/Skills.h"
 #include "Source/D2Common/Units/Units.h"
@@ -236,14 +240,42 @@ struct SkillPlace {
     int nY;
 };
 
-// Whether the game lets a summon be cast at a point: its own test, by the skill's lineofsight value; without one it asks for no sight.
+// Whether the server finds a free place for a new monster at a point: its search in Monster/Create.cpp, squares 3 apart up to 12 tiles away in the point's room.
+bool CanMonsterStandNear(D2UnitStrc* pPlayer, int nClassId, int nX, int nY) {
+    const D2MonStats2Txt* pStats = D2Common::DATATBLS::MonsterTbls::MonStatsGetMonStats2(nClassId);
+    D2RoomStrc* pRoom = D2Common::Collision::DungeonFindRoomGame(D2Common::Units::UnitGetRoom(pPlayer), nX, nY);
+    if (!pStats || !pRoom) {
+        return false;
+    }
+    if (pStats->spawnCol == 1) {
+        return true;
+    }
+    const int nMask = pStats->spawnCol == 2 ? 0x3f11 : pStats->spawnCol == 3 ? 0 : 0x3c01;
+    const D2DrlgRoomCoordsStrc& tRoom = pRoom->sCoords;
+    for (int nRadius = 0; nRadius <= 12; nRadius += 3) {
+        for (int nDX = -nRadius; nDX <= nRadius; nDX++) {
+            for (int nDY = -nRadius; nDY <= nRadius; nDY += abs(nDX) == nRadius ? 1 : 2 * nRadius) {
+                const int nCellX = nX + nDX - tRoom.dwXStart;
+                const int nCellY = nY + nDY - tRoom.dwYStart;
+                if (nCellX >= 0 && nCellX < tRoom.dwXSize && nCellY >= 0 && nCellY < tRoom.dwYSize &&
+                    D2Common::Collision::CheckCollisionBlockAllWidth(pRoom, nX + nDX, nY + nDY, static_cast<eD2CollisionUnitSize>(pStats->SizeX), nMask) == 0) {
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+// Whether the game makes a summon that is cast at a point: its own sight test, by the skill's lineofsight value (without one it asks for no sight), and a free place.
 bool CanSummonAt(D2UnitStrc* pPlayer, int nSkillId, int nX, int nY) {
     static constexpr int32_t kSightMasks[] = {0, 0x4, 0x1c09, 0x180, 0x804, 0x805};
     const D2SkillsTxt* pRecord = D2Common::Skills::GetLine(static_cast<eD2Skills>(nSkillId));
     if (!pRecord || pRecord->lineofsight >= std::size(kSightMasks)) {
         return false;
     }
-    return pRecord->lineofsight == 0 || D2Common::Skills::HasLineOfSightToUnit(nX, nY, pPlayer, kSightMasks[pRecord->lineofsight]);
+    return (pRecord->lineofsight == 0 || D2Common::Skills::HasLineOfSightToUnit(nX, nY, pPlayer, kSightMasks[pRecord->lineofsight])) &&
+           CanMonsterStandNear(pPlayer, pRecord->summon, nX, nY);
 }
 
 // False when there is nothing to use it on. The skill must be selected.
