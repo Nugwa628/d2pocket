@@ -132,6 +132,13 @@ uint32_t __stdcall GetArchiveHandle() {
 
 // 1.14d mac: 00042ded
 BOOL __fastcall MPQLoadVideoMpqFiles(::fpRequiredUserAction nfpRequiredUserAction, int32_t nZero, BOOL bExpansion) {
+#if D2_BACKEND_POSIX
+    // The videos are optional here: without their archive no box asks for a disc, and a cutscene counts as skipped.
+    if (nfpRequiredUserAction) {
+      MPQLoadVideoMpqFiles(0, nZero, bExpansion);
+      return 1;
+    }
+#endif
     BOOL bDirectMode = Fog::Source::SFile::GetUseDirectCommand();
     if (bDirectMode) {
       nfpRequiredUserAction = 0;
@@ -237,8 +244,14 @@ BOOL __fastcall MPQLoadAllMediaMpqFiles(::fpRequiredUserAction fpInsertPlayCd, :
       MPQ_d2music = D2Hell::ArchiveLoadMPQ("d2music.mpq", 0, fpInsertPlayCd, 1000);
       MPQ_d2Xmusic = D2Hell::ArchiveLoadMPQ("d2Xmusic.mpq", nZero, fpInsertExpansionCd, 3000);
       MPQ_d2Xtalk = D2Hell::ArchiveLoadMPQ("d2Xtalk.mpq", nZero, fpInsertExpansionCd, 3000);
+#if D2_BACKEND_POSIX
+      // The videos are optional here, as in MPQLoadVideoMpqFiles.
+      MPQ_d2Xvideo = D2Hell::ArchiveLoadMPQ("d2Xvideo.mpq", nZero, nullptr, 3000);
+      bLoaded = MPQ_d2char && MPQ_d2music && MPQ_d2Xmusic && MPQ_d2Xtalk;
+#else
       MPQ_d2Xvideo = D2Hell::ArchiveLoadMPQ("d2Xvideo.mpq", nZero, fpInsertExpansionCd, 3000);
       bLoaded = MPQ_d2char && MPQ_d2music && MPQ_d2Xmusic && MPQ_d2Xtalk && MPQ_d2Xvideo;
+#endif
     }
 
     if (!bLoaded) {
