@@ -87,6 +87,12 @@ void ListWorldHints(HintList* pList) {
         SetText(pHint, "Item names");
         nY -= kRowHeight;
     }
+    if (IsDropOffered()) {  // with an item in the hand no button uses a skill
+        if (Pad::Hint* pHint = AddHint(pList, Pad::kCmdInteract, kColumnX, nY)) {
+            SetText(pHint, "Hold: drop item");
+        }
+        return;
+    }
     for (int i = 5; i >= 0; i--) {
         UI::SpellSel::PadSkillSlot tSlot;
         char szName[128] = "Interact";
