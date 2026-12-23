@@ -601,6 +601,83 @@ static void CheckPads() {
     Step(&t);
 }
 
+// No input may follow a reset, so a tilt or pull from before it counts for nothing until its stick or trigger reports again.
+static void CheckReset() {
+    const Pad::Settings tSaved = Pad::GetSettings();
+    Pad::Settings tSettings = tSaved;
+    Pad::SetBinding(&tSettings, Pad::kCmdMenuRight, 1, {Pad::kPadLeftStickRight, Pad::kLayerBase});
+    Pad::SaveSettings(tSettings);
+    Pad::Intent t;
+    TestPad tPad = AttachPad();
+    // SDL takes an axis's first report as its rest: a move of another axis reports these at rest.
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHTY, 0.01f);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Step(&t, Pad::kContextMenu);
+    Step(&t, Pad::kContextMenu);
+
+    Begin("reset: a tilted stick is at rest until it reports again");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 1.0f);
+    Check(Step(&t, Pad::kContextMenu) && t.fMoveX > 0.9f && Pad::IsPressed(t, Pad::kCmdMenuRight), "tilted right");
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    Drain();
+    Check(RawPad().bConnected && RawPad().afAxes[Pad::kAxisLeftX] == 0.0f, "the tilt is not read");
+    Step(&t, Pad::kContextMenu);
+    Check(t.fMoveX == 0.0f && !t.nDown && Pad::IsReleased(t, Pad::kCmdMenuRight), "released, no walk");
+    Check(!Step(&t, Pad::kContextMenu), "and none later");
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse, "the mouse may take over");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.8f);
+    Step(&t, Pad::kContextMenu);
+    Check(Pad::ActiveDevice() == Pad::kDevicePad && t.fMoveX > 0.5f, "a new report gives the new value");
+    Check(!t.nDown && !t.nPressed, "the direction held through the reset is no press");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.0f);
+    Step(&t, Pad::kContextMenu);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 1.0f);
+    Check(Step(&t, Pad::kContextMenu) && Pad::IsPressed(t, Pad::kCmdMenuRight), "centred and tilted again is one");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.0f);
+    Step(&t);
+
+    Begin("reset: a pulled trigger likewise");
+    const Pad::Command eRT = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {Pad::kPadRT, Pad::kLayerBase});
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0f);
+    Check(Step(&t) && Pad::IsDown(t, eRT), "pulled");
+    Pad::ResetPad();
+    Check(RawPad().afAxes[Pad::kAxisRightTrigger] == 0.0f, "the pull is not read");
+    Check(Step(&t) && Pad::IsReleased(t, eRT) && !t.nDown, "released");
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse, "the mouse may take over");
+    Step(&t);
+    Pad::ResetPad();  // a second one before the trigger reports
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.8f);
+    Step(&t);
+    Check(RawPad().afAxes[Pad::kAxisRightTrigger] > 0.5f, "a new report gives the new value");
+    Check(!t.nDown && !t.nPressed, "still the pull from before, no press");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -1.0f);
+    Step(&t);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0f);
+    Check(Step(&t) && Pad::IsPressed(t, eRT), "let go and pulled again is one");
+
+    Begin("capture: a trigger held when it starts is not taken");
+    Pad::Binding tBinding;
+    Pad::StartCapture(Pad::kContextGame);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "waiting");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.8f);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "a tremble of the held trigger chooses nothing");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -1.0f);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "let go");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0f);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureDone &&
+              Pad::SameBinding(tBinding, {Pad::kPadRT, Pad::kLayerBase}),
+          "the next pull is taken");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -1.0f);
+    DetachPad(tPad);
+    Step(&t);
+    Step(&t);
+    Pad::SaveSettings(tSaved);
+}
+
 // A button or the right trigger, in SDL only: the event stays queued until the next pump.
 static void PadHold(const TestPad& tPad, bool bTrigger, bool bDown) {
     if (bTrigger) {
@@ -1111,6 +1188,7 @@ static int RunTests() {
     CheckDevices();
     CheckPads();
     CheckPadState();
+    CheckReset();
 
     Begin("clipboard");
     if (OpenClipboard(hWnd)) {

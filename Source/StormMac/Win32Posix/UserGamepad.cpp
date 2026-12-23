@@ -44,6 +44,23 @@ struct OpenedPad {
     SDL_JoystickID nId;
     uint32_t nButtons;  // ButtonBit mask, as PadRaw's
     float afAxes[Pad::kPadAxisCount];
+    uint32_t nStaleAxes;  // PadAxis mask: no report since a ResetPad, so read as at rest
+};
+
+// The axes of each stick and trigger, and the buttons they make.
+struct AxisControl {
+    uint32_t nAxes;  // PadAxis mask
+    uint32_t nButtons;
+};
+constexpr AxisControl kAxisControls[] = {
+    {1u << Pad::kAxisLeftX | 1u << Pad::kAxisLeftY,
+     Pad::ButtonBit(Pad::kPadLeftStickUp) | Pad::ButtonBit(Pad::kPadLeftStickDown) |
+         Pad::ButtonBit(Pad::kPadLeftStickLeft) | Pad::ButtonBit(Pad::kPadLeftStickRight)},
+    {1u << Pad::kAxisRightX | 1u << Pad::kAxisRightY,
+     Pad::ButtonBit(Pad::kPadRightStickUp) | Pad::ButtonBit(Pad::kPadRightStickDown) |
+         Pad::ButtonBit(Pad::kPadRightStickLeft) | Pad::ButtonBit(Pad::kPadRightStickRight)},
+    {1u << Pad::kAxisLeftTrigger, Pad::ButtonBit(Pad::kPadLT)},
+    {1u << Pad::kAxisRightTrigger, Pad::ButtonBit(Pad::kPadRT)},
 };
 
 Pad::InputDevice s_eDevice = Pad::kDeviceMouse;
@@ -53,7 +70,7 @@ uint64_t s_nHeld;                                    // the nDown it gave, relea
 OpenedPad s_aPads[16];
 OpenedPad* s_pPad;  // the active one
 uint32_t s_nTapped;  // buttons pressed since the last step, so a tap that is over before the step still counts
-uint32_t s_nBlocked;                                 // down at a ResetPad: no commands until up again
+uint32_t s_nBlocked;                                 // down at a ResetPad: no commands until seen up again
 
 Pad::CaptureResult s_eCapture = Pad::kCaptureOff;  // kCaptureCancelled: not yet reported
 Pad::CaptureState s_tCapture;
@@ -80,7 +97,20 @@ void ReadRaw(const OpenedPad* pPad, Pad::PadRaw* pRaw) {
     }
     pRaw->bConnected = true;
     pRaw->nButtons = pPad->nButtons;
-    SDL_memcpy(pRaw->afAxes, pPad->afAxes, sizeof(pRaw->afAxes));
+    for (int i = 0; i < Pad::kPadAxisCount; i++) {
+        pRaw->afAxes[i] = pPad->nStaleAxes & (1u << i) ? 0.0f : pPad->afAxes[i];
+    }
+}
+
+// The buttons of the sticks and triggers that are read as at rest without having been seen there.
+uint32_t StaleButtons(const OpenedPad* pPad) {
+    uint32_t nButtons = 0;
+    for (const AxisControl& t : kAxisControls) {
+        if (pPad && (pPad->nStaleAxes & t.nAxes)) {
+            nButtons |= t.nButtons;
+        }
+    }
+    return nButtons;
 }
 
 Pad::PadState Normalize(const Pad::PadRaw& tRaw) {
@@ -111,13 +141,15 @@ bool IsTouchHeld() {
     return false;
 }
 
-// The active pad's state for one step, the taps included.
+// The active pad's state for one step: the taps included, what was down at a ResetPad left out.
 Pad::PadState TakeState() {
     Pad::PadRaw tRaw;
     ReadRaw(s_pPad, &tRaw);
     Pad::PadState tState = Normalize(tRaw);
     tState.nButtons |= s_nTapped;
     s_nTapped = 0;
+    s_nBlocked &= tState.nButtons | StaleButtons(s_pPad);
+    tState.nButtons &= ~s_nBlocked;
     return tState;
 }
 
@@ -206,6 +238,12 @@ void OnAxisMotion(const SDL_GamepadAxisEvent& tAxis) {
         return;
     }
     pPad->afAxes[tAxis.axis] = SDL_clamp(tAxis.value / 32767.0f, -1.0f, 1.0f);
+    // A report of either axis speaks for the whole stick: SDL sends none for one that did not move.
+    for (const AxisControl& t : kAxisControls) {
+        if (t.nAxes & (1u << tAxis.axis)) {
+            pPad->nStaleAxes &= ~t.nAxes;
+        }
+    }
     if (s_pPad && pPad != s_pPad) {
         return;
     }
@@ -284,8 +322,6 @@ void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     PadState tState = {};
     if (s_eCapture != kCaptureWaiting) {
         tState = TakeState();
-        s_nBlocked &= tState.nButtons;
-        tState.nButtons &= ~s_nBlocked;
     }
     StepPadLogic(Logic(), tState, GetSettings(), eContext, nNowMs, pIntent);
 }
@@ -328,7 +364,11 @@ void ResetPad() {
     // The logic blocks only what a step has shown it, and a capture shows it nothing.
     PadRaw tRaw;
     ReadRaw(s_pPad, &tRaw);
-    s_nBlocked = Normalize(tRaw).nButtons;
+    s_nBlocked = Normalize(tRaw).nButtons | (s_nBlocked & StaleButtons(s_pPad));
+    // No input may follow for a while, and a stick let go in that time would keep its tilt.
+    for (OpenedPad& t : s_aPads) {
+        t.nStaleAxes = (1u << kPadAxisCount) - 1u;
+    }
     ResetPadLogic(Logic());
 }
 
