@@ -29,6 +29,7 @@ extern int gWaypointPhasePad0, gWaypointPhasePad1, gWaypointPhasePad2, gWaypoint
 #include "Source/D2Headers/d2_platform.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Client/Input/PanelTravel.h"
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -740,6 +741,38 @@ int PadGetWaypointTab() {
       return -1;
     }
     return (int)WaypointCurrentSelectedAct;
+}
+
+int PadListClosedWaypoints(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || !ui::GetUIFlag(UI_WAYPOINT)) {
+      return 0;
+    }
+
+    int nCount = 0;
+    for (int nIndex = 0; nIndex < MaximumAmountOfWaypointInSelectedAct && nIndex < (int)_countof(gaWaypointListEntries) && nCount < nMax; ++nIndex) {
+      if (!gaWaypointListEntries[nIndex].bActivated) {
+        const int nHitX = gaWaypointRowLayout[nIndex].nHitX + Inv::gnPanelOffsetX;
+        const int nHitY = gaWaypointRowLayout[nIndex].nHitY - Inv::gnPanelOffsetY;
+        pItems[nCount++] = {{nHitX + 1, nHitY + 1, nHitX + 0x118, nHitY + 0x1e}, ::Win32Posix::Pad::kSnapRow, nIndex};
+      }
+    }
+    return nCount;
+}
+
+int PadGetWaypointHere() {
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    D2RoomStrc* pRoom = pPlayer ? D2Common::Units::UnitGetRoom(pPlayer) : nullptr;
+    if (!pRoom || !ui::GetUIFlag(UI_WAYPOINT)) {
+      return -1;
+    }
+
+    const eD2LevelId eCurrentLevel = D2Common::DUNGEON::Dungeon::DrlgRoomGetLevelIdFromRoom(pRoom);
+    for (int nIndex = 0; nIndex < MaximumAmountOfWaypointInSelectedAct && nIndex < (int)_countof(gaWaypointListEntries); ++nIndex) {
+      if (gaWaypointListEntries[nIndex].eLevelId == eCurrentLevel) {
+        return nIndex;
+      }
+    }
+    return -1;
 }
 #endif
 

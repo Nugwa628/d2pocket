@@ -35,6 +35,9 @@
 #include "Source/D2Client/UI/QuestLog.data.h"
 #include "Source/D2Client/UI/ui.data.h"
 #include "Source/D2Headers/D2UnitAccess.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PanelTravel.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -2873,5 +2876,64 @@ void __stdcall QUESTLOG_ClearOpenState1() {
 static void * keep_004a18e0 = (0 ? (SetQuestLogActiveAct(*(uint32_t *)0), (void *)0) : (void *)0);
 static void * keep_004a1930 = (0 ? (FindQuestIndexByQuestId(*(int32_t *)0), (void *)0) : (void *)0);
 static void * keep_004a3070 = (0 ? (GetQuestIdByIcon(*(int32_t *)0), (void *)0) : (void *)0);
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static bool sPadIsActOpen(int nAct, bool bIsExpansion) {
+    static const eD2Quests aeGates[] = {QUEST_AbleGoToAct2, QUEST_AbleGoToAct3, QUEST_AbleGoToAct4, QUEST_TerrorsEnd};
+    D2BitBufferStrc* pQuests = npcmenu::GetQuestInfo();
+    if (nAct == 4 && !bIsExpansion) {
+      return false;
+    }
+    for (int nGate = 0; nGate < nAct; nGate++) {
+      if (!pQuests || !D2Common::QuestRecord::GetQuestState(pQuests, aeGates[nGate], QUESTSTATE_Completed)) {
+        return false;
+      }
+    }
+    return true;
+}
+
+int PadListQuestLog(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || !ui::GetUIFlag(UI_QUESTSCREEN)) {
+      return 0;
+    }
+
+    const int nOffX = Inv::gnPanelOffsetX;
+    const int nOffY = -Inv::gnPanelOffsetY;
+    int nCount = 0;
+    // From the table, as DrawQuest does it: its own list is the page before's until the next draw.
+    for (int nIndex = 0; nIndex < (int)_countof(gaQuestInfoTable) && nCount < nMax; nIndex++) {
+      const D2QuestLogInfoStrc& tInfo = gaQuestInfoTable[nIndex];
+      if (tInfo.nAct == gQuestLog.nQuestLogActiveAct_b && tInfo.bValid && tInfo.nIconIndex < 0x1b && tInfo.nQuestIndexInAct < _countof(gaQuestIconPositions)) {
+        const int nX = gaQuestIconPositions[tInfo.nQuestIndexInAct].nClickAreaX + nOffX;
+        const int nY = gaQuestIconPositions[tInfo.nQuestIndexInAct].nClickAreaY + nOffY;
+        pItems[nCount++] = {{nX, nY, nX + 0x38, nY + 0x34}, ::Win32Posix::Pad::kSnapOther, tInfo.nQuestIndexInAct};
+      }
+    }
+
+    const bool bIsExpansion = Fog::D2CheckExpansionGame() && GAME::Game::CheckExpansion();
+    const int nTabWidth = bIsExpansion ? 0x40 : 0x50;
+    for (int nAct = 0; nAct < 5 && nCount < nMax; nAct++) {
+      if (sPadIsActOpen(nAct, bIsExpansion)) {
+        const int nLeft = nAct * nTabWidth + nOffX;
+        pItems[nCount++] = {{nLeft + 1, nOffY, nLeft + nTabWidth, nOffY + 0x1c}, ::Win32Posix::Pad::kSnapTab, nAct};
+      }
+    }
+    if (nCount < nMax) {
+      pItems[nCount++] = {{nOffX + 0x116, nOffY + 0x188, nOffX + 0x139 + 1, nOffY + 0x1a9 + 1}, ::Win32Posix::Pad::kSnapButton, 0};
+    }
+    if (nCount < nMax) {
+      pItems[nCount++] = {{nOffX + 0xe6, nOffY + 0x187, nOffX + 0x103 + 1, nOffY + 0x1a7 + 1}, ::Win32Posix::Pad::kSnapButton, 1};
+    }
+    return nCount;
+}
+
+int PadGetQuestLogTab() {
+    return ui::GetUIFlag(UI_QUESTSCREEN) ? (int)gQuestLog.nQuestLogActiveAct_b : -1;
+}
+
+int PadGetShownQuest() {
+    return ui::GetUIFlag(UI_QUESTSCREEN) ? (int)gQuestLog.nQuestLogActiveAct : -1;
+}
+#endif
 
 } // namespace D2Client::UI::QuestLog
