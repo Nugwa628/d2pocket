@@ -307,6 +307,8 @@ void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 // Lets go of everything the pad holds: called on focus loss, and by whoever opens a modal screen.
 void ResetPad();
+// While a video plays, once a frame: whether A, B or Menu went down since the last call. A true lets go of the pad, so that press does nothing afterwards.
+bool TakeVideoSkip();
 
 // Raw capture for remapping: between Start and a result other than waiting the pad gives no commands.
 void StartCapture(Context eContext);
