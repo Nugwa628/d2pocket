@@ -313,25 +313,25 @@ void StepCaptureWait(uint64_t nNowMs) {
 
 struct Number {
     float* pfValue;
-    float fStep;
-    int nMin;  // in steps
+    float fPerUnit;  // steps in 1.0; a value is steps / fPerUnit, which hits the ini's limits exactly (18 / 20 is 0.9f, 18 * 0.05f is not)
+    int nMin;        // in steps
     int nMax;
 };
 
 Number NumberOf(Settings* pSettings, int nOption) {
     switch (nOption) {
         case kOptLeftDeadZone:
-            return {&pSettings->fLeftDeadZone, 0.05f, 0, 18};
+            return {&pSettings->fLeftDeadZone, 20.0f, 0, 18};
         case kOptRightDeadZone:
-            return {&pSettings->fRightDeadZone, 0.05f, 0, 18};
+            return {&pSettings->fRightDeadZone, 20.0f, 0, 18};
         case kOptTriggerPoint:
-            return {&pSettings->fTriggerPoint, 0.05f, 2, 18};
+            return {&pSettings->fTriggerPoint, 20.0f, 2, 18};
         case kOptPointerSpeed:
-            return {&pSettings->fPointerSpeed, 0.25f, 1, 12};
+            return {&pSettings->fPointerSpeed, 4.0f, 1, 12};
         case kOptTouchSize:
-            return {&pSettings->fTouchScale, 0.1f, 5, 15};
+            return {&pSettings->fTouchScale, 10.0f, 5, 15};
         case kOptTouchOpacity:
-            return {&pSettings->fTouchOpacity, 0.1f, 0, 10};
+            return {&pSettings->fTouchOpacity, 10.0f, 0, 10};
         default:
             return {};
     }
@@ -364,12 +364,12 @@ void ChangeOption(int nOption, int nStep, bool bWrap = false) {
     if (!tNumber.pfValue) {
         return;
     }
-    float fSteps = *tNumber.pfValue / tNumber.fStep;
+    float fSteps = *tNumber.pfValue * tNumber.fPerUnit;
     int nSteps = (int)(nStep > 0 ? floorf(fSteps + 0.01f) : ceilf(fSteps - 0.01f)) + nStep;
     if (bWrap && nSteps > tNumber.nMax) {
         nSteps = tNumber.nMin;
     }
-    float fValue = (float)SDL_clamp(nSteps, tNumber.nMin, tNumber.nMax) * tNumber.fStep;
+    float fValue = (float)SDL_clamp(nSteps, tNumber.nMin, tNumber.nMax) / tNumber.fPerUnit;
     if (fabsf(fValue - *tNumber.pfValue) > 0.001f) {
         *tNumber.pfValue = fValue;
         Accept(tNew);
