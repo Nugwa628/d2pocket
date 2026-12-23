@@ -712,7 +712,9 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
         return;
     }
 
-    if (s_tPress.eKind != kPressNone && !s_tPress.bReleased && IsReleased(tIntent, s_tPress.eCommand)) {
+    if (s_tPress.eKind != kPressNone && (tIntent.nCancelled & Pad::CommandBit(s_tPress.eCommand))) {
+        EndPress();  // taken away, not let go: a press still waiting must not act later
+    } else if (s_tPress.eKind != kPressNone && !s_tPress.bReleased && IsReleased(tIntent, s_tPress.eCommand)) {
         s_tPress.bReleased = true;
         if (s_tPress.bTaken) {
             EndPress();
