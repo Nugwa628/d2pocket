@@ -67,6 +67,7 @@ constexpr int kMeleeTiles = 10;
 constexpr int kInteractTiles = 8;
 constexpr float kTieTiles = 2.0f;
 constexpr float kConeDegrees = 20.0f;
+constexpr float kFacedDegrees = 15.0f;  // two things to interact with whose directions differ by less are faced alike
 
 // The row of the skill table in phase2-input.md, section 4, that the flags fall in.
 // Most spells have nRange 0 in the real data, so the other flags decide for them.
@@ -82,7 +83,7 @@ Direction2 ScreenToWorld(float fScreenX, float fScreenY);
 // The world direction turned by fDegrees; positive is clockwise on the screen. For sliding along walls.
 Direction2 TurnDirection(Direction2 tDir, float fDegrees);
 
-enum InteractClass : uint8_t {  // the order near-ties are broken in
+enum InteractClass : uint8_t {  // breaks a near-tie the facing does not
     kInteractNpc,
     kInteractObject,  // the player's own corpse too
     kInteractExit,

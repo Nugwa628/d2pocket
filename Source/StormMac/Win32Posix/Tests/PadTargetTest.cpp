@@ -157,12 +157,24 @@ void TestInteractables() {
     const Candidate aFar[] = {Thing(8.5f, 0, kInteractNpc)};
     PAD_CHECK(Interactable(aFar, kPlusX) == -1);
 
-    // The class decides a near-tie, over the facing: NPC, object, exit, item.
-    const Candidate aClasses[] = {Thing(3, 0, kInteractItem), Thing(0, 3, kInteractExit), Thing(-3, 0, kInteractObject), Thing(0, -4, kInteractNpc)};
-    PAD_CHECK(PickInteractable(aClasses, 4, Input(kPlusX, kNoStick, -1, kInteractTiles)) == 3);
-    PAD_CHECK(PickInteractable(aClasses, 3, Input(kPlusX, kNoStick, -1, kInteractTiles)) == 2);
-    PAD_CHECK(PickInteractable(aClasses, 2, Input(kPlusX, kNoStick, -1, kInteractTiles)) == 1);
-    PAD_CHECK(PickInteractable(aClasses, 1, Input(kPlusX, kNoStick, -1, kInteractTiles)) == 0);
+    // The one faced wins a near-tie, whatever its class.
+    const Candidate aTown[] = {Thing(3, 0, kInteractNpc), Thing(0, 3, kInteractObject)};
+    PAD_CHECK(Interactable(aTown, kPlusX) == 0);
+    PAD_CHECK(Interactable(aTown, {0, 1}) == 1);
+    const Candidate aCloserNpc[] = {Thing(1.5f, 0, kInteractNpc), Thing(0, 3, kInteractObject)};
+    PAD_CHECK(Interactable(aCloserNpc, {0, 1}) == 1);
+
+    // Faced alike, the class decides: NPC, object, exit, item. The same when none of them is in front.
+    const Candidate aClasses[] = {Thing(3, 0, kInteractItem), Thing(3, 0.2f, kInteractExit), Thing(4, 0, kInteractObject), Thing(4, 0.2f, kInteractNpc)};
+    for (const Direction2 tFacing : {kPlusX, Direction2{-1, 0}}) {
+        PAD_CHECK(PickInteractable(aClasses, 4, Input(tFacing, kNoStick, -1, kInteractTiles)) == 3);
+        PAD_CHECK(PickInteractable(aClasses, 3, Input(tFacing, kNoStick, -1, kInteractTiles)) == 2);
+        PAD_CHECK(PickInteractable(aClasses, 2, Input(tFacing, kNoStick, -1, kInteractTiles)) == 1);
+        PAD_CHECK(PickInteractable(aClasses, 1, Input(tFacing, kNoStick, -1, kInteractTiles)) == 0);
+    }
+    // An NPC faced alike but past the near-tie does not count.
+    const Candidate aPast[] = {Thing(2, 0, kInteractObject), Thing(4.5f, 0, kInteractNpc), Thing(0, 1, kInteractItem)};
+    PAD_CHECK(Interactable(aPast, kPlusX) == 0);
 
     const Candidate aLoot[] = {Thing(1, 0, kInteractNpc), Thing(-6, 0, kInteractItem), Thing(7, 0, kInteractItem)};
     PAD_CHECK(Interactable(aLoot, kPlusX) == 0);

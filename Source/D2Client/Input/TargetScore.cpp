@@ -170,9 +170,9 @@ int PickEnemy(const Candidate* pCandidates, int nCandidates, const ScoreInput& t
 }
 
 int PickInteractable(const Candidate* pCandidates, int nCandidates, const ScoreInput& tInput) {
-    const auto bBetter = [&](const Candidate& a, const Candidate& b) {
-        return a.eClass != b.eClass ? a.eClass < b.eClass : Alignment(a, tInput.tFacing) > Alignment(b, tInput.tFacing);
-    };
+    const auto bFacedMore = [&](const Candidate& a, const Candidate& b) { return Alignment(a, tInput.tFacing) > Alignment(b, tInput.tFacing); };
+    // How far off the facing it lies. Whatever is beside or behind the character is not faced at all, so it counts the same.
+    const auto fOffFacing = [&](const Candidate& c) { return acosf(fminf(fmaxf(Alignment(c, tInput.tFacing), 0.0f), 1.0f)); };
     // With the labels on: the items, then everything else.
     for (const bool bItemsOnly : {true, false}) {
         if (bItemsOnly && !tInput.bItemsFirst) {
@@ -182,10 +182,21 @@ int PickInteractable(const Candidate* pCandidates, int nCandidates, const ScoreI
             const auto bUse = [&](const Candidate& c) {
                 return c.bBlocked == bBlocked && (!bItemsOnly || c.eClass == kInteractItem) && Distance(c) <= tInput.fRangeTiles;
             };
-            const int nBest = PickNear(pCandidates, nCandidates, tInput.fTieTiles, bUse, bBetter);
-            if (nBest >= 0) {
-                return nBest;
+            int nBest = PickNear(pCandidates, nCandidates, tInput.fTieTiles, bUse, bFacedMore);
+            if (nBest < 0) {
+                continue;
             }
+            // The class decides only among those the character faces about as much as the best.
+            const float fNearest = Distance(pCandidates[PickNear(pCandidates, nCandidates, 0.0f, bUse, bFacedMore)]);
+            const float fLimit = fOffFacing(pCandidates[nBest]) + kFacedDegrees * kDegree;
+            for (int i = 0; i < nCandidates; i++) {
+                const Candidate& c = pCandidates[i];
+                if (bUse(c) && Distance(c) <= fNearest + tInput.fTieTiles && fOffFacing(c) <= fLimit &&
+                    (c.eClass < pCandidates[nBest].eClass || (c.eClass == pCandidates[nBest].eClass && bFacedMore(c, pCandidates[nBest])))) {
+                    nBest = i;
+                }
+            }
+            return nBest;
         }
     }
     return -1;
