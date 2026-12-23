@@ -506,6 +506,7 @@ struct TouchLayout {
     bool bSlots;  // menus, with bControls: the skill slots are there, as while the skill list is open
     bool bNewStats;   // game, with bControls: a button for the character sheet, as points wait to be spent
     bool bNewSkills;  // the same for the skill tree. Neither moves another control
+    int nGameHeight;  // the game's own height, game pixels: the slots stay above its skill list. 0 is taken as 600
 };
 
 // What the first finger off the controls does as the mouse, in this step. One that comes down outside rcPicture is ignored until it lifts.
