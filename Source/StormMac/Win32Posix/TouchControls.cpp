@@ -223,8 +223,13 @@ void OnSdlFinger(const SDL_TouchFingerEvent& tFinger) {
     tEvent.fY = tFinger.y * (float)nHeight;
     // A scripted finger has no time of its own.
     tEvent.nTimeMs = tFinger.timestamp ? tFinger.timestamp / SDL_NS_PER_MS : Pad::NowMs();
-    Pad::T().bTouched = true;
-    Pad::FeedFinger(Pad::T().pLogic, tEvent);
+    Pad::Touch& t = Pad::T();
+    Pad::FeedFinger(t.pLogic, tEvent);
+    // One in a black bar that nothing takes does not end a pad's use.
+    if (tEvent.ePhase == Pad::kFingerDown && (Pad::IsFingerTaken(t.pLogic, tEvent.nFinger) || !Pad::IsPadConnected())) {
+        Pad::NoteDeviceUse(Pad::kDeviceTouch);
+        t.bTouched = true;
+    }
 }
 
 namespace Pad {

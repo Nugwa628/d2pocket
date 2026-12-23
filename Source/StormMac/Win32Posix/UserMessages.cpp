@@ -371,9 +371,6 @@ void TranslateSdlEvent(const SDL_Event& tEvent) {
     case SDL_EVENT_FINGER_CANCELED:
         // SDL also makes fingers from the mouse and the pen, which arrive as the mouse already.
         if (tEvent.tfinger.touchID != SDL_MOUSE_TOUCHID && tEvent.tfinger.touchID != SDL_PEN_TOUCHID) {
-            if (tEvent.type == SDL_EVENT_FINGER_DOWN) {
-                Pad::NoteDeviceUse(Pad::kDeviceTouch);
-            }
             OnSdlFinger(tEvent.tfinger);
         }
         return;

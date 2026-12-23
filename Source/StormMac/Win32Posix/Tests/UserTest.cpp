@@ -2308,6 +2308,32 @@ static void CheckLatch() {
     SettleFingers(Pad::kContextGame);
 }
 
+// A pad's hints stay when a finger comes down in a black bar, where nothing takes it. The picture is as large as the window here, so the bar
+// is what lies outside the window.
+static void CheckBarFinger() {
+    Begin("a finger in a black bar with a pad");
+    MoveMouse();
+    TestPad tPad = AttachPad();
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
+    SettleFingers(Pad::kContextGame);
+    Check(Pad::ActiveDevice() == Pad::kDevicePad, "the pad is the device");
+    FingerTap(-20, 240);
+    SettleFingers(Pad::kContextGame);
+    Check(Pad::ActiveDevice() == Pad::kDevicePad, "and stays it");
+    FingerTap(330, 240);
+    Drain();
+    Check(Pad::ActiveDevice() == Pad::kDeviceTouch, "one in the picture counts");
+    SettleFingers(Pad::kContextGame);
+    DetachPad(tPad);
+    MoveMouse();
+    FingerTap(-20, 240);
+    Drain();
+    Check(Pad::ActiveDevice() == Pad::kDeviceTouch, "without a pad so does one in the bar");
+    MoveMouse();
+    SettleFingers(Pad::kContextGame);
+}
+
 static void CheckFingers() {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     CheckGameFingers();
@@ -2319,6 +2345,7 @@ static void CheckFingers() {
     CheckRemapFingers();
     CheckFingerControls();
     CheckLatch();
+    CheckBarFinger();
 }
 
 // The state of launch: only before the first SetBackQuits and HoldBack of the process.

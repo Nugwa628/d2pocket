@@ -536,6 +536,8 @@ void DestroyTouchLogic(TouchLogic* pLogic);
 void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout);
 // A finger's event, in the order they come. True when a control owns the finger.
 bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent);
+// Whether a finger that is down is on a control, the stick or the pointer. One that is ignored until it lifts is not.
+bool IsFingerTaken(const TouchLogic* pLogic, uint64_t nFinger);
 // One step: what the controls ask for (eDevice kDeviceTouch) and what the pointer finger does. Contexts change as in StepPadLogic.
 void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Intent* pIntent, TouchPointer* pPointer);
 // Lifts every finger and clears the latches; the next step reports the releases.

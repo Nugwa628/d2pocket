@@ -1309,6 +1309,16 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
     }
 }
 
+bool IsFingerTaken(const TouchLogic* pLogic, uint64_t nFinger) {
+    for (int i = 0; i < kMaxFingers; ++i) {
+        const FingerSlot& tSlot = pLogic->aFingers[i];
+        if (tSlot.bUsed && tSlot.nFinger == nFinger) {
+            return tSlot.eOwner != kOwnerIgnored;
+        }
+    }
+    return false;
+}
+
 bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
     if (!pLogic) {
         return false;
