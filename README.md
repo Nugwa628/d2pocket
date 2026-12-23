@@ -1,3 +1,49 @@
+# D2Pocket
+
+D2Pocket is an Android port of [Redivivus](https://github.com/jaenster/redivivus), which is Diablo II:
+Lord of Destruction 1.14d recovered as C++ source that builds. It runs the game natively through SDL3
+and the software renderer. It is not an official Redivivus build: please report Android problems here,
+not upstream.
+
+**State:** early. Single player starts, creates a character and plays in Act 1 on the x86_64 Android
+emulator (API 35), at tablet size and at the Pixel 6 Pro's 3120x1440. The arm64 build has not been
+run on a phone yet. There are no on-screen controls: a tap is a left click, and everything else needs
+a keyboard or mouse.
+
+**Bring your own game.** No game data and no builds are distributed here. You need your own, legally
+owned Diablo II: Lord of Destruction 1.14d.
+
+Building needs the Android SDK, NDK 27.2.12479018, a JDK, CMake and Ninja, and SDL 3.4.12 built once
+for each ABI from its source release:
+
+```sh
+export ANDROID_SDK_ROOT=/path/to/android-sdk
+for ABI in arm64-v8a x86_64; do
+  cmake -S SDL3-3.4.12 -B "sdl3-$ABI" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$ANDROID_SDK_ROOT/ndk/27.2.12479018/build/cmake/android.toolchain.cmake" \
+    -DANDROID_ABI="$ABI" -DANDROID_PLATFORM=android-26 \
+    -DCMAKE_INSTALL_PREFIX="$ANDROID_SDK_ROOT/sdl3-install/$ABI"
+  cmake --build "sdl3-$ABI" --target install
+done
+```
+
+Then build the APK for both ABIs and install it:
+
+```sh
+android/build-apk.sh
+adb install -r android/app/build/outputs/apk/debug/app-debug.apk
+```
+
+Start the app once so that it creates its folder, close it, then copy the MPQ archives of your
+installation in and start it again:
+
+```sh
+adb push d2data.mpq d2exp.mpq d2char.mpq d2sfx.mpq d2music.mpq d2speech.mpq d2video.mpq \
+  d2xmusic.mpq d2xtalk.mpq d2xvideo.mpq Patch_D2.mpq /sdcard/Android/data/com.d2pocket.app/files/
+```
+
+The rest of this file is Redivivus's own README.
+
 # Redivivus
 
 [![Discord](https://img.shields.io/badge/Discord-join%20the%20chat-5865F2?logo=discord&logoColor=white)](https://discord.gg/MHK2Dg9)
