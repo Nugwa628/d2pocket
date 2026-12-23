@@ -11,6 +11,7 @@
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Game/Msg.h"
+#include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/UI/CmdTbl.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -158,6 +159,11 @@ bool IsActionQueued(const D2UnitStrc* pPlayer) {
 
 bool IsMouseButtonHeld() {
     return GAME::Game::GetQueuedPrimaryClick() || GAME::Game::GetQueuedSecondaryClick();
+}
+
+// A held mouse button that attacks or casts. One that walks is none: a walk goes on past what is picked up.
+bool IsMouseActing() {
+    return GAME::Game::GetQueuedSecondaryClick() || (GAME::Game::GetQueuedPrimaryClick() && (GAME::Select::HasSelectedUnit() || GAME::Game::GetClickModifierDown()));
 }
 
 bool HoldsItem(const D2UnitStrc* pPlayer) {
@@ -740,7 +746,7 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
     StepWalk(pPlayer, tIntent, bWalking, nTick);
     StepShownTarget(pPlayer, tIntent);
     if (tIntent.eContext == Pad::kContextGame) {
-        StepAutoGold(nTick, s_tPress.eKind != kPressNone || IsActionQueued(pPlayer));
+        StepAutoGold(nTick, s_tPress.eKind != kPressNone || IsActionQueued(pPlayer) || IsMouseActing());
     }
 }
 
