@@ -361,7 +361,10 @@ void ResetTouch() {
     }
     DropPointer();
     T().bLost = false;
+    // The armed slot stays while the skill list is open: it is no finger, and the list arms one only as it opens.
+    const int nArmed = ArmedTouchSlot(T().pLogic);
     ResetTouchLogic(T().pLogic);
+    ArmTouchSlot(T().pLogic, nArmed);
 }
 
 void SetTouchView(const TouchView& tView) {

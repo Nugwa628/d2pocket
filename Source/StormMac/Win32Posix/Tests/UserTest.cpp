@@ -1977,6 +1977,24 @@ static void CheckFingerControls() {
     Turn(&t);
     Check(strcmp(Pad::TouchSlotName(2), "Slot") == 0 && !*Pad::TouchSlotName(-1) && !*Pad::TouchSlotName(Pad::kTouchSlots),
           "of the last view, never NULL");
+    Turn(&t);
+
+    Begin("fingers: the armed skill slot");
+    Check(Pad::GetTouchSlot() == -1, "none without the list");
+    tView.nArmSlot = 2;
+    Pad::SetTouchView(tView);
+    Turn(&t);
+    Check(Pad::GetTouchSlot() == 2, "the list opens with the one the game gives");
+    tView.nArmSlot = -1;
+    Pad::ResetTouch();
+    Check(Pad::GetTouchSlot() == 2, "kept as the fingers are lifted");
+    Pad::SetTouchView(tView);
+    Turn(&t);
+    Check(Pad::GetTouchSlot() == 2, "and while the list stays open");
+    Turn(&t);
+    Check(Pad::GetTouchSlot() == -1, "gone with the list");
+    Pad::ResetTouch();
+    Check(Pad::GetTouchSlot() == -1, "and it does not come back");
 
     Begin("fingers: a pad hides the controls");
     TestPad tPad = AttachPad();
