@@ -156,6 +156,9 @@ static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
         return;
     }
     Pad::NoteDeviceUse(Pad::kDeviceMouse);
+    if (tEvent.type != SDL_EVENT_KEY_DOWN) {
+        Pad::NoteMouseUse();
+    }
 }
 
 // The remapping screen keeps the mouse and the keyboard from the game while it is open, and Esc closes it. A release goes

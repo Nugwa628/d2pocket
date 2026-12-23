@@ -553,8 +553,9 @@ int ArmedTouchSlot(const TouchLogic* pLogic);
 // One step of the touch controls, called by every ReadIntent, also while the pad is active: taps still work then. Pointer fingers are
 // turned into synthetic mouse input in here.
 void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
-// The controls to draw now, for Overlay: none while a pad is connected or they are switched off, and none on a desktop before a
-// finger has touched. A forced view does not change it: Overlay lays that one out with a TouchLogic of its own.
+// The controls to draw now, for Overlay: none while a pad is connected or they are switched off, none after the mouse was used until the
+// next finger, and none on a desktop before the first. Fingers get none of them then either. A forced view does not change it: Overlay lays
+// that one out with a TouchLogic of its own.
 int GetTouchControls(TouchControl* pControls, int nMax);
 // Whether a control for eCommand is on the screen now: the game then hides its own small button for the same, or one that lies under it.
 inline bool IsTouchCommandShown(Command eCommand) {
@@ -580,6 +581,9 @@ inline bool IsTouchMainShown() {
 }
 // Whether a finger off the controls is the mouse now: the game's own selection and clicks then apply, as with a mouse.
 bool IsTouchPointerDown();
+// A real mouse moved, clicked or turned its wheel: the controls go. A key is no reason, as Android's screen keyboard sends keys too. Called
+// after NoteDeviceUse.
+void NoteMouseUse();
 // Lifts every finger: called on focus loss.
 void ResetTouch();
 

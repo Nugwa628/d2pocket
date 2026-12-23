@@ -24,7 +24,7 @@ struct PointerStep {
 
 struct Touch {
     TouchLogic* pLogic;
-    bool bTouched;  // a finger has been on the screen
+    bool bHidden;  // no controls: the mouse was used since the last finger, or on a desktop there was none yet
     Context eContext;  // of the last step, as the device
     InputDevice eDevice;
 
@@ -60,7 +60,12 @@ struct Touch {
 constexpr uint64_t kFrameWaitMs = 250;
 
 Touch& T() {
-    static Touch t = {CreateTouchLogic()};
+#ifdef __ANDROID__
+    constexpr bool kHidden = false;
+#else
+    constexpr bool kHidden = true;
+#endif
+    static Touch t = {CreateTouchLogic(), kHidden};
     return t;
 }
 
@@ -225,10 +230,10 @@ void OnSdlFinger(const SDL_TouchFingerEvent& tFinger) {
     tEvent.nTimeMs = tFinger.timestamp ? tFinger.timestamp / SDL_NS_PER_MS : Pad::NowMs();
     Pad::Touch& t = Pad::T();
     Pad::FeedFinger(t.pLogic, tEvent);
-    // One in a black bar that nothing takes does not end a pad's use.
+    // One in a black bar that nothing takes does not end a pad's use, but it brings back controls that were there.
     if (tEvent.ePhase == Pad::kFingerDown && (Pad::IsFingerTaken(t.pLogic, tEvent.nFinger) || !Pad::IsPadConnected())) {
         Pad::NoteDeviceUse(Pad::kDeviceTouch);
-        t.bTouched = true;
+        t.bHidden = false;
     }
 }
 
@@ -327,7 +332,7 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     TouchLayout tLayout;
     if (GetTouchLayout(&tLayout)) {
         const bool bNone = IsPadConnected() || IsRemapScreenOpen();  // that screen covers the controls: they must not take its taps
-        tLayout.bControls = GetSettings().bTouchControls && !bNone;
+        tLayout.bControls = GetSettings().bTouchControls && !bNone && !t.bHidden;
         tLayout.bMenuKeys = !GetSettings().bTouchControls && !bNone && t.eDevice == kDeviceTouch;
         tLayout.bGear = bView && t.tView.bEscMenu;
         tLayout.bSlots = t.bSlots;
@@ -360,12 +365,14 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
 }
 
 int GetTouchControls(TouchControl* pControls, int nMax) {
-#ifdef __ANDROID__
-    const bool bShown = true;
-#else
-    const bool bShown = T().bTouched;
-#endif
-    return bShown && !IsPadConnected() ? ListTouchControls(T().pLogic, pControls, nMax) : 0;
+    return !T().bHidden && !IsPadConnected() ? ListTouchControls(T().pLogic, pControls, nMax) : 0;
+}
+
+void NoteMouseUse() {
+    // Not while a finger on a control keeps the mouse out (NoteDeviceUse).
+    if (ActiveDevice() == kDeviceMouse) {
+        T().bHidden = true;
+    }
 }
 
 bool IsTouchPointerDown() {

@@ -2334,6 +2334,130 @@ static void CheckBarFinger() {
     SettleFingers(Pad::kContextGame);
 }
 
+// The mouse hides the touch controls, and the next finger shows them.
+static void CheckMouseHides() {
+    const UINT kLDown = 0x0201;
+    Pad::Intent t;
+    Pad::TouchControl tMain = {}, tOther;
+    const auto Show = [&] {
+        FingerTap(320, 100);
+        SettleFingers(Pad::kContextGame);
+    };
+    for (int k = 0; k < 3; k++) {
+        Begin(k == 0 ? "mouse after touch: it moves" : k == 1 ? "mouse after touch: it clicks" : "mouse after touch: its wheel");
+        Show();
+        Check(Pad::IsTouchMainShown() && FindTouchControl(Pad::kCmdSecondBar, &tMain), "a finger shows the controls");
+        if (k == 0) {
+            MoveMouse();
+        } else if (k == 1) {
+            PushButton(SDL_BUTTON_LEFT, true, 330, 240);
+            PushButton(SDL_BUTTON_LEFT, false, 330, 240);
+        } else {
+            PushWheel(1.0f, 0.0f, 330, 240);
+        }
+        Drain();
+        Check(!Pad::IsTouchMainShown() && !FindTouchControl(Pad::kCmdEscape, &tOther), "it hides them");
+        SettleFingers(Pad::kContextGame);
+        Check(!Pad::IsTouchMainShown(), "for good");
+    }
+
+    Begin("mouse after touch: a finger where a hidden control is");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, tMain.fX, tMain.fY);
+    int nDown = 0;
+    bool bCommand = false;
+    for (int i = 0; i < 4; i++) {
+        Turn(&t);
+        Pad::NoteFrameDrawn();
+        nDown += CountMsg(kLDown);
+        bCommand = bCommand || t.nDown || t.nPressed;
+    }
+    Check(nDown == 1 && !bCommand, "is the mouse in the picture");
+    Check(Pad::IsTouchMainShown(), "and brings the controls back");
+    Finger(SDL_EVENT_FINGER_UP, 1, tMain.fX, tMain.fY);
+    SettleFingers(Pad::kContextGame);
+    Finger(SDL_EVENT_FINGER_DOWN, 1, tMain.fX, tMain.fY);
+    Turn(&t);
+    Check(t.nDown & Pad::CommandBit(Pad::kCmdSecondBar), "the next finger there has the control");
+    Finger(SDL_EVENT_FINGER_UP, 1, tMain.fX, tMain.fY);
+    SettleFingers(Pad::kContextGame);
+    FingerTap(tMain.fX, tMain.fY);  // the latch off
+    SettleFingers(Pad::kContextGame);
+
+    Begin("mouse after touch: a key alone");
+    PushKey(SDL_SCANCODE_Q, SDLK_Q, true);
+    PushKey(SDL_SCANCODE_Q, SDLK_Q, false);
+    SettleFingers(Pad::kContextGame);
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse && Pad::IsTouchMainShown(), "leaves them");
+    MoveMouse();
+    Check(!Pad::IsTouchMainShown(), "the mouse after the key hides them");
+
+    Begin("mouse after touch: our own pointer");
+    Show();
+    Pad::SetPointer(200.0f, 150.0f);
+    Pad::SetPointerButton(Pad::kPointerLeft, true);
+    Pad::SetPointerButton(Pad::kPointerLeft, false);
+    SettleFingers(Pad::kContextGame);
+    Check(Pad::IsTouchMainShown(), "is no mouse");
+
+    Begin("mouse after touch: a finger on a control");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 100, 280);
+    Finger(SDL_EVENT_FINGER_MOTION, 1, 160, 280);
+    Turn(&t);
+    MoveMouse();
+    Turn(&t);
+    Check(Pad::IsTouchMainShown() && t.fMoveX > 0.5f, "keeps the mouse out");
+    Finger(SDL_EVENT_FINGER_UP, 1, 160, 280);
+    SettleFingers(Pad::kContextGame);
+
+    Begin("mouse after touch: a finger in a black bar");
+    MoveMouse();
+    SettleFingers(Pad::kContextGame);
+    Finger(SDL_EVENT_FINGER_DOWN, 1, -20, 280);
+    s_nLog = 0;
+    Drain();
+    Check(CountButtons() == 0, "is no click");
+    Turn(&t);
+    Check(Pad::ActiveDevice() == Pad::kDeviceTouch && Pad::IsTouchMainShown(), "brings the controls back");
+    const float afSlide[][2] = {{60, 280}, {140, 280}, {tMain.fX, tMain.fY}};
+    bCommand = false;
+    for (const auto& af : afSlide) {
+        Finger(SDL_EVENT_FINGER_MOTION, 1, af[0], af[1]);
+        for (int i = 0; i < 3; i++) {
+            Turn(&t);
+            bCommand = bCommand || t.nDown || t.nPressed || t.fMoveX != 0.0f || t.fMoveY != 0.0f || CountButtons() || Pad::IsTouchPointerDown();
+        }
+    }
+    Finger(SDL_EVENT_FINGER_UP, 1, tMain.fX, tMain.fY);
+    Turn(&t);
+    Check(!bCommand && !t.nDown && !t.nPressed && !t.nReleased && CountButtons() == 0, "and slides onto the stick and a button for nothing");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 100, 280);
+    Finger(SDL_EVENT_FINGER_MOTION, 1, 160, 280);
+    Turn(&t);
+    Check(t.fMoveX > 0.5f, "the next finger has the stick");
+    Finger(SDL_EVENT_FINGER_UP, 1, 160, 280);
+    SettleFingers(Pad::kContextGame);
+
+    Begin("mouse after touch: a finger in a black bar with a pad");
+    MoveMouse();
+    TestPad tPad = AttachPad();
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_LEFT_STICK, true);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_LEFT_STICK, false);
+    SettleFingers(Pad::kContextGame);
+    FingerTap(-20, 240);
+    SettleFingers(Pad::kContextGame);
+    DetachPad(tPad);
+    SettleFingers(Pad::kContextGame);
+    Check(!Pad::IsTouchMainShown(), "does not bring them back for when it is gone");
+}
+
+// Before the first finger and before the mouse has moved.
+static void CheckNoControlsYet() {
+    Begin("touch controls before the first finger");
+    SettleFingers(Pad::kContextGame);
+    Check(!Pad::IsTouchMainShown(), "a desktop shows none");
+    SettleFingers(Pad::kContextMenu);
+}
+
 static void CheckFingers() {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     CheckGameFingers();
@@ -2346,6 +2470,7 @@ static void CheckFingers() {
     CheckFingerControls();
     CheckLatch();
     CheckBarFinger();
+    CheckMouseHides();
 }
 
 // The state of launch: only before the first SetBackQuits and HoldBack of the process.
@@ -2405,6 +2530,7 @@ static int RunTests() {
     s_nWindowId = pWindow ? SDL_GetWindowID(pWindow) : 0;
     Drain();
     CheckLaunchBack();  // before anything has reported for the front end
+    CheckNoControlsYet();
 
     Begin("keys: a, with text input");
     PushKey(SDL_SCANCODE_A, SDLK_A, true);
