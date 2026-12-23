@@ -10,7 +10,1001 @@
 
 namespace PhoneSetup {
 
-const char* const kPage = "<!doctype html><title>D2Pocket</title>";
+const char* const kPage = R"PAGE(<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>D2Pocket</title>
+<link rel="icon" href="data:,">
+<style nonce="@NONCE@">
+:root {
+    color-scheme: light dark;
+    --back: #f7f3ea; --text: #2a2118; --dim: #6d5d43; --line: #d9cdb6;
+    --drop: #fffdf7; --dash: #a5803f; --over: #f3e6c8;
+    --edge: #8a6a32; --button: #4a3817; --main: #6b4f1f; --on-main: #fffdf7;
+    --track: #e5dccb; --bar: #a5803f; --warn: #8f2f14;
+}
+@media (prefers-color-scheme: dark) {
+    :root {
+        --back: #0d0a08; --text: #eddeba; --dim: #b9a57e; --line: #3b2e1c;
+        --drop: #1a130d; --dash: #8a6a32; --over: #2b2118;
+        --edge: #c9ab70; --button: #eddeba; --main: #c9ab70; --on-main: #1a130d;
+        --track: #2b2118; --bar: #c9ab70; --warn: #ff9d7a;
+    }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+    margin: 0; background: var(--back); color: var(--text);
+    font: 16px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; overflow-wrap: anywhere;
+}
+main { max-width: 960px; margin: 0 auto; padding: 26px; }
+h1 { margin: 0 0 4px; font-size: 24px; line-height: 1.25; }
+h2 { margin: 0 0 4px; font-size: 20px; line-height: 1.25; }
+h1:focus { outline: none; }
+p { margin: 0 0 8px; }
+.dim { color: var(--dim); font-size: 14px; }
+.warn { color: var(--warn); font-weight: 600; }
+button {
+    font: inherit; padding: 9px 16px; border: 1.5px solid var(--edge); border-radius: 10px;
+    background: transparent; color: var(--button); cursor: pointer;
+}
+button.main { background: var(--main); border-color: var(--main); color: var(--on-main); font-weight: 600; }
+#pin-send, #stop-go, #done-more { margin-top: 8px; }
+button:disabled { opacity: .55; cursor: default; }
+button:focus-visible, input:focus-visible { outline: 3px solid var(--bar); outline-offset: 2px; }
+.drop {
+    margin: 14px 0; padding: 30px 16px; text-align: center;
+    border: 2px dashed var(--dash); border-radius: 12px; background: var(--drop);
+}
+.drop.over { background: var(--over); border-style: solid; }
+.drop b { display: block; margin-bottom: 4px; font-size: 18px; }
+.drop button { margin-top: 12px; }
+.check { display: flex; gap: 10px; align-items: flex-start; margin: 0 0 12px; }
+.check input { width: 18px; height: 18px; margin: 3px 0 0; flex: none; accent-color: var(--main); }
+.check .dim { display: block; }
+#pin {
+    display: block; width: 100%; max-width: 270px; margin: 14px 0; padding: 10px 14px;
+    font: 600 32px ui-monospace, Consolas, Menlo, monospace; letter-spacing: .14em;
+    color: var(--text); background: var(--drop); border: 2px solid var(--edge); border-radius: 12px;
+}
+.row { display: flex; flex-wrap: wrap; gap: 4px 16px; justify-content: space-between; }
+.track { height: 12px; margin: 8px 0; border-radius: 6px; background: var(--track); overflow: hidden; }
+.track div { width: 0; height: 100%; background: var(--bar); }
+#progress { margin: 18px 0; }
+#characters { margin-top: 30px; padding-top: 24px; border-top: 1px solid var(--line); }
+#characters .drop { padding: 20px 16px; }
+#characters .drop b { font-size: 16px; }
+ul { list-style: none; margin: 10px 0; padding: 0; }
+#list li { display: flex; flex-wrap: wrap; gap: 0 14px; padding: 7px 0; border-bottom: 1px solid var(--line); }
+#list b { min-width: 9em; }
+.ask {
+    margin: 10px 0; padding: 12px 14px;
+    border: 1.5px solid var(--edge); border-radius: 10px; background: var(--drop);
+}
+.ask button { margin: 4px 8px 0 0; }
+.spoken { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+@media (max-width: 480px) {
+    main { padding: 18px 16px; }
+    .drop { padding: 22px 12px; }
+    #list b { min-width: 100%; }
+}
+</style>
+</head>
+<body>
+<main>
+<noscript><p>This page needs JavaScript. Turn it on in your browser, then load the page again.</p></noscript>
+
+<form id="view-pin" hidden>
+    <h1 tabindex="-1"><label for="pin">Type the PIN shown on your phone</label></h1>
+    <p id="pin-note" class="warn" role="alert"></p>
+    <input id="pin" type="text" inputmode="numeric" autocomplete="off" spellcheck="false" aria-describedby="pin-note">
+    <button id="pin-send" class="main" type="submit">Continue</button>
+</form>
+
+<section id="view-choose" hidden>
+    <h1 id="choose-title" tabindex="-1"></h1>
+    <p id="choose-text"></p>
+    <p id="choose-note" class="dim"></p>
+    <p id="choose-warn" class="warn" role="alert"></p>
+    <div id="game-drop" class="drop">
+        <b>Drag your Diablo II folder here</b>
+        <span class="dim">Usually C:\Program Files (x86)\Diablo II</span><br>
+        <button id="game-choose" type="button">Choose folder</button>
+        <input id="game-input" type="file" webkitdirectory multiple hidden>
+    </div>
+    <label class="check">
+        <input id="videos" type="checkbox">
+        <span>Cutscene videos (0.5 GB)<span class="dim">Cutscenes do not play in the app yet.</span></span>
+    </label>
+    <p class="dim">You need Diablo II with Lord of Destruction, version 1.14d. The files go only to your phone.</p>
+</section>
+
+<section id="view-send" hidden>
+    <h1 id="send-title" tabindex="-1">Copying to your phone</h1>
+    <div id="progress">
+        <div class="row"><span id="send-label"></span><span id="send-count"></span></div>
+        <div id="send-track" class="track" role="progressbar" aria-labelledby="send-title" aria-valuemin="0"
+             aria-valuemax="100"><div id="send-bar"></div></div>
+        <div class="row dim"><span id="send-bytes"></span><span id="send-speed"></span></div>
+    </div>
+    <p id="send-lost" class="warn" role="status"></p>
+    <p id="send-note"></p>
+    <p class="dim">Keep this page open, and the app open on your phone, until it is done.</p>
+</section>
+
+<section id="view-stop" hidden>
+    <h1 id="stop-title" tabindex="-1"></h1>
+    <p id="stop-text"></p>
+    <button id="stop-go" class="main" type="button"></button>
+</section>
+
+<section id="view-done" hidden>
+    <h1 tabindex="-1">Done. Press Play on your phone.</h1>
+    <p id="done-note"></p>
+    <button id="done-more" type="button">Send more files</button>
+</section>
+
+<section id="characters" aria-labelledby="characters-title" hidden>
+    <h2 id="characters-title">Characters</h2>
+    <p id="none">There are no characters on your phone yet.</p>
+    <ul id="list" aria-labelledby="characters-title"></ul>
+    <button id="backup" type="button">Download all</button>
+    <p id="backup-note" class="warn" role="alert"></p>
+    <div id="save-drop" class="drop">
+        <b>Drag save files here to put them on your phone</b>
+        <span class="dim">The files of a character (Name.d2s and the others with that name),
+            or a zip from “Download all”</span><br>
+        <button id="save-choose" type="button">Choose files</button>
+        <input id="save-input" type="file" accept=".d2s,.key,.map,.ma0,.ma1,.ma2,.ma3,.zip" multiple hidden>
+    </div>
+    <div id="questions"></div>
+    <ul id="results" role="status"></ul>
+</section>
+
+<p id="spoken" class="spoken" role="status"></p>
+</main>
+
+<script nonce="@NONCE@">
+"use strict";
+
+const kMaxChunk = 8 * 1024 * 1024;
+const kMaxCharacterBody = 1024 * 1024;
+const kMaxZip = 64 * 1024 * 1024;
+const kMaxDepth = 3;
+const kMaxEntries = 20000;
+const kStallMs = 20000;
+const kSettleMs = 60000;
+const kSaveTypes = ["d2s", "key", "map", "ma0", "ma1", "ma2", "ma3"];
+
+const $ = (id) => document.getElementById(id);
+const wait = (ms) => new Promise((done) => setTimeout(done, ms));
+
+// ---- Talking to the phone ----
+
+// kind: "token" (ask for the PIN), "lost" (no answer), "refused" (another answer), "unreadable" (a file on this PC).
+class Failure extends Error {
+    constructor(kind, name = "") {
+        super(kind);
+        this.kind = kind;
+        this.name = name;
+    }
+}
+
+let token = "";
+try { token = sessionStorage.getItem("d2p-token") || ""; } catch { /* storage is off: a reload asks again */ }
+
+function setToken(value) {
+    token = value;
+    try { sessionStorage.setItem("d2p-token", value); } catch { /* as above */ }
+}
+
+async function request(method, path, body, read = "json", timeout = kStallMs) {
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), timeout);
+    const headers = token ? { "X-D2P-Token": token } : {};
+    let status, answer;
+    try {
+        const response = await fetch(path, { method, headers, body, cache: "no-store", signal: stop.signal });
+        status = response.status;
+        answer = await (response.ok && read === "blob" ? response.blob() : response.json().catch(() => ({})));
+    } catch {
+        throw new Failure("lost");
+    } finally {
+        clearTimeout(timer);
+    }
+    if (status === 401) throw new Failure("token");
+    return { status, answer };
+}
+
+// XMLHttpRequest, as fetch does not tell how much of a body has gone out.
+function sendChunk(name, offset, blob, isLast, onProgress) {
+    return new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        let last = performance.now(), patience = kStallMs;
+        const timer = setInterval(() => {
+            if (performance.now() - last > patience) xhr.abort();
+        }, 1000);
+        const lost = () => reject(new Failure("lost"));
+        xhr.upload.onprogress = (event) => {
+            last = performance.now();
+            onProgress(Math.min(event.loaded, blob.size));
+        };
+        // The phone writes out the whole file and checks it before it answers.
+        xhr.upload.onload = () => {
+            if (isLast) patience = kSettleMs;
+        };
+        xhr.onload = () => {
+            if (xhr.status === 401) return reject(new Failure("token"));
+            let answer = {};
+            try { answer = JSON.parse(xhr.responseText); } catch { /* the status is enough */ }
+            resolve({ status: xhr.status, answer });
+        };
+        xhr.onerror = lost;
+        xhr.onabort = lost;
+        xhr.onloadend = () => clearInterval(timer);
+        xhr.open("POST", "/api/chunk?f=" + encodeURIComponent(name) + "&o=" + offset);
+        xhr.setRequestHeader("X-D2P-Token", token);
+        xhr.send(blob);
+    });
+}
+
+// ---- Views ----
+
+const views = ["pin", "choose", "send", "stop", "done"];
+let view = "";
+
+function show(name) {
+    if (view === name) return;
+    view = name;
+    for (const each of views) $("view-" + each).hidden = each !== name;
+    if (name !== "send") document.title = "D2Pocket";
+    if (name === "pin") $("characters").hidden = true;
+    (name === "pin" ? $("pin") : $("view-" + name).querySelector("h1")).focus();
+}
+
+// Empty lines take no room.
+function put(id, text) {
+    $(id).textContent = text || "";
+    $(id).hidden = !text && !$(id).hasAttribute("role");
+}
+
+// As the phone writes it: "1.5 GB", or "49 MB" for less than one.
+function amount(bytes, round = Math.round, giga = bytes >= 1e9) {
+    return giga ? (round(bytes / 1e8) / 10).toFixed(1) + " GB" : round(bytes / 1e6) + " MB";
+}
+
+// Where every failure ends that the code around it did not handle.
+function fail(error) {
+    if (!(error instanceof Failure)) throw error;
+    if (error.kind === "token") askPin("Please type the PIN again. Check the phone for a new PIN.");
+    else if (error.kind === "lost") showStop("Can’t reach your phone",
+        "Keep the app open on your phone, on the same Wi-Fi as this PC. Then try again.", "Try again", enter);
+    else showStop("That did not work", "Your phone did not take the files. Try again.", "Try again", enter);
+}
+
+function showStop(title, text, button, action) {
+    put("stop-title", title);
+    put("stop-text", text);
+    $("stop-go").textContent = button;
+    $("stop-go").onclick = action;
+    show("stop");
+}
+
+// ---- The PIN ----
+
+let pinBusy = false;
+
+function askPin(note) {
+    setToken("");
+    put("pin-note", note);
+    $("pin").value = "";
+    show("pin");
+}
+
+async function sendPin() {
+    const digits = $("pin").value.replace(/\D/g, "");
+    if (pinBusy) return;
+    if (digits.length !== 6) return put("pin-note", "The PIN has six digits.");
+    pinBusy = true;
+    $("pin").readOnly = true;
+    $("pin-send").disabled = true;
+    let right = false;
+    try {
+        for (;;) {
+            const { status, answer } = await request("POST", "/api/pin", digits);
+            if (status === 200) {
+                setToken(answer.token);
+                right = true;
+                break;
+            }
+            const wrong = "That PIN is not right. Check the phone for a new PIN.";
+            const ms = Math.max(Number(answer.wait) || 0, 250);
+            const until = ms > 2000 ? " You can try again in " + Math.ceil(ms / 1000) + " seconds." : "";
+            if (status === 403) put("pin-note", wrong + until);
+            else if (status === 429) put("pin-note", until.trim());
+            else throw new Failure("lost");
+            await wait(ms);
+            put("pin-note", status === 403 ? wrong : "");
+            if (status === 403) break;
+        }
+    } catch {
+        put("pin-note", "Can’t reach your phone. Check that it still shows a PIN, then try again.");
+    }
+    pinBusy = false;
+    $("pin").readOnly = false;
+    $("pin-send").disabled = false;
+    if (right) {
+        put("pin-note", "");
+        return enter();
+    }
+    $("pin").value = "";
+    $("pin").focus();
+}
+
+$("view-pin").addEventListener("submit", (event) => {
+    event.preventDefault();
+    sendPin();
+});
+$("pin").addEventListener("input", () => {
+    if ($("pin").value.replace(/\D/g, "").length === 6) sendPin();
+});
+
+// ---- After the PIN ----
+
+let files = [];     // as /api/status lists them
+let job = null;     // what is being sent, or stopped half-way
+
+async function readStatus() {
+    const { status, answer } = await request("GET", "/api/status");
+    if (status !== 200 || !Array.isArray(answer.files)) throw new Failure("refused");
+    files = answer.files;
+    return answer;
+}
+
+async function enter() {
+    try {
+        const status = await readStatus();
+        loadCharacters();
+        if (job && job.active) show("send");
+        else if (job) send(job);
+        else showStatus(status);
+    } catch (error) {
+        fail(error);
+    }
+}
+
+const hasAll = () => files.every((file) => file.optional || file.have);
+const fileName = (name) => name + ".mpq";
+
+function showStatus(status, note = "") {
+    put("done-note", note);
+    if (status.state === "ready") return show("done");
+    const told = ["missing", "badfile", "nospace"].includes(status.state);
+    showChoose(told ? status : {
+        text: hasAll() ? "Your phone has all the files it needs. You can send them again, or add the videos." :
+            status.state === "copying" ? "Choose the folder again to go on where it stopped." : "",
+    }, note);
+}
+
+function showChoose(words, note = "", warn = "") {
+    put("choose-title", words.title || "Send Diablo II to your phone");
+    put("choose-text", words.text);
+    put("choose-note", [words.note, note].filter(Boolean).join(" "));
+    put("choose-warn", warn);
+    show("choose");
+}
+
+$("done-more").onclick = () => showChoose({
+    text: "Your phone has all the files it needs. You can send them again, or add the videos.",
+});
+
+// ---- Finding the files ----
+
+// Each file found is {dir, depth, name, open}; open() gives its File. Only names are looked at here.
+
+function fromList(list) {
+    return Array.from(list, (file) => {
+        const parts = (file.webkitRelativePath || file.name).split("/");
+        return {
+            dir: parts.slice(0, -1).join("/"), depth: Math.max(0, parts.length - 2), name: file.name,
+            open: async () => file,
+        };
+    }).filter((file) => file.depth <= kMaxDepth);
+}
+
+// The entries of a drop. They are gone once the event is over, so this runs inside it.
+function dropped(transfer) {
+    const items = Array.from(transfer.items || []).filter((item) => item.kind === "file");
+    const entries = items.map((item) => item.webkitGetAsEntry && item.webkitGetAsEntry()).filter(Boolean);
+    return { entries, files: entries.length ? [] : fromList(transfer.files) };
+}
+
+function readFolder(entry, onEntry) {
+    const reader = entry.createReader();
+    return new Promise((done) => {
+        // A call returns 100 entries at most; an empty one is the end. A folder that can't be read counts as empty.
+        const next = () => reader.readEntries((entries) => {
+            if (!entries.length || !entries.every(onEntry)) return done();
+            next();
+        }, done);
+        next();
+    });
+}
+
+// Goes through the folders level by level, so that the limit cuts off the deepest ones.
+async function walk({ entries, files: found }, isWanted, maxDepth) {
+    let left = kMaxEntries;
+    const queue = [];
+    const take = (entry, dir, depth) => {
+        if (entry.isDirectory) {
+            if (depth <= maxDepth) queue.push({ entry, dir: dir + "/" + entry.name, depth });
+        } else if (isWanted(entry.name)) {
+            found.push({
+                dir, depth: Math.max(0, depth - 1), name: entry.name,
+                open: () => new Promise((done, failed) => entry.file(done, failed)),
+            });
+        }
+        return --left > 0;
+    };
+    for (const entry of entries) take(entry, "", 0);
+    for (let i = 0; i < queue.length && left > 0; i++) {
+        const { entry, dir, depth } = queue[i];
+        await readFolder(entry, (child) => take(child, dir, depth + 1));
+    }
+    return found.filter((file) => isWanted(file.name));
+}
+
+// The folder with the most of the wanted names, the shallowest of equals: a Map from short name to file.
+function pickFolder(found, wanted) {
+    const folders = new Map();
+    for (const file of found) {
+        const name = file.name.toLowerCase().replace(/\.mpq$/, "");
+        if (!wanted.has(name)) continue;
+        if (!folders.has(file.dir)) folders.set(file.dir, { depth: file.depth, files: new Map() });
+        const folder = folders.get(file.dir);
+        if (!folder.files.has(name)) folder.files.set(name, file);
+    }
+    let best = { depth: 0, files: new Map() };
+    for (const folder of folders.values()) {
+        const more = folder.files.size - best.files.size;
+        if (more > 0 || (more === 0 && folder.depth < best.depth)) best = folder;
+    }
+    return best.files;
+}
+
+const isMpq = (name) => /\.mpq$/i.test(name);
+
+let looking = false;
+
+async function takeGame(source) {
+    if (looking || (view !== "choose" && view !== "done")) return;
+    looking = true;
+    const wasFolder = source.entries.some((entry) => entry.isDirectory) || source.files.some((file) => file.dir);
+    if (view === "done") showChoose({});
+    put("choose-warn", "");
+    say("Looking for the files");
+    try {
+        const withVideos = $("videos").checked;
+        const wanted = new Set(files.filter((file) => withVideos || !file.optional).map((file) => file.name));
+        const picked = pickFolder(await walk(source, isMpq, kMaxDepth), wanted);
+        if (!picked.size && !wasFolder) {
+            return put("choose-warn",
+                "That is not a folder. Drag in the whole Diablo II folder, or use “Choose folder”.");
+        }
+        if (!picked.size && hasAll()) {
+            return put("choose-warn", "None of the files are in that folder. Choose your Diablo II folder.");
+        }
+        const next = { files: new Map(), bad: new Set(), notes: [], active: false };
+        for (const { name } of files) {
+            if (!picked.has(name)) continue;
+            const file = await picked.get(name).open().catch(() => { throw new Failure("unreadable", name); });
+            next.files.set(name, file);
+        }
+        if (withVideos && !files.some((file) => file.optional && picked.has(file.name))) {
+            next.notes.push("That folder has no cutscene videos. The game runs without them.");
+        }
+        job = next;
+        send(job);
+    } catch (error) {
+        if (error.kind === "unreadable") showUnreadable(error.name);
+        else fail(error);
+    } finally {
+        looking = false;
+    }
+}
+
+function showUnreadable(name) {
+    job = null;
+    showChoose({}, "", "Your PC can’t read " + fileName(name) + " any more. Check that the folder is still there, " +
+        "then choose it again.");
+}
+
+// ---- Sending ----
+
+const crcTable = Uint32Array.from({ length: 256 }, (_, n) => {
+    for (let bit = 0; bit < 8; bit++) n = n & 1 ? (n >>> 1) ^ 0xEDB88320 : n >>> 1;
+    return n;
+});
+
+function crc32(bytes) {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) crc = crcTable[(crc ^ bytes[i]) & 255] ^ (crc >>> 8);
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+}
+
+async function readBytes(name, blob) {
+    try {
+        return new Uint8Array(await blob.arrayBuffer());
+    } catch {
+        throw new Failure("unreadable", name);
+    }
+}
+
+// Where to go on in a file: the phone's offset, or 0 when what it has is of another file.
+async function startOffset(name, file, plan) {
+    const { offset = 0, tail = 0, crc = 0 } = plan;
+    if (offset <= 0 || offset >= file.size || tail <= 0 || tail > offset) return 0;
+    return crc32(await readBytes(name, file.slice(offset - tail, offset))) === crc >>> 0 ? offset : 0;
+}
+
+async function send(run) {
+    run.active = true;
+    run.begun = false;
+    run.samples = [];
+    put("send-lost", "");
+    put("send-note", run.notes.join(" "));
+    $("send-label").textContent = "";
+    $("send-count").textContent = "";
+    $("send-bytes").textContent = "";
+    $("send-speed").textContent = "";
+    show("send");
+    run.failures = 0;
+    try {
+        while (!await attempt(run)) {
+            run.failures++;
+            run.samples = [];
+            put("send-speed", "");
+            put("send-lost", "Connection lost. Trying again…");
+            await wait(Math.min(5000, 500 * 2 ** (run.failures - 1)));
+        }
+    } catch (error) {
+        run.active = false;
+        if (error.kind === "unreadable") showUnreadable(error.name);
+        else {
+            if (error.kind !== "token") job = null;
+            fail(error);
+        }
+    }
+    run.active = false;
+}
+
+// One go at everything that is left. False when the connection broke.
+async function attempt(run) {
+    try {
+        // After a break "waiting" means Cancel on the phone: begin would start the copy again against it.
+        if (run.failures && run.begun && (await readStatus()).state === "waiting") return stopped(run);
+        const names = [...run.files.keys()].filter((name) => !run.bad.has(name));
+        const list = names.map((name) => {
+            const file = run.files.get(name);
+            return name + " " + file.size + " " + Math.floor(file.lastModified) + "\n";
+        }).join("");
+        const { status, answer } = await request("POST", "/api/begin", list, "json", kSettleMs);
+        if (status === 507) return noSpace(run, answer);
+        if (status >= 500) return false;
+        if (status !== 200 || !Array.isArray(answer.files)) throw new Failure("refused");
+        run.begun = true;
+        const plans = new Map(answer.files.map((plan) => [plan.name, plan]));
+        run.sent = new Map(names.map((name) => {
+            const plan = plans.get(name) || {};
+            return [name, plan.skip ? run.files.get(name).size : plan.offset || 0];
+        }));
+        run.finished = new Set(names.filter((name) => (plans.get(name) || {}).skip));
+        for (const name of names) {
+            if (run.finished.has(name)) continue;
+            const outcome = await sendFile(run, name, plans.get(name) || {});
+            if (outcome === "cancelled") return stopped(run);
+            if (outcome.space) return noSpace(run, outcome.space);
+        }
+        const last = await readStatus();
+        put("send-lost", "");
+        job = null;
+        run.active = false;
+        showStatus(last, run.notes.join(" "));
+        return true;
+    } catch (error) {
+        if (error.kind === "lost") return false;
+        throw error;
+    }
+}
+
+async function sendFile(run, name, plan) {
+    const file = run.files.get(name);
+    let offset = await startOffset(name, file, plan);
+    progress(run, name, offset);
+    for (;;) {
+        const blob = file.slice(offset, offset + kMaxChunk);
+        let result;
+        try {
+            result = await sendChunk(name, offset, blob, offset + blob.size === file.size, (loaded) => {
+                put("send-lost", "");
+                progress(run, name, offset + loaded);
+            });
+        } catch (error) {
+            // The browser reports a file it can't read as a network error too.
+            if (error.kind === "lost") await readBytes(name, file.slice(offset, offset + 1));
+            throw error;
+        }
+        const { status, answer } = result;
+        if (status === 200) {
+            run.failures = 0;
+            if (answer.done) {
+                run.finished.add(name);
+                progress(run, name, file.size);
+                return "done";
+            }
+            if (!(answer.offset > offset && answer.offset < file.size)) throw new Failure("lost");
+            offset = answer.offset;
+        } else if (status === 409 && answer.error === "offset") {
+            const next = answer.offset;
+            // In place already: only the answer to its last piece was lost.
+            if (next === file.size) {
+                run.finished.add(name);
+                progress(run, name, next);
+                return "done";
+            }
+            if (next === offset || !(next >= 0 && next < file.size)) throw new Failure("lost");
+            offset = next;
+        } else if (status === 409) {
+            return "cancelled";
+        } else if (status === 422 || (status === 500 && answer.error === "write")) {
+            run.bad.add(name);
+            progress(run, name, file.size);
+            return "bad";
+        } else if (status === 507) {
+            return { space: answer };
+        } else {
+            throw new Failure(status >= 500 ? "lost" : "refused");
+        }
+        progress(run, name, offset);
+    }
+}
+
+function stopped(run) {
+    run.active = false;
+    showStop("Stopped on the phone", "What came in is kept. Continue goes on from there.", "Continue", () => {
+        run.bad.clear();
+        send(run);
+    });
+    return true;
+}
+
+function noSpace(run, { need = 0, free = 0 }) {
+    run.active = false;
+    showStop("There is not enough room on your phone", "The files need " + amount(need, Math.ceil) + ", and " +
+        amount(free, Math.floor) +
+        " is free. Make room on your phone, then try again.", "Try again", () => send(run));
+    return true;
+}
+
+function progress(run, name, bytes) {
+    run.sent.set(name, bytes);
+    let sum = 0, total = 0;
+    for (const [each, file] of run.files) {
+        total += file.size;
+        sum += run.bad.has(each) ? file.size : run.sent.get(each) || 0;
+    }
+    const label = (files.find((file) => file.name === name) || {}).label || fileName(name);
+    const percent = total ? Math.floor(100 * sum / total) : 0;
+    $("send-label").textContent = label;
+    $("send-count").textContent = (run.finished.size + run.bad.size) + " of " + run.files.size + " files";
+    $("send-bytes").textContent = amount(sum, Math.round, total >= 1e9).split(" ")[0] + " of " + amount(total);
+    $("send-bar").style.width = percent + "%";
+    $("send-track").setAttribute("aria-valuenow", percent);
+    document.title = percent + "% – D2Pocket";
+    speed(run, sum, total - sum);
+    const step = label + ", " + Math.floor(percent / 10) * 10 + " percent";
+    if (run.spoken !== step) say(run.spoken = step);
+}
+
+// Shown only while the last seconds and the last ten agree, and changed once a second.
+function speed(run, sum, left) {
+    const now = performance.now();
+    const samples = run.samples;
+    const last = samples[samples.length - 1];
+    if (last && now - last.now < 1000) return;
+    samples.push({ now, sum });
+    if (samples.length > 11) samples.shift();
+    if (samples.length < 5) return;
+    const rate = (from) => 1000 * (sum - from.sum) / (now - from.now);
+    const long = rate(samples[0]), short = rate(samples[samples.length - 4]);
+    if (!(long > 0 && short > long / 2 && short < long * 2)) return put("send-speed", "");
+    const minutes = Math.round(left / long / 60);
+    const time = minutes < 1 ? "less than a minute" :
+        minutes === 1 ? "about 1 minute" : "about " + minutes + " minutes";
+    put("send-speed", (long / 1e6).toFixed(long < 1e7 ? 1 : 0) + " MB/s, " + time + " left");
+}
+
+function say(text) {
+    $("spoken").textContent = text;
+}
+
+window.addEventListener("beforeunload", (event) => {
+    if (!job || !job.active) return;
+    event.preventDefault();
+    event.returnValue = "";
+});
+
+// ---- Characters ----
+
+async function loadCharacters() {
+    try {
+        const { status, answer } = await request("GET", "/api/characters");
+        if (status !== 200 || !Array.isArray(answer.characters)) return;
+        const list = answer.characters;
+        $("list").replaceChildren(...list.map((character) => {
+            const row = document.createElement("li");
+            const words = [character.name, character.class, "Level " + character.level];
+            if (character.hardcore) words.push("Hardcore");
+            row.append(...words.map((word, i) => {
+                const part = document.createElement(i ? "span" : "b");
+                part.textContent = word;
+                return part;
+            }));
+            return row;
+        }));
+        $("none").hidden = list.length > 0;
+        $("list").hidden = $("backup").hidden = !list.length;
+        $("characters").hidden = view === "pin";
+    } catch (error) {
+        // Without a list the part stays as it is; the game files matter more.
+        if (error.kind === "token") fail(error);
+    }
+}
+
+$("backup").onclick = async () => {
+    $("backup").disabled = true;
+    put("backup-note", "");
+    try {
+        const { status, answer } = await request("GET", "/api/backup", undefined, "blob", 120000);
+        if (status !== 200) throw new Failure("refused");
+        const day = new Date();
+        const two = (n) => String(n).padStart(2, "0");
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(answer);
+        link.download = "D2Pocket characters " + day.getFullYear() + "-" + two(day.getMonth() + 1) + "-" +
+            two(day.getDate()) + ".zip";
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+    } catch (error) {
+        if (error.kind === "token") fail(error);
+        else put("backup-note", "The download did not work. Try again.");
+    }
+    $("backup").disabled = false;
+};
+
+const isSave = (name) => kSaveTypes.includes(name.split(".").pop().toLowerCase()) && name.lastIndexOf(".") > 0;
+const isZip = (name) => /\.zip$/i.test(name);
+
+function result(text) {
+    const row = document.createElement("li");
+    row.textContent = text;
+    $("results").append(row);
+}
+
+// The entries of a zip as {dir, name, open}. Throws a sentence for the player.
+function readZip(bytes) {
+    const damaged = "is not a zip that this page can read.";
+    const zip = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
+    let end = bytes.length - 22;
+    const lowest = Math.max(0, end - 65535);
+    while (end >= lowest && zip.getUint32(end, true) !== 0x06054B50) end--;
+    if (end < lowest) throw damaged;
+    const count = zip.getUint16(end + 10, true);
+    let at = zip.getUint32(end + 16, true);
+    const found = [];
+    for (let i = 0; i < count; i++) {
+        if (at + 46 > end || zip.getUint32(at, true) !== 0x02014B50) throw damaged;
+        const flags = zip.getUint16(at + 8, true), method = zip.getUint16(at + 10, true);
+        const crc = zip.getUint32(at + 16, true), packed = zip.getUint32(at + 20, true);
+        const size = zip.getUint32(at + 24, true), nameSize = zip.getUint16(at + 28, true);
+        const more = zip.getUint16(at + 30, true) + zip.getUint16(at + 32, true);
+        const local = zip.getUint32(at + 42, true);
+        if (at + 46 + nameSize + more > end) throw damaged;
+        const path = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameSize)).split(/[\\/]/);
+        at += 46 + nameSize + more;
+        const name = path.pop();
+        if (!isSave(name)) continue;
+        if (method !== 0 || flags & 1 || packed !== size) {
+            throw "is compressed. Unzip it first, then drag in the files.";
+        }
+        if (local + 30 > end || zip.getUint32(local, true) !== 0x04034B50) throw damaged;
+        const start = local + 30 + zip.getUint16(local + 26, true) + zip.getUint16(local + 28, true);
+        if (start + size > end) throw damaged;
+        const data = bytes.subarray(start, start + size);
+        if (crc32(data) !== crc) throw "is damaged.";
+        found.push({ dir: path.join("/"), name, open: async () => new Blob([data]) });
+    }
+    return found;
+}
+
+let saveBusy = false;
+
+async function takeSaves(source) {
+    if (saveBusy || $("characters").hidden) return;
+    saveBusy = true;
+    $("save-choose").disabled = true;
+    $("results").replaceChildren();
+    try {
+        const all = await walk(source, () => true, 1);
+        const saves = all.filter((file) => isSave(file.name));
+        const zips = all.filter((file) => isZip(file.name));
+        for (const zip of zips) {
+            try {
+                const file = await zip.open();
+                if (file.size > kMaxZip) throw "is too large for a zip from this page.";
+                const entries = readZip(new Uint8Array(await file.arrayBuffer()));
+                if (!entries.length) throw "has no characters in it.";
+                for (const entry of entries) saves.push({ ...entry, dir: zip.dir + "/" + zip.name + "/" + entry.dir });
+            } catch (why) {
+                result(zip.name + " " + (typeof why === "string" ? why : "can’t be read."));
+            }
+        }
+        const others = all.filter((file) => !isSave(file.name) && !isZip(file.name));
+        if (others.length === 1) result(others[0].name + " is not a save file, so it was left out.");
+        else if (others.length) result(others.length + " other files are not save files, so they were left out.");
+        else if (!all.length) result("There are no save files in that folder.");
+
+        const groups = new Map();
+        for (const file of saves) {
+            const dot = file.name.lastIndexOf(".");
+            const base = file.name.slice(0, dot), type = file.name.slice(dot + 1).toLowerCase();
+            const key = file.dir + "/" + base.toLowerCase();
+            if (!groups.has(key)) groups.set(key, { name: base, files: new Map() });
+            const group = groups.get(key);
+            if (type === "d2s") group.name = base;
+            if (!group.files.has(type)) group.files.set(type, file);
+        }
+        for (const group of groups.values()) await takeCharacter(group);
+        await loadCharacters();
+    } catch (error) {
+        fail(error);
+    }
+    saveBusy = false;
+    $("save-choose").disabled = false;
+}
+
+async function takeCharacter({ name, files: parts }) {
+    if (!parts.has("d2s")) return result(name + ": " + name + ".d2s is not there, so it was left out.");
+    let body;
+    try {
+        const types = kSaveTypes.filter((type) => parts.has(type));
+        const data = [];
+        for (const type of types) data.push(await (await parts.get(type).open()).arrayBuffer());
+        const head = types.map((type, i) => type + " " + data[i].byteLength + "\n").join("") + "\n";
+        body = new Blob([head, ...data]);
+    } catch {
+        return result(name + ": your PC can’t read its files.");
+    }
+    if (body.size > kMaxCharacterBody) return result(name + ": the files are too large for a character.");
+    await sendCharacter(name, body, false);
+}
+
+async function sendCharacter(name, body, replace) {
+    let status, answer;
+    try {
+        ({ status, answer } = await request("POST",
+            "/api/character?n=" + encodeURIComponent(name) + "&r=" + (replace ? 1 : 0), body));
+    } catch (error) {
+        if (error.kind === "token") throw error;
+        return result(name + ": the connection was lost. Send it again.");
+    }
+    if (status === 200) {
+        result(name + (answer.kept ? " was replaced. The old one is kept on the phone." : " was added."));
+    } else if (status === 409 && answer.error === "exists" && !replace) {
+        ask(name, body);
+    } else if (status === 507) {
+        result(name + ": there is not enough room on your phone.");
+    } else if (status === 422) {
+        result(name + " is damaged or not a Diablo II character, so it was refused.");
+    } else {
+        result(name + ": your phone did not take it.");
+    }
+}
+
+function ask(name, body) {
+    const box = document.createElement("div");
+    const text = document.createElement("p");
+    const yes = document.createElement("button");
+    const no = document.createElement("button");
+    box.className = "ask";
+    box.setAttribute("role", "group");
+    box.setAttribute("aria-label", name);
+    text.setAttribute("role", "alert");
+    yes.type = no.type = "button";
+    yes.textContent = "Replace";
+    no.textContent = "Keep the phone’s";
+    const answered = async (replace) => {
+        yes.disabled = no.disabled = true;
+        try {
+            if (replace) {
+                await sendCharacter(name, body, true);
+                await loadCharacters();
+            } else {
+                result(name + " was skipped. The one on your phone stays.");
+            }
+        } catch (error) {
+            fail(error);
+        }
+        box.remove();
+        ($("questions").querySelector("button") || $("save-choose")).focus();
+    };
+    yes.onclick = () => answered(true);
+    no.onclick = () => answered(false);
+    box.append(text, yes, no);
+    $("questions").append(box);
+    text.textContent = name + " is already on your phone. Replace it? The old one is kept as a backup on the phone.";
+}
+
+// ---- Choosing and dropping ----
+
+function chooser(button, input, take) {
+    $(button).onclick = () => $(input).click();
+    $(input).onchange = () => {
+        const found = fromList($(input).files);
+        $(input).value = "";
+        if (found.length) take({ entries: [], files: found });
+    };
+}
+chooser("game-choose", "game-input", takeGame);
+chooser("save-choose", "save-input", takeSaves);
+
+// The drop area under the pointer, or the only one that can take something; null for none.
+function dropArea(event) {
+    if (view === "pin") return null;
+    if (event.target instanceof Element && event.target.closest("#characters")) return $("save-drop");
+    return view === "choose" || view === "done" ? $("game-drop") : null;
+}
+
+function mark(area) {
+    for (const each of [$("game-drop"), $("save-drop")]) each.classList.toggle("over", each === area);
+}
+
+// On the whole window: a file that lands beside the areas must not make the browser open it.
+for (const type of ["dragenter", "dragover"]) {
+    window.addEventListener(type, (event) => {
+        event.preventDefault();
+        const area = dropArea(event);
+        if (event.dataTransfer) event.dataTransfer.dropEffect = area ? "copy" : "none";
+        mark(area);
+    });
+}
+window.addEventListener("dragleave", (event) => {
+    if (!event.relatedTarget) mark(null);
+});
+window.addEventListener("drop", (event) => {
+    event.preventDefault();
+    mark(null);
+    const area = dropArea(event);
+    if (!area || !event.dataTransfer) return;
+    const source = dropped(event.dataTransfer);
+    const names = [...source.entries, ...source.files].map((file) => file.name);
+    if (!names.length) return;
+    const onlySaves = !source.entries.some((entry) => entry.isDirectory) &&
+        names.every((name) => isSave(name) || isZip(name));
+    if (area === $("save-drop") || onlySaves) takeSaves(source);
+    else takeGame(source);
+});
+
+if (token) enter();
+else askPin("");
+</script>
+</body>
+</html>
+)PAGE";
 
 }  // namespace PhoneSetup
 
