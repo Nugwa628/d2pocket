@@ -114,6 +114,8 @@ bool AimPoint(const Aim& tAim, int nTiles, int nMaxTiles, int* pnX, int* pnY);
 void ShowTarget(D2UnitStrc* pUnit);
 // Gives the selection back to the mouse: once on release, and once when the mouse takes over.
 void ClearTarget();
+// Before a mouse button's or a finger's press reads the selection: a target shown here is no choice of the pointer's, so the game looks under it now.
+void SelectForClick();
 
 // ---- Input.cpp (W7, then W10, W13) ----
 

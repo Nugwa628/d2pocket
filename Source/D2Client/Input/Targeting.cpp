@@ -207,6 +207,9 @@ Direction2 MoveOrFacing(D2UnitStrc* pPlayer, const Aim& tAim) {
 // The exit whose tiles ShowTarget lit up.
 UnitRef s_tLitExit;
 
+bool s_bShown;     // ShowTarget made the selection, and ClearTarget has not ended it
+UnitRef s_tShown;  // none: it showed that there is no target
+
 // Clearing the selection leaves an exit's tiles lit; only selecting something else in its place puts them out.
 void PutOutExit(const D2UnitStrc* pNext) {
     D2UnitStrc* pExit = FindUnit(s_tLitExit);
@@ -369,13 +372,34 @@ bool AimPoint(const Aim& tAim, int nTiles, int nMaxTiles, int* pnX, int* pnY) {
 }
 
 void ShowTarget(D2UnitStrc* pUnit) {
+    // A held mouse button acts on the selection: it keeps the one its press took, also while a stick is tilted.
+    if (GAME::Game::GetQueuedPrimaryClick() || GAME::Game::GetQueuedSecondaryClick()) {
+        return;
+    }
     PutOutExit(pUnit);
     GAME::Select::UpdateUnitSelection(pUnit);
+    s_bShown = true;
+    s_tShown = RefUnit(pUnit);
 }
 
 void ClearTarget() {
     PutOutExit(nullptr);
     GAME::Select::ClearSelectedUnit();
+    s_bShown = false;
+}
+
+void SelectForClick() {
+    if (!s_bShown) {
+        return;
+    }
+    s_bShown = false;
+    // Another unit was selected since then, as the item label under the pointer is while it is drawn.
+    const UnitRef tNow = RefUnit(GAME::Select::GetSelectedUnit());
+    if (tNow.nType != -1 && (tNow.nType != s_tShown.nType || tNow.nGUID != s_tShown.nGUID)) {
+        return;
+    }
+    ClearTarget();
+    GAME::Select::UpdateSelectedUnit();
 }
 
 }  // namespace D2Client::Input
