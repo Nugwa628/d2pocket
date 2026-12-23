@@ -7,6 +7,7 @@
 #include <math.h>
 #include <stdlib.h>
 
+#include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Game/Msg.h"
@@ -85,8 +86,9 @@ struct Goal {
 
 // What the left stick last asked for.
 struct Walk {
-    bool bActive = false;
-    bool bSent = false;  // the last PadMove found a way
+    bool bActive = false;  // a stop is owed once the stick rests
+    bool bSent = false;    // the last PadMove found a way
+    Goal tGoal = {};       // of the last PadMove: with another goal it is no longer the stick's walk
     bool bRun = false;
     Direction2 tDir = {};
     Direction2 tWay = {};  // where the character was really sent: along a wall it is not tDir
@@ -499,6 +501,7 @@ void SendWalk(D2UnitStrc* pPlayer, Direction2 tDir, uint32_t nTick) {
         }
         if (eResult == PAD_MOVE_SENT) {
             s_tWalk.tWay = tWay;
+            s_tWalk.tGoal = WalkGoal(pPlayer);
             s_tWalk.fSide = fTurn == 0.0f ? s_tWalk.fSide : fTurn > 0.0f ? 1.0f : -1.0f;
             break;
         }
@@ -535,9 +538,9 @@ WayPoint PathAhead(D2UnitStrc* pPlayer, float fTiles) {
     return {static_cast<int>(lroundf(fX)), static_cast<int>(lroundf(fY)), fDone};
 }
 
-// A move to a point close ahead, on the path first (straight on there may be a wall), takes the place of the long one.
+// A move to a point close ahead, on the path first, takes the place of the long one, but never of what a click has begun.
 void StopWalk(D2UnitStrc* pPlayer, bool bWalking, uint32_t nTick) {
-    if (!bWalking || IsActionQueued(pPlayer) || IsMouseButtonHeld()) {
+    if (!bWalking || IsActionQueued(pPlayer) || !SameGoal(WalkGoal(pPlayer), s_tWalk.tGoal)) {
         s_tWalk.bActive = false;
         return;
     }
@@ -556,6 +559,9 @@ void StopWalk(D2UnitStrc* pPlayer, bool bWalking, uint32_t nTick) {
         if (eResult == PAD_MOVE_SENT && PathAhead(pPlayer, kRunTiles).fTiles <= kMaxStopTiles) {
             s_tWalk.bActive = false;
             return;
+        }
+        if (eResult == PAD_MOVE_SENT) {
+            s_tWalk.tGoal = WalkGoal(pPlayer);
         }
     }
     s_tWalk.bStopTried = true;
@@ -686,6 +692,11 @@ void PressCommand(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command 
     }
 }
 
+// False from the moment the game is being left until the next one is loaded.
+bool IsPlaying() {
+    return GetPlayerUnitUI() && GAME::Game::ServerLoadingComplete && !GAME::Game::GetExitFlag3();
+}
+
 }  // namespace
 
 void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
@@ -730,6 +741,10 @@ void ReleaseActions() {
     EndPress();
     s_tApproach = {};
     HideTarget();
+    // Ticks start again in the next game. The mouse taking over leaves the stop owed: the character would walk on by itself.
+    if (!IsPlaying()) {
+        s_tWalk = {};
+    }
 }
 
 }  // namespace D2Client::Input
