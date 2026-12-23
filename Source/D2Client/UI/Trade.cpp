@@ -6,6 +6,7 @@
 #include "Source/D2Client/Sound/Sound.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -193,7 +194,7 @@ int __stdcall DrawAgreeToTrade() {
       return 0;
     }
 
-    Dialog::gpTradeAgreeDialog = Dialog::AllocDialogStrc(0x140, 100, GetPlayerGoldAmount, GetPlayerGoldAmount, 0, 1, 1, 0, 0, 0, 1);
+    Dialog::gpTradeAgreeDialog = Dialog::AllocDialogStrc(0x140 + WideArtOffsetX(), 100, GetPlayerGoldAmount, GetPlayerGoldAmount, 0, 1, 1, 0, 0, 0, 1);
     Dialog::SetHighlightStyle(Dialog::gpTradeAgreeDialog, 1);
     Dialog::AddStringData(Dialog::gpTradeAgreeDialog, D2Lang::StrTable::strtable::GetLocaleString(0xfca), 0xf, 0, 0, 1, 0, 0);
     int32_t nLineNum = 1;
@@ -223,7 +224,7 @@ void __stdcall HandleTradeCancel() {
       exit(-1);
     }
 
-    Dialog::gpTradeCancelDialog = Dialog::AllocDialogStrc(0x140, 100, GetPartnerGoldAmount, GetPartnerGoldAmount, 0, 1, 1, 0, 0, 0, 1);
+    Dialog::gpTradeCancelDialog = Dialog::AllocDialogStrc(0x140 + WideArtOffsetX(), 100, GetPartnerGoldAmount, GetPartnerGoldAmount, 0, 1, 1, 0, 0, 0, 1);
     Dialog::SetHighlightStyle(Dialog::gpTradeCancelDialog, 1);
     Dialog::AddStringData(Dialog::gpTradeCancelDialog, D2Lang::StrTable::strtable::GetLocaleString(0xfcb), 0xf, 0, 0, 1, 0, 0);
     int32_t nOnClickParam = 1;

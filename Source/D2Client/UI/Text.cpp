@@ -23,6 +23,7 @@
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/ListBox/ListBoxWrapper.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -2852,7 +2853,7 @@ void __stdcall DrawPartyMessages() {
     ScreenMessage_t* pMessage = gTextState.tScreenPartyMessages.pHead;
     int32_t nScreenX = 15;
     if (ui::GetUIFlag(UI_NEWSTATS) || ui::GetUIFlag(UI_QUESTLOG)) {
-      nScreenX = 100;
+      nScreenX = 100 + WideArtOffsetX();
     }
 
     if (pMessage) {
@@ -6894,7 +6895,7 @@ void __fastcall ShowStaticTextPopup(uint16_t wStringId) {
     gTextState.pTextStaticPopupBox = 1;
     gTextState.bTextStaticPopupActive = 1;
     gTextState.aTextStaticPopupRect[1] = 100 - (uint32_t)(gpStaticTextPopup->nHeight >> 2);
-    gTextState.aTextStaticPopupRect[0] = 0x140 - (uint32_t)(gpStaticTextPopup->nWidth >> 1);
+    gTextState.aTextStaticPopupRect[0] = 0x140 + WideArtOffsetX() - (uint32_t)(gpStaticTextPopup->nWidth >> 1);
 }
 
 using ::D2Common::Units::GetClassIdInline;

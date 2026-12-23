@@ -51,6 +51,7 @@
 #include "Source/D2Client/UI/Trade.h"
 #include "Source/D2Client/UI/UseItem.h"
 #include "Source/D2Client/UI/Waypoint.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Monster.h"
@@ -4105,7 +4106,7 @@ void __stdcall DrawArenaKillCount() {
     Fog::File::CONTAINER_InitializeBuffer(wszScoreText, 2, 0xc, D2Lang::Unicode::UNISYS::StringZeroOneWCHAR);
     /* LPCSTR param_2 for wsprintfA */ /* LPSTR param_1 for wsprintfA */ wsprintfA(szScoreText, "%d", nArenaScore);
     D2Lang::Unicode::UNISYS::win2Unicode(wszScoreText, szScoreText, _countof(wszScoreText));
-    D2Win::Src::D2WinFont::D2WinFontDrawText(wszScoreText, 600, 0x19, 4, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszScoreText, 600 + WideArtOffsetX(), 0x19, 4, 0);
 }
 
 void __stdcall DrawPartyRoster() {
@@ -4451,7 +4452,7 @@ void __fastcall ShowGoldTransactionDialog(int32_t nTransactionType) {
     }
 
     gnGoldDialogTransactionType = nTransactionType;
-    Dialog::gpDialog = Dialog::AllocDialogStrcWithBackground(215, 140, DialogCloseCallback, nullptr, 0, 1);
+    Dialog::gpDialog = Dialog::AllocDialogStrcWithBackground(215 + WideArtOffsetX(), 140, DialogCloseCallback, nullptr, 0, 1);
     Dialog::SetHighlightStyle(Dialog::gpDialog, 1);
     D2Win::Src::D2WinFont::SetAndReturnLastFont(1);
     Fog::File::CONTAINER_InitializeBuffer(wszPromptText, 2, 0x100, D2Lang::Unicode::UNISYS::StringZeroOneWCHAR);
@@ -4474,18 +4475,18 @@ void __fastcall ShowGoldTransactionDialog(int32_t nTransactionType) {
         pWordWrapLine = pNextWordWrapLine;
     }
 
-    gpCurrentDialog = (::SpinnerWrapper*)new SpinnerWrapperClass(0xdf, 0xdb, 0, (fpSpinnerRepeatAction)GoldDialogScrollCallback);
+    gpCurrentDialog = (::SpinnerWrapper*)new SpinnerWrapperClass(0xdf + WideArtOffsetX(), 0xdb, 0, (fpSpinnerRepeatAction)GoldDialogScrollCallback);
     Dialog::AllocDialogSub(Dialog::gpDialog, gpCurrentDialog, 0, 0);
-    gpDialogDefaultActionCallback = (::EditBoxWrapper*)new EditBoxWrapperClass(0x102, 0xe4, 100, 1, pnCurrentGold, 10, GoldInputOnEnterCallback, 1);
+    gpDialogDefaultActionCallback = (::EditBoxWrapper*)new EditBoxWrapperClass(0x102 + WideArtOffsetX(), 0xe4, 100, 1, pnCurrentGold, 10, GoldInputOnEnterCallback, 1);
     Dialog::AllocDialogSub(Dialog::gpDialog, gpDialogDefaultActionCallback, 0, 0);
     if (gpDialogDefaultActionCallback) {
         gpDialogDefaultActionCallback->pVtable->SetKeyRepeat(gpDialogDefaultActionCallback, 1);
     }
 
-    gpUiGoldTransactionDialog = (::ButtonWrapper*)new ButtonWrapperClass(0xfa, 0x11f, 0, GoldDialogConfirmCallback);
+    gpUiGoldTransactionDialog = (::ButtonWrapper*)new ButtonWrapperClass(0xfa + WideArtOffsetX(), 0x11f, 0, GoldDialogConfirmCallback);
     Dialog::AllocDialogSub(Dialog::gpDialog, gpUiGoldTransactionDialog, 0, 0);
     gpUiGoldTransactionDialog->pVtable->SetAccelerator(gpUiGoldTransactionDialog, 1);
-    gpUiGoldDialogCancelButton = (::ButtonWrapper*)new ButtonWrapperClass(0x163, 0x11f, 1, ButtonCallbackCloseDialog);
+    gpUiGoldDialogCancelButton = (::ButtonWrapper*)new ButtonWrapperClass(0x163 + WideArtOffsetX(), 0x11f, 1, ButtonCallbackCloseDialog);
     Dialog::AllocDialogSub(Dialog::gpDialog, gpUiGoldDialogCancelButton, 0, 0);
     if (nTransactionType == 2) {
         Trade::CancelTrade();
@@ -6166,6 +6167,25 @@ void __stdcall FreeDraw() {
     ui::ControlConfigShutdown();
 }
 
+#if D2_BACKEND_POSIX
+// Blackens the world left showing between an open side panel and the edge of a wide view.
+static void sDrawWidePanelStrips() {
+    const int nWidth = WideArtOffsetX();
+    if (nWidth <= 0) {
+      return;
+    }
+
+    const uint32_t eBorderType = Path::DrawGetTypeOfBorder();
+    const int nHeight = Inv::ScreenSizeY - 0x2f;
+    if (eBorderType == 2 || eBorderType == 3) {
+      Engine::Gfx::DrawSolidRectExBySize(0, 0, nWidth, nHeight, 0, DRAW_SOLID);
+    }
+    if (eBorderType == 1 || eBorderType == 3) {
+      Engine::Gfx::DrawSolidRectExBySize(ui::ScreenSizeX - nWidth, 0, nWidth, nHeight, 0, DRAW_SOLID);
+    }
+}
+#endif
+
 // UI rendering layer. Drawn AFTER world, BEFORE cursor.
 // All 38 UI panels: inventory, stats, skills, menus, tooltips, automap, chat.
 // GFX_bShowUIFlag controls visibility. UI drawn in screen space (not world).
@@ -6185,7 +6205,7 @@ void __fastcall DrawUI(D2GameViewStrc * pGameView) {
     DWORD dwResolutionMode;
     dwResolutionMode = D2gfx::D2GFX::GetResolutionMode();
     if (dwResolutionMode == 2) {
-      Inv::gnPanelOffsetX = 80;
+      Inv::gnPanelOffsetX = 80 + WideArtOffsetX();
       Inv::gnPanelOffsetY = -60;
     } else {
       Inv::gnPanelOffsetX = 0;
@@ -6224,6 +6244,10 @@ void __fastcall DrawUI(D2GameViewStrc * pGameView) {
     if (GFX_bShowUIFlag.PartyIcons) {
       Hireables::DrawHireableIcons();
     }
+#if D2_BACKEND_POSIX
+    // Over the automap, its labels and the repair icons, which know no panel; under the panels and the bar.
+    sDrawWidePanelStrips();
+#endif
     /* Render left menu frame for 800x600 resolution */ if (GFX_bShowUIFlag.MercMenu) {
       Inv::DrawMercInventory();
     }

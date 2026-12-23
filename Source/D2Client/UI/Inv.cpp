@@ -21,6 +21,7 @@
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/Trade.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -239,6 +240,31 @@ static uint16_t gpInvRecipeScrollImage[4096] = {}; D2_STATIC_GUARD(gpInvRecipeSc
 
 namespace D2Client::UI::Inv {
 
+#if D2_BACKEND_POSIX
+// inventory.txt's boxes, moved to where the wide view shows them.
+static void GetInvDimensions(int32_t nRecordId, int32_t nMode, D2InventoryScreenCoordinates * pBox) {
+    D2Common::DATATBLS::TokTbls::GetInvDimensions(nRecordId, nMode, pBox);
+    pBox->nLeft += WideArtOffsetX();
+    pBox->nRight += WideArtOffsetX();
+}
+
+static void GetGridDimensions(int32_t nRecordId, int32_t nMode, D2GridScreenCoordinates * pGrid) {
+    D2Common::DATATBLS::TokTbls::GetGridDimensions(nRecordId, nMode, pGrid);
+    pGrid->nPixelLeft += WideArtOffsetX();
+    pGrid->nRight += WideArtOffsetX();
+}
+
+static void GetBodyDimensions(int32_t nRecordId, int32_t nMode, D2InventoryEntryStrc * pBox, eInventoryBodyLoc eBodyLoc) {
+    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nRecordId, nMode, pBox, eBodyLoc);
+    pBox->nLeft += WideArtOffsetX();
+    pBox->nRight += WideArtOffsetX();
+}
+#else
+using ::D2Common::DATATBLS::TokTbls::GetInvDimensions;
+using ::D2Common::DATATBLS::TokTbls::GetGridDimensions;
+using ::D2Common::DATATBLS::TokTbls::GetBodyDimensions;
+#endif
+
 void __stdcall InitializeiInventoryPages() {
     // Static local variables (originally global data)
     static D2GridScreenCoordinates pTrophyCasePageGridCoordinates = {}; D2_STATIC_GUARD(pTrophyCasePageGridCoordinates, "D2Client::UI::Inv::InitializeiInventoryPages::pTrophyCasePageGridCoordinates");
@@ -254,6 +280,15 @@ void __stdcall InitializeiInventoryPages() {
     eInventoryPage eNpcInvPage;
     D2UnitStrc* pNpc;
     int32_t nInteractedNpcGUID;
+#if D2_BACKEND_POSIX
+    // Android can run main again in this process with the other width.
+    static int nCachedOffsetX = 0;
+    if (nCachedOffsetX != WideArtOffsetX()) {
+      nCachedOffsetX = WideArtOffsetX();
+      bInventoryScreenCoordinatesInitialized = 0;
+      gbInvNpcScreenCoordsInitialized = 0;
+    }
+#endif
     if (nScreenMode != gnInventoryPage) {
       gnInventoryPage = nScreenMode;
       bInventoryScreenCoordinatesInitialized = 0;
@@ -268,44 +303,44 @@ void __stdcall InitializeiInventoryPages() {
     bIsExpansion = GAME::Game::CheckExpansion();
     int32_t nInvRecordId;
     nInvRecordId = D2Common::Units::GetInventoryRecordId(UNIT::Player::GetPlayerUnitUI(), '\0', bIsExpansion);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(nInvRecordId, nScreenMode, &pInventoryScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(nInvRecordId, nScreenMode, &pInventoryGridScreenCoordinated);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 4, BODY_rArm);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 3, BODY_torso);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 5, BODY_lArm);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 1, BODY_head);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 2, BODY_neck);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 6, BODY_lHand);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 7, BODY_rHand);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 8, BODY_belt);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 9, BODY_feet);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 10, BODY_gloves);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(0xd, nScreenMode, &pHirelingScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(0xd, nScreenMode, &pHirelingGridScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 4, BODY_rArm);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 3, BODY_torso);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 5, BODY_lArm);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 1, BODY_head);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 2, BODY_neck);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 6, BODY_lHand);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 7, BODY_rHand);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 8, BODY_belt);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 9, BODY_feet);
-    D2Common::DATATBLS::TokTbls::GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 10, BODY_gloves);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(6, nScreenMode, &pTradePage1ScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(6, nScreenMode, &pTradePage1GridScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(7, nScreenMode, &pTradePage2ScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(7, nScreenMode, &pTradePage2GridScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(8, nScreenMode, &pBankPageScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(8, nScreenMode, &pBankPageGridScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(0xc, nScreenMode, &BigBankPageScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(0xc, nScreenMode, &pBigBankPageGridScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(9, nScreenMode, &pTranspogrifyBoxScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(9, nScreenMode, &pTransmogrifyBoxGridScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(10, nScreenMode, &pGuildVaultPageScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(10, nScreenMode, &pGuildVaultPageGridScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetInvDimensions(0xb, nScreenMode, &pThrophyCasePageScreenCoordinates);
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(0xb, nScreenMode, &pTrophyCasePageGridCoordinates);
+    GetInvDimensions(nInvRecordId, nScreenMode, &pInventoryScreenCoordinates);
+    GetGridDimensions(nInvRecordId, nScreenMode, &pInventoryGridScreenCoordinated);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 4, BODY_rArm);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 3, BODY_torso);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 5, BODY_lArm);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 1, BODY_head);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 2, BODY_neck);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 6, BODY_lHand);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 7, BODY_rHand);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 8, BODY_belt);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 9, BODY_feet);
+    GetBodyDimensions(nInvRecordId, nScreenMode, gaPlayerBodySlotScreenCoords + 10, BODY_gloves);
+    GetInvDimensions(0xd, nScreenMode, &pHirelingScreenCoordinates);
+    GetGridDimensions(0xd, nScreenMode, &pHirelingGridScreenCoordinates);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 4, BODY_rArm);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 3, BODY_torso);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 5, BODY_lArm);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 1, BODY_head);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 2, BODY_neck);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 6, BODY_lHand);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 7, BODY_rHand);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 8, BODY_belt);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 9, BODY_feet);
+    GetBodyDimensions(0xd, nScreenMode, gaHirelingBodySlotScreenCoords + 10, BODY_gloves);
+    GetInvDimensions(6, nScreenMode, &pTradePage1ScreenCoordinates);
+    GetGridDimensions(6, nScreenMode, &pTradePage1GridScreenCoordinates);
+    GetInvDimensions(7, nScreenMode, &pTradePage2ScreenCoordinates);
+    GetGridDimensions(7, nScreenMode, &pTradePage2GridScreenCoordinates);
+    GetInvDimensions(8, nScreenMode, &pBankPageScreenCoordinates);
+    GetGridDimensions(8, nScreenMode, &pBankPageGridScreenCoordinates);
+    GetInvDimensions(0xc, nScreenMode, &BigBankPageScreenCoordinates);
+    GetGridDimensions(0xc, nScreenMode, &pBigBankPageGridScreenCoordinates);
+    GetInvDimensions(9, nScreenMode, &pTranspogrifyBoxScreenCoordinates);
+    GetGridDimensions(9, nScreenMode, &pTransmogrifyBoxGridScreenCoordinates);
+    GetInvDimensions(10, nScreenMode, &pGuildVaultPageScreenCoordinates);
+    GetGridDimensions(10, nScreenMode, &pGuildVaultPageGridScreenCoordinates);
+    GetInvDimensions(0xb, nScreenMode, &pThrophyCasePageScreenCoordinates);
+    GetGridDimensions(0xb, nScreenMode, &pTrophyCasePageGridCoordinates);
     bInventoryScreenCoordinatesInitialized = 1;
     init_npc_coords:
     if (!gbInvNpcScreenCoordsInitialized && g_nCurrentInventoryPage) {
@@ -315,8 +350,8 @@ void __stdcall InitializeiInventoryPages() {
         if (pNpc) {
           bIsExpansion = GAME::Game::CheckExpansion();
           nInvRecordId = D2Common::Units::GetInventoryRecordId(pNpc, '\0', bIsExpansion);
-          D2Common::DATATBLS::TokTbls::GetInvDimensions(nInvRecordId, nScreenMode, &pNpcInventoryScreenCoordinates);
-          D2Common::DATATBLS::TokTbls::GetGridDimensions(nInvRecordId, nScreenMode, &pNpcInventoryGridScreenCoordinates);
+          GetInvDimensions(nInvRecordId, nScreenMode, &pNpcInventoryScreenCoordinates);
+          GetGridDimensions(nInvRecordId, nScreenMode, &pNpcInventoryGridScreenCoordinates);
           gbInvNpcScreenCoordsInitialized = 1;
         }
       }

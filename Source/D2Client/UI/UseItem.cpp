@@ -16,6 +16,7 @@
 #include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -101,7 +102,7 @@ static void sItemToggleHandState(D2UnitStrc * pUnit) {
 BOOL __stdcall TextHandleMouseMove() {
     if (ui::gnPlayerCashDisplay == 2) {
     Sound::SoundPlaySound(SOUND_CURSOR_SELECT, nullptr, 0, 0, 0);
-    Dialog::gpHoradricCubeDialog = Dialog::AllocDialogStrc(0x96, 0x82, TextEmptyCallback, nullptr, 1, 0, 1, 0, 0, 0, 1);
+    Dialog::gpHoradricCubeDialog = Dialog::AllocDialogStrc(0x96 + WideArtOffsetX(), 0x82, TextEmptyCallback, nullptr, 1, 0, 1, 0, 0, 0, 1);
     Dialog::SetHighlightStyle(Dialog::gpHoradricCubeDialog, 0);
     Dialog::AddStringData(Dialog::gpHoradricCubeDialog, D2Lang::StrTable::strtable::GetLocaleString(0xd19), 0xf, 0, 0, 1, 0, 0);
     ui::gnPlayerCashDisplay = 3;
@@ -121,6 +122,7 @@ BOOL __stdcall TextHandleMouseMove() {
 // 1.14d mac: 000fa77e
 void __fastcall TextHandleItemUse(int32_t nMouseX, int32_t nMouseY) {
     int i;
+    nMouseX -= WideArtOffsetX();
     for (i = 0; i < nCashDisplayItemCount; i++) {
       gaNpcCashTabs[i].bVisible = 0;
       gaNpcCashTabs[i].nHitTestState = 0;
@@ -174,7 +176,7 @@ void __stdcall InputUseItemClick(D2UIMouseMsgStrc * pMsg) {
 
     D2InventoryStrc* pInventory = pPlayer->pInventory;
     D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory);
-    if (!(pItem && nMouseX - 0x7b <= 0x58 && uMouseY - 0x6a <= 0x72)) {
+    if (!(pItem && nMouseX - 0x7b - WideArtOffsetX() <= 0x58 && uMouseY - 0x6a <= 0x72)) {
       return;
     }
 
@@ -220,16 +222,16 @@ void __stdcall TextDrawCashDisplay() {
       }
 
       sGfxData.nFrameNumber = 0;
-      D2gfx::D2GFX::DrawImage(&sGfxData, 0x69, 0x10e, -1, DRAW_SOLID, nullptr);
+      D2gfx::D2GFX::DrawImage(&sGfxData, 0x69 + WideArtOffsetX(), 0x10e, -1, DRAW_SOLID, nullptr);
       sGfxData.pDC6 = ui::GetBuySellBtnDC6();
       for (int i = 0; i < nCashDisplayItemCount; i++) {
         int nDrawY = gaNpcCashTabs[i].nDrawY;
-        int nDrawX = gaNpcCashTabs[i].nDrawX;
+        int nDrawX = gaNpcCashTabs[i].nDrawX + WideArtOffsetX();
         sGfxData.nFrameNumber = gaNpcCashTabs[i].nBaseCelFrame + (gaNpcCashTabs[i].nHitTestState != 0);
         D2gfx::D2GFX::DrawImage(&sGfxData, nDrawX, nDrawY, -1, DRAW_SOLID, nullptr);
       }
 
-      nMouseX = Cursor::GetMouseX();
+      nMouseX = Cursor::GetMouseX() - WideArtOffsetX();
       nMouseY = Cursor::GetMouseY();
       if (nMouseX < 0x140 && nMouseY < Inv::ScreenSizeY - 0x30) {
         for (int i = 0; i < nCashDisplayItemCount; i++) {
@@ -250,8 +252,8 @@ void __stdcall TextDrawCashDisplay() {
 
             uint16_t* pwszTooltip = D2Lang::StrTable::strtable::GetLocaleString(nStringId);
             int nTextWidth = D2Win::Src::D2WinFont::DrawText0(pwszTooltip);
-            Engine::Gfx::DrawSolidRectExBySize(pTab->nTooltipX - nTextWidth / 2 + 10, pTab->nTooltipY - D2Win::Src::D2WinFont::GetCurrentFontHeight() - 0x2a, nTextWidth + 0xc, D2Win::Src::D2WinFont::GetCurrentFontHeight() + 6, 0, DRAW_LESSTRANSPARENT);
-            D2Win::Src::D2WinFont::D2WinFontDrawText(pwszTooltip, pTab->nTooltipX - nTextWidth / 2 + 0x10, pTab->nTooltipY - 0x26, 0, 0);
+            Engine::Gfx::DrawSolidRectExBySize(pTab->nTooltipX + WideArtOffsetX() - nTextWidth / 2 + 10, pTab->nTooltipY - D2Win::Src::D2WinFont::GetCurrentFontHeight() - 0x2a, nTextWidth + 0xc, D2Win::Src::D2WinFont::GetCurrentFontHeight() + 6, 0, DRAW_LESSTRANSPARENT);
+            D2Win::Src::D2WinFont::D2WinFontDrawText(pwszTooltip, pTab->nTooltipX + WideArtOffsetX() - nTextWidth / 2 + 0x10, pTab->nTooltipY - 0x26, 0, 0);
           }
         }
       }
@@ -271,7 +273,7 @@ void __stdcall TextDrawCashDisplay() {
           int nY = 0x1e;
           do {
             int nLineWidth = D2Win::Src::D2WinFont::DrawText0(pLine->wszLine);
-            D2Win::Src::D2WinFont::D2WinFontDrawText(pLine->wszLine, 0xa0 - nLineWidth / 2, nY, 4, 0);
+            D2Win::Src::D2WinFont::D2WinFontDrawText(pLine->wszLine, 0xa0 + WideArtOffsetX() - nLineWidth / 2, nY, 4, 0);
             D2TextLineStrc* pNext = pLine->pNext;
             D2_FREE_AT(pLine->wszLine, ".\\UI\\UseItem.cpp", 0x2c3);
             D2_FREE_AT(pLine, ".\\UI\\UseItem.cpp", 0x2c4);
@@ -416,7 +418,7 @@ void __stdcall DrawCash() {
         nYOffset = 0x72 - nItemHeightPx >> 1;
       }
 
-      Engine::Gfx::DrawItemGfx(pUnit, 0xa7 - (nItemWidth >> 1), nYOffset + 0x6a);
+      Engine::Gfx::DrawItemGfx(pUnit, 0xa7 + WideArtOffsetX() - (nItemWidth >> 1), nYOffset + 0x6a);
       D2Common::Units::ChangeAnimMode(pUnit, 4);
       return;
     }
@@ -493,9 +495,9 @@ void __stdcall ShowHoradricCubeTransmuteDialog() {
 
     GAME::Game::UIResetInputState();
     nExcludeLeft.top = 0x5b;
-    nExcludeLeft.left = 0x6b;
+    nExcludeLeft.left = 0x6b + WideArtOffsetX();
     nExcludeLeft.bottom = 0x116;
-    nExcludeLeft.right = 0xde;
+    nExcludeLeft.right = 0xde + WideArtOffsetX();
     GAME::Select::SetExclusionRect(&nExcludeLeft);
     return;
 }
@@ -510,6 +512,7 @@ BOOL __stdcall NPCShopIsRepairTabActiveThunk() {
 static BOOL sNPCShopGetActiveTabIndex(int32_t nMouseX, int32_t nMouseY) {
     BOOL bHandled = 0;
     int nCount;
+    nMouseX -= WideArtOffsetX();
     // codegen-chosen: the count is re-read through a volatile lvalue each pass
     for (int nTabIdx = 0; nTabIdx < (nCount = *(volatile int*)&UseItem::nCashDisplayItemCount); nTabIdx++) {
       if (gaNpcCashTabs[nTabIdx].bVisible && nMouseX >= gaNpcCashTabs[nTabIdx].nHitBoxX1 && nMouseX <= gaNpcCashTabs[nTabIdx].nHitBoxX2 && nMouseY >= gaNpcCashTabs[nTabIdx].nHitBoxY1 && nMouseY <= gaNpcCashTabs[nTabIdx].nHitBoxY2) {

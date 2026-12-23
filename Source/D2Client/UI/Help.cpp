@@ -9,6 +9,7 @@
 #include "Source/D2Client/UI/CmdTbl.h"
 #include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/Party.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Lang/D2Lang.h"
 #include "Source/D2Win/D2Win.h"
@@ -116,19 +117,19 @@ void __stdcall DrawBorderXpac() {
     sGfxData.pDC6 = pHelpBorder;
     sGfxData.nDirection = 0;
     sGfxData.nFrameNumber = 0;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0, 0x100, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawImage(&sGfxData, WideArtOffsetX(), 0x100, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 1;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0, 0x200, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawImage(&sGfxData, WideArtOffsetX(), 0x200, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 2;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x42, 0x14, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x42 + WideArtOffsetX(), 0x14, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 3;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x142, 0x14, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x142 + WideArtOffsetX(), 0x14, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 4;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x217, 0x100, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x217 + WideArtOffsetX(), 0x100, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 5;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x30c, 0x100, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x30c + WideArtOffsetX(), 0x100, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 6;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x30c, 0x200, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x30c + WideArtOffsetX(), 0x200, -1, DRAW_SOLID, nullptr);
 }
 
 // Same as DrawDarkOverlay 00494eb0: the two bodies are byte-identical apart
@@ -150,7 +151,7 @@ void __stdcall DrawYellowBullet() {
     sGfxData.nFrameNumber = 0;
     int nRemaining = 8;
     do {
-      D2gfx::D2GFX::DrawImage(&sGfxData, 0x68, nPositionY, -1, DRAW_SOLID, nullptr);
+      D2gfx::D2GFX::DrawImage(&sGfxData, 0x68 + WideArtOffsetX(), nPositionY, -1, DRAW_SOLID, nullptr);
       nPositionY += 0x14;
       nRemaining--;
     } while (nRemaining);
@@ -191,6 +192,7 @@ void __stdcall DrawWhiteBulletClassic() {
     D2gfx::D2GFX::DrawLine(0x24a, 0x16d, 0x24a, 0x19b, 0xff, 0xff);
 }
 
+// Each bullet follows the part of the bar it points at: left end, middle or right end.
 void __stdcall DrawWhiteBulletXpac() {
     D2GfxDataStrc sGfxData;
     memset(&sGfxData, 0, sizeof(sGfxData));
@@ -203,33 +205,33 @@ void __stdcall DrawWhiteBulletXpac() {
     D2gfx::D2GFX::DrawImage(&sGfxData, 0x82, 0x234, -1, DRAW_SOLID, nullptr);
     D2gfx::D2GFX::DrawLine(0x85, 0x1bd, 0x85, 0x231, 0xff, 0xff);
     D2gfx::D2GFX::DrawLine(0x86, 0x1bd, 0x86, 0x231, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0xd9, 0x23f, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0xdc, 0x177, 0xdc, 0x23c, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0xdd, 0x177, 0xdd, 0x23c, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x104, 0x249, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x107, 0x20e, 0x107, 0x246, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x108, 0x20e, 0x108, 0x246, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x136, 0x249, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x139, 0x1e6, 0x139, 0x246, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x13a, 0x1e6, 0x13a, 0x246, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x16d, 0x235, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x170, 0x20d, 0x170, 0x232, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x171, 0x20d, 0x171, 0x232, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x1bd, 0x21c, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x1c0, 0x1c3, 0x1c0, 0x219, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x1c1, 0x1c3, 0x1c1, 0x219, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x212, 0x239, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x215, 0x20d, 0x215, 0x236, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x216, 0x20d, 0x216, 0x236, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x23c, 0x23f, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x23f, 0x177, 0x23f, 0x23c, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x240, 0x177, 0x240, 0x23c, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x29e, 0x234, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x2a1, 0x1bd, 0x2a1, 0x231, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x2a2, 0x1bd, 0x2a2, 0x231, 0xff, 0xff);
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x2e4, 0x217, -1, DRAW_SOLID, nullptr);
-    D2gfx::D2GFX::DrawLine(0x2e7, 0x1e6, 0x2e7, 0x214, 0xff, 0xff);
-    D2gfx::D2GFX::DrawLine(0x2e8, 0x1e6, 0x2e8, 0x214, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0xd9 + WideArtOffsetX(), 0x23f, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0xdc + WideArtOffsetX(), 0x177, 0xdc + WideArtOffsetX(), 0x23c, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0xdd + WideArtOffsetX(), 0x177, 0xdd + WideArtOffsetX(), 0x23c, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x104 + WideArtOffsetX(), 0x249, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x107 + WideArtOffsetX(), 0x20e, 0x107 + WideArtOffsetX(), 0x246, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x108 + WideArtOffsetX(), 0x20e, 0x108 + WideArtOffsetX(), 0x246, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x136 + WideArtOffsetX(), 0x249, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x139 + WideArtOffsetX(), 0x1e6, 0x139 + WideArtOffsetX(), 0x246, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x13a + WideArtOffsetX(), 0x1e6, 0x13a + WideArtOffsetX(), 0x246, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x16d + WideArtOffsetX(), 0x235, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x170 + WideArtOffsetX(), 0x20d, 0x170 + WideArtOffsetX(), 0x232, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x171 + WideArtOffsetX(), 0x20d, 0x171 + WideArtOffsetX(), 0x232, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x1bd + WideArtOffsetX(), 0x21c, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x1c0 + WideArtOffsetX(), 0x1c3, 0x1c0 + WideArtOffsetX(), 0x219, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x1c1 + WideArtOffsetX(), 0x1c3, 0x1c1 + WideArtOffsetX(), 0x219, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x212 + WideArtOffsetX(), 0x239, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x215 + WideArtOffsetX(), 0x20d, 0x215 + WideArtOffsetX(), 0x236, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x216 + WideArtOffsetX(), 0x20d, 0x216 + WideArtOffsetX(), 0x236, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x23c + WideArtOffsetX(), 0x23f, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x23f + WideArtOffsetX(), 0x177, 0x23f + WideArtOffsetX(), 0x23c, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x240 + WideArtOffsetX(), 0x177, 0x240 + WideArtOffsetX(), 0x23c, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x29e + 2 * WideArtOffsetX(), 0x234, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x2a1 + 2 * WideArtOffsetX(), 0x1bd, 0x2a1 + 2 * WideArtOffsetX(), 0x231, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x2a2 + 2 * WideArtOffsetX(), 0x1bd, 0x2a2 + 2 * WideArtOffsetX(), 0x231, 0xff, 0xff);
+    D2gfx::D2GFX::DrawImage(&sGfxData, 0x2e4 + 2 * WideArtOffsetX(), 0x217, -1, DRAW_SOLID, nullptr);
+    D2gfx::D2GFX::DrawLine(0x2e7 + 2 * WideArtOffsetX(), 0x1e6, 0x2e7 + 2 * WideArtOffsetX(), 0x214, 0xff, 0xff);
+    D2gfx::D2GFX::DrawLine(0x2e8 + 2 * WideArtOffsetX(), 0x1e6, 0x2e8 + 2 * WideArtOffsetX(), 0x214, 0xff, 0xff);
 }
 
 // 1.14d mac: 000a83ba
@@ -241,7 +243,7 @@ void __stdcall DrawSellBtn() {
     sGfxData.nFrameNumber = gpHelpCloseButton != 0 ? 11 : 10;
     DWORD eResMode = D2gfx::D2GFX::GetResolutionMode();
     if (eResMode == 2) {
-      D2gfx::D2GFX::DrawImage(&sGfxData, 0x2ad, 0x38, -1, DRAW_SOLID, nullptr);
+      D2gfx::D2GFX::DrawImage(&sGfxData, 0x2ad + WideArtOffsetX(), 0x38, -1, DRAW_SOLID, nullptr);
       return;
     }
 
@@ -276,7 +278,7 @@ void __stdcall InputHelpCloseButtonDown(D2UIMouseMsgStrc * pMsg) {
     int nMouseX = pMsg->uLParam.sMousePos.nMouseX;
     int nMouseY = pMsg->uLParam.sMousePos.nMouseY;
     if (D2gfx::D2GFX::GetResolutionMode() == 2) {
-      if (nMouseX >= 0x2ad && nMouseX <= 0x2cd && nMouseY >= 0x18 && nMouseY <= 0x38) {
+      if (nMouseX >= 0x2ad + WideArtOffsetX() && nMouseX <= 0x2cd + WideArtOffsetX() && nMouseY >= 0x18 && nMouseY <= 0x38) {
         gpHelpCloseButton = 1;
         pMsg->bHandled = 1;
         pMsg->dwResult = 0;
@@ -453,7 +455,7 @@ void __stdcall DrawHelpXpac() {
     uint16_t* pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1066);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     int32_t nPrevFont = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1066), 0x17c - nPrevFont / 2, 0x11, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1066), 0x17c + WideArtOffsetX() - nPrevFont / 2, 0x11, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -461,7 +463,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1030);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nPrevFont = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1030), 0x2bd - nPrevFont / 2, 0x49, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1030), 0x2bd + WideArtOffsetX() - nPrevFont / 2, 0x49, 0, 0);
     nPrevFont = D2Win::Src::D2WinFont::SetAndReturnLastFont(5);
     for (i = 0; i < (int)_countof(wszBuf4); i++) {
       wszBuf4[i] = L'\0';
@@ -469,38 +471,38 @@ void __stdcall DrawHelpXpac() {
 
     pStr = CmdTbl::GetKeyNameForCommand(0x22, 1);
     D2Lang::Unicode::UNISYS::sprintf(100, wszBuf4, D2Lang::StrTable::strtable::GetLocaleString(0x1067), pStr);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf4, 0x75, 0x4e, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf4, 0x75 + WideArtOffsetX(), 0x4e, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf1); i++) {
       wszBuf1[i] = L'\0';
     }
 
     pStr = CmdTbl::GetKeyNameForCommand(0x25, 1);
     D2Lang::Unicode::UNISYS::sprintf(100, wszBuf1, D2Lang::StrTable::strtable::GetLocaleString(0x1068), pStr);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf1, 0x75, 0x62, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf1, 0x75 + WideArtOffsetX(), 0x62, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf2); i++) {
       wszBuf2[i] = L'\0';
     }
 
     pStr = CmdTbl::GetKeyNameForCommand(0x24, 1);
     D2Lang::Unicode::UNISYS::sprintf(100, wszBuf2, D2Lang::StrTable::strtable::GetLocaleString(0x1069), pStr);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf2, 0x75, 0x76, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf2, 0x75 + WideArtOffsetX(), 0x76, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf3); i++) {
       wszBuf3[i] = L'\0';
     }
 
     pStr = CmdTbl::GetKeyNameForCommand(7, 1);
     D2Lang::Unicode::UNISYS::sprintf(100, wszBuf3, D2Lang::StrTable::strtable::GetLocaleString(0x106a), pStr);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf3, 0x75, 0x8a, 0, 0);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x106b), 0x75, 0x9e, 0, 0);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x106c), 0x75, 0xb2, 0, 0);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x106d), 0x75, 0xc6, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf3, 0x75 + WideArtOffsetX(), 0x8a, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x106b), 0x75 + WideArtOffsetX(), 0x9e, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x106c), 0x75 + WideArtOffsetX(), 0xb2, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x106d), 0x75 + WideArtOffsetX(), 0xc6, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf5); i++) {
       wszBuf5[i] = L'\0';
     }
 
     pStr = CmdTbl::GetKeyNameForCommand(6, 1);
     D2Lang::Unicode::UNISYS::sprintf(100, wszBuf5, D2Lang::StrTable::strtable::GetLocaleString(0x106e), pStr);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf5, 0x75, 0xda, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszBuf5, 0x75 + WideArtOffsetX(), 0xda, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -540,7 +542,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0xf92);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0xf92), 0xde - nLabelWidth / 2, 0x177, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0xf92), 0xde + WideArtOffsetX() - nLabelWidth / 2, 0x177, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -548,7 +550,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1074);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf) / 2;
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1074), 0x108 - nLabelWidth, 0x1fa, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1074), 0x108 + WideArtOffsetX() - nLabelWidth, 0x1fa, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -556,7 +558,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1075);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1075), 0x108 - nLabelWidth / 2, 0x209, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1075), 0x108 + WideArtOffsetX() - nLabelWidth / 2, 0x209, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -564,7 +566,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1076);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1076), 0x13a - nLabelWidth / 2, 0x1e1, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1076), 0x13a + WideArtOffsetX() - nLabelWidth / 2, 0x1e1, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -572,7 +574,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1077);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1077), 0x171 - nLabelWidth / 2, 0x1f9, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1077), 0x171 + WideArtOffsetX() - nLabelWidth / 2, 0x1f9, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -580,7 +582,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1078);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1078), 0x171 - nLabelWidth / 2, 0x208, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1078), 0x171 + WideArtOffsetX() - nLabelWidth / 2, 0x208, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -588,7 +590,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1079);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1079), 0x1c1 - nLabelWidth / 2, 0x191, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1079), 0x1c1 + WideArtOffsetX() - nLabelWidth / 2, 0x191, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -596,7 +598,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x107a);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107a), 0x1c1 - nLabelWidth / 2, 0x1a0, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107a), 0x1c1 + WideArtOffsetX() - nLabelWidth / 2, 0x1a0, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -604,7 +606,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x107b);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107b), 0x1c1 - nLabelWidth / 2, 0x1af, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107b), 0x1c1 + WideArtOffsetX() - nLabelWidth / 2, 0x1af, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -612,7 +614,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x107c);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107c), 0x1c1 - nLabelWidth / 2, 0x1be, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107c), 0x1c1 + WideArtOffsetX() - nLabelWidth / 2, 0x1be, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -620,7 +622,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x107d);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107d), 0x216 - nLabelWidth / 2, 0x208, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107d), 0x216 + WideArtOffsetX() - nLabelWidth / 2, 0x208, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -628,7 +630,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0xf93);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf) / 2;
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0xf93), 0x23c - nLabelWidth, 0x177, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0xf93), 0x23c + WideArtOffsetX() - nLabelWidth, 0x177, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -636,7 +638,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1073);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1073), 0x2a2 - nLabelWidth / 2, 0x19a, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1073), 0x2a2 + 2 * WideArtOffsetX() - nLabelWidth / 2, 0x19a, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -644,7 +646,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1071);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1071), 0x2a2 - nLabelWidth / 2, 0x1a9, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1071), 0x2a2 + 2 * WideArtOffsetX() - nLabelWidth / 2, 0x1a9, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -652,7 +654,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x1072);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1072), 0x2a2 - nLabelWidth / 2, 0x1b8, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1072), 0x2a2 + 2 * WideArtOffsetX() - nLabelWidth / 2, 0x1b8, 0, 0);
     for (i = 0; i < (int)_countof(wszBuf); i++) {
       wszBuf[i] = L'\0';
     }
@@ -660,7 +662,7 @@ void __stdcall DrawHelpXpac() {
     pStr = D2Lang::StrTable::strtable::GetLocaleString(0x107e);
     D2Lang::Unicode::UNISYS::strcpy(wszBuf, pStr);
     nLabelWidth = D2Win::Src::D2WinFont::DrawText0(wszBuf);
-    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107e), 0x2e8 - nLabelWidth / 2, 0x1e1, 0, 0);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x107e), 0x2e8 + 2 * WideArtOffsetX() - nLabelWidth / 2, 0x1e1, 0, 0);
     D2Win::Src::D2WinFont::SetAndReturnLastFont(nPrevFont);
 }
 
@@ -905,7 +907,7 @@ void __stdcall InputHelpCloseButtonUp(D2UIMouseMsgStrc * pMsg) {
     int nMouseY = pMsg->uLParam.sMousePos.nMouseY;
     if (gpHelpCloseButton) {
       if (D2gfx::D2GFX::GetResolutionMode() == 2) {
-        if (nMouseX >= 0x2ad && nMouseX <= 0x2cd && nMouseY >= 0x18 && nMouseY <= 0x38) {
+        if (nMouseX >= 0x2ad + WideArtOffsetX() && nMouseX <= 0x2cd + WideArtOffsetX() && nMouseY >= 0x18 && nMouseY <= 0x38) {
           ui::SetUIFlag(UI_HELPSCREEN, UI_TOGGLE, 0);
           HideMiniPanel();
           pMsg->bHandled = 1;

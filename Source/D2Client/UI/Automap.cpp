@@ -125,6 +125,7 @@
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/UseItem.h"
 #include "Source/D2Client/UI/Waypoint.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/npcmenu/Merc.h"
 #include "Source/D2Client/UI/ui.h"
@@ -380,7 +381,7 @@ void __stdcall InitPosition() {
       bNotMercPurchase = Hireables::IsNotInMercPurchaseMode();
       nAutomapCenterY = bNotMercPurchase ? 0x60 : 0;
     } else {
-      gnAutomapCenterX = ui::ScreenSizeX * 2 / 3;
+      gnAutomapCenterX = (ui::ScreenSizeX - 2 * WideArtOffsetX()) * 2 / 3 + 2 * WideArtOffsetX();
       nAutomapCenterY = 0x4e;
     }
 
@@ -390,7 +391,8 @@ void __stdcall InitPosition() {
       case 1:
         {
           gnAutomapClipLeft = gnAutomapCenterX - 8;
-          gnAutomapClipRight = ui::ScreenSizeX / 3 + gnAutomapCenterX;
+          // The mini map's box (DrawCellTree) is as wide as at 800, so its markers and centre are too.
+          gnAutomapClipRight = (ui::ScreenSizeX - 2 * WideArtOffsetX()) / 3 + gnAutomapCenterX;
           gnAutomapClipTop = nAutomapCenterY;
           gnAutomapClipBottom = Inv::ScreenSizeY / 3 + nAutomapCenterY;
           return;
@@ -416,7 +418,7 @@ void __fastcall CenterOnPlayer(int32_t bForceCenter) {
     switch (MiniMapType) {
       case 1:
         {
-          AutoMapMoveX = ui::ScreenSizeX / 3 - gnAutomapCenterX - 0x10;
+          AutoMapMoveX = (ui::ScreenSizeX - 2 * WideArtOffsetX()) / 3 - gnAutomapCenterX - 0x10 + WideArtOffsetX();
           AutoMapMoveY = Inv::ScreenSizeY / 3 - nAutomapCenterY - 0x10;
           break;
         }
