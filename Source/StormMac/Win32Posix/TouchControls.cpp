@@ -52,6 +52,7 @@ struct Touch {
     uint64_t nStepMs;     // the time of the last step
     bool bCarrying;       // TouchView::bCarrying, as of this step
     uint64_t nCarryMs;    // when an item last came into the hand
+    PadRect rcUse;        // TouchView::rcUse, as of this step
     uint32_t nFrames;     // NoteFrameDrawn
 };
 
@@ -129,8 +130,9 @@ bool TakePointer(const TouchPointer& tPointer) {
         t.bLost = false;
     }
     if (tPointer.bPressed) {
-        t.bLost = false;
-        Queue(kActPress, t.fX, t.fY, tPointer.nDownMs);
+        // On the belt the finger does this one click and no more.
+        t.bLost = t.fX >= (float)t.rcUse.nLeft && t.fX < (float)t.rcUse.nRight && t.fY >= (float)t.rcUse.nTop && t.fY < (float)t.rcUse.nBottom;
+        Queue(t.bLost ? kActRightClick : kActPress, t.fX, t.fY, tPointer.nDownMs);
     }
     if (tPointer.bClick || tPointer.bRightClick) {
         Queue(tPointer.bClick ? kActClick : kActRightClick, t.fX, t.fY, tPointer.nDownMs);
@@ -307,6 +309,7 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     if (t.bCarrying && !bCarried) {
         t.nCarryMs = nNowMs;
     }
+    t.rcUse = bView ? t.tView.rcUse : PadRect{};
     const bool bHadSlots = t.bSlots;
     t.bSlots = bView && t.tView.bSkillList;
     TouchLayout tLayout;

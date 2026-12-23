@@ -1773,7 +1773,7 @@ static void CheckMenuFingers() {
 }
 
 // nTurns turns of a game that says each time what is open and draws each time. The buttons' messages that came.
-static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool bCarrying) {
+static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool bCarrying, const Pad::PadRect& rcUse = {}) {
     Pad::Intent t;
     int nButtons = 0;
     for (int i = 0; i < nTurns; i++) {
@@ -1782,6 +1782,7 @@ static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool b
         Pad::TouchView tView = {};
         tView.nArmSlot = -1;
         tView.bCarrying = bCarrying;
+        tView.rcUse = rcUse;
         Pad::SetTouchView(tView);
         Pad::SetTouchScreen(nScreen);
         Pad::NoteFrameDrawn();
@@ -1844,6 +1845,48 @@ static void CheckNewScreen() {
     s_nAheadMs += 1000;
     PlayTurns(4, kGame, 12, false);
     SettleFingers(kMenu);
+}
+
+static void CheckBeltFinger() {
+    const UINT kLDown = 0x0201, kRDown = 0x0204, kRUp = 0x0205;
+    const Pad::Context kGame = Pad::kContextGame;
+    const Pad::PadRect rcBelt = {330, 240, 400, 260};
+    PlayTurns(2, kGame, 12, false, rcBelt);
+    s_nAheadMs += 1;
+
+    Begin("finger: a tap on the belt");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    int nRight = 0, nButtons = 0;
+    for (int i = 0; i < 6; i++) {
+        nButtons += PlayTurns(1, kGame, 12, false, rcBelt);
+        nRight += CountMsg(kRDown) == 1 && CountMsg(kRUp) == 1 && IsAt(kRDown, 330, 240);
+    }
+    Check(nRight == 1 && nButtons == 2 && !Pad::IsTouchPointerDown(), "one right click while the finger is down");
+    Finger(SDL_EVENT_FINGER_MOTION, 1, 330, 100);
+    nButtons = PlayTurns(4, kGame, 12, false, rcBelt);
+    Finger(SDL_EVENT_FINGER_UP, 1, 330, 100);
+    Check(nButtons + PlayTurns(4, kGame, 12, false, rcBelt) == 0, "and nothing more from that finger");
+    FingerTap(399, 259);
+    nRight = nButtons = 0;
+    for (int i = 0; i < 6; i++) {
+        nButtons += PlayTurns(1, kGame, 12, false, rcBelt);
+        nRight += CountMsg(kRDown);
+    }
+    Check(nRight == 1 && nButtons == 2, "a tap shorter than a step too");
+
+    Begin("finger: a tap beside the belt");
+    for (int j = 0; j < 2; j++) {
+        const Pad::PadRect rcNow = j ? Pad::PadRect{} : rcBelt;
+        PlayTurns(1, kGame, 12, false, rcNow);
+        FingerTap(j ? 330.0f : 400.0f, 240);
+        int nLeft = 0;
+        for (int i = 0; i < 6; i++) {
+            PlayTurns(1, kGame, 12, false, rcNow);
+            nLeft += CountMsg(kLDown) - 10 * CountMsg(kRDown);
+        }
+        Check(nLeft == 1, j ? "and one on it while it is no place for that" : "is the left button");
+    }
+    SettleFingers(Pad::kContextMenu);
 }
 
 static void CheckFingerControls() {
@@ -1968,6 +2011,7 @@ static void CheckFingers() {
     CheckGameFingers();
     CheckMenuFingers();
     CheckNewScreen();
+    CheckBeltFinger();
     CheckFingerControls();
     CheckLatch();
 }
