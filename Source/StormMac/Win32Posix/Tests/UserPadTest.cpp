@@ -391,6 +391,25 @@ void TestSnap() {
     CHECK(IsPointerAt(380, 220));
 }
 
+void TestLateWarps() {
+    NoteDeviceUse(kDevicePad);
+    Intent t;
+    ReadIntent(kContextMenu, NowMs(), &t);
+    Begin("a late warp after a change of context", 100, 100);
+    SetPointer(200, 200);
+    PutCursor(100, 100);
+    CHECK(IsPointerAt(200, 200));
+    ReadIntent(kContextGame, NowMs(), &t);
+    CHECK(IsPointerAt(200, 200));
+
+    Begin("a cursor where a warp was, after a change of device", 100, 100);
+    SetPointer(200, 200);
+    PutCursor(100, 100);
+    NoteDeviceUse(kDeviceMouse);
+    ReadIntent(kContextGame, NowMs(), &t);
+    CHECK(IsPointerAt(100.5f, 100.5f));
+}
+
 int RunPointerTests() {
     char szInstall[] = "/tmp/d2_user_pad_test.XXXXXX";
     if (!mkdtemp(szInstall)) {
@@ -422,6 +441,7 @@ int RunPointerTests() {
         TestKeys();
         TestPointer();
         TestSnap();
+        TestLateWarps();
     }
     char szIni[sizeof(szInstall) + 32];
     snprintf(szIni, sizeof(szIni), "%s/Win32Posix.ini", szInstall);

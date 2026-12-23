@@ -37,6 +37,7 @@ struct Pointer {
     uint64_t nStepMs;
     bool abButton[2];
     bool abLeftHalf[2];  // the half of the picture the button went down in
+    InputDevice eDevice;  // at the last ReleasePointer
     bool abKey[kPadKeyCount];
 };
 
@@ -364,8 +365,11 @@ void TapKey(PadKey eKey) {
 void ReleasePointer() {
     Pointer& s = s_tPointer;
     s.bMoving = false;
-    // Forget the warps: after a change of device, whatever the cursor shows is where the pad goes on from.
-    memset(s.aWarps, 0, sizeof(s.aWarps));
+    // Whatever the cursor shows after a change of device is where the pad goes on from; without one, our warps may still be on their way.
+    if (s.eDevice != ActiveDevice()) {
+        s.eDevice = ActiveDevice();
+        memset(s.aWarps, 0, sizeof(s.aWarps));
+    }
     CancelButtons();
     for (int i = 0; i < kPadKeyCount; i++) {
         SetKey((PadKey)i, false);
