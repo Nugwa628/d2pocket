@@ -7,6 +7,7 @@
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitMode.h"
+#include "Source/D2Common/Collision.h"
 #include "Source/D2Common/D2RoomStrc.h"
 #include "Source/D2Common/D2UnitStrc.h"
 #include "Source/D2Common/Dungeon/Dungeon.h"
@@ -28,7 +29,7 @@ constexpr uint64_t kBeltMask =
     Pad::CommandBit(Pad::kCmdMercBelt1) | Pad::CommandBit(Pad::kCmdMercBelt2) |
     Pad::CommandBit(Pad::kCmdMercBelt3) | Pad::CommandBit(Pad::kCmdMercBelt4);
 
-constexpr int kAutoGoldTiles = 4;
+constexpr int kAutoGoldDistance = 4;
 constexpr uint32_t kPickupIntervalTicks = 5;
 constexpr uint32_t kRetryDelayTicks = 50;
 constexpr int kMaxSkippedPiles = 16;
@@ -178,7 +179,7 @@ void StepAutoGold(uint32_t nTick, bool bBusy) {
     }
 
     D2UnitStrc* pBest = nullptr;
-    int nBestTiles = kAutoGoldTiles + 1;
+    int nBestDistance = kAutoGoldDistance + 1;
     D2RoomStrc** ppRooms = nullptr;
     int nRooms = 0;
     D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(pRoom, &ppRooms, &nRooms);
@@ -187,8 +188,9 @@ void StepAutoGold(uint32_t nTick, bool bBusy) {
             if (!IsGroundGold(pUnit)) {
                 continue;
             }
-            const int nTiles = TilesToPlayer(pUnit);
-            if (nTiles > kAutoGoldTiles || nTiles >= nBestTiles) {
+            // Match InteractOrPick's distance check so the server picks up on the spot instead of walking.
+            const int nDistance = D2Common::Collision::GetDistanceBetweenUnits(pPlayer, pUnit);
+            if (nDistance > kAutoGoldDistance || nDistance >= nBestDistance) {
                 continue;
             }
             if (IsPileSkipped(RefUnit(pUnit), nTick)) {
@@ -198,7 +200,7 @@ void StepAutoGold(uint32_t nTick, bool bBusy) {
                 continue;
             }
             pBest = pUnit;
-            nBestTiles = nTiles;
+            nBestDistance = nDistance;
         }
     }
     if (!pBest) {
