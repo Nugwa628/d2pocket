@@ -88,7 +88,7 @@ struct Screen {
     uint64_t nPopup;
     uint64_t nHoldUntilMs;  // no clicks before this
     bool bPushing;          // the stick or the D-pad was used in the last step
-    bool bOldPush;          // it has been since before the change: not an answer to what the screen shows
+    bool bOldPush;          // it has been since before the change, in a modal box since before clicks count: no answer to what the screen shows
 };
 
 Screen gScreen;
@@ -524,7 +524,10 @@ bool StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs) {
     gScreen.nPopup = nPopup;
     gScreen.bPushing = tIntent.fMoveX != 0 || tIntent.fMoveY != 0 || ((tIntent.nDown | tIntent.nPressed) & kDirections);
     gScreen.bOldPush = gScreen.bOldPush && gScreen.bPushing;
-    if (gScreen.bPushing && !gScreen.bOldPush) {
+    if (Src::D2WinMain::pFormImage) {
+        // A slip here could go from No to Yes: a push neither ends the time nor counts when it began in it.
+        gScreen.bOldPush = gScreen.bPushing && (gScreen.bOldPush || nNowMs < gScreen.nHoldUntilMs);
+    } else if (gScreen.bPushing && !gScreen.bOldPush) {
         gScreen.nHoldUntilMs = 0;
     }
     return bNewForms && Src::D2WinMain::pFormImage;
@@ -631,6 +634,10 @@ void Frame() {
         bNewBox = StepScreen(tIntent, nNowMs);
         if (nNowMs < gScreen.nHoldUntilMs) {
             tIntent.nPressed &= ~kClicks;
+        }
+        if (Src::D2WinMain::pFormImage && gScreen.bOldPush) {
+            tIntent.nPressed &= ~kDirections;
+            tIntent.fMoveX = tIntent.fMoveY = 0;
         }
     } else {
         gScreen = {};

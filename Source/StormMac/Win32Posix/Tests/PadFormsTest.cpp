@@ -291,13 +291,13 @@ static void Tap(SDL_GamepadButton eButton) {
     Turn();
 }
 
-static void Tilt(float fX) {
-    SDL_SetJoystickVirtualAxis(s_pPad, SDL_GAMEPAD_AXIS_LEFTX, (Sint16)(fX * SDL_JOYSTICK_AXIS_MAX));
+static void Tilt(float fX, SDL_GamepadAxis eAxis = SDL_GAMEPAD_AXIS_LEFTX) {
+    SDL_SetJoystickVirtualAxis(s_pPad, eAxis, (Sint16)(fX * SDL_JOYSTICK_AXIS_MAX));
     SDL_UpdateJoysticks();
     Turn();
 }
 
-// The player moves the pointer: clicks count at once on a new screen.
+// The player moves the pointer: clicks count at once on a new screen that is no box.
 static void Nudge() {
     Tilt(1);
     Tilt(0);
@@ -442,6 +442,7 @@ static void OpenByPad() {
 static void TestBox() {
     OpenByPad();
     CHECK(PointerIsAt(330, 322), "the pointer goes to the button on Escape");
+    Wait(520);
     Tap(SDL_GAMEPAD_BUTTON_DPAD_UP);
     Tap(SDL_GAMEPAD_BUTTON_SOUTH);
     CHECK(!Pressed(kYes) && Pressed(kNo) == 1, "Up, then A: No");
@@ -476,7 +477,7 @@ static void TestBox() {
 
 static void TestSecondPress(SDL_GamepadButton eButton) {
     OpenByPad();
-    Nudge();
+    Wait(520);
     PointAt(330, 322);
     Tap(SDL_GAMEPAD_BUTTON_SOUTH);
     CHECK(Pressed(kNo) == 1 && !WinMain_::pFormImage, "No closes the box");
@@ -487,7 +488,7 @@ static void TestSecondPress(SDL_GamepadButton eButton) {
     CHECK(Pressed(kOther) == 1, "one after the time does");
 
     OpenByPad();
-    Nudge();
+    Wait(520);
     PointAt(330, 322);
     Tap(SDL_GAMEPAD_BUTTON_SOUTH);
     Tilt(0.5f);
@@ -496,7 +497,7 @@ static void TestSecondPress(SDL_GamepadButton eButton) {
     CHECK(Pressed(kOther) == 1, "one after a move of the stick does");
 
     OpenByPad();
-    Nudge();
+    Wait(520);
     PointAt(330, 322);
     Tap(SDL_GAMEPAD_BUTTON_SOUTH);
     Tap(SDL_GAMEPAD_BUTTON_DPAD_DOWN);
@@ -506,7 +507,7 @@ static void TestSecondPress(SDL_GamepadButton eButton) {
 
     // A stick still tilted from before the change says nothing about the new screen.
     OpenByPad();
-    Nudge();
+    Wait(520);
     PointAt(330, 322);
     Tilt(0.45f);
     Tap(SDL_GAMEPAD_BUTTON_SOUTH);
@@ -521,7 +522,7 @@ static void TestSecondPress(SDL_GamepadButton eButton) {
 
     // Held through the change, past the time, and let go.
     OpenByPad();
-    Nudge();
+    Wait(520);
     PointAt(330, 322);
     Set(SDL_GAMEPAD_BUTTON_SOUTH, true);
     Turn();
@@ -717,12 +718,15 @@ static void TestRefusal() {
             const int nX = bYesFirst ? 471 : 331;
             OpenKeylessByPad(nLabel, 0x13EE, bYesFirst);
             CHECK(PointerIsAt(nX, 322), "the pointer goes to its Cancel or No");
+            Wait(520);
             Tap(SDL_GAMEPAD_BUTTON_DPAD_UP);
             Tap(SDL_GAMEPAD_BUTTON_SOUTH);
             CHECK(Pressed(kNo) == 1 && !Pressed(kYes), "Up, then A: refused");
             for (SDL_GamepadButton eBack : kBacks) {
                 OpenKeylessByPad(nLabel, 0x13EE, bYesFirst);
+                Wait(520);
                 Tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+                CHECK(PointerIsAt(471, 322), "Right goes to the right button after the time");
                 Tap(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
                 Tap(eBack);
                 CHECK(Pressed(kNo) == 1 && !Pressed(kYes) && !s_nEscapes, "B and Menu click it, wherever the pointer is");
@@ -750,6 +754,79 @@ static void TestRefusal() {
     Turn();
     Tap(SDL_GAMEPAD_BUTTON_EAST);
     CHECK(!Pressed(kNo) && s_nEscapes == 1 && PointerIsAt(300, 500), "outside a box a label means nothing");
+}
+
+static void OpenForSlip(void (*pfnOpen)()) {
+    s_nNoLabel = 0x13EF;
+    s_nYesLabel = 0x13EE;
+    s_bYesFirst = false;
+    ListScreen();
+    s_pfnOnDelete = pfnOpen;
+}
+
+// Presses meant for the screen before must not reach a new box's Yes, to the right of its No.
+static void TestSlip(void (*pfnOpen)()) {
+    const int nNoX = pfnOpen == OpenYesNo ? 330 : 331;
+    OpenForSlip(pfnOpen);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    Wait(120);
+    Tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    CHECK(WinMain_::pFormImage && PointerIsAt(nNoX, 322), "A, Right: the pointer stays on No");
+    Wait(120);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(!Pressed(kYes) && !Pressed(kNo), "A, Right, A: no answer yet");
+    Tap(SDL_GAMEPAD_BUTTON_EAST);
+    CHECK(!Pressed(kYes) && Pressed(kNo) == 1, "B answers No at once");
+
+    // Held from before the box, or from soon after it opened: long enough for the D-pad to repeat.
+    static const bool kBefore[] = {true, false};
+    for (bool bBefore : kBefore) {
+        OpenForSlip(pfnOpen);
+        if (bBefore) {
+            Set(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true);
+            Turn();
+            PointAt(480, 513);
+        }
+        Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+        CHECK(Pressed(kDelete) == 1 && WinMain_::pFormImage, "the box opens");
+        Wait(100);
+        Set(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, true);
+        for (int i = 0; i < 8; i++) {
+            Wait(100);
+        }
+        CHECK(PointerIsAt(nNoX, 322), "a held Right leaves the pointer on No");
+        Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+        CHECK(!Pressed(kYes) && Pressed(kNo) == 1, "A after the time: No");
+        Set(SDL_GAMEPAD_BUTTON_DPAD_RIGHT, false);
+        Turn();
+    }
+
+    OpenForSlip(pfnOpen);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    Tap(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER);
+    Tap(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER);
+    Tilt(1, SDL_GAMEPAD_AXIS_RIGHTX);
+    Wait(50);
+    Tilt(0, SDL_GAMEPAD_AXIS_RIGHTX);
+    CHECK(PointerIsAt(nNoX, 322), "nor do LB, RB and the right stick move it");
+    Tilt(1);
+    for (int i = 0; i < 6; i++) {
+        Wait(100);
+    }
+    CHECK(PointerIsAt(nNoX, 322), "nor the left stick, held past the time");
+    Tilt(0);
+    Tilt(1);
+    Wait(50);
+    Tilt(0);
+    CHECK(!PointerIsAt(nNoX, 322), "a new push of it does");
+
+    OpenForSlip(pfnOpen);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    Wait(1000);
+    Tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    CHECK(PointerIsAt(nNoX + 140, 322), "Right a second later goes to Yes");
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kYes) == 1 && !Pressed(kNo), "and A presses it");
 }
 
 // The pointer on kOther, a button that acts on the release.
@@ -902,6 +979,8 @@ int RunFormsTests() {
     TestArrow();
     TestBack();
     TestRefusal();
+    TestSlip(OpenYesNo);
+    TestSlip(OpenKeyless);
     TestAfterHotkey();
     TestRelease(SDL_GAMEPAD_BUTTON_SOUTH);
     AttachPad();
