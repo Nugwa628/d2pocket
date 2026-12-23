@@ -269,10 +269,12 @@ public class SetupActivity extends Activity {
         LinearLayout card = card();
         card.addView(text(getString(R.string.setup_address), 14, DIM));
         card.addView(new CodeText(this, mStatus.address, 24, 0), matchWrap(2));
-        card.addView(text(getString(R.string.setup_pin), 14, DIM), matchWrap(10));
-        TextView pin = new CodeText(this, groupPin(mStatus.pin), 34, 0.14f);
-        pin.setContentDescription(String.join(" ", mStatus.pin.split("")));
-        card.addView(pin, matchWrap(2));
+        if (!mStatus.pin.isEmpty()) {
+            card.addView(text(getString(R.string.setup_pin), 14, DIM), matchWrap(10));
+            TextView pin = new CodeText(this, groupPin(mStatus.pin), 34, 0.14f);
+            pin.setContentDescription(String.join(" ", mStatus.pin.split("")));
+            card.addView(pin, matchWrap(2));
+        }
         columns.addView(card, cardParams());
 
         addNote(mStatus.note);

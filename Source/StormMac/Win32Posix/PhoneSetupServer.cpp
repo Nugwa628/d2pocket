@@ -1594,7 +1594,7 @@ struct Server::Impl {
             tNew.sText = "To be safe, this phone takes no more files for now. Open this screen again to get a new PIN.";
             return tNew;
         }
-        tNew.sPin = tPin.Pin();
+        tNew.sPin = tPin.Locked() ? "" : tPin.Pin();
         tNew.sAddress = sAuthority;
         if (nListener < 0 && (eState == State::Waiting || eState == State::Copying)) {
             tNew.eState = State::NoNetwork;
@@ -1609,7 +1609,8 @@ struct Server::Impl {
                 tNew.aSteps[1] = "Open this address in its web browser.";
                 tNew.aSteps[2] = tNew.bHaveAll ? "Type the PIN, then choose what to send or save."
                                                : "Type the PIN, then drag in your Diablo II folder.";
-                tNew.sNote = bPartsHere || (bSomeHere && !tNew.bHaveAll)
+                tNew.sNote = tPin.Locked() ? "Too many wrong PINs. To connect another PC, open this screen again."
+                             : bPartsHere || (bSomeHere && !tNew.bHaveAll)
                                  ? "Some files are here already. Your PC only sends the rest."
                                  : "Waiting for your PC…";
                 break;

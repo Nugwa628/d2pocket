@@ -140,7 +140,7 @@ struct Status {
     std::string sNote;          // the smaller line under it
     std::string aSteps[3];      // Waiting
     std::string sAddress;       // "<address>:8080"
-    std::string sPin;           // "482915"
+    std::string sPin;           // "482915"; empty when no PIN is taken any more
     std::string sCurrent;       // Copying: "Music"
     std::string sProgress;      // Copying: "0.9 of 1.5 GB"
     int nDone = 0;              // Copying: "6 of 9 files"

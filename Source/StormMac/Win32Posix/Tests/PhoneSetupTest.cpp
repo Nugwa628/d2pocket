@@ -393,6 +393,9 @@ struct Phone {
 
     std::string WrongPin() {
         std::string s = tServer.GetStatus().sPin;
+        if (s.empty()) {
+            return "000000";
+        }
         s[5] = s[5] == '9' ? '0' : static_cast<char>(s[5] + 1);
         return s;
     }
@@ -555,13 +558,16 @@ void TestPinLockInUse() {
     const std::string sFile = MakeArchive(300000, 1);
     const int nPort = t.Port();
     CHECK_IS(t.Send("/api/begin", t.Line("d2data", sFile)).nCode, 200);
+    std::string sLastPin;
     for (int i = 0; i < 50; i++) {
+        sLastPin = t.tServer.GetStatus().sPin;
         CHECK_IS(t.Get("/api/status").nCode, 200);
         CHECK_IS(t.TryPin(t.WrongPin()).nCode, 403);
         t.nNow += i < 49 ? 64000 : 0;
     }
     CHECK(t.tServer.GetStatus().eState == State::Copying);
-    for (const std::string& sPin : {t.tServer.GetStatus().sPin, t.WrongPin()}) {
+    CHECK(t.tServer.GetStatus().sPin.empty());
+    for (const std::string& sPin : {sLastPin, t.WrongPin()}) {
         const Reply r = t.TryPin(sPin);
         CHECK_IS(r.nCode, 429);
         CHECK_IS(r.sBody, "{\"error\":\"locked\"}");

@@ -367,6 +367,11 @@ async function readStatus() {
     return answer;
 }
 
+// The phone may end a session that is quiet for a minute, and choosing a folder can take longer.
+setInterval(() => {
+    if (token && view !== "pin") request("GET", "/api/status").catch(() => { /* the next real request tells */ });
+}, 20000);
+
 async function enter() {
     try {
         const status = await readStatus();
