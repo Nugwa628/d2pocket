@@ -134,11 +134,12 @@ bool IsPadHeld() {
     return s_pPad && IsHeld(Normalize(s_pPad));
 }
 
+// A finger on a control. A latched one alone keeps no other device out.
 bool IsTouchHeld() {
     Pad::TouchControl aControls[Pad::kMaxTouchControls];
     int nControls = Pad::GetTouchControls(aControls, Pad::kMaxTouchControls);
     for (int i = 0; i < nControls; i++) {
-        if (aControls[i].bPressed) {
+        if (aControls[i].bFinger) {
             return true;
         }
     }
@@ -321,6 +322,9 @@ InputDevice ActiveDevice() {
 void NoteDeviceUse(InputDevice eDevice) {
     if (eDevice == s_eDevice || (eDevice != kDevicePad && IsPadHeld()) || (eDevice != kDeviceTouch && IsTouchHeld())) {
         return;
+    }
+    if (s_eDevice == kDeviceTouch) {
+        ResetTouch();  // a latched control must not wait for the fingers to come back
     }
     s_eDevice = eDevice;
 }
