@@ -131,6 +131,7 @@ void StepKeyConfig(Pad::Intent* pIntent, const PanelList& tList) {
         return;
     }
     const Pad::Intent tStep = *pIntent;
+    const bool bHeld = (tStep.nDown | tStep.nReleased) & ~tStep.nPressed & kClicks;  // where it is let go counts
     int iAccept = -1, iHeading = -1;
     for (int i = 0; i < tList.nItems; i++) {
         iAccept = tList.aItems[i].eGroup == Pad::kSnapButton && tList.aItems[i].nId == 2 ? i : iAccept;
@@ -142,7 +143,7 @@ void StepKeyConfig(Pad::Intent* pIntent, const PanelList& tList) {
     pIntent->nPressed &= ~(kShoulders | Pad::CommandBit(Pad::kCmdMenuUse) | Pad::CommandBit(Pad::kCmdMenuShift));
     if (iUnder >= 0 && tList.aItems[iUnder].eGroup == Pad::kSnapButton && !UI::ui::PadIsBindingKey()) {
         pIntent->nPressed &= ~(Pad::CommandBit(Pad::kCmdMenuUp) | Pad::CommandBit(Pad::kCmdMenuDown));
-        if (iHeading >= 0 && (Pad::IsPressed(tStep, Pad::kCmdMenuUp) || Pad::IsPressed(tStep, Pad::kCmdMenuPrevTab))) {
+        if (iHeading >= 0 && !bHeld && (Pad::IsPressed(tStep, Pad::kCmdMenuUp) || Pad::IsPressed(tStep, Pad::kCmdMenuPrevTab))) {
             PointAt(tList, iHeading);
         }
         return;
@@ -151,7 +152,7 @@ void StepKeyConfig(Pad::Intent* pIntent, const PanelList& tList) {
     if (UI::ui::PadIsBindingKey()) {
         return;
     }
-    if (iAccept >= 0 && (Pad::IsPressed(tStep, Pad::kCmdMenuNextTab) || (Pad::IsPressed(tStep, Pad::kCmdMenuDown) && UI::ui::PadIsLastConfigRow()))) {
+    if (iAccept >= 0 && !bHeld && (Pad::IsPressed(tStep, Pad::kCmdMenuNextTab) || (Pad::IsPressed(tStep, Pad::kCmdMenuDown) && UI::ui::PadIsLastConfigRow()))) {
         PointAt(tList, iAccept);
         return;
     }
@@ -167,9 +168,10 @@ void StepKeyConfig(Pad::Intent* pIntent, const PanelList& tList) {
     }
 }
 
-// A closes a text as B does: a click would do it only away from the one who speaks, or on the close button.
-void StepTexts(Pad::Intent* pIntent) {
-    const bool bText = UI::Text::IsScrollingTextActive() || IsOpen(UI_QUESTSCROLL) || IsOpen(UI_HELPSCREEN) || IsOpen(UI_MSGLOG);
+// A closes a text as B does: a click would do it only away from the one who speaks, or on the close button. Beside the quest scroll Escape would
+// also close the inventory, with the item still in the hand.
+void StepTexts(Pad::Intent* pIntent, bool bHandBusy) {
+    const bool bText = UI::Text::IsScrollingTextActive() || (IsOpen(UI_QUESTSCROLL) && !bHandBusy) || IsOpen(UI_HELPSCREEN) || IsOpen(UI_MSGLOG);
     if (bText && pIntent->eDevice == Pad::kDevicePad && Pad::IsPressed(*pIntent, Pad::kCmdMenuSelect)) {
         pIntent->nPressed ^= Pad::CommandBit(Pad::kCmdMenuSelect);
         pIntent->nPressed |= Pad::CommandBit(Pad::kCmdMenuBack);
@@ -178,7 +180,7 @@ void StepTexts(Pad::Intent* pIntent) {
 
 // ---- a click that spends ----
 
-// A point goes where the button is let go, so a click counts only where it began: with the sheet or the tree open the pointer stays while it is
+// A point goes where the button is let go, so a click counts only where it began: with one of these screens open the pointer stays while it is
 // held, and one that began on another screen is taken away. Shift, which spends every stat point at once, is not for the pad's button there.
 void HoldClick(Pad::Intent* pIntent) {
     const uint64_t nScreen = ScreenKey();
@@ -189,7 +191,7 @@ void HoldClick(Pad::Intent* pIntent) {
         s_nPressScreen = nScreen;
         Pad::ReleasePointer();
     }
-    if (nHeld && (IsOpen(UI_STATSCREEN) || IsOpen(UI_SKILLTREE))) {
+    if (nHeld && (IsOpen(UI_STATSCREEN) || IsOpen(UI_SKILLTREE) || IsOpen(UI_PARTYSCREEN) || IsOpen(UI_CONFIG))) {
         pIntent->nPressed &= ~kDirections;
         pIntent->fMoveX = 0.0f;
         pIntent->fMoveY = 0.0f;
@@ -325,7 +327,7 @@ void AddPages(PanelList* pList) {
 
 void StepPages(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, Pad::MenuView* pView, uint64_t nNowMs) {
     StepSkillList(pIntent, nNowMs);
-    StepTexts(pIntent);
+    StepTexts(pIntent, bHandBusy);
     StepKeyConfig(pIntent, tList);
     HoldClick(pIntent);
     StepShoulders(pIntent, bHandBusy, *pView);
