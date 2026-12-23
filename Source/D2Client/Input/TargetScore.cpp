@@ -14,6 +14,7 @@ constexpr float kDegree = 3.14159265f / 180.0f;
 // These cross the crowd to a place; aimed at a monster beside the player, Whirlwind is one plain attack and Leap gets nowhere.
 constexpr int kLeapId = 132;
 constexpr int kWhirlwindId = 151;
+constexpr int kAttractId = 86;
 
 bool IsZero(Direction2 tDir) {
     return tDir.fX == 0.0f && tDir.fY == 0.0f;
@@ -78,10 +79,11 @@ SkillKind ClassifySkill(const SkillFlags& tFlags) {
     }
     // Holy Bolt takes allies too but is a left skill, an attack; Kick takes items but is a melee attack.
     const bool bNeedsFriend = (tFlags.bTargetPet || tFlags.bTargetAlly) && !tFlags.bLeftSkill;
-    if (tFlags.bTargetCorpse || bNeedsFriend || (tFlags.bTargetItem && tFlags.nRange == 0)) {
+    // Attract without a target would have the game take the nearest monster, also one that it does not work on.
+    if (tFlags.nSkillId == kAttractId || tFlags.bTargetCorpse || bNeedsFriend || (tFlags.bTargetItem && tFlags.nRange == 0)) {
         return kSkillOnTarget;
     }
-    // Bone Prison, Attract and Taunt do nothing without a unit, though two of them look like ground spells.
+    // Bone Prison and Taunt do nothing without a unit, though one of them looks like a ground spell.
     if (tFlags.nRange == 0 && tFlags.bSearchEnemyNear) {
         return kSkillRanged;
     }
@@ -116,7 +118,7 @@ uint32_t SkillTargets(const SkillFlags& tFlags) {
             return kTargetEnemy | nOthers;
         case kSkillOnTarget:
             // Telekinesis works on whatever it reaches, Iron Golem on an item alone.
-            return nOthers | (tFlags.bTargetAlly ? kTargetSelf : 0) | (tFlags.bTargetItem && !tFlags.bSummons ? kTargetEnemy | kTargetObject : 0);
+            return nOthers | (tFlags.nSkillId == kAttractId ? kTargetEnemy : 0) | (tFlags.bTargetAlly ? kTargetSelf : 0) | (tFlags.bTargetItem && !tFlags.bSummons ? kTargetEnemy | kTargetObject : 0);
         default:
             return 0;
     }

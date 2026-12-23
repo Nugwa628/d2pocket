@@ -228,7 +228,7 @@ void TestSkillKinds() {
     PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetPet = true, .bTargetAlly = true}, kSkillRanged, kTargetEnemy | kTargetPet | kTargetAlly, kRangedTiles));  // Holy Bolt
     PAD_CHECK(IsSkill({.bSearchEnemyNear = true}, kSkillRanged, kTargetEnemy, kRangedTiles));                                                     // Taunt
     PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bNeedsSight = true, .bSummons = true}, kSkillRanged, kTargetEnemy, kRangedTiles));               // Bone Prison
-    PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bNeedsSight = true, .bClientEffect = true}, kSkillRanged, kTargetEnemy, kRangedTiles));          // Attract
+    PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bNeedsSight = true, .bClientEffect = true, .nSkillId = 86}, kSkillOnTarget, kTargetEnemy, kRangedTiles));  // Attract
     PAD_CHECK(IsSkill({.nRange = 2, .bSearchEnemyNear = true, .bTargetableOnly = true, .bNeedsSight = true, .bClientEffect = true}, kSkillRanged, kTargetEnemy, kRangedTiles));  // Psychic Hammer
     PAD_CHECK(IsSkill({.nRange = 2, .bLeftSkill = true, .bSearchEnemyNear = true, .bWarp = true}, kSkillRanged, kTargetEnemy, kRangedTiles));     // Dragon Flight
     PAD_CHECK(IsSkill({.bLeftSkill = true, .bSearchEnemyXY = true, .bTargetableOnly = true, .bClientEffect = true, .nSkillId = 107}, kSkillRanged, kTargetEnemy, kMeleeTiles));  // Charge
