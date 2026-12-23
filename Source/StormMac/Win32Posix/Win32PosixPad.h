@@ -633,6 +633,11 @@ void TapRemapScreen(float fX, float fY);
 // Android's screen keyboard while an edit box has the focus; call every frame. The view moves to keep pBox (game pixels, unused when off) above it.
 void SetTextEntry(bool bOn, const PadRect* pBox = nullptr);
 
+// ---- Android's Back (UserMessages.cpp) ----
+
+// Whether Escape would quit the game now, as in the main menu: Back, which is Escape elsewhere, then does nothing. Set every front-end frame.
+void SetBackQuits(bool bQuits);
+
 }  // namespace Win32Posix::Pad
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX
