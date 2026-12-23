@@ -38,6 +38,8 @@ namespace Pad = Win32Posix::Pad;
 constexpr int kMaxFrames = 4;
 constexpr int kVkEscape = 0x1B;
 constexpr uint16_t kExitGameString = 0x13F5;  // "Exit Diablo II", on the main menu's button alone
+constexpr uint16_t kCancelString = 0x13EF;
+constexpr uint16_t kNoString = 0x142F;
 // Windows' double-click time: a second press sooner than that was meant for the screen before.
 constexpr uint64_t kNewScreenMs = 500;
 constexpr uint64_t kClicks = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse);
@@ -545,34 +547,57 @@ const D2ControlStrc* EscapeButton() {
     return pByHotkey;
 }
 
-// A box's safe answer. One that lies off the screen (the difficulty box's) is not in the list.
-void PointAtEscapeButton() {
-    const D2ControlStrc* pEscape = EscapeButton();
-    for (int i = 0; i < gForms.nItems && pEscape; i++) {
-        if (gForms.apControls[i] == pEscape) {
-            PointAt(gForms.aItems[i].rc);
-            return;
-        }
-    }
-}
-
-bool QuitsGame(const D2ControlStrc* pButton) {
+// A button keeps its label's text, not the string's number.
+bool HasLabel(const D2ControlStrc* pButton, uint16_t nString) {
     const uint16_t* wszLabel = ((const ::D2WinButton*)pButton)->wszLabel;
-    const uint16_t* wszExit = D2Lang::StrTable::strtable::GetLocaleString(kExitGameString);
+    const uint16_t* wszString = D2Lang::StrTable::strtable::GetLocaleString(nString);
     int i = 0;
-    while (wszLabel[i] && wszLabel[i] == wszExit[i]) {
+    while (wszLabel[i] && wszLabel[i] == wszString[i]) {
         i++;
     }
-    return i > 0 && wszLabel[i] == wszExit[i];
+    return i > 0 && wszLabel[i] == wszString[i];
 }
 
-// B is Escape, but it never quits the game, and it presses the only button of a box that has no key for it.
+bool IsRefusal(const D2ControlStrc* pButton) {
+    return HasLabel(pButton, kCancelString) || HasLabel(pButton, kNoString);
+}
+
+// The one button among the items, or the one that passes the test; -1 for none or several.
+int OnlyButton(bool (*pfnTest)(const D2ControlStrc*)) {
+    int iOnly = -1;
+    for (int i = 0; i < gForms.nItems; i++) {
+        if (gForms.apControls[i]->neD2FormType == FORM_Button && (!pfnTest || pfnTest(gForms.apControls[i]))) {
+            if (iOnly >= 0) {
+                return -1;
+            }
+            iOnly = i;
+        }
+    }
+    return iOnly;
+}
+
+// A new box's safe answer: its Escape button, or without one its only No or Cancel. An Escape button off the screen (the difficulty box's) is no item.
+void PointAtSafeAnswer() {
+    const D2ControlStrc* pEscape = EscapeButton();
+    int iSafe = pEscape ? -1 : OnlyButton(IsRefusal);
+    for (int i = 0; i < gForms.nItems && pEscape; i++) {
+        if (gForms.apControls[i] == pEscape) {
+            iSafe = i;
+            break;
+        }
+    }
+    if (iSafe >= 0) {
+        PointAt(gForms.aItems[iSafe].rc);
+    }
+}
+
+// B is Escape, but it never quits the game, and in a box without a key for it it clicks the only No or Cancel, or the only button.
 void StepBack(Pad::Intent* pIntent) {
     if (!(pIntent->nPressed & kBacks)) {
         return;
     }
     if (const D2ControlStrc* pEscape = EscapeButton()) {
-        if (QuitsGame(pEscape)) {
+        if (HasLabel(pEscape, kExitGameString)) {
             pIntent->nPressed &= ~kBacks;
         }
         return;
@@ -580,18 +605,10 @@ void StepBack(Pad::Intent* pIntent) {
     if (!Src::D2WinMain::pFormImage) {
         return;
     }
-    int iOnly = -1;
-    for (int i = 0; i < gForms.nItems; i++) {
-        if (gForms.apControls[i]->neD2FormType != FORM_Button) {
-            continue;
-        }
-        if (iOnly >= 0) {
-            return;
-        }
-        iOnly = i;
-    }
-    if (iOnly >= 0) {
-        const Pad::PadRect& rc = gForms.aItems[iOnly].rc;
+    const int iRefusal = OnlyButton(IsRefusal);
+    const int iButton = iRefusal >= 0 ? iRefusal : OnlyButton(nullptr);
+    if (iButton >= 0) {
+        const Pad::PadRect& rc = gForms.aItems[iButton].rc;
         pIntent->nPressed &= ~kBacks;
         Pad::ClickAt(Pad::kPointerLeft, (float)((rc.nLeft + rc.nRight) / 2), (float)((rc.nTop + rc.nBottom) / 2));
     }
@@ -622,7 +639,7 @@ void Frame() {
     if (bInput || gTap.pFrame || bNewBox) {
         ReadForms();
         if (bNewBox) {
-            PointAtEscapeButton();
+            PointAtSafeAnswer();
         }
         StepBack(&tIntent);
         tView.pItems = gForms.aItems;
