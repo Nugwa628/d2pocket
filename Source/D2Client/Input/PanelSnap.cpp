@@ -19,6 +19,9 @@
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/UIWidgetClasses.h"
+#include "Source/D2Client/UI/UseItem.data.h"
+#include "Source/D2Client/UI/UseItem.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.data.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
@@ -99,7 +102,7 @@ uint64_t ScreenKey(bool bTabs) {
                                pDialog ? (uint64_t)(uint32_t)pDialog->nSubCounter : 0,
                                pDialog ? (uint64_t)(uintptr_t)pDialog->aStringData[0].fpOnClick : 0,
                                (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, PageKey(bTabs),
-                               bTabs ? ShopKey() : 0};
+                               bTabs ? ShopKey() : 0, (uint64_t)UI::ui::gnPlayerCashDisplay};
     for (const uint64_t nMore : anMore) {
         nKey = (nKey ^ nMore) * 1099511628211u;
     }
@@ -325,11 +328,32 @@ void AddScreen(PanelList* pList, D2UnitStrc* pHand) {
     }
 }
 
+// The box for an item to imbue, socket or name: the item is in its slot, though the player's hand still has it.
+bool IsItemInBox() {
+    return UI::ui::GetUIFlag(UI_ANVIL) && UI::ui::gnPlayerCashDisplay == 2;
+}
+
+void AddItemBox(PanelList* pList, D2UnitStrc* pHand) {
+    const int nLeft = UI::WideArtOffsetX();
+    if (pHand) {
+        Add(pList, {nLeft + 0x7b, 0x6a, nLeft + 0xd4, 0xdd}, Pad::kSnapOther, 0);  // InputUseItemClick
+        return;
+    }
+    for (int i = 0; i < UI::UseItem::nCashDisplayItemCount && i < 2; i++) {
+        const D2NpcCashTabStrc& t = gaNpcCashTabs[i];
+        Add(pList, {nLeft + t.nHitBoxX1, t.nHitBoxY1, nLeft + t.nHitBoxX2 + 1, t.nHitBoxY2 + 1}, Pad::kSnapButton, 7 + i);
+    }
+    if (IsItemInBox()) {
+        pList->iFirst = pList->nItems - 1;  // the second one cancels
+    }
+}
+
 // Whether the box on top spends or gives up something: gold, an item, the character's points.
 bool IsSpendingBox() {
     const D2DialogStrc* pTop = UI::Dialog::GetActualDialog();
     const D2NpcMenuStateStrc& t = UI::npcmenu::gNpcMenuState;
-    return IsGoldBoxOpen() || (pTop && UI::Dialog::GetDialogCounter() && (pTop == t.pTransactionConfirmDialog || pTop == t.pActionConfirmDialog ||
+    return IsGoldBoxOpen() || IsItemInBox() ||
+           (pTop && UI::Dialog::GetDialogCounter() && (pTop == t.pTransactionConfirmDialog || pTop == t.pActionConfirmDialog ||
                                                                          pTop == t.pMercListDialog));
 }
 
@@ -406,6 +430,10 @@ void ListPanels(PanelList* pList) {
         ListBox(pList);
         return;
     }
+    if (IsItemInBox()) {
+        AddItemBox(pList, nullptr);
+        return;
+    }
     D2UnitStrc* pHand = HandItem();
     const int nBelt = UI::Panel::PadListBeltBoxes(pList->aItems, Pad::kMaxSnapItems);  // first: the open belt lies over the panels
     pList->nItems = nBelt;
@@ -416,6 +444,9 @@ void ListPanels(PanelList* pList) {
     }
     if (UI::ui::GetUIFlag(UI_NPCSHOP)) {
         AddShop(pList, pHand);
+    }
+    if (UI::ui::GetUIFlag(UI_ANVIL)) {
+        AddItemBox(pList, pHand);
     }
     if (UI::ui::GetUIFlag(UI_CUBE)) {
         AddCube(pList, pPlayer, pHand);
@@ -527,7 +558,7 @@ void PlayCannot() {
 
 // A box or a text over the panels, with clicks and an Escape of its own.
 bool IsTextOnTop() {
-    return UI::Dialog::GetDialogCounter() || UI::Text::IsScrollingTextActive() || UI::npcmenu::IsAnyNpcDialogOpen();
+    return UI::Dialog::GetDialogCounter() || UI::Text::IsScrollingTextActive() || UI::npcmenu::IsAnyNpcDialogOpen() || IsItemInBox();
 }
 
 // Takes the clicks out that must not be: into the world behind a panel, and with an item in the hand on anything but a place for it.
@@ -712,7 +743,7 @@ void LeavePanels() {
 }
 
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
-    const bool bInBox = UI::Dialog::GetDialogCounter() != 0;
+    const bool bInBox = UI::Dialog::GetDialogCounter() || IsItemInBox();
     if (StepGuard(&s_tGuard, ScreenKey(), IsSpendingBox(), nNowMs, pIntent)) {
         s_tLift = {};
         s_nFollowUntilMs = 0;
