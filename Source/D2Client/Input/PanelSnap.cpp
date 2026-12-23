@@ -19,6 +19,7 @@
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/UIWidgetClasses.h"
+#include "Source/D2Client/UI/npcmenu.data.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -287,11 +288,39 @@ void AddScreen(PanelList* pList, D2UnitStrc* pHand) {
     }
 }
 
+// Whether the box on top spends or gives up something: gold, an item, the character's points.
+bool IsSpendingBox() {
+    const D2DialogStrc* pTop = UI::Dialog::GetActualDialog();
+    const D2NpcMenuStateStrc& t = UI::npcmenu::gNpcMenuState;
+    return IsGoldBoxOpen() || (pTop && UI::Dialog::GetDialogCounter() && (pTop == t.pTransactionConfirmDialog || pTop == t.pActionConfirmDialog));
+}
+
+// The lines of the box on top that can be clicked, by sHandleMouseUpEvent. A box that spends opens on its last line, which cancels.
+void ListBox(PanelList* pList) {
+    const D2DialogStrc* pDialog = UI::Dialog::GetActualDialog();
+    if (!pDialog || IsGoldBoxOpen()) {
+        return;
+    }
+    const bool bSpends = IsSpendingBox();
+    int nBase = pDialog->pCoords2.y;
+    for (int i = 0; i < pDialog->nSubCounter; i++) {
+        nBase += pDialog->aStringData[i].nYPos;
+        if (pDialog->aStringData[i].nCallbackParam == 1) {
+            pList->iFirst = bSpends || pList->iFirst < 0 ? pList->nItems : pList->iFirst;
+            Add(pList, {pDialog->pCoords2.x + 0x10, nBase - 0xa, pDialog->pCoords2.x + pDialog->nBackgroundWidth - 0xf, nBase + 4}, Pad::kSnapRow, i);
+        }
+    }
+}
+
 void ListPanels(PanelList* pList) {
     pList->nItems = 0;
     pList->iFirst = -1;
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
-    if (!pPlayer || UI::Dialog::GetDialogCounter() || UI::ui::GetUIFlag(UI_ESCMENU)) {
+    if (!pPlayer || UI::ui::GetUIFlag(UI_ESCMENU)) {
+        return;
+    }
+    if (UI::Dialog::GetDialogCounter()) {
+        ListBox(pList);
         return;
     }
     D2UnitStrc* pHand = HandItem();
@@ -560,6 +589,9 @@ void PlacePointer(bool bBoxClosed) {
     PanelList tList;
     ListPanels(&tList);
     if (tList.iFirst >= 0) {
+        if (UI::Dialog::GetDialogCounter()) {
+            UI::Dialog::SetSelectedLine(UI::Dialog::GetActualDialog(), tList.aItems[tList.iFirst].nId);  // a new box takes no moves for 80 ms
+        }
         PointAt(tList, tList.iFirst);
     } else if (tList.nItems && HandItem()) {
         PointAtNothing();
@@ -594,13 +626,13 @@ void LeavePanels() {
 
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
     const bool bInBox = UI::Dialog::GetDialogCounter() != 0;
-    if (StepGuard(&s_tGuard, ScreenKey(), IsGoldBoxOpen(), nNowMs, pIntent)) {
+    if (StepGuard(&s_tGuard, ScreenKey(), IsSpendingBox(), nNowMs, pIntent)) {
         s_tLift = {};
         s_nFollowUntilMs = 0;
         s_nAmountSteps = 0;
         s_bEscStart = UI::ui::GetUIFlag(UI_ESCMENU);
         if (pIntent->eDevice == Pad::kDevicePad) {
-            if (IsGoldBoxOpen()) {
+            if (IsSpendingBox()) {
                 Pad::ReleasePointer();  // a button held since before is no answer
             }
             PlacePointer(s_bInBox && !bInBox);
