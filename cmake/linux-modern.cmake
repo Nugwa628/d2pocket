@@ -245,9 +245,18 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
     target_link_libraries(d2_uni_test PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
 
     # d2_user_test  the user layer on SDL's dummy video driver, as on the Mac (cmake/mac-modern.cmake).
+    # PadFormsTest.cpp needs the game's headers, so it is built as the game is, with the two units it tests.
+    add_library(d2_pad_forms_test_objs OBJECT EXCLUDE_FROM_ALL
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadFormsTest.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/D2Win/PadForms.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/D2Win/Src/D2WinButton.cpp")
+    d2_modern_game_setup(d2_pad_forms_test_objs)
+    target_link_libraries(d2_pad_forms_test_objs PRIVATE SDL3::SDL3)
+    target_compile_definitions(d2_pad_forms_test_objs PRIVATE D2_TEST_SOURCE_DIR="${CMAKE_SOURCE_DIR}/Source")
     add_executable(d2_user_test EXCLUDE_FROM_ALL
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp"
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserPadTest.cpp"
+        $<TARGET_OBJECTS:d2_pad_forms_test_objs>
         $<TARGET_OBJECTS:d2_win32posix_kernel> ${_posix_rest_objs})
     d2_win32posix_setup(d2_user_test)
     target_link_libraries(d2_user_test PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
@@ -255,7 +264,7 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
         COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/Source/D2Headers/d2_platform.h")
     set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserPadTest.cpp" PROPERTIES
         COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/Source/D2Headers/d2_platform.h")
-    # UserPadTest.cpp's main runs in a process of its own, then UserTest.cpp's.
+    # UserPadTest.cpp's main runs its own tests and PadFormsTest.cpp's in processes of their own, then UserTest.cpp's main.
     set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp" PROPERTIES
         COMPILE_DEFINITIONS "main=UserTestMain")
 else()

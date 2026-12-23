@@ -1522,6 +1522,9 @@ void __stdcall InputFormMouseHandler(D2UIMouseMsgStrc * pMsg) {
 
       case 0x205:
         gbMouseButtonDown = 0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        PadForms::OnMouseUp((uint32_t)pMsg->nWParam);
+#endif
       for (; pControl; pControl = pControl->pNext) {
         pMsg->hWnd = (HWND)pControl;
         if (pControl->fpMouse) {

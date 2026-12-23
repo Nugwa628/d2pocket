@@ -11,6 +11,10 @@ namespace D2Win::PadForms {
 // between two drawn frames. The loop draws only on such a turn, so a message posted by every call halves the turns that can draw.
 void Frame();
 
+// Before the controls get a button release (InputFormMouseHandler), with the message's wParam. A button acts on the release by what its last
+// draw saw of the pointer; for a release our own code made this looks again. A real mouse's is left as 1.14d has it.
+void OnMouseUp(uint32_t nWParam);
+
 }  // namespace D2Win::PadForms
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX

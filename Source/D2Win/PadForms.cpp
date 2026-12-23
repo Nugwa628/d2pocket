@@ -653,6 +653,22 @@ void Frame() {
     Pad::StepMenu(tIntent, tView, nNowMs);
 }
 
+void OnMouseUp(uint32_t nWParam) {
+    if (!(nWParam & Pad::kOwnReleaseFlag)) {
+        return;
+    }
+    const POINT pt = Src::D2WinMain::gptMouse;
+    for (D2ControlStrc* pControl = ActiveForms(); pControl; pControl = pControl->pNext) {
+        ::D2WinButton* pButton = (::D2WinButton*)pControl;
+        if (pControl->neD2FormType != FORM_Button || (pButton->nButtonFlags & 3)) {
+            continue;
+        }
+        const Pad::PadRect rc = ControlRect(pControl);
+        // Also without a press: a hotkey's click animation leaves the flag set on a button that stays on the screen.
+        pButton->bPressedInside = pButton->bPressed && pt.x >= rc.nLeft && pt.x < rc.nRight && pt.y >= rc.nTop && pt.y < rc.nBottom;
+    }
+}
+
 }  // namespace D2Win::PadForms
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX

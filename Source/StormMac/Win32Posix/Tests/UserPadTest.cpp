@@ -14,6 +14,7 @@ using namespace Win32Posix;
 using namespace Win32Posix::Pad;
 
 int UserTestMain(int argc, char** argv);  // UserTest.cpp's main
+int RunFormsTests();                      // PadFormsTest.cpp
 
 // <unistd.h> and <sys/wait.h> do not mix with the Win32 surface.
 extern "C" int fork(void);
@@ -488,25 +489,31 @@ int RunPointerTests() {
     return s_nFailures != 0;
 }
 
+// In a process of its own: each file tests the layer's state from its start.
+bool RunInChild(int (*pfnTests)(), const char* szFile) {
+    fflush(stdout);
+    const int nChild = fork();
+    if (nChild == 0) {
+        _exit(pfnTests());
+    }
+    int nStatus = -1;
+    const bool bPassed = nChild > 0 && waitpid(nChild, &nStatus, 0) == nChild && nStatus == 0;
+    if (!bPassed) {
+        printf("FAIL %s: status 0x%x\n", szFile, nStatus);
+    }
+    return bPassed;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc > 1 && strcmp(argv[1], "--live") == 0) {
         return UserTestMain(argc, argv);
     }
-    // In a process of its own: both files test the layer's state from its start.
-    fflush(stdout);
-    const int nChild = fork();
-    if (nChild == 0) {
-        _exit(RunPointerTests());
-    }
-    int nStatus = -1;
-    const bool bRan = nChild > 0 && waitpid(nChild, &nStatus, 0) == nChild;
-    if (!bRan || nStatus) {
-        printf("FAIL the pointer's tests\n");
-    }
+    const bool bPointer = RunInChild(RunPointerTests, "UserPadTest.cpp");
+    const bool bForms = RunInChild(RunFormsTests, "PadFormsTest.cpp");
     const int nResult = UserTestMain(argc, argv);
-    return nResult ? nResult : !bRan || nStatus;
+    return nResult ? nResult : !(bPointer && bForms);
 }
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX
