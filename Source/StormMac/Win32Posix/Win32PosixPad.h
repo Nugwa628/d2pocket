@@ -384,6 +384,9 @@ enum PointerButton : uint8_t {
     kPointerRight,
 };
 
+// Set in wParam of every button release our own code posts; real mouse releases never have it. No MK_ flag uses the bit.
+constexpr uint32_t kOwnReleaseFlag = 0x40000000;
+
 // The keys menus are driven with.
 enum PadKey : uint8_t {
     kKeyEscape,
