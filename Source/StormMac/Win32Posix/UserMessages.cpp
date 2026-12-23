@@ -131,6 +131,19 @@ static bool IsFingerMouse(const SDL_Event& tEvent) {
     }
 }
 
+// SDL's mouse for a pen.
+static bool IsPenMouse(const SDL_Event& tEvent) {
+    switch (tEvent.type) {
+    case SDL_EVENT_MOUSE_MOTION:
+        return tEvent.motion.which == SDL_PEN_MOUSEID;
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        return tEvent.button.which == SDL_PEN_MOUSEID;
+    default:
+        return false;
+    }
+}
+
 // Real mouse and keyboard use takes control from the pad. D2_POSIX_SCRIPT stands for a person, so its events count.
 static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
     if (s_bSynthetic) {
@@ -156,7 +169,7 @@ static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
         return;
     }
     Pad::NoteDeviceUse(Pad::kDeviceMouse);
-    if (tEvent.type != SDL_EVENT_KEY_DOWN) {
+    if (tEvent.type != SDL_EVENT_KEY_DOWN && !IsPenMouse(tEvent)) {
         Pad::NoteMouseUse();
     }
 }
@@ -227,7 +240,8 @@ static bool s_bBackQuits;
 static int s_nBackQuitsTurns;  // without a message, since it was said
 static bool s_bPressAlone;     // Back's press is queued and no release follows it
 constexpr uint64_t kHoldBackMs = 5000;
-// At launch no end is set. The first loop to run more than kBackQuitsTurns idle turns without the front end sets one.
+// At launch and at a game's end no end is set, as closing a game can take longer than that. The first loop to run more than
+// kBackQuitsTurns idle turns without the front end sets one.
 constexpr uint64_t kNoHoldBackEnd = UINT64_MAX;
 // Since launch or a game's end: Back does nothing before this, or before the front end speaks.
 static uint64_t s_nHoldBackEndMs = kNoHoldBackEnd;
@@ -244,7 +258,8 @@ void SetBackQuits(bool bQuits) {
 }
 
 void HoldBack() {
-    s_nHoldBackEndMs = SDL_GetTicks() + kHoldBackMs;
+    s_nHoldBackEndMs = kNoHoldBackEnd;
+    s_nBackQuitsTurns = 0;
     s_bFrontEnd = s_bBackQuits = false;  // what the menu said before the game no longer holds
     if (!s_bBackDown || s_bBackTaken) {
         return;

@@ -229,9 +229,14 @@ void OnSdlFinger(const SDL_TouchFingerEvent& tFinger) {
     // A scripted finger has no time of its own.
     tEvent.nTimeMs = tFinger.timestamp ? tFinger.timestamp / SDL_NS_PER_MS : Pad::NowMs();
     Pad::Touch& t = Pad::T();
+    const bool bDown = tEvent.ePhase == Pad::kFingerDown;
+    if (bDown && t.bHidden && !Pad::IsPadConnected()) {
+        // It only shows the controls. It is never down for the logic, so its moves and its lift do nothing either.
+        tEvent.ePhase = Pad::kFingerCancel;
+    }
     Pad::FeedFinger(t.pLogic, tEvent);
-    // One in a black bar that nothing takes does not end a pad's use, but it brings back controls that were there.
-    if (tEvent.ePhase == Pad::kFingerDown && (Pad::IsFingerTaken(t.pLogic, tEvent.nFinger) || !Pad::IsPadConnected())) {
+    // One in a black bar that nothing takes does not end a pad's use.
+    if (bDown && (Pad::IsFingerTaken(t.pLogic, tEvent.nFinger) || !Pad::IsPadConnected())) {
         Pad::NoteDeviceUse(Pad::kDeviceTouch);
         t.bHidden = false;
     }
@@ -332,7 +337,7 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     TouchLayout tLayout;
     if (GetTouchLayout(&tLayout)) {
         const bool bNone = IsPadConnected() || IsRemapScreenOpen();  // that screen covers the controls: they must not take its taps
-        tLayout.bControls = GetSettings().bTouchControls && !bNone && !t.bHidden;
+        tLayout.bControls = GetSettings().bTouchControls && !bNone;  // hidden ones too: the finger after the one that shows them finds them
         tLayout.bMenuKeys = !GetSettings().bTouchControls && !bNone && t.eDevice == kDeviceTouch;
         tLayout.bGear = bView && t.tView.bEscMenu;
         tLayout.bSlots = t.bSlots;
@@ -372,6 +377,7 @@ void NoteMouseUse() {
     // Not while a finger on a control keeps the mouse out (NoteDeviceUse).
     if (ActiveDevice() == kDeviceMouse) {
         T().bHidden = true;
+        ArmTouchSlot(T().pLogic, -1);
     }
 }
 
