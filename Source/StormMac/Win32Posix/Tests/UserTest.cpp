@@ -359,6 +359,148 @@ static void CheckDevices() {
     Drain();
 }
 
+// ---- a virtual gamepad ----
+
+struct TestPad {
+    SDL_JoystickID nId;
+    SDL_Joystick* pJoystick;
+};
+
+static TestPad AttachPad(Uint16 nVendor = 0, Uint16 nProduct = 0) {
+    SDL_VirtualJoystickDesc tDesc;
+    SDL_INIT_INTERFACE(&tDesc);
+    tDesc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    tDesc.vendor_id = nVendor;
+    tDesc.product_id = nProduct;
+    tDesc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    tDesc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    tDesc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+    tDesc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+    TestPad tPad = {SDL_AttachVirtualJoystick(&tDesc), nullptr};
+    tPad.pJoystick = SDL_OpenJoystick(tPad.nId);
+    Check(tPad.pJoystick != nullptr, "a virtual gamepad attaches");
+    Drain();
+    return tPad;
+}
+
+static void DetachPad(const TestPad& tPad) {
+    SDL_CloseJoystick(tPad.pJoystick);
+    SDL_DetachVirtualJoystick(tPad.nId);
+    Drain();
+}
+
+static void PadSet(const TestPad& tPad, SDL_GamepadButton eButton, bool bDown, bool bPump = true) {
+    SDL_SetJoystickVirtualButton(tPad.pJoystick, eButton, bDown);
+    SDL_UpdateJoysticks();
+    if (bPump) {
+        Drain();
+    }
+}
+
+// The joystick's value, -1 to 1: a trigger rests at -1.
+static void PadTilt(const TestPad& tPad, SDL_GamepadAxis eAxis, float fValue) {
+    SDL_SetJoystickVirtualAxis(tPad.pJoystick, eAxis, (Sint16)(fValue * SDL_JOYSTICK_AXIS_MAX));
+    SDL_UpdateJoysticks();
+    Drain();
+}
+
+static void MoveMouse() {
+    static float fX = 300;
+    fX = fX == 300 ? 301 : 300;
+    PushMotion(fX, 200);
+    Drain();
+}
+
+static Pad::PadRaw RawPad() {
+    Pad::PadRaw tRaw;
+    Pad::GetPadRaw(&tRaw);
+    return tRaw;
+}
+
+static bool IsRawRest(const Pad::PadRaw& t) {
+    bool bRest = !t.bConnected && !t.nButtons;
+    for (float f : t.afAxes) {
+        bRest = bRest && f == 0.0f;
+    }
+    return bRest;
+}
+
+static void CheckPads() {
+    // The dummy driver focuses no window, and SDL drops a press then.
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    Begin("a virtual gamepad connects, presses, and leaves with a button held");
+    Check(!Pad::IsPadConnected() && IsRawRest(RawPad()), "no pad at the start");
+    TestPad tPad = AttachPad();
+    Check(Pad::IsPadConnected(), "it connects");
+    Check(IsRawRest(RawPad()), "it is not the active pad before it is used");
+
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.3f);
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse && !RawPad().bConnected, "drift past the dead zone takes nothing");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.0f);
+
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Pad::PadRaw tRaw = RawPad();
+    Check(Pad::ActiveDevice() == Pad::kDevicePad, "a press makes the pad the device");
+    Check(tRaw.bConnected && tRaw.nButtons == Pad::ButtonBit(Pad::kPadA), "A is down");
+    Check(tRaw.afAxes[Pad::kAxisLeftTrigger] == 0.0f && tRaw.afAxes[Pad::kAxisRightTrigger] == 0.0f,
+          "the triggers rest at 0");
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDevicePad, "the mouse is ignored while a button is down");
+
+    DetachPad(tPad);
+    Check(!Pad::IsPadConnected() && IsRawRest(RawPad()), "all at rest after it leaves with A held");
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse, "the mouse again");
+
+    Begin("the hold rule: what counts as tilted");
+    tPad = AttachPad();
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 1.0f);
+    Check(Pad::ActiveDevice() == Pad::kDevicePad && RawPad().bConnected, "a clear push takes over");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.3f);
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDevicePad, "a stick past its dead zone holds the pad");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.05f);
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse, "one inside it does not");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.3f);
+    Check(Pad::ActiveDevice() == Pad::kDevicePad, "a tilt of the active pad takes the device back");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.0f);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -0.4f);  // 0.3 of the pull
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse, "a trigger short of its point does not hold");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 1.0f);
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDevicePad, "a pulled trigger does");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, -1.0f);
+
+    Begin("the second pad is ignored");
+    TestPad tSecond = AttachPad();
+    PadSet(tSecond, SDL_GAMEPAD_BUTTON_EAST, true);
+    Check(RawPad().bConnected && !RawPad().nButtons, "the first pad used stays the active one");
+    PadSet(tSecond, SDL_GAMEPAD_BUTTON_EAST, false);
+    DetachPad(tPad);
+    Check(Pad::IsPadConnected() && IsRawRest(RawPad()), "the second is not active by itself");
+    PadSet(tSecond, SDL_GAMEPAD_BUTTON_EAST, true);
+    Check(RawPad().nButtons == Pad::ButtonBit(Pad::kPadB), "it is once used");
+    DetachPad(tSecond);
+
+    Begin("button labels");
+    Pad::ButtonLabel tLabel;
+    Pad::GetButtonLabel(Pad::kPadA, &tLabel);
+    Check(tLabel.eShape == Pad::kLabelCircle && !strcmp(tLabel.szText, "A"), "an Xbox pad's without one");
+    Pad::GetButtonLabel(Pad::kPadUp, &tLabel);
+    Check(tLabel.eShape == Pad::kLabelCross && tLabel.eDirection == Pad::kDirUp, "the D-pad");
+    Pad::GetButtonLabel(Pad::kPadRightStickLeft, &tLabel);
+    Check(tLabel.eShape == Pad::kLabelStick && tLabel.eDirection == Pad::kDirLeft && !strcmp(tLabel.szText, "R"),
+          "a stick direction");
+    Pad::GetButtonLabel(Pad::kPadNone, &tLabel);
+    Check(tLabel.eShape == Pad::kLabelNone, "not bound");
+    tPad = AttachPad(0x054c, 0x0ce6);  // a DualSense
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Pad::GetButtonLabel(Pad::kPadA, &tLabel);
+    Check(tLabel.eShape == Pad::kLabelPsCross, "a PlayStation pad's bottom button is a cross");
+    DetachPad(tPad);
+}
+
 static int RunTests() {
     WNDCLASSA tClass;
     memset(&tClass, 0, sizeof(tClass));
@@ -733,6 +875,7 @@ static int RunTests() {
     Drain();
 
     CheckDevices();
+    CheckPads();
 
     Begin("clipboard");
     if (OpenClipboard(hWnd)) {
