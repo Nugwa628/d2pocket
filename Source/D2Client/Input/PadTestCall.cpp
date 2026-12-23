@@ -106,6 +106,9 @@ struct Run {
     int nTries;
     int nLife;
     int nMode;
+    bool bActed;  // our own attack or cast was seen on the server
+    int nOthers;  // blows by a pet or mercenary on the target
+    int nStray;   // blows of ours on anyone but the target
     Point tStart;
     Point tGoal;
     UnitRef tTarget;
@@ -229,6 +232,130 @@ void SetTarget(D2UnitStrc* pUnit) {
         tAt.nX, tAt.nY, (int)UnitGetMode(pUnit), Distance(PlaceOf(Player()), tAt));
 }
 
+// ---- the press, and what the server saw come of it ----
+
+// The server runs in this program: its game and our unit there, held while this lives.
+struct ServerPlayer {
+    ::SGAMEDATA* pGame = D2Game::GAME::Server::QServerGetFirstActiveGame();
+    D2UnitStrc* pUnit = D2Game::QServerFindUnitInFirstActiveGame(UNIT_PLAYER, UnitGetId(Player()));
+    ~ServerPlayer() { D2Game::GAME::Server::LeaveCriticalSectionLastGameServer(); }
+};
+
+int SkillIdOf(D2SkillStrc* pSkill) {
+    return pSkill ? (int)D2Common::Skills::GetSkillId(pSkill, (char*)"PadTestCall.cpp", 0) : -1;
+}
+
+const char* PressName(PadPressResult eResult) {
+    return eResult == PAD_PRESS_DONE ? "DONE" : eResult == PAD_PRESS_BUSY ? "BUSY" : "NONE";
+}
+
+// A skill press: DOWN until one is taken, then HOLD; r.nTries: the press is open.
+PadPressResult Press(Run& r, BOOL bLeftHand, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun, BOOL bStandStill) {
+    const PadPressResult eResult = PadSkill(bLeftHand, r.nTries ? PAD_HOLD : PAD_DOWN, pTarget, nX, nY, bRun, bStandStill);
+    if (!r.nTries && eResult != PAD_PRESS_NONE) {
+        Log("PadSkill DOWN: %s", PressName(eResult));
+        r.nTries = 1;
+    }
+    return eResult;
+}
+
+// An attack, a cast, or a skill's own animation: not standing, walking or being hit.
+bool IsAction(int nMode) {
+    using namespace eD2PlayerAnimMode_ns;
+    return nMode == Attack1 || nMode == Attack2 || nMode == Throw || nMode == Kick || nMode == Cast || nMode == Skill1 || nMode == Skill2 ||
+           nMode == Skill3 || nMode == Skill4 || nMode == Sequence;
+}
+
+// The path's target pointer can be a freed unit's (an exit, after a change of act): only its stored type and id are read.
+bool IsPathTarget(D2UnitStrc* pUnit, const UnitRef& tRef) {
+    const D2DynamicPathStrc* pPath = pUnit->pPath.pDynamicPath;
+    return pPath && pPath->pTargetUnit && pPath->eTargetType == tRef.nType && pPath->nTargetGUID == tRef.nGUID;
+}
+
+// Whether the server has the character attacking or casting at that unit now.
+bool IsActingOn(const UnitRef& tRef) {
+    ServerPlayer tServer;
+    return IsAction(UnitGetMode(tServer.pUnit)) && IsPathTarget(tServer.pUnit, tRef);
+}
+
+enum By { kByNobody, kByUs, kByFriend, kByOther };
+
+// A monster near, read from the server once a tick: its life, and who struck it since the tick before.
+struct Watched {
+    int nGUID;
+    int nWas;
+    int nLife;
+    bool bDead;
+    bool bFell;
+    By eBy;
+    int nBy;
+};
+
+constexpr int kMaxWatched = 128;
+Watched g_aWatched[kMaxWatched];
+int g_nWatched;  // entries made; the oldest is used again when the table is full
+
+Watched* WatchOf(int nGUID) {
+    for (int i = 0; i < g_nWatched && i < kMaxWatched; i++) {
+        if (g_aWatched[i].nGUID == nGUID) {
+            return &g_aWatched[i];
+        }
+    }
+    return nullptr;
+}
+
+// The server keeps the last attacker for the kill's credit. Cleared here on the living, so what is there next tick is new.
+void ReadBlow(const ServerPlayer& tServer, D2UnitStrc* pTheirs, Watched* pWatched) {
+    pWatched->eBy = kByNobody;
+    pWatched->nBy = -1;
+    if (pTheirs->eUnitFlagsEx & UNITFLAGEX_STORELASTATTACKER) {
+        pWatched->nBy = (int)pTheirs->nKillerGUID;
+        D2UnitStrc* pBy = pTheirs->eKillerType == UNIT_MONSTER ? D2Game::UNIT::SUnit::FindUnitFromTable(tServer.pGame, UNIT_MONSTER, pWatched->nBy)
+                                                             : nullptr;
+        pWatched->eBy = pTheirs->eKillerType == UNIT_PLAYER && pWatched->nBy == (int)UnitGetId(tServer.pUnit) ? kByUs
+                        : pBy && D2Common::Stats::StatsEx::StatsGetAlignment(pBy)                              ? kByFriend
+                                                                                                              : kByOther;
+        if (!pWatched->bDead) {
+            D2Common::Units::StoreLastAttacker(pTheirs, nullptr);
+        }
+    }
+}
+
+void ReadLives() {
+    D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(Player());
+    if (!pRoom) {
+        return;
+    }
+    ServerPlayer tServer;
+    D2RoomStrc** ppRooms;
+    int nRooms;
+    D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(pRoom, &ppRooms, &nRooms);
+    for (int i = 0; i < nRooms; i++) {
+        for (D2UnitStrc* pUnit = ppRooms[i]->pUnitList; pUnit; pUnit = pUnit->pRoomNext) {
+            D2UnitStrc* pTheirs = UnitGetType(pUnit) == UNIT_MONSTER && !IsTownNpc(pUnit)
+                                      ? D2Game::UNIT::SUnit::FindUnitFromTable(tServer.pGame, UNIT_MONSTER, UnitGetId(pUnit))
+                                      : nullptr;
+            if (!pTheirs) {
+                continue;
+            }
+            const bool bDead = UNIT::CUnit::IsActive(pTheirs) != 0;
+            const int nLife = bDead ? 0 : LifeOf(pTheirs);
+            Watched* pWatched = WatchOf((int)UnitGetId(pUnit));
+            const bool bNew = !pWatched;
+            if (bNew) {
+                pWatched = &g_aWatched[g_nWatched++ % kMaxWatched];
+                *pWatched = {(int)UnitGetId(pUnit), nLife, nLife, bDead, false, kByNobody, -1};
+            }
+            pWatched->nWas = pWatched->nLife;
+            pWatched->nLife = nLife;
+            pWatched->bDead = bDead;
+            pWatched->bFell = nLife < pWatched->nWas;
+            ReadBlow(tServer, pTheirs, pWatched);
+            pWatched->bFell &= !bNew;
+        }
+    }
+}
+
 // ---- moving ----
 
 // walk DX DY, run DX DY: to a point that far from here.
@@ -317,44 +444,38 @@ Result StepGoto(Run& r) {
 
 // ---- skills ----
 
-// left, right: holds that hand's skill on the nearest enemy until its life falls. The target is lost only when it dies.
+// left, right: holds that hand's skill on the nearest enemy. Passes only when our own attack or cast at it was seen and a blow of ours took life.
 Result StepAttack(Run& r, BOOL bLeftHand) {
     if (r.nPhase == 0) {
         D2UnitStrc* pEnemy = Nearest(IsEnemy);
         if (!pEnemy) {
-            return r.nTicks > 100 ? kFailed : kRunning;
+            return r.nTicks > 100 ? kNotHere : kRunning;
         }
         D2SkillStrc* pSkill = bLeftHand ? D2Common::Units::GetLeftSkill(Player()) : D2Common::Units::GetRightSkill(Player());
         SetTarget(pEnemy);
-        r.nLife = LifeOf(pEnemy);
-        Log("skill %d, enemy life %d", (int)D2Common::Skills::GetSkillId(pSkill, "PadTestCall.cpp", 0), r.nLife);
+        Log("skill %d", (int)D2Common::Skills::GetSkillId(pSkill, "PadTestCall.cpp", 0));
         NextPhase();
     }
 
+    const auto End = [&](Result eResult) {
+        PadSkill(bLeftHand, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
+        Log("our attack or cast at it %s, %d blows on it by pets or mercenaries", r.bActed ? "was seen" : "was NOT seen", r.nOthers);
+        return eResult;
+    };
+    r.bActed |= IsActingOn(r.tTarget);
+    const Watched* pWatched = WatchOf(r.tTarget.nGUID);
+    if (pWatched && pWatched->bFell) {
+        if (pWatched->eBy == kByUs && r.bActed) {
+            Log("our blow: enemy life %d -> %d", pWatched->nWas, pWatched->nLife);
+            return End(kPassed);
+        }
+        r.nOthers += pWatched->eBy == kByFriend;
+    }
     D2UnitStrc* pEnemy = UnitOf(r.tTarget);
-    const int nLife = pEnemy && !UNIT::CUnit::IsActive(pEnemy) ? LifeOf(pEnemy) : 0;
-    if (nLife < r.nLife) {
-        PadSkill(bLeftHand, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
-        Log("enemy life %d -> %d, %d tiles away, %d ticks after the press", r.nLife, nLife,
-            pEnemy ? Distance(PlaceOf(Player()), PlaceOf(pEnemy)) : -1, PhaseTicks());
-        return kPassed;
+    if (!pEnemy || UNIT::CUnit::IsActive(pEnemy) || r.nTicks > 300) {
+        return End(r.nOthers ? kNotHere : kFailed);
     }
-    if (r.nTicks > 300) {
-        PadSkill(bLeftHand, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
-        Log("enemy life still %d", nLife);
-        return kFailed;
-    }
-
-    const PadPhase ePhase = r.nPhase == 1 ? PAD_DOWN : PAD_HOLD;
-    const BOOL bDone = PadSkill(bLeftHand, ePhase, pEnemy, 0, 0, TRUE, FALSE);
-    if ((ePhase == PAD_DOWN && (bDone || !r.nTries)) || (ePhase == PAD_HOLD && r.nMode != (int)UnitGetMode(Player()))) {
-        Log("PadSkill %s: %d", ePhase == PAD_DOWN ? "DOWN" : "HOLD", bDone);
-    }
-    r.nTries++;
-    r.nMode = UnitGetMode(Player());
-    if (ePhase == PAD_DOWN && bDone) {
-        r.nPhase++;
-    }
+    Press(r, bLeftHand, pEnemy, 0, 0, TRUE, FALSE);
     return kRunning;
 }
 
@@ -370,14 +491,12 @@ Result StepRight(Run& r) {
 Result StepSwing(Run& r) {
     const BOOL bLeftHand = r.nArg[0];
     if (r.nPhase == 0) {
-        const BOOL bDone = PadSkill(bLeftHand, PAD_DOWN, nullptr, r.tStart.nX + 10, r.tStart.nY, FALSE, TRUE);
-        Log("PadSkill DOWN in place: %d", bDone);
-        if (bDone) {
+        if (Press(r, bLeftHand, nullptr, r.tStart.nX + 10, r.tStart.nY, FALSE, TRUE) == PAD_PRESS_DONE) {
             NextPhase();
         }
         return r.nTicks > 50 ? kFailed : kRunning;
     }
-    if (!IsStanding(Player()) && !IsMoving(Player())) {
+    if (IsAction(UnitGetMode(Player()))) {
         r.nMode = UnitGetMode(Player());
     }
     if (PhaseTicks() == 1) {
@@ -427,9 +546,9 @@ Result StepDrop(Run& r) {
         NextPhase();
     } else if (r.nPhase == 1 && pHeld) {
         Log("item %d on the cursor, PadMove: %s", (int)UnitGetId(pHeld), MoveName(PadMove(r.tStart.nX + 5, r.tStart.nY, FALSE)));
-        const BOOL bDone = PadSkill(TRUE, PAD_DOWN, nullptr, r.tStart.nX + 5, r.tStart.nY, FALSE, FALSE);
-        const BOOL bHeld = PadSkill(TRUE, PAD_HOLD, nullptr, r.tStart.nX + 5, r.tStart.nY, FALSE, FALSE);
-        Log("PadSkill DOWN: %d, HOLD: %d", bDone, bHeld);
+        const PadPressResult eDown = PadSkill(TRUE, PAD_DOWN, nullptr, r.tStart.nX + 5, r.tStart.nY, FALSE, FALSE);
+        const PadPressResult eHold = PadSkill(TRUE, PAD_HOLD, nullptr, r.tStart.nX + 5, r.tStart.nY, FALSE, FALSE);
+        Log("PadSkill DOWN: %s, HOLD: %s", PressName(eDown), PressName(eHold));
         NextPhase();
     } else if (r.nPhase == 2) {
         // Held on: the press ended with the drop, so this must do nothing.
@@ -458,9 +577,11 @@ Result StepInteract(Run& r, bool (*pfnWanted)(D2UnitStrc*), bool (*pfnDone)(Run&
         NextPhase();
     }
     if (r.nPhase == 1) {
-        const BOOL bDone = PadInteract(PAD_DOWN, UnitOf(r.tTarget), FALSE);
-        Log("PadInteract DOWN: %d", bDone);
-        if (bDone) {
+        const PadPressResult eResult = PadInteract(PAD_DOWN, UnitOf(r.tTarget), FALSE);
+        Log("PadInteract DOWN: %s", PressName(eResult));
+        if (eResult == PAD_PRESS_BUSY) {
+            PadInteract(PAD_UP, nullptr, FALSE);  // it acts on DOWN only
+        } else if (eResult == PAD_PRESS_DONE) {
             NextPhase();
         }
     } else {
@@ -485,25 +606,42 @@ Result StepPickup(Run& r) {
     });
 }
 
-// cancel DX DY: presses on the nearest item on the ground and, on the way there, moves elsewhere instead.
+// cancel DX DY: presses on the nearest item on the ground, sees the walk to it begin, and moves elsewhere instead.
 Result StepCancel(Run& r) {
     D2UnitStrc* pItem = r.nPhase ? UnitOf(r.tTarget) : Nearest(IsGroundItem);
     if (!pItem) {
-        return kFailed;
+        return r.nPhase ? kFailed : kNotHere;
     }
     if (r.nPhase == 0) {
         SetTarget(pItem);
-        Log("PadInteract DOWN: %d", PadInteract(PAD_DOWN, pItem, FALSE));
         NextPhase();
-    } else if (r.nPhase == 1 && PhaseTicks() == 5) {
-        Log("under way, interaction queued: %d", CheckPendingInteraction(r.tTarget.nType, r.tTarget.nGUID));
+    } else if (r.nPhase == 1) {
+        const PadPressResult eResult = PadInteract(PAD_DOWN, pItem, FALSE);
+        Log("PadInteract DOWN: %s", PressName(eResult));
+        if (eResult == PAD_PRESS_BUSY) {
+            PadInteract(PAD_UP, nullptr, FALSE);
+        } else if (eResult == PAD_PRESS_DONE) {
+            NextPhase();
+        }
+    } else if (r.nPhase == 2 && PhaseTicks() == 5) {
+        // An item is walked to as a unit, without the queue objects and NPCs use.
+        const bool bHeading = IsPathTarget(Player(), r.tTarget) || CheckPendingInteraction(r.tTarget.nType, r.tTarget.nGUID);
+        Log("walking to the item %d, mode %d", bHeading, (int)UnitGetMode(Player()));
         PadInteract(PAD_UP, nullptr, FALSE);
+        if (!IsGroundItem(pItem)) {
+            Log("the item is taken: too near to call off");
+            return kNotHere;
+        }
+        if (!bHeading || !IsMoving(Player())) {
+            Log("the interaction did not begin");
+            return kFailed;
+        }
         r.tGoal = {r.tStart.nX + r.nArg[0], r.tStart.nY + r.nArg[1]};
         if (Move(r.tGoal, FALSE) != PAD_MOVE_SENT) {
             return kFailed;
         }
         NextPhase();
-    } else if (r.nPhase == 2 && PhaseTicks() >= 5 && !IsMoving(Player())) {
+    } else if (r.nPhase == 3 && PhaseTicks() >= 5 && !IsMoving(Player())) {
         Log("stopped, asked for %d,%d, item %s", r.tGoal.nX, r.tGoal.nY, IsGroundItem(pItem) ? "still on the ground" : "taken");
         return Distance(PlaceOf(Player()), r.tGoal) <= 1 && IsGroundItem(pItem) ? kPassed : kFailed;
     }
@@ -704,12 +842,6 @@ bool CheckPick(const SeenList& tList, const SkillInfo& tSkill, Stick tLeft, Stic
 
 // ---- a scene for them: the server runs in this program ----
 
-struct ServerPlayer {
-    ::SGAMEDATA* pGame = D2Game::GAME::Server::QServerGetFirstActiveGame();
-    D2UnitStrc* pUnit = D2Game::QServerFindUnitInFirstActiveGame(UNIT_PLAYER, UnitGetId(Player()));
-    ~ServerPlayer() { D2Game::GAME::Server::LeaveCriticalSectionLastGameServer(); }
-};
-
 // The zombies the steps made: number 1 is the first.
 UnitRef g_aSpawned[16];
 int g_nSpawned;
@@ -809,14 +941,6 @@ Result StepTarget(Run& r) {
     return nExpected == IndexOf(tList, Zombie(r.nArg[2])) && tList.nCount ? kPassed : kNotHere;
 }
 
-// Holds the left hand's skill on a unit: a DOWN until one is taken, HOLD after it.
-void PressLeft(Run& r, D2UnitStrc* pTarget) {
-    if (PadSkill(TRUE, r.nTries ? PAD_HOLD : PAD_DOWN, pTarget, 0, 0, TRUE, FALSE) && !r.nTries) {
-        Log("PadSkill DOWN on %d", RefUnit(pTarget).nGUID);
-        r.nTries = 1;
-    }
-}
-
 // hold DX DY: takes the nearest enemy, puts a zombie there, nearer than it, and attacks the held one until it dies.
 Result StepHold(Run& r) {
     SkillInfo tSkill;
@@ -840,12 +964,16 @@ Result StepHold(Run& r) {
         return CheckPick(tList, tSkill, StickTo(tList.a[nNearest]), {}, {}) && Spawn(r.nArg[0], r.nArg[1]) ? kRunning : kFailed;
     }
 
+    r.bActed |= IsActingOn(r.tTarget);
     D2UnitStrc* pHeld = UnitOf(r.tTarget);
     if (!pHeld || UNIT::CUnit::IsActive(pHeld)) {
-        Log("%d is dead", r.tTarget.nGUID);
+        const Watched* pWatched = WatchOf(r.tTarget.nGUID);
+        const By eBy = pWatched ? pWatched->eBy : kByNobody;
+        const bool bOurs = r.bActed && eBy == kByUs;
+        Log("%d is dead, %s", r.tTarget.nGUID, bOurs ? "by our blows" : eBy == kByFriend ? "by a pet or mercenary" : "not by us");
         LogList(tList);
         const bool bAgree = CheckPick(tList, tSkill, {}, {}, r.tTarget);
-        return End(!bAgree ? kFailed : r.nPhase == 3 ? kPassed : kNotHere);
+        return End(!bAgree ? kFailed : !bOurs ? (eBy == kByFriend ? kNotHere : kFailed) : r.nPhase == 3 ? kPassed : kNotHere);
     }
     const int nHeld = IndexOf(tList, r.tTarget);
     if (nHeld < 0 || tList.a[nHeld].fTiles > tSkill.nRangeTiles) {
@@ -866,7 +994,7 @@ Result StepHold(Run& r) {
     if (r.nPhase == 1) {
         return r.nTicks > 50 ? kNotHere : kRunning;  // the new zombie is not nearer
     }
-    PressLeft(r, pHeld);
+    Press(r, TRUE, pHeld, 0, 0, TRUE, FALSE);
     if (r.nPhase == 2 && PhaseTicks() >= 10 && bNearer) {
         Log("%d still held, %.1f tiles away, %d is %.1f", r.tTarget.nGUID, tList.a[nHeld].fTiles, tList.a[nNearest].tRef.nGUID, tList.a[nNearest].fTiles);
         NextPhase();
@@ -915,8 +1043,25 @@ Result StepHit(Run& r) {
         return kRunning;
     }
 
+    for (int i = 0; i < g_nWatched && i < kMaxWatched && r.nPhase; i++) {
+        r.nStray += g_aWatched[i].bFell && g_aWatched[i].eBy == kByUs && g_aWatched[i].nGUID != r.tTarget.nGUID;
+    }
     if (r.nPhase == 1) {
         r.nMode += !GAME::Select::HasSelectedUnit();  // here: how often the selection was gone again
+        r.bActed |= IsActingOn(r.tTarget);  // before the target's change: a blow that kills changes it in the same tick
+        const Watched* pWatched = WatchOf(r.tTarget.nGUID);
+        if (pWatched && pWatched->bFell) {
+            if (pWatched->eBy == kByUs && r.bActed) {
+                End(kPassed);
+                Log("our blow: life of %d: %d -> %d; the same target for %d ticks, labels %s, the selection was gone again on %d of them; after "
+                    "ClearTarget: %s",
+                    r.tTarget.nGUID, pWatched->nWas, pWatched->nLife, PhaseTicks(), bLabels ? "held" : "off", r.nMode,
+                    GAME::Select::HasSelectedUnit() ? "SET" : "none");
+                NextPhase();
+                return GAME::Select::HasSelectedUnit() ? kFailed : bLabels && !r.nMode ? kNotHere : kRunning;
+            }
+            r.nOthers += pWatched->eBy == kByFriend;
+        }
         if (RefUnit(pTarget).nGUID != r.tTarget.nGUID) {
             Log("the target changed to %d", RefUnit(pTarget).nGUID);
             LogList(tList);
@@ -924,32 +1069,23 @@ Result StepHit(Run& r) {
             return End(CheckPick(tList, tSkill, tLeft, tRight, r.tTarget) ? kNotHere : kFailed);
         }
         ShowTarget(pTarget);
-        PressLeft(r, pTarget);
-        const int nLife = LifeOf(pTarget);
-        if (nLife < r.nLife) {
-            End(kPassed);
-            Log("life of %d: %d -> %d; the same target for %d ticks, labels %s, the selection was gone again on %d of them; after ClearTarget: %s",
-                r.tTarget.nGUID, r.nLife, nLife, PhaseTicks(), bLabels ? "held" : "off", r.nMode, GAME::Select::HasSelectedUnit() ? "SET" : "none");
-            NextPhase();
-            return GAME::Select::HasSelectedUnit() ? kFailed : bLabels && !r.nMode ? kNotHere : kRunning;
-        }
-        return r.nTicks > 400 ? End(kFailed) : kRunning;
+        Press(r, TRUE, pTarget, 0, 0, TRUE, FALSE);
+        return r.nTicks > 400 ? End(r.nOthers ? kNotHere : kFailed) : kRunning;
     }
 
     // Time for a blow at anyone else to arrive.
     if (PhaseTicks() < 15) {
         return kRunning;
     }
-    bool bOthers = false;
     for (int i = 0; i < r.tBefore.nCount; i++) {
         const Seen& t = r.tBefore.a[i];
         D2UnitStrc* pUnit = UnitOf(t.tRef);
         const int nLife = pUnit && !UNIT::CUnit::IsActive(pUnit) ? LifeOf(pUnit) : 0;
         const bool bTarget = t.tRef.nGUID == r.tTarget.nGUID;
         Log("  id %d life %d -> %d%s", t.tRef.nGUID, t.nLife, nLife, bTarget ? ", the target" : pUnit ? "" : ", GONE");
-        bOthers |= !bTarget && nLife < t.nLife;
     }
-    return bOthers ? kFailed : kPassed;
+    Log("%d blows of ours on others than the target", r.nStray);
+    return r.nStray ? kFailed : kPassed;
 }
 
 // The rule for things to interact with: of those within kTieTiles of the nearest, the class decides among the ones faced about as much as the
@@ -1063,22 +1199,22 @@ Result StepPress(Run& r) {
     const auto Skill = [&](PadPhase ePhase) { return PadSkill(TRUE, ePhase, nullptr, r.tStart.nX + 10, r.tStart.nY, FALSE, TRUE); };
     switch (r.nPhase) {
         case 0: {
-            const BOOL bDown = Skill(PAD_DOWN);
-            const BOOL bUp = Skill(PAD_UP);
-            Log("DOWN %d, UP %d in one frame", bDown, bUp);
+            const PadPressResult eDown = Skill(PAD_DOWN);
+            const PadPressResult eUp = Skill(PAD_UP);
+            Log("DOWN %s, UP %s in one frame", PressName(eDown), PressName(eUp));
             NextPhase();
             break;
         }
         case 2:
-            Log("DOWN %d", Skill(PAD_DOWN));
+            Log("DOWN %s", PressName(Skill(PAD_DOWN)));
             NextPhase();
             break;
         case 3:
             if (IsStanding(Player()) && PhaseTicks() > 5) {
-                const BOOL bUp = Skill(PAD_UP);
-                const BOOL bDown = Skill(PAD_DOWN);
-                Log("UP %d, DOWN %d in one frame", bUp, bDown);
-                if (!bDown || IsStanding(Player())) {
+                const PadPressResult eUp = Skill(PAD_UP);
+                const PadPressResult eDown = Skill(PAD_DOWN);
+                Log("UP %s, DOWN %s in one frame", PressName(eUp), PressName(eDown));
+                if (eDown != PAD_PRESS_DONE || IsStanding(Player())) {
                     return kFailed;
                 }
                 Skill(PAD_UP);
@@ -1181,6 +1317,13 @@ bool IsOurs(int nGUID) {
         }
     }
     return false;
+}
+
+int CountStrangers() {
+    ServerPlayer tServer;
+    int nCount = 0;
+    EachNear([&](D2UnitStrc* pUnit) { nCount += SideOf(tServer, pUnit) == kSideEnemy && !IsOurs((int)UnitGetId(pUnit)); });
+    return nCount;
 }
 
 // Takes the monsters the steps did not make out of the game, on both sides; bCorpses: the dead ones too.
@@ -1458,7 +1601,7 @@ Result StepMerc(Run& r) {
     return r.nTicks > 150 ? kFailed : kRunning;
 }
 
-// cast ID [ANGLE TILES]: casts it once with the right hand, on the nearest corpse when it takes one, else at that point (right, 4 tiles).
+// cast ID [ANGLE TILES]: casts it once with the right hand and sees it done, on the nearest corpse when it takes one, else at that point (right, 4 tiles).
 // This is how the steps make pets: skill ID, then cast ID.
 Result StepCast(Run& r) {
     D2SkillStrc* pSkill = OwnSkill(r.nArg[0]);
@@ -1467,6 +1610,9 @@ Result StepCast(Run& r) {
         Log("the character has no skill %d to cast", r.nArg[0]);
         return kFailed;
     }
+    ServerPlayer tSeen;
+    r.bActed |= r.nPhase && IsAction(UnitGetMode(tSeen.pUnit)) &&
+                SkillIdOf(D2Common::Units::GetCurrentSkill(tSeen.pUnit)) == r.nArg[0];
     if (r.nPhase == 0) {
         r.nLife = CountSide(kSideFriend);
         GAME::Msg::D2GSSendIntInt(0x3c, r.nArg[0], -1);
@@ -1478,17 +1624,19 @@ Result StepCast(Run& r) {
             pTarget = Nearest([](D2UnitStrc* pUnit) { return UnitGetType(pUnit) == UNIT_MONSTER && UNIT::CUnit::IsActive(pUnit) != 0; });
         }
         const Point tAt = Polar(PlaceOf(Player()), r.nArgs > 1 ? r.fArg[1] : 0.0f, r.nArgs > 2 ? r.fArg[2] : 4.0f);
-        const PadPressResult eResult = PadSkill(FALSE, r.nTries ? PAD_HOLD : PAD_DOWN, pTarget, tAt.nX, tAt.nY, FALSE, FALSE);
-        r.nTries = eResult != PAD_PRESS_NONE;  // a press is open: hold it until it has acted
-        if (eResult == PAD_PRESS_DONE) {
+        if (Press(r, FALSE, pTarget, tAt.nX, tAt.nY, FALSE, FALSE) == PAD_PRESS_DONE) {
             NextPhase();
         }
     } else if (r.nPhase == 2) {
         PadSkill(FALSE, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
         NextPhase();
     } else if (r.nPhase == 3 && PhaseTicks() >= 40 && IsStanding(Player())) {
-        Log("cast %d: %d pets and mercenaries near, %d before", r.nArg[0], CountSide(kSideFriend), r.nLife);
-        return kPassed;
+        const int nFriends = CountSide(kSideFriend);
+        const bool bSummon = pSkill->pRecord->summon >= 0;
+        const bool bDone = tInfo.eKind == kSkillAura ? SkillIdOf(D2Common::Units::GetRightSkill(tSeen.pUnit)) == r.nArg[0]
+                                                     : r.bActed && (!bSummon || nFriends);
+        Log("cast %d: %s, %d pets and mercenaries near, %d before", r.nArg[0], r.bActed ? "seen" : "NOT seen", nFriends, r.nLife);
+        return bDone ? kPassed : kFailed;
     }
     return r.nTicks > 250 ? kFailed : kRunning;
 }
@@ -1503,7 +1651,9 @@ Result StepClear(Run& r) {
     if (PhaseTicks() < 10) {
         return kRunning;
     }
-    return kPassed;
+    const int nLeft = CountStrangers();
+    Log("%d enemies not of the steps are left", nLeft);
+    return nLeft ? kFailed : kPassed;
 }
 
 // ---- trace: one line for each change, from the `trace` step on, also after the steps have ended ----
@@ -1637,10 +1787,6 @@ int FacingAngle() {
     return AngleOf((int)lroundf(-sinf(fFacing) * 1000), (int)lroundf(cosf(fFacing) * 1000));
 }
 
-int SkillIdOf(D2SkillStrc* pSkill) {
-    return pSkill ? (int)D2Common::Skills::GetSkillId(pSkill, (char*)"PadTestCall.cpp", 0) : -1;
-}
-
 void AppendF(char* szText, size_t nSize, const char* szFormat, ...) {
     const size_t nLength = strlen(szText);
     va_list tArgs;
@@ -1669,14 +1815,14 @@ void TraceScene() {
 }
 
 // The life of every monster near, to report the hits.
-struct Watched {
+struct Shown {
     int nGUID;
     int nLife;
     bool bDead;
 };
 
-Watched g_aWatched[128];
-int g_nWatched;
+Shown g_aShown[128];
+int g_nShown;
 
 void TraceLives() {
     EachNear([](D2UnitStrc* pUnit) {
@@ -1687,16 +1833,16 @@ void TraceLives() {
         const bool bDead = UNIT::CUnit::IsActive(pUnit) != 0;
         const int nLife = bDead ? 0 : LifeOf(pUnit);
         int i = 0;
-        while (i < g_nWatched && g_aWatched[i].nGUID != nGUID) {
+        while (i < g_nShown && g_aShown[i].nGUID != nGUID) {
             i++;
         }
-        if (i == g_nWatched) {
-            if (g_nWatched < 128) {
-                g_aWatched[g_nWatched++] = {nGUID, nLife, bDead};
+        if (i == g_nShown) {
+            if (g_nShown < 128) {
+                g_aShown[g_nShown++] = {nGUID, nLife, bDead};
             }
             return;
         }
-        Watched& t = g_aWatched[i];
+        Shown& t = g_aShown[i];
         if (bDead && !t.bDead) {
             Trace("monster %d died", nGUID);
         } else if (!bDead && nLife != t.nLife) {
@@ -1718,15 +1864,26 @@ void TraceTick() {
 
     const bool bMoving = IsMoving(pPlayer);
     if (!IsStanding(pPlayer) && pPlayer->pPath.pDynamicPath) {
-        D2UnitStrc* pTarget = D2Common::PATH::DynamicPath::GetTargetUnit(pPlayer->pPath.pDynamicPath);
-        const Point tGoal = {pPlayer->pPath.pDynamicPath->tTargetCoord.nX, pPlayer->pPath.pDynamicPath->tTargetCoord.nY};
+        const D2DynamicPathStrc* pPath = pPlayer->pPath.pDynamicPath;
+        const Point tGoal = {pPath->tTargetCoord.nX, pPath->tTargetCoord.nY};
         if (!bMoving) {
             AppendF(szText, sizeof(szText), " use %d", SkillIdOf(D2Common::Units::GetCurrentSkill(pPlayer)));
         }
         char szWhere[48];
-        if (pTarget) {
-            Where(szWhere, sizeof(szWhere), tAt, PlaceOf(pTarget));
-            AppendF(szText, sizeof(szText), " target unit %d:%d, %s", (int)UnitGetType(pTarget), (int)UnitGetId(pTarget), szWhere);
+        if (pPath->pTargetUnit) {
+            const UnitRef tRef = {pPath->eTargetType, pPath->nTargetGUID};
+            D2UnitStrc* pTarget = nullptr;
+            EachNear([&](D2UnitStrc* pUnit) {
+                if ((int)UnitGetType(pUnit) == tRef.nType && (int)UnitGetId(pUnit) == tRef.nGUID) {
+                    pTarget = pUnit;
+                }
+            });
+            if (pTarget) {
+                Where(szWhere, sizeof(szWhere), tAt, PlaceOf(pTarget));
+                AppendF(szText, sizeof(szText), " target unit %d:%d, %s", tRef.nType, tRef.nGUID, szWhere);
+            } else {
+                AppendF(szText, sizeof(szText), " target unit %d:%d gone", tRef.nType, tRef.nGUID);
+            }
         } else if (tGoal.nX || tGoal.nY) {
             Where(szWhere, sizeof(szWhere), tAt, tGoal);
             AppendF(szText, sizeof(szText), " %s %d,%d, %s", bMoving ? "heading to" : "target point", tGoal.nX, tGoal.nY, szWhere);
@@ -1837,9 +1994,12 @@ void PadTestCall() {
     static bool s_bTriedWithoutPlayer;
     if (!Player() && !s_bTriedWithoutPlayer) {
         s_bTriedWithoutPlayer = true;
-        const BOOL bUp = PadSkill(TRUE, PAD_UP, nullptr, 0, 0, FALSE, FALSE) && PadInteract(PAD_UP, nullptr, FALSE);
-        fprintf(stderr, "PadTest: without a player: UP %d, DOWN %d, PadInteract DOWN %d, PadMove %s\n", bUp,
-                PadSkill(TRUE, PAD_DOWN, nullptr, 1, 1, FALSE, FALSE), PadInteract(PAD_DOWN, nullptr, FALSE), MoveName(PadMove(1, 1, FALSE)));
+        const PadPressResult eUp = PadSkill(TRUE, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
+        const PadPressResult eInteractUp = PadInteract(PAD_UP, nullptr, FALSE);
+        const PadPressResult eDown = PadSkill(TRUE, PAD_DOWN, nullptr, 1, 1, FALSE, FALSE);
+        const PadPressResult eInteract = PadInteract(PAD_DOWN, nullptr, FALSE);
+        fprintf(stderr, "PadTest: without a player: UP %s and %s, DOWN %s, PadInteract DOWN %s, PadMove %s\n", PressName(eUp),
+                PressName(eInteractUp), PressName(eDown), PressName(eInteract), MoveName(PadMove(1, 1, FALSE)));
     }
     if (!GAME::Game::ServerLoadingComplete || !Player() || GAME::Game::GetEntryIndex() == s_nLastTick) {
         return;
@@ -1857,6 +2017,7 @@ void PadTestCall() {
     }
 
     KeepScene();
+    ReadLives();
     if (s_pStep) {
         const Result eResult = s_pStep->pfnStep(g_tRun);
         g_tRun.nTicks++;
