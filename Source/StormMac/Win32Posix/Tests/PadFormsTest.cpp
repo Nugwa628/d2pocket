@@ -37,6 +37,13 @@ extern "C" char* mkdtemp(char* szTemplate);  // <unistd.h> does not mix with the
 namespace Pad = Win32Posix::Pad;
 namespace WinMain_ = D2Win::Src::D2WinMain;
 
+// The pad's times come from SDL_GetTicks. This program's own one stands still once the forms tests start, so only Wait moves it.
+static bool s_bSimClock;
+static Uint64 s_nSimMs;
+extern "C" Uint64 SDLCALL SDL_GetTicks(void) {
+    return s_bSimClock ? s_nSimMs : SDL_GetTicksNS() / SDL_NS_PER_MS;
+}
+
 constexpr int kWidth = 800, kHeight = 600;
 static uint16_t s_wszExit[] = {'E', 'X', 'I', 'T', ' ', 'D', '2', 0};
 static uint16_t s_wszCancel[] = {'C', 'A', 'N', 'C', 'E', 'L', 0};
@@ -271,7 +278,7 @@ static void DrawForms() {
 }
 
 static void Wait(int nMs) {
-    SDL_Delay((Uint32)nMs);
+    s_nSimMs += (Uint64)nMs;
     Turn();
 }
 
@@ -474,6 +481,17 @@ static void TestBox() {
     CHECK(WinMain_::pFormImage && PointerIsAt(480, 513), "nor does one off the screen move it");
     Tap(SDL_GAMEPAD_BUTTON_EAST);
     CHECK(Pressed(kNo) == 1 && !Pressed(kYes), "B still reaches it");
+}
+
+// The half second to the millisecond, which also shows that the clock here is the one the pad reads.
+static void TestNewScreenTime() {
+    OpenByPad();
+    Wait(499);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(!Pressed(kNo), "499 ms after a box opens A does nothing");
+    Wait(1);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kNo) == 1, "at 500 ms it acts");
 }
 
 static void TestSecondPress(SDL_GamepadButton eButton) {
@@ -1021,7 +1039,10 @@ int RunFormsTests() {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     int nWidth = 0, nHeight = 0;
     CHECK(Pad::GetGameSize(&nWidth, &nHeight) && nWidth == kWidth && nHeight == kHeight, "the window is the game's size");
+    s_nSimMs = SDL_GetTicks();
+    s_bSimClock = true;
     AttachPad();
+    TestNewScreenTime();
     TestBox();
     TestSecondPress(SDL_GAMEPAD_BUTTON_SOUTH);
     TestSecondPress(SDL_GAMEPAD_BUTTON_WEST);
