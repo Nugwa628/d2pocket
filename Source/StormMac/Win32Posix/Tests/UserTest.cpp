@@ -811,6 +811,24 @@ static void CheckRemapDevices() {
     Key(SDL_SCANCODE_AC_BACK, SDLK_AC_BACK, false);
     Check(Input() == 0, "and is not the game's Escape too");
 
+    Begin("remap: losing focus forgets what was pressed on it");
+    Pad::OpenRemapScreen();
+    Drain();
+    Key(SDL_SCANCODE_Q, SDLK_Q, true);
+    PushButton(SDL_BUTTON_RIGHT, true, 210, 120);
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_LOST);  // both are let go elsewhere
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    Drain();
+    Pad::CloseRemapScreen();
+    s_nLog = 0;
+    PushText("x");
+    Drain();
+    Check(Find(0x0102) != nullptr, "text from a keyboard on the screen arrives");  // WM_CHAR
+    Key(SDL_SCANCODE_Q, SDLK_Q, false);
+    PushButton(SDL_BUTTON_RIGHT, false, 210, 120);
+    Drain();
+    Check(Find(kKeyUp) && Find(0x0205), "and no later release is kept back");
+
     Begin("Android's Back where Escape would quit");
     // Escape's scancode: only Android's table has Back's own.
     Pad::SetBackQuits(true);

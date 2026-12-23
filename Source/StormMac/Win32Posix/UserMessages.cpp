@@ -166,6 +166,11 @@ static bool RemapScreenTakes(const SDL_Event& tEvent) {
     }
     const bool bOpen = Pad::IsRemapScreenOpen();
     switch (tEvent.type) {
+    case SDL_EVENT_WINDOW_FOCUS_LOST:  // what is let go elsewhere never arrives
+        SDL_zeroa(s_abKeys);
+        s_nButtons = 0;
+        s_bText = false;
+        return false;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
         const SDL_KeyboardEvent& tKey = tEvent.key;
