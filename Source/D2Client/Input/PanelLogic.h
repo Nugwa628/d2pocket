@@ -105,6 +105,20 @@ inline bool StepAnswer(AnswerWait* pWait, int nItem, uint64_t nNowMs) {
     return nItem != -1 && nNowMs - pWait->nSinceMs < kAnswerMs;
 }
 
+// ---- gold amounts ----
+
+// The amount after one more step of a held D-pad, its nStep-th from 0 on: ones, then tens, hundreds, thousands and ten thousands, always round.
+inline int StepAmount(int nAmount, int nMax, bool bUp, int nStep) {
+    int nUnit = 1;
+    for (int i = 5; i <= nStep && nUnit < 10000; i += 9) {
+        nUnit *= 10;
+    }
+    if (bUp) {
+        return nAmount / nUnit >= nMax / nUnit ? nMax : (nAmount / nUnit + 1) * nUnit;
+    }
+    return nAmount <= nUnit ? 0 : (nAmount - 1) / nUnit * nUnit;
+}
+
 // ---- after a panel or box opens ----
 
 // Windows' double-click time, as in PadForms.cpp: a second press sooner than that was meant for what was there before.

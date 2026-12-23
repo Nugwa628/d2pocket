@@ -18,6 +18,7 @@
 #include "Source/D2Client/UI/Panel.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/UIWidgetClasses.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -44,8 +45,17 @@ struct Lift {
     uint64_t nUntilMs;  // 0: none
 };
 
+// Where the pointer was in the panels a box now covers.
+struct Place {
+    uint64_t nOpen;  // the panels, 0: none
+    float fX, fY;
+};
+
 PanelGuard s_tGuard;
 Lift s_tLift;
+Place s_tPlace;
+bool s_bInBox;       // a box was open at the last step
+int s_nAmountSteps;  // of the held D-pad in the gold box
 AnswerWait s_tAnswer = {-1, 0};
 int s_nSentPlace;                    // where the item that A has sent for lay
 int s_anListed[Pad::kMaxSnapItems];  // the item in each place of the last list, -1 for none
@@ -466,6 +476,65 @@ void StepEscMenu(Pad::Intent tIntent, uint64_t nNowMs) {
     Pad::StepMenu(tIntent, tView, nNowMs);
 }
 
+// The amount and its frame, as the box is drawn.
+Pad::PadRect AmountRect() {
+    const ::EditBoxImplementation& t = *UI::ui::gpDialogDefaultActionCallback->pImplementation;
+    return {t.nTextX - 14, t.nTextY - 20, t.nTextX + 153, t.nTextY + 6};
+}
+
+// The gold box opens on its cancel button. The D-pad changes the amount and takes the pointer to it: up and down in steps that grow while it is held,
+// left to nothing and right to all. A there is OK, and on a button a click.
+void StepGoldBox(const Pad::Intent& tIntent, uint64_t nNowMs) {
+    ::EditBoxWrapper* pEdit = UI::ui::gpDialogDefaultActionCallback;
+    const bool bUp = Pad::IsPressed(tIntent, Pad::kCmdMenuUp), bDown = Pad::IsPressed(tIntent, Pad::kCmdMenuDown);
+    const bool bLeft = Pad::IsPressed(tIntent, Pad::kCmdMenuLeft), bRight = Pad::IsPressed(tIntent, Pad::kCmdMenuRight);
+    if (!Pad::IsDown(tIntent, Pad::kCmdMenuUp) && !Pad::IsDown(tIntent, Pad::kCmdMenuDown)) {
+        s_nAmountSteps = 0;
+    }
+    const int nMax = pEdit->pImplementation->nMaxValue;
+    const Pad::SnapItem tAmount = {AmountRect(), Pad::kSnapOther, 0};
+    if (bUp != bDown) {
+        pEdit->pVtable->SetNumber(pEdit, StepAmount(pEdit->pVtable->GetValue(pEdit), nMax, bUp, s_nAmountSteps++));
+    } else if (bLeft != bRight) {
+        pEdit->pVtable->SetNumber(pEdit, bLeft ? 0 : nMax);
+    }
+    if (bUp || bDown || bLeft || bRight) {
+        PointAt(tAmount.rc);
+    }
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    Pad::MenuView tView = {};
+    tView.szName = "gold";
+    tView.eDpad = Pad::kDpadNone;
+    tView.bSelectIsEnter = Pad::SnapItemAt(&tAmount, 1, fX, fY) == 0;
+    tView.nCurrentTab = -1;
+    Pad::StepMenu(tIntent, tView, nNowMs);
+}
+
+// Puts the pointer where a panel or box starts, and back where it was when only a box over the panels has closed.
+void PlacePointer(bool bBoxClosed) {
+    if (IsGoldBoxOpen()) {
+        const ::ButtonImplementation& t = *UI::ui::gpUiGoldDialogCancelButton->pImplementation;
+        PointAt({t.nPosX, t.nPosY - t.nHeight, t.nPosX + t.nWidth, t.nPosY});  // IsMouseInBounds
+        return;
+    }
+    if (bBoxClosed && s_tPlace.nOpen && s_tPlace.nOpen == OpenScreens()) {
+        MovePointer(s_tPlace.fX, s_tPlace.fY);
+        return;
+    }
+    PanelList tList;
+    ListPanels(&tList);
+    if (tList.iFirst >= 0) {
+        PointAt(tList, tList.iFirst);
+    } else if (tList.nItems && HandItem()) {
+        PointAtNothing();
+    } else if (!s_bEscStart) {
+        float fX, fY;
+        Pad::GetPointer(&fX, &fY);
+        MovePointer(fX, fY);
+    }
+}
+
 }  // namespace
 
 bool IsOnMercenary(bool* pbGives) {
@@ -481,33 +550,40 @@ void LeavePanels() {
     s_tGuard = {};
     s_tLift = {};
     s_tAnswer = {-1, 0};
+    s_tPlace = {};
+    s_bInBox = false;
     s_bEscStart = false;
     LeavePages();
 }
 
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
-    if (!StepGuard(&s_tGuard, ScreenKey(), IsGoldBoxOpen(), nNowMs, pIntent) || pIntent->eDevice != Pad::kDevicePad) {
-        return;
+    const bool bInBox = UI::Dialog::GetDialogCounter() != 0;
+    if (StepGuard(&s_tGuard, ScreenKey(), IsGoldBoxOpen(), nNowMs, pIntent)) {
+        s_tLift = {};
+        s_nFollowUntilMs = 0;
+        s_nAmountSteps = 0;
+        s_bEscStart = UI::ui::GetUIFlag(UI_ESCMENU);
+        if (pIntent->eDevice == Pad::kDevicePad) {
+            if (IsGoldBoxOpen()) {
+                Pad::ReleasePointer();  // a button held since before is no answer
+            }
+            PlacePointer(s_bInBox && !bInBox);
+        }
     }
-    s_tLift = {};
-    s_nFollowUntilMs = 0;
-    s_bEscStart = UI::ui::GetUIFlag(UI_ESCMENU);
-    PanelList tList;
-    ListPanels(&tList);
-    if (tList.iFirst >= 0) {
-        PointAt(tList, tList.iFirst);
-    } else if (tList.nItems && HandItem()) {
-        PointAtNothing();
-    } else if (!s_bEscStart) {
-        float fX, fY;
-        Pad::GetPointer(&fX, &fY);
-        MovePointer(fX, fY);
+    s_bInBox = bInBox;
+    if (!bInBox) {
+        s_tPlace.nOpen = OpenScreens();
+        Pad::GetPointer(&s_tPlace.fX, &s_tPlace.fY);
     }
 }
 
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     if (UI::ui::GetUIFlag(UI_ESCMENU) && tIntent.eDevice == Pad::kDevicePad) {
         StepEscMenu(tIntent, nNowMs);
+        return;
+    }
+    if (IsGoldBoxOpen()) {
+        StepGoldBox(tIntent, nNowMs);
         return;
     }
     PanelList tList;

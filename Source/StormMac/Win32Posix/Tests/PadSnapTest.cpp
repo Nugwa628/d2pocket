@@ -644,6 +644,7 @@ using D2Client::Input::kNewPanelMs;
 using D2Client::Input::ListGrid;
 using D2Client::Input::ListGridPlaces;
 using D2Client::Input::PanelGuard;
+using D2Client::Input::StepAmount;
 using D2Client::Input::StepAnswer;
 using D2Client::Input::StepGuard;
 
@@ -754,6 +755,28 @@ void TestAnswerWait() {
     PAD_CHECK(!StepAnswer(&tWait, -1, 5010));  // the answer ends it at once
 }
 
+void TestStepAmount() {
+    // Taps count ones from anywhere, and never leave 0 to the most.
+    PAD_CHECK(StepAmount(0, 500, true, 0) == 1 && StepAmount(41, 500, true, 0) == 42 && StepAmount(42, 500, false, 0) == 41);
+    PAD_CHECK(StepAmount(0, 500, false, 0) == 0 && StepAmount(500, 500, true, 0) == 500 && StepAmount(0, 0, true, 0) == 0);
+    // Held, the steps grow and the amounts are round.
+    PAD_CHECK(StepAmount(5, 500, true, 5) == 10 && StepAmount(90, 500, true, 14) == 100 && StepAmount(437, 500, false, 14) == 400);
+    PAD_CHECK(StepAmount(400, 437, true, 14) == 437 && StepAmount(437, 437, false, 5) == 430 && StepAmount(7, 437, false, 5) == 0);
+    int nAmount = 0, nSteps = 0;
+    while (nAmount < 2500000 && nSteps < 1000) {
+        const int nNext = StepAmount(nAmount, 2500000, true, nSteps++);
+        PAD_CHECK(nNext > nAmount);
+        nAmount = nNext;
+    }
+    PAD_CHECK(nAmount == 2500000 && nSteps < 300);
+    for (nSteps = 0; nAmount > 0 && nSteps < 1000; nSteps++) {
+        const int nNext = StepAmount(nAmount, 2500000, false, nSteps);
+        PAD_CHECK(nNext < nAmount && nNext >= 0);
+        nAmount = nNext;
+    }
+    PAD_CHECK(nAmount == 0);
+}
+
 void TestPanelGuard() {
     constexpr uint64_t kRight = CommandBit(kCmdMenuRight);
     // A new panel takes no clicks for the time, nor a panel that replaces another.
@@ -821,6 +844,7 @@ void TestPadSnap() {
     TestGridItems();
     TestGridPlaces();
     TestFreePlace();
+    TestStepAmount();
     TestAnswerWait();
     TestPanelGuard();
 }
