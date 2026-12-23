@@ -26,6 +26,9 @@
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/UI/EscMenu.data.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -59800,6 +59803,42 @@ void __fastcall ESCMENU_QuitToDesktop(D2EscMenuItemStrc * pItem, D2UIMouseMsgStr
 void __fastcall ESCMENU_CancelQuitToDesktop(D2EscMenuItemStrc * pItem, D2UIMouseMsgStrc * pMsg) {
     gbEscMenuQuitRequested = 0;
     RestoreUIState(1);
+}
+#endif
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadGetEscMenuItem(const void** ppPage) {
+    const BOOL bOpen = ui::GetUIFlag(UI_ESCMENU) && gpEscMenuItemCount && gpEscMenuCurrentTable;
+    *ppPage = bOpen ? gpEscMenuCurrentTable : nullptr;
+    return bOpen ? gnEscMenuSelectedIndex : -1;
+}
+
+// As sGetItemIndexFromMouseY finds them: a row starts nItemCount pixels below its picture and goes on to the next one, at any x.
+int PadListEscMenu(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    const void* pPage;
+    if (!pItems || PadGetEscMenuItem(&pPage) < 0) {
+      return 0;
+    }
+    const int nItemCount = gpEscMenuItemCount->nItemCount;
+    const int nHalfHeight = gpEscMenuItemCount->nVerticalSpacing * nItemCount / 2;
+    const int nCenterY = (Inv::ScreenSizeY - 0x50) / 2;
+    int nCount = 0;
+    for (int i = 0; i < nItemCount && nCount < nMax; i++) {
+      const D2EscMenuItemStrc* pItem = &gpEscMenuCurrentTable[i];
+      if (!pItem->nYPosition || pItem->nMenuItemType == -1 || (pItem->fpVisibilityCheck && !pItem->fpVisibilityCheck())) {
+        continue;
+      }
+      int nTop = pItem->nYPosition + nItemCount, nBottom = nCenterY + nHalfHeight;
+      for (int j = i + 1; j < nItemCount; j++) {
+        if (gpEscMenuCurrentTable[j].nYPosition) {
+          nBottom = gpEscMenuCurrentTable[j].nYPosition + nItemCount;
+          break;
+        }
+      }
+      nTop = nTop > nCenterY - nHalfHeight ? nTop : nCenterY - nHalfHeight + 1;
+      pItems[nCount++] = {{0, nTop, ui::ScreenSizeX, nBottom}, ::Win32Posix::Pad::kSnapRow, i};
+    }
+    return nCount;
 }
 #endif
 

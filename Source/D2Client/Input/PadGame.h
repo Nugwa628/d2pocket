@@ -141,6 +141,8 @@ void ReleaseActions();
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs);
 // Whenever GuardPanels is not called: the next panel is a new one.
 void LeavePanels();
+// Another number for each state of what is open: panels, box, text, the Esc menu's page.
+uint64_t ScreenKey();
 // One frame of the menu context in a game: picks the open panel's view and runs Pad::StepMenu, or the remapping screen.
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs);
 // The snap items of the panels open now, at most nMax; how many.
@@ -225,5 +227,12 @@ int PadListWaypoints(::Win32Posix::Pad::SnapItem* pItems, int nMax);
 // The open act tab's nId, -1 while the panel is closed.
 int PadGetWaypointTab();
 }  // namespace D2Client::UI::Waypoint
+
+namespace D2Client::UI::EscMenu {
+// The rows of the open page of the Esc menu that can be chosen; kSnapRow, nId its index. None before the page's first draw.
+int PadListEscMenu(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+// The chosen row's index, -1 while the Esc menu is closed, and which page is open.
+int PadGetEscMenuItem(const void** ppPage);
+}  // namespace D2Client::UI::EscMenu
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX

@@ -4,6 +4,7 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Input/PanelLogic.h"
 #include "Source/D2Client/UI/Dialog.h"
@@ -43,8 +44,11 @@ struct Lift {
 
 PanelGuard s_tGuard;
 Lift s_tLift;
+bool s_bEscStart;           // the Esc menu's page has to start on its last row, once that is drawn
+uint64_t s_nFollowUntilMs;  // the pointer goes along with the D-pad's choice in the Esc menu
 
 constexpr uint64_t kLiftMs = 1000;  // the server's answer to a press takes less
+constexpr uint64_t kFollowMs = 200;
 
 // What is open, a bit each.
 uint64_t OpenScreens() {
@@ -59,15 +63,21 @@ uint64_t OpenScreens() {
     return nOpen;
 }
 
+}  // namespace
+
 uint64_t ScreenKey() {
     uint64_t nKey = OpenScreens();
+    const void* pPage;
+    UI::EscMenu::PadGetEscMenuItem(&pPage);
     const uint64_t anMore[] = {(uint64_t)(uintptr_t)UI::Dialog::GetActualDialog(), (uint64_t)UI::Dialog::GetDialogCounter(),
-                               (uint64_t)UI::Text::IsScrollingTextActive()};
+                               (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage};
     for (const uint64_t nMore : anMore) {
         nKey = (nKey ^ nMore) * 1099511628211u;
     }
     return nKey;
 }
+
+namespace {
 
 D2UnitStrc* HandItem() {
     const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
@@ -206,9 +216,20 @@ void ListPanels(PanelList* pList) {
     }
 }
 
+// The game has a cursor of its own, in the middle after a load, and hears nothing of a move to where the pointer already is.
+void MovePointer(float fX, float fY) {
+    if (Cursor::GetMouseX() != static_cast<int>(fX) || Cursor::GetMouseY() != static_cast<int>(fY)) {
+        Pad::SetPointer(fX, fY < 1.0f ? fY + 1.0f : fY - 1.0f);
+    }
+    Pad::SetPointer(fX, fY);
+}
+
+void PointAt(const Pad::PadRect& rc) {
+    MovePointer(static_cast<float>(rc.nLeft + rc.nRight) * 0.5f, static_cast<float>(rc.nTop + rc.nBottom) * 0.5f);
+}
+
 void PointAt(const PanelList& tList, int iItem) {
-    const Pad::PadRect& rc = tList.aItems[iItem].rc;
-    Pad::SetPointer(static_cast<float>(rc.nLeft + rc.nRight) * 0.5f, static_cast<float>(rc.nTop + rc.nBottom) * 0.5f);
+    PointAt(tList.aItems[iItem].rc);
 }
 
 // Whether a panel or the control panel lies there, and not the world.
@@ -255,11 +276,49 @@ void HoldItem(Pad::Intent* pIntent, const PanelList& tList) {
     }
 }
 
+// The arrow keys choose in the Esc menu and Enter takes the choice, but a move of its cursor chooses the row there: the pointer goes along, and
+// A counts only while the two agree. A page starts on its last row, back to the game or to the page before.
+void StepEscMenu(Pad::Intent tIntent, uint64_t nNowMs) {
+    Pad::SnapItem aRows[16];
+    const int nRows = UI::EscMenu::PadListEscMenu(aRows, 16);
+    const void* pPage;
+    const int nChosen = UI::EscMenu::PadGetEscMenuItem(&pPage);
+    if (s_bEscStart && nRows) {
+        s_bEscStart = false;
+        PointAt(aRows[nRows - 1].rc);
+    }
+    if (tIntent.fMoveX != 0.0f || tIntent.fMoveY != 0.0f) {
+        s_nFollowUntilMs = 0;
+    }
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(aRows, nRows, fX, fY);
+    const bool bAgree = !s_bEscStart && Cursor::GetMouseY() == static_cast<int>(fY) && (iUnder < 0 || aRows[iUnder].nId == nChosen);
+    for (int i = 0; i < nRows && !bAgree && nNowMs < s_nFollowUntilMs; i++) {
+        if (aRows[i].nId == nChosen) {
+            PointAt(aRows[i].rc);
+        }
+    }
+    if (!bAgree) {
+        tIntent.nPressed &= ~Pad::CommandBit(Pad::kCmdMenuSelect);
+    }
+    if (Pad::IsPressed(tIntent, Pad::kCmdMenuUp) || Pad::IsPressed(tIntent, Pad::kCmdMenuDown)) {
+        s_nFollowUntilMs = nNowMs + kFollowMs;
+    }
+    Pad::MenuView tView = {};
+    tView.szName = "esc";
+    tView.eDpad = Pad::kDpadArrows;
+    tView.bSelectIsEnter = true;
+    tView.nCurrentTab = -1;
+    Pad::StepMenu(tIntent, tView, nNowMs);
+}
+
 }  // namespace
 
 void LeavePanels() {
     s_tGuard = {};
     s_tLift = {};
+    s_bEscStart = false;
 }
 
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
@@ -267,14 +326,24 @@ void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
         return;
     }
     s_tLift = {};
+    s_nFollowUntilMs = 0;
+    s_bEscStart = UI::ui::GetUIFlag(UI_ESCMENU);
     PanelList tList;
     ListPanels(&tList);
     if (tList.iFirst >= 0) {
         PointAt(tList, tList.iFirst);
+    } else if (!s_bEscStart) {
+        float fX, fY;
+        Pad::GetPointer(&fX, &fY);
+        MovePointer(fX, fY);
     }
 }
 
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
+    if (UI::ui::GetUIFlag(UI_ESCMENU) && tIntent.eDevice == Pad::kDevicePad) {
+        StepEscMenu(tIntent, nNowMs);
+        return;
+    }
     PanelList tList;
     ListPanels(&tList);
     Pad::Intent tStep = tIntent;
