@@ -12,6 +12,7 @@ namespace Win32Posix::Pad {
 namespace {
 
 constexpr int kMaxFingers = 16;
+constexpr int kMaxPointerEdges = 8;  // the game pointer's presses and releases not yet reported
 constexpr int kMaxStaticControls = 20;
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDegToRad = kPi / 180.0f;
@@ -67,6 +68,14 @@ struct RectF {
     float fBottom;
 };
 
+// One press or release of the game's left button, waiting for its step.
+struct PointerEdge {
+    bool bDown;
+    uint64_t nSeq;  // the touch it comes from: FingerSlot::nPressSeq
+    float fX;
+    float fY;
+};
+
 struct FingerSlot {
     bool bUsed;
     uint64_t nFinger;
@@ -75,6 +84,7 @@ struct FingerSlot {
     Command eBoundCmd;
     bool bCanAim;
     bool bNoTap;  // another finger was the pointer when this one came down
+    bool bPressQueued;  // the pointer finger's press is queued or reported, so its release must follow
     uint64_t nPressSeq;
     float fX;
     float fY;
@@ -634,12 +644,14 @@ struct TouchLogic {
     // Game pointer alternating press/release queue and Menu tap/long-press state.
     bool bPtrHeld = false;
     bool bPtrOutDown = false;
-    bool bPtrLiveDown = false;
-    uint8_t nPtrPendingEdges = 0;
+    PointerEdge aPtrEdges[kMaxPointerEdges] = {};  // a ring, oldest at nPtrFirst
+    int nPtrFirst = 0;
+    int nPtrEdges = 0;
     float fPtrCurX = 0.0f;
     float fPtrCurY = 0.0f;
     float fPtrDownX = 0.0f;
     float fPtrDownY = 0.0f;
+    uint64_t nPtrSeq = 0;  // the pointer finger's nPressSeq
     float fPtrUpX = 0.0f;
     float fPtrUpY = 0.0f;
     uint64_t nPtrDownTimeMs = 0;
@@ -769,15 +781,33 @@ static void RecomputeAfterCancel(TouchLogic* pLogic) {
     }
 }
 
-static void SetPtrLive(TouchLogic* pLogic, bool bLive) {
-    if (pLogic->bPtrLiveDown == bLive) {
-        return;
+static void PushPointerEdge(TouchLogic* pLogic, bool bDown, uint64_t nSeq, float fX, float fY) {
+    if (pLogic->nPtrEdges < kMaxPointerEdges) {
+        pLogic->aPtrEdges[(pLogic->nPtrFirst + pLogic->nPtrEdges) % kMaxPointerEdges] = {bDown, nSeq, fX, fY};
+        pLogic->nPtrEdges++;
     }
-    pLogic->bPtrLiveDown = bLive;
-    if (pLogic->nPtrPendingEdges >= 16) {
-        pLogic->nPtrPendingEdges -= 2;
+}
+
+// A press is taken only with room for its release too, so a full ring loses whole presses and never leaves the button down.
+static bool PushPointerPress(TouchLogic* pLogic, uint64_t nSeq, float fX, float fY) {
+    if (pLogic->nPtrEdges + 2 > kMaxPointerEdges) {
+        return false;
     }
-    pLogic->nPtrPendingEdges++;
+    PushPointerEdge(pLogic, true, nSeq, fX, fY);
+    return true;
+}
+
+// Takes back a press nobody has seen; it is the newest edge, as nothing is queued behind a finger that is down.
+static bool DropPointerPress(TouchLogic* pLogic, uint64_t nSeq) {
+    if (pLogic->nPtrEdges == 0) {
+        return false;
+    }
+    const PointerEdge& tLast = pLogic->aPtrEdges[(pLogic->nPtrFirst + pLogic->nPtrEdges - 1) % kMaxPointerEdges];
+    if (!tLast.bDown || tLast.nSeq != nSeq) {
+        return false;
+    }
+    pLogic->nPtrEdges--;
+    return true;
 }
 
 static void ClearStick(TouchLogic* pLogic) {
@@ -859,11 +889,10 @@ static void BecomeStick(TouchLogic* pLogic, FingerSlot* pSlot) {
 }
 
 // A press and a release at one point, in two steps, for a finger that has already lifted.
-static void QueuePointerTap(TouchLogic* pLogic, float fX, float fY) {
-    pLogic->fPtrCurX = pLogic->fPtrDownX = pLogic->fPtrUpX = fX;
-    pLogic->fPtrCurY = pLogic->fPtrDownY = pLogic->fPtrUpY = fY;
-    SetPtrLive(pLogic, true);
-    SetPtrLive(pLogic, false);
+static void QueuePointerTap(TouchLogic* pLogic, uint64_t nSeq, float fX, float fY) {
+    if (PushPointerPress(pLogic, nSeq, fX, fY)) {
+        PushPointerEdge(pLogic, false, nSeq, fX, fY);
+    }
 }
 
 static void LiftControlFingers(TouchLogic* pLogic) {
@@ -910,8 +939,10 @@ static void ReleaseAllForContextOrReset(TouchLogic* pLogic, bool bClearSlots) {
     }
 
     pLogic->bPtrHeld = false;
-    pLogic->bPtrLiveDown = false;
-    pLogic->nPtrPendingEdges = pLogic->bPtrOutDown ? 1 : 0;
+    pLogic->nPtrEdges = 0;
+    if (pLogic->bPtrOutDown) {
+        PushPointerEdge(pLogic, false, 0, pLogic->fPtrCurX, pLogic->fPtrCurY);
+    }
     pLogic->fPtrUpX = pLogic->fPtrCurX;
     pLogic->fPtrUpY = pLogic->fPtrCurY;
     pLogic->bPtrMoved = false;
@@ -1125,6 +1156,7 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
         pSlot->fDownX = tEvent.fX;
         pSlot->fDownY = tEvent.fY;
         pSlot->nDownTimeMs = tEvent.nTimeMs;
+        pSlot->nPressSeq = pLogic->nNextPressSeq++;
 
         int nControls = 0;
         const TouchControl* pControls = CurrentControls(pLogic, &nControls);
@@ -1136,7 +1168,6 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
                 pSlot->nControlId = pControls[i].nId;
                 pSlot->eBoundCmd = EffectiveCommandForControl(pLogic, pControls[i]);
                 pSlot->bCanAim = IsAimableControl(pControls[i].nId);
-                pSlot->nPressSeq = pLogic->nNextPressSeq++;
                 pSlot->fAnchorX = pControls[i].fX;
                 pSlot->fAnchorY = pControls[i].fY;
                 pSlot->fAnchorRadius = pControls[i].fHalfWidth;
@@ -1167,8 +1198,9 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
             pLogic->nPtrDownTimeMs = tEvent.nTimeMs;
             pLogic->bPtrMoved = false;
             pLogic->bPtrRightClicked = false;
+            pLogic->nPtrSeq = pSlot->nPressSeq;
             if (pLogic->eContext == kContextGame) {
-                SetPtrLive(pLogic, true);
+                pSlot->bPressQueued = PushPointerPress(pLogic, pSlot->nPressSeq, tEvent.fX, tEvent.fY);
             }
             return false;
         }
@@ -1231,11 +1263,12 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
             if (!bCancel && !tWas.bNoTap && !pLogic->bPtrHeld && !DraggedPast(pLogic, tWas, fEndX, fEndY) &&
                 tEvent.nTimeMs < tWas.nDownTimeMs + kStickHoldMs &&
                 PointInRect(tWas.fDownX, tWas.fDownY, pLogic->rcPic)) {
-                QueuePointerTap(pLogic, tWas.fDownX, tWas.fDownY);
+                QueuePointerTap(pLogic, tWas.nPressSeq, tWas.fDownX, tWas.fDownY);
             }
             return true;
         }
         if (pSlot->eOwner == kOwnerPointer) {
+            const FingerSlot tWas = *pSlot;
             *pSlot = {};
             pLogic->bPtrHeld = false;
             pLogic->fPtrCurX = fEndX;
@@ -1244,11 +1277,8 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
             pLogic->fPtrUpY = fEndY;
 
             if (pLogic->eContext == kContextGame) {
-                if (bCancel && !pLogic->bPtrOutDown) {
-                    pLogic->bPtrLiveDown = false;
-                    pLogic->nPtrPendingEdges = 0;
-                } else {
-                    SetPtrLive(pLogic, false);
+                if (tWas.bPressQueued && !(bCancel && DropPointerPress(pLogic, tWas.nPressSeq))) {
+                    PushPointerEdge(pLogic, false, tWas.nPressSeq, fEndX, fEndY);
                 }
             } else if (!bCancel) {
                 CheckMenuMoveThreshold(pLogic, fEndX, fEndY);
@@ -1377,29 +1407,20 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
         pIntent->nPressedOther = 0;
     }
 
+    // One edge a step, each at its own point.
     TouchPointer tPtr = {};
-    if (!pLogic->bPtrOutDown && pLogic->nPtrPendingEdges >= 1) {
-        tPtr.bPressed = true;
+    if (pLogic->nPtrEdges > 0) {
+        const PointerEdge tEdge = pLogic->aPtrEdges[pLogic->nPtrFirst];
+        pLogic->nPtrFirst = (pLogic->nPtrFirst + 1) % kMaxPointerEdges;
+        pLogic->nPtrEdges--;
+        // The press of a finger still down is where that finger is now.
+        const bool bHere = tEdge.bDown && pLogic->bPtrHeld && tEdge.nSeq == pLogic->nPtrSeq;
         tPtr.bActive = true;
-        tPtr.fX = pLogic->nPtrPendingEdges >= 2 ? pLogic->fPtrDownX : pLogic->fPtrCurX;
-        tPtr.fY = pLogic->nPtrPendingEdges >= 2 ? pLogic->fPtrDownY : pLogic->fPtrCurY;
-        pLogic->bPtrOutDown = true;
-        pLogic->nPtrPendingEdges -= 1;
-    } else if (pLogic->bPtrOutDown && pLogic->nPtrPendingEdges >= 2) {
-        tPtr.bReleased = true;
-        tPtr.bPressed = true;
-        tPtr.bActive = true;
-        tPtr.fX = pLogic->nPtrPendingEdges >= 3 ? pLogic->fPtrDownX : pLogic->fPtrCurX;
-        tPtr.fY = pLogic->nPtrPendingEdges >= 3 ? pLogic->fPtrDownY : pLogic->fPtrCurY;
-        pLogic->bPtrOutDown = true;
-        pLogic->nPtrPendingEdges -= 2;
-    } else if (pLogic->bPtrOutDown && pLogic->nPtrPendingEdges == 1) {
-        tPtr.bReleased = true;
-        tPtr.bActive = true;
-        tPtr.fX = pLogic->fPtrUpX;
-        tPtr.fY = pLogic->fPtrUpY;
-        pLogic->bPtrOutDown = false;
-        pLogic->nPtrPendingEdges -= 1;
+        tPtr.bPressed = tEdge.bDown;
+        tPtr.bReleased = !tEdge.bDown;
+        tPtr.fX = bHere ? pLogic->fPtrCurX : tEdge.fX;
+        tPtr.fY = bHere ? pLogic->fPtrCurY : tEdge.fY;
+        pLogic->bPtrOutDown = tEdge.bDown;
     } else if (pLogic->bPtrOutDown) {
         tPtr.bActive = true;
         tPtr.fX = pLogic->fPtrCurX;

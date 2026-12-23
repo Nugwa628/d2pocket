@@ -296,7 +296,10 @@ static void TestTapWithinOneStepAndUpDownInOneStep() {
     FeedFinger(pLogic, {5, kFingerUp, 1500.0f, 500.0f, 160});
     FeedFinger(pLogic, {6, kFingerDown, 1650.0f, 520.0f, 165});
     StepTouchLogic(pLogic, kContextGame, 170, &tIntent, &tPtr);
-    PAD_CHECK(tPtr.bActive && tPtr.bReleased && tPtr.bPressed);
+    PAD_CHECK(tPtr.bActive && tPtr.bReleased && !tPtr.bPressed);
+    PAD_CHECK(Near(tPtr.fX, 1500.0f) && Near(tPtr.fY, 500.0f));
+    StepTouchLogic(pLogic, kContextGame, 185, &tIntent, &tPtr);
+    PAD_CHECK(tPtr.bActive && !tPtr.bReleased && tPtr.bPressed);
     PAD_CHECK(Near(tPtr.fX, 1650.0f) && Near(tPtr.fY, 520.0f));
 
     DestroyTouchLogic(pLogic);
@@ -1255,7 +1258,27 @@ static void TestStickZoneTap() {
         t.Up(1, 120.0f, 1100.0f);
         PAD_CHECK(t.Silent());
     }
-    // Taken away while undecided: no tap and no stick, also later.
+    // Taken away while undecided, and lifted or dragged before it could count as a hold.
+    for (int nCase = 0; nCase < 6; ++nCase) {
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        if (nCase % 3 == 0) {
+            ResetTouchLogic(t.pLogic);
+        } else if (nCase % 3 == 1) {
+            t.eContext = kContextMenu;
+            t.Step();
+        } else {
+            t.Layout(MakePhoneWideLayout(false));
+        }
+        if (nCase >= 3) {
+            t.Move(1, fX + 3.0f * fMm, fY);
+            t.Step();
+            PAD_CHECK(t.NoPointer() && t.Still() && !t.Stick());
+        }
+        t.Up(1, fX, fY);
+        PAD_CHECK(t.Silent());
+    }
+    // The same, seen only after the time of a hold.
     for (int nCase = 0; nCase < 3; ++nCase) {
         Rig t(tL);
         t.Down(1, fX, fY);
@@ -1271,6 +1294,123 @@ static void TestStickZoneTap() {
         t.eContext = kContextGame;
         t.Layout(tL);
         t.Up(1, fX, fY);
+        PAD_CHECK(t.Silent());
+    }
+}
+
+// What the next step's pointer does: a press or a release, at the point.
+static bool Presses(Rig& t, float fX, float fY) {
+    t.Step();
+    return t.tPtr.bActive && t.tPtr.bPressed && !t.tPtr.bReleased && Near(t.tPtr.fX, fX) && Near(t.tPtr.fY, fY);
+}
+static bool Releases(Rig& t, float fX, float fY) {
+    t.Step();
+    return t.tPtr.bActive && !t.tPtr.bPressed && t.tPtr.bReleased && Near(t.tPtr.fX, fX) && Near(t.tPtr.fY, fY);
+}
+
+// Presses and releases that wait for their step keep their own points, and a cancel takes only its own finger's.
+static void TestPointerQueue() {
+    const TouchLayout tL = MakePhoneWideLayout();
+    const float fX = 700.0f, fY = 1000.0f;    // in the stick's zone
+    const float fPx = 1600.0f, fPy = 600.0f;  // elsewhere
+    {
+        // A zone tap, and another finger down before the tap's step.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Step();
+        t.Up(1, fX, fY);
+        t.Down(2, fPx, fPy);
+        PAD_CHECK(Presses(t, fX, fY));
+        PAD_CHECK(Releases(t, fX, fY));
+        PAD_CHECK(Presses(t, fPx, fPy));
+        t.Move(2, fPx + 50.0f, fPy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bActive && !t.tPtr.bPressed && !t.tPtr.bReleased && Near(t.tPtr.fX, fPx + 50.0f));
+        t.Up(2, fPx + 50.0f, fPy);
+        PAD_CHECK(Releases(t, fPx + 50.0f, fPy));
+        PAD_CHECK(t.Silent());
+    }
+    {
+        // (a) The other finger is cancelled before the step: the tap survives.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Up(1, fX, fY);
+        t.Down(2, fPx, fPy);
+        t.Cancel(2, fPx, fPy);
+        PAD_CHECK(t.Tapped(fX, fY));
+    }
+    {
+        // (b) The same after the tap's press was reported.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Up(1, fX, fY);
+        PAD_CHECK(Presses(t, fX, fY));
+        t.Down(2, fPx, fPy);
+        t.Cancel(2, fPx, fPy);
+        PAD_CHECK(Releases(t, fX, fY));
+        PAD_CHECK(t.Silent());
+    }
+    {
+        // (c) Undecided and a tap elsewhere, both lifted within one step: one press at each point.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Down(2, fPx, fPy);
+        t.Up(2, fPx, fPy);
+        t.Up(1, fX, fY);
+        PAD_CHECK(Presses(t, fPx, fPy));
+        PAD_CHECK(Releases(t, fPx, fPy));
+        PAD_CHECK(Presses(t, fX, fY));
+        PAD_CHECK(Releases(t, fX, fY));
+        PAD_CHECK(t.Silent());
+    }
+    {
+        // More taps than the ring holds: the newest are lost whole, and the button ends up.
+        Rig t(tL);
+        for (int i = 0; i < 10; ++i) {
+            t.Down(1, fX + 10.0f * (float)i, fY);
+            t.Up(1, fX + 10.0f * (float)i, fY);
+        }
+        for (int i = 0; i < 4; ++i) {
+            PAD_CHECK(Presses(t, fX + 10.0f * (float)i, fY));
+            PAD_CHECK(Releases(t, fX + 10.0f * (float)i, fY));
+        }
+        PAD_CHECK(t.Silent());
+        // A finger that is down when the ring is full gets neither press nor release; with room for both it gets both.
+        for (int nTaps = 3; nTaps <= 4; ++nTaps) {
+            for (int i = 0; i < nTaps; ++i) {
+                t.Down(1, fX, fY);
+                t.Up(1, fX, fY);
+            }
+            t.Down(2, fPx, fPy);
+            for (int i = 0; i < nTaps; ++i) {
+                PAD_CHECK(Presses(t, fX, fY));
+                PAD_CHECK(Releases(t, fX, fY));
+            }
+            if (nTaps == 3) {
+                PAD_CHECK(Presses(t, fPx, fPy));
+            } else {
+                t.Step();
+                PAD_CHECK(!t.tPtr.bPressed && !t.tPtr.bReleased);
+            }
+            t.Up(2, fPx, fPy);
+            if (nTaps == 3) {
+                PAD_CHECK(Releases(t, fPx, fPy));
+            }
+            PAD_CHECK(t.Silent());
+        }
+        // One reported press leaves an odd place free, which takes no new press.
+        for (int i = 0; i < 4; ++i) {
+            t.Down(1, fX, fY);
+            t.Up(1, fX, fY);
+        }
+        PAD_CHECK(Presses(t, fX, fY));
+        t.Down(2, fPx, fPy);
+        t.Cancel(2, fPx, fPy);
+        for (int i = 0; i < 3; ++i) {
+            PAD_CHECK(Releases(t, fX, fY));
+            PAD_CHECK(Presses(t, fX, fY));
+        }
+        PAD_CHECK(Releases(t, fX, fY));
         PAD_CHECK(t.Silent());
     }
 }
@@ -1384,6 +1524,7 @@ void TestPadTouch() {
     TestMenuPointerAndBlackBars();
     TestBadInput();
     TestStickZoneTap();
+    TestPointerQueue();
     TestGear();
 }
 
