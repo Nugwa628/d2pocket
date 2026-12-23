@@ -152,6 +152,21 @@ bool AreLabelsShown();
 // Picks up gold near the player under bAutoGold: once a tick in the game context, never while a skill or interaction is held.
 void StepAutoGold(uint32_t nTick, bool bBusy);
 
+// ---- TouchGame.cpp (W12, W13) ----
+
+// Frame calls these with a pad or without one: the text entry, the touch step and the remapping every frame, in that order.
+
+// The touch step, after ReadIntent and the labels and before anything acts on the intent, which it may change. Also while loading (bPlaying false).
+void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs);
+// The remapping screen: opens it (kCmdMenuRemap in the Esc menu, or the gear) and runs it while it is open, also while loading. True while it is
+// open: Frame then runs no actions and no panels, and GetContext gives the menu.
+bool StepRemapping(const Pad::Intent& tIntent, bool bPlaying, uint64_t nNowMs);
+// Android's screen keyboard for the chat line and the gold amounts (IsTextEntryActive): Pad::SetTextEntry, on or off. PadForms does the menus'.
+void StepTextEntry(bool bPlaying);
+// In the menu context: binds a skill of the open list to an on-screen skill button. nPressedOther is always 0 for touch, so the pad's way
+// can't. True when it used this step's press: the panels then don't get it.
+bool AssignSlotByTouch(const Pad::Intent& tIntent);
+
 // ---- PadTestCall.cpp (W5, W6) ----
 
 // Calls the pad entry and targeting in a running game before the rest exists. Does nothing unless D2_PAD_TEST is set.

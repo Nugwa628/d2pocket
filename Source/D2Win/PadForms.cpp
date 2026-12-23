@@ -620,12 +620,25 @@ void StepBack(Pad::Intent* pIntent) {
     }
 }
 
+// The edit box that gets the keys (InputFormKeyDown): the focused one, while it is among the controls that get input. Android's keyboard is up for it.
+void StepTextEntry() {
+    for (const D2ControlStrc* pControl = ActiveForms(); pControl; pControl = pControl->pNext) {
+        if (pControl == (const D2ControlStrc*)Src::D2WinMain::pFormTextAndEditBox && IsUsable(pControl)) {
+            const Pad::PadRect rcBox = ControlRect(pControl);
+            Pad::SetTextEntry(true, &rcBox);
+            return;
+        }
+    }
+    Pad::SetTextEntry(false);
+}
+
 }  // namespace
 
 void Frame() {
     const uint64_t nNowMs = Pad::NowMs();
     Pad::Intent tIntent;
     const bool bInput = Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
+    StepTextEntry();
     if (Pad::IsRemapScreenOpen()) {
         gTap.pFrame = nullptr;
         Pad::StepRemapScreen(tIntent, nNowMs);

@@ -83,6 +83,11 @@ void Frame() {
         s_bPointerWaits = eContext == Pad::kContextMenu;
     }
     s_tScene = tScene;
+    StepTextEntry(bPlaying);
+    StepTouch(&tIntent, bPlaying, nNowMs);
+    if (StepRemapping(tIntent, bPlaying, nNowMs)) {
+        return;
+    }
     if (!bPlaying) {
         return;
     }
@@ -106,13 +111,16 @@ void Frame() {
         tIntent.fMoveX = 0.0f;
         tIntent.fMoveY = 0.0f;
     }
-    if (AssignSlot(tIntent)) {
+    if (AssignSlotByTouch(tIntent) || AssignSlot(tIntent)) {
         tIntent.nPressed = 0;
     }
     StepPanels(tIntent, nNowMs);
 }
 
 Pad::Context GetContext() {
+    if (Pad::IsRemapScreenOpen()) {
+        return Pad::kContextMenu;
+    }
     static const eD2UIvars kMenus[] = {UI_ESCMENU, UI_CONFIG, UI_SKILLSELECT, UI_CHATBOX, UI_MSGLOG, UI_HELPSCREEN, UI_QUESTSCROLL, UI_NPCMENU, UI_MPTRADE};
     for (const eD2UIvars eFlag : kMenus) {
         if (UI::ui::GetUIFlag(eFlag)) {

@@ -122,6 +122,7 @@ POINT gptMouse;
 D2ControlStrc* pFormsList;
 D2ControlStrc* pFormImage;
 D2ControlStrc* gpEscapeButton;
+::D2WinEditBox* pFormTextAndEditBox;
 
 D2ControlStrc* __stdcall GetFormImage() { return pFormImage; }
 BOOL __stdcall FormsFreeControl(D2ControlStrc*) { return 1; }
