@@ -31,8 +31,10 @@ constexpr float kTouchSlopMm = 0.5f;  // a control's hit area reaches this far p
 constexpr float kSlotWidthMm = 20.0f;  // room for a skill's name in two short lines
 constexpr float kSlotHeightMm = 10.0f;
 constexpr int kSlotsInRow = 6;
+constexpr float kMaxMenuScale = 1.5f;  // the remapping screen's largest; larger Esc and gear would squeeze the slot row between them
 // UI/SpellSel.cpp DrawSkillGrid: rows of 48 from 86 above the bottom, at most five (four ListRows and the charged skills).
-constexpr float kSkillListTop = (600.0f - 86.0f - 5.0f * 48.0f) / 600.0f;  // of the picture's height, a 600 high game
+constexpr float kSkillListReach = 86.0f + 5.0f * 48.0f;  // game pixels from the bottom
+constexpr int kDefaultGameHeight = 600;
 
 enum ControlId : int {
     kIdStick = 1,
@@ -121,7 +123,8 @@ static bool SameLayout(const TouchLayout& tA, const TouchLayout& tB) {
     return tA.nWindowWidth == tB.nWindowWidth && tA.nWindowHeight == tB.nWindowHeight &&
            SameRect(tA.rcSafe, tB.rcSafe) && SameRect(tA.rcPicture, tB.rcPicture) &&
            tA.fPixelsPerMm == tB.fPixelsPerMm && tA.fScale == tB.fScale && tA.bControls == tB.bControls &&
-           tA.bMenuKeys == tB.bMenuKeys && tA.bGear == tB.bGear && tA.bSlots == tB.bSlots;
+           tA.bMenuKeys == tB.bMenuKeys && tA.bGear == tB.bGear && tA.bSlots == tB.bSlots &&
+           tA.nGameHeight == tB.nGameHeight;
 }
 
 static RectF ClampRectToWindow(const PadRect& rc, int nW, int nH) {
@@ -607,8 +610,10 @@ static int LayoutSlots(const TouchLayout& tLayout, const RectF& rcBounds, const 
     const float fCx = 0.5f * (rcArea.fLeft + rcArea.fRight);
     const float fLeft = fmaxf(fmaxf(rcArea.fLeft, rcBounds.fLeft), tEsc.fX + tEsc.fHalfWidth) + fGap;
     const float fRight = fminf(fminf(rcArea.fRight, rcBounds.fRight), tGear.fX - tGear.fHalfWidth) - fGap;
-    const float fTop = fmaxf(rcArea.fTop + fGap, rcBounds.fTop + 1.6f * fPx);
-    const float fEnd = rcArea.fTop + kSkillListTop * (rcArea.fBottom - rcArea.fTop) - fGap;
+    const float fTop = fmaxf(rcArea.fTop + fGap, rcBounds.fTop + kTouchSlopMm * fPx);  // a small margin: height is short at 480
+    const float fGameHeight = (float)(tLayout.nGameHeight > 0 ? tLayout.nGameHeight : kDefaultGameHeight);
+    const float fListTop = fmaxf(0.0f, 1.0f - kSkillListReach / fGameHeight);  // of the picture's height
+    const float fEnd = rcArea.fTop + fListTop * (rcArea.fBottom - rcArea.fTop) - fGap;
     const float fWidth = fminf(kSlotWidthMm * fPx,
                                (2.0f * fminf(fCx - fLeft, fRight - fCx) - (float)(kSlotsInRow - 1) * fGap) / (float)kSlotsInRow);
     const float fHeight = fminf(kSlotHeightMm * fPx, 0.5f * (fEnd - fTop - fGap));
@@ -694,6 +699,8 @@ struct TouchLogic {
     int nPtrEdges = 0;
     float fPtrCurX = 0.0f;
     float fPtrCurY = 0.0f;
+    float fPtrGivenX = 0.0f;  // where the last step put the game pointer: a release nobody made goes there
+    float fPtrGivenY = 0.0f;
     float fPtrDownX = 0.0f;
     float fPtrDownY = 0.0f;
     uint64_t nPtrSeq = 0;  // the pointer finger's nPressSeq
@@ -986,7 +993,7 @@ static void ReleaseAllForContextOrReset(TouchLogic* pLogic, bool bClearSlots) {
     pLogic->bPtrHeld = false;
     pLogic->nPtrEdges = 0;
     if (pLogic->bPtrOutDown) {
-        PushPointerEdge(pLogic, false, 0, pLogic->fPtrCurX, pLogic->fPtrCurY);
+        PushPointerEdge(pLogic, false, 0, pLogic->fPtrGivenX, pLogic->fPtrGivenY);
     }
     pLogic->fPtrUpX = pLogic->fPtrCurX;
     pLogic->fPtrUpY = pLogic->fPtrCurY;
@@ -1150,7 +1157,9 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
     } else if (bWasControls) {
         LiftControlFingers(pLogic);
     }
-    pLogic->fMenuScale = SearchScale(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, false,
+    TouchLayout tMenu = tLayout;
+    tMenu.fScale = fminf(tLayout.fScale, kMaxMenuScale);
+    pLogic->fMenuScale = SearchScale(tMenu, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, false,
                                      pLogic->aMenuControls, &pLogic->nMenuControls);
     // Laid out with all three, then filtered, so that Esc and Shift stay put as the gear comes and goes.
     TouchControl aSlots[kTouchSlots];
@@ -1505,11 +1514,13 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
         tPtr.bReleased = !tEdge.bDown;
         tPtr.fX = bHere ? pLogic->fPtrCurX : tEdge.fX;
         tPtr.fY = bHere ? pLogic->fPtrCurY : tEdge.fY;
+        pLogic->fPtrGivenX = tPtr.fX;
+        pLogic->fPtrGivenY = tPtr.fY;
         pLogic->bPtrOutDown = tEdge.bDown;
     } else if (pLogic->bPtrOutDown) {
         tPtr.bActive = true;
-        tPtr.fX = pLogic->fPtrCurX;
-        tPtr.fY = pLogic->fPtrCurY;
+        tPtr.fX = pLogic->fPtrGivenX = pLogic->fPtrCurX;
+        tPtr.fY = pLogic->fPtrGivenY = pLogic->fPtrCurY;
     } else if (pLogic->eContext == kContextMenu) {
         if (pLogic->bPendingMenuClick) {
             tPtr.bActive = true;

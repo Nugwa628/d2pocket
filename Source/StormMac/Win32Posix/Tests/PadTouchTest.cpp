@@ -1402,19 +1402,77 @@ static void TestPointerQueue() {
             PAD_CHECK(t.Silent());
         }
         // One reported press leaves an odd place free, which takes no new press.
-        for (int i = 0; i < 4; ++i) {
-            t.Down(1, fX, fY);
-            t.Up(1, fX, fY);
-        }
-        PAD_CHECK(Presses(t, fX, fY));
-        t.Down(2, fPx, fPy);
-        t.Cancel(2, fPx, fPy);
-        for (int i = 0; i < 3; ++i) {
-            PAD_CHECK(Releases(t, fX, fY));
+        for (bool bCancel : {true, false}) {
+            for (int i = 0; i < 4; ++i) {
+                t.Down(1, fX, fY);
+                t.Up(1, fX, fY);
+            }
             PAD_CHECK(Presses(t, fX, fY));
+            t.Down(2, fPx, fPy);
+            if (bCancel) {
+                t.Cancel(2, fPx, fPy);
+            } else {
+                t.Up(2, fPx, fPy);
+            }
+            for (int i = 0; i < 3; ++i) {
+                PAD_CHECK(Releases(t, fX, fY));
+                PAD_CHECK(Presses(t, fX, fY));
+            }
+            PAD_CHECK(Releases(t, fX, fY));
+            PAD_CHECK(t.Silent());
+        }
+    }
+}
+
+// A release nobody made goes where the pointer was last put; waiting edges go with the screen; a waiting press follows its finger.
+static void TestPointerQueueLeftovers() {
+    const TouchLayout tL = MakePhoneWideLayout();
+    const float fX = 700.0f, fY = 1000.0f;
+    for (bool bReset : {false, true}) {
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Up(1, fX, fY);
+        PAD_CHECK(Presses(t, fX, fY));
+        if (bReset) {
+            ResetTouchLogic(t.pLogic);
+        } else {
+            t.eContext = kContextMenu;
         }
         PAD_CHECK(Releases(t, fX, fY));
         PAD_CHECK(t.Silent());
+    }
+    {
+        // A finger held and moved: the release is where it was moved to.
+        Rig t(tL);
+        t.Down(1, 1600.0f, 600.0f);
+        PAD_CHECK(Presses(t, 1600.0f, 600.0f));
+        t.Move(1, 1700.0f, 650.0f);
+        t.Step();
+        t.eContext = kContextMenu;
+        PAD_CHECK(Releases(t, 1700.0f, 650.0f));
+    }
+    for (bool bGiven : {false, true}) {
+        // Two taps waiting as the menu comes: no press of theirs, and at most the one release owed.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Up(1, fX, fY);
+        t.Down(1, fX + 100.0f, fY);
+        t.Up(1, fX + 100.0f, fY);
+        if (bGiven) {
+            PAD_CHECK(Presses(t, fX, fY));
+        }
+        t.eContext = kContextMenu;
+        if (bGiven) {
+            PAD_CHECK(Releases(t, fX, fY));
+        }
+        PAD_CHECK(t.Silent());
+    }
+    {
+        // The finger moved before the press's step: the press is where it is now.
+        Rig t(tL);
+        t.Down(1, 1600.0f, 600.0f);
+        t.Move(1, 1700.0f, 650.0f);
+        PAD_CHECK(Presses(t, 1700.0f, 650.0f));
     }
 }
 
@@ -1524,7 +1582,10 @@ static void TestSkillSlots() {
     tMeasured.rcSafe = {145, 84, 3015, 1328};
     tMeasured270.rcSafe = {105, 84, 2975, 1328};
     for (TouchLayout tL : {tPhone, tCutLeft, tCutRight, tMeasured, tMeasured270, MakeSmallLayout()}) {
-        for (float fScale : {0.7f, 1.0f, 1.5f}) {
+        for (int nCase = 0; nCase < 9; ++nCase) {
+            const float fScale = nCase % 3 == 0 ? 0.7f : nCase % 3 == 1 ? 1.0f : 1.5f;
+            const int nGameHeight = nCase / 3 == 0 ? 0 : nCase / 3 == 1 ? 600 : 480;  // 0 is taken as 600
+            tL.nGameHeight = nGameHeight;
             tL.fScale = fScale;
             tL.bSlots = false;
             Rig t(tL, kContextMenu);
@@ -1536,7 +1597,8 @@ static void TestSkillSlots() {
             PAD_CHECK(t.Find(kCmdMenuBack) && t.Find(kCmdMenuBack)->fX == tEsc.fX && t.Find(kCmdMenuBack)->fY == tEsc.fY);
             // The list's highest icons, in window pixels: five rows of 48 from 86 above the bottom of a 600 high game.
             const float fPicH = (float)(tL.rcPicture.nBottom - tL.rcPicture.nTop);
-            const float fListTop = (float)tL.rcPicture.nTop + (600.0f - 86.0f - 5.0f * 48.0f) * fPicH / 600.0f;
+            const float fGame = nGameHeight ? (float)nGameHeight : 600.0f;
+            const float fListTop = (float)tL.rcPicture.nTop + (fGame - 86.0f - 5.0f * 48.0f) * fPicH / fGame;
             int nSlots = 0;
             for (int i = 0; i < t.nCtrls; ++i) {
                 const TouchControl& c = t.aCtrls[i];
@@ -1556,12 +1618,40 @@ static void TestSkillSlots() {
                 PAD_CHECK(c.fY - c.fHalfHeight >= (float)tL.rcPicture.nTop && c.fY - c.fHalfHeight >= (float)tL.rcSafe.nTop);
                 if (fScale >= 1.0f) {  // two short lines of a name; a larger Esc and gear leave the row a little less
                     PAD_CHECK(2.0f * c.fHalfWidth >= (fScale > 1.0f ? 13.5f : 16.0f) * tL.fPixelsPerMm);
-                    PAD_CHECK(2.0f * c.fHalfHeight >= 8.0f * tL.fPixelsPerMm);
+                    PAD_CHECK(2.0f * c.fHalfHeight >= (nGameHeight == 480 ? 6.5f : 8.0f) * tL.fPixelsPerMm);
                 }
                 nSlots++;
             }
             PAD_CHECK(nSlots == kTouchSlots);
         }
+    }
+
+    // However large the controls are set, a slot is as wide as at 1.5 at least.
+    for (TouchLayout tL : {tPhone, tCutLeft, tMeasured, MakeSmallLayout()}) {
+        tL.bSlots = true;
+        tL.fScale = 1.5f;
+        Rig h(tL, kContextMenu);
+        const TouchControl tAt = *h.Find(kCmdSkill1);
+        for (float fScale : {2.0f, 3.0f, 4.0f}) {
+            tL.fScale = fScale;
+            h.Layout(tL);
+            const TouchControl* pSlot = h.Find(kCmdSkill1);
+            PAD_CHECK(pSlot && pSlot->fHalfWidth >= tAt.fHalfWidth && pSlot->fHalfHeight >= tAt.fHalfHeight);
+        }
+    }
+
+    // Without a height the game is 600 high, and a change of height alone lays out again.
+    {
+        TouchLayout tHigh = tMeasured;
+        tHigh.bSlots = true;
+        Rig h(tHigh, kContextMenu);
+        const TouchControl tDefault = *h.Find(kCmdSkill12);
+        tHigh.nGameHeight = 600;
+        h.Layout(tHigh);
+        PAD_CHECK(h.Find(kCmdSkill12)->fY == tDefault.fY && h.Find(kCmdSkill12)->fHalfHeight == tDefault.fHalfHeight);
+        tHigh.nGameHeight = 480;
+        h.Layout(tHigh);
+        PAD_CHECK(h.Find(kCmdSkill12)->fHalfHeight < tDefault.fHalfHeight);
     }
 
     TouchLayout tL = tPhone;
@@ -1717,6 +1807,7 @@ void TestPadTouch() {
     TestBadInput();
     TestStickZoneTap();
     TestPointerQueue();
+    TestPointerQueueLeftovers();
     TestGear();
     TestSkillSlots();
 }

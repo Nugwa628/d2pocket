@@ -608,6 +608,16 @@ uint32_t NextCodepoint(const char** psz) {
     return nCode;
 }
 
+// The font is ASCII: an accented Latin-1 letter (a translated skill's name) is drawn as its plain one, anything else as a box.
+uint32_t Plain(uint32_t nCode) {
+    static constexpr char kLatin1[] = "AAAAAAACEEEEIIIIDNOOOOOxOUUUUYPsaaaaaaaceeeeiiiidnooooo/ouuuuypy";  // from U+00C0
+    static_assert(sizeof(kLatin1) == 65, "one letter for each of U+00C0 to U+00FF");
+    if (nCode >= 0xC0 && nCode <= 0xFF) {
+        return (uint32_t)kLatin1[nCode - 0xC0];
+    }
+    return nCode == 0x2019 ? '\'' : nCode;
+}
+
 const Glyph& GlyphOf(uint32_t nCode) {
     return nCode >= 32 && nCode < 127 ? kFont[nCode - 32] : kBoxGlyph;
 }
@@ -638,7 +648,7 @@ float TextWidth(const char* sz, float fCap) {
     TextStyle tStyle = StyleFor(fCap);
     float fWidth = 0.0f, fLast = 0.0f;
     while (*sz) {
-        uint32_t nCode = NextCodepoint(&sz);
+        uint32_t nCode = Plain(NextCodepoint(&sz));
         float fAdvance = Advance(nCode, tStyle);
         fWidth += fAdvance;
         fLast = nCode == ' ' ? 0.0f : fAdvance - (float)Round(GlyphOf(nCode).fWidth * tStyle.fScale);
@@ -706,7 +716,7 @@ float Text(const char* sz, float fX, float fY, float fCap, SDL_FColor tColor) {
         float fPen = (float)Round(fX);
         const char* p = sz;
         while (*p) {
-            uint32_t nCode = NextCodepoint(&p);
+            uint32_t nCode = Plain(NextCodepoint(&p));
             if (nCode != ' ') {
                 float fHalf = nPass ? tStyle.fHalf : tStyle.fHalf + tStyle.fOutline;
                 if (const Sprite* pSprite = GlyphSprite(nCode, fCap, tStyle, fHalf)) {
@@ -988,7 +998,121 @@ bool DrawCommandIcon(const Pad::TouchControl& tControl, float fRadius, const Loo
     return false;
 }
 
-void Control(const Pad::TouchControl& tControl, int nOutputHeight, float fOpacity) {
+// ---- skill slots ----
+
+constexpr int kNameBytes = 48;
+
+// The longest start of sz[0..nLength), cut between letters and ended with a dot, that fits fMost.
+void CutName(const char* sz, int nLength, float fCap, float fMost, char (&szOut)[kNameBytes]) {
+    szOut[0] = 0;
+    const char* p = sz;
+    while (*p && p < sz + nLength) {
+        NextCodepoint(&p);
+        const int nBytes = (int)(p - sz);
+        if (nBytes + 2 > kNameBytes) {
+            break;
+        }
+        char szTry[kNameBytes];
+        memcpy(szTry, sz, (size_t)nBytes);
+        memcpy(szTry + nBytes, ".", 2);
+        if (TextWidth(szTry, fCap) > fMost) {
+            break;
+        }
+        memcpy(szOut, szTry, (size_t)nBytes + 2);
+    }
+}
+
+// Words on two lines no wider than fMost; false when letters had to be cut.
+bool WrapName(const char* szName, float fCap, float fMost, char (&aszLines)[2][kNameBytes]) {
+    char szAll[kNameBytes];
+    snprintf(szAll, sizeof(szAll), "%s", szName);
+    aszLines[0][0] = aszLines[1][0] = 0;
+    if (TextWidth(szAll, fCap) <= fMost) {
+        memcpy(aszLines[0], szAll, sizeof(szAll));
+        return true;
+    }
+    // As many whole words as fit the first line.
+    int nBreak = 0;
+    for (int i = 1; szAll[i]; i++) {
+        if (szAll[i] == ' ') {
+            char szTry[kNameBytes];
+            memcpy(szTry, szAll, (size_t)i);
+            szTry[i] = 0;
+            if (TextWidth(szTry, fCap) <= fMost) {
+                nBreak = i;
+            }
+        }
+    }
+    bool bWhole = nBreak > 0;
+    if (bWhole) {
+        memcpy(aszLines[0], szAll, (size_t)nBreak);
+        aszLines[0][nBreak] = 0;
+    } else {
+        const char* szSpace = strchr(szAll, ' ');
+        nBreak = szSpace ? (int)(szSpace - szAll) : (int)strlen(szAll);
+        CutName(szAll, nBreak, fCap, fMost, aszLines[0]);
+    }
+    const char* szRest = szAll + nBreak;
+    while (*szRest == ' ') {
+        szRest++;
+    }
+    if (TextWidth(szRest, fCap) <= fMost) {
+        snprintf(aszLines[1], kNameBytes, "%s", szRest);
+        return bWhole;
+    }
+    CutName(szRest, (int)strlen(szRest), fCap, fMost, aszLines[1]);
+    return false;
+}
+
+// A rounded box with the slot's number and its skill's name; the armed one is lit, with a wide bright rim.
+void Slot(const Pad::TouchControl& tControl, const char* szName, const Look& tLook, float fOpacity) {
+    const float fX = tControl.fX, fY = tControl.fY;
+    const float fWidth = 2.0f * tControl.fHalfWidth, fHeight = 2.0f * tControl.fHalfHeight;
+    const float fCorner = fHeight * 0.18f;
+    const float fInWidth = fWidth - 2.0f * tLook.fEdge, fInHeight = fHeight - 2.0f * tLook.fEdge;
+    const float fRim = tLook.bPressed ? tLook.fRim * 2.6f : tLook.fRim;
+    // Names are read over the scenery, so the face is denser than a button's.
+    Box(fX, fY, fInWidth, fInHeight, fCorner - tLook.fEdge,
+        Fade(tLook.bPressed ? kPressedFill : kDark, SDL_min(1.0f, fOpacity * (tLook.bPressed ? 1.6f : 1.3f))));
+    BoxLine(fX, fY, fWidth, fHeight, fCorner, fRim + 2.0f * tLook.fEdge, Fade(kInk, tLook.fInkAlpha));
+    BoxLine(fX, fY, fInWidth, fInHeight, fCorner - tLook.fEdge, fRim,
+            Fade(tLook.bPressed ? kBright : kGold, tLook.fRimAlpha));
+
+    const SDL_FColor tInk = Fade(kBone, tLook.fText);
+    if (!szName || !*szName) {
+        CentredText(tControl.szLabel, fX, fY, fHeight * 0.27f, fWidth * 0.8f, tInk);
+        return;
+    }
+    // The number stands above the name in a tall box and left of it in a flat one.
+    const bool bStacked = fWidth < 1.8f * fHeight;
+    const float fCap = SDL_min(fHeight * (bStacked ? 0.19f : 0.24f), fWidth * 0.125f);
+    const float fLeft = fX - tControl.fHalfWidth, fPad = SDL_min(fHeight, fWidth) * 0.07f + tLook.fRim;
+    float fMiddle = fX, fMost = fWidth - 2.0f * fPad, fNameY = fY + fHeight * 0.14f, fStep = fHeight * 0.135f;
+    const SDL_FColor tNumber = Fade(kGold, tLook.fText);
+    if (bStacked) {
+        CentredText(tControl.szLabel, fX, fY - fHeight * 0.3f, fCap * 0.9f, fMost, tNumber);
+    } else {
+        const float fColumn = TextWidth("12", fCap) + 2.0f * fPad;
+        CentredText(tControl.szLabel, fLeft + fColumn * 0.5f, fY, fCap, fColumn, tNumber);
+        fMost = fWidth - fColumn - fPad;
+        fMiddle = fLeft + fColumn + fMost * 0.5f;
+        fNameY = fY;
+        fStep = fHeight * 0.18f;
+    }
+    char aszLines[2][kNameBytes];
+    float fNameCap = fCap;
+    for (int nTry = 0; !WrapName(szName, fNameCap, fMost, aszLines) && nTry < 2; nTry++) {
+        fNameCap *= 0.85f;  // a little smaller before any letter goes
+    }
+    if (aszLines[1][0]) {
+        CentredText(aszLines[0], fMiddle, fNameY - fStep, fNameCap, fMost, tInk);
+        CentredText(aszLines[1], fMiddle, fNameY + fStep, fNameCap, fMost, tInk);
+    } else {
+        CentredText(aszLines[0], fMiddle, fNameY, fNameCap, fMost, tInk);
+    }
+}
+
+void Control(const Pad::TouchControl& tControl, int nOutputHeight, float fOpacity, const char* szName) {
     const Look tLook = LookFor(nOutputHeight, fOpacity, tControl.bPressed);
     const float fX = tControl.fX, fY = tControl.fY;
     const float fR = tControl.fHalfWidth;
@@ -1037,8 +1161,18 @@ void Control(const Pad::TouchControl& tControl, int nOutputHeight, float fOpacit
         Face(fX, fY, fR, tLook.fRim, tLook);
         Emblem(kIconGear, fX, fY, fR * 0.62f, 0.0f, tLook.fEdge, Fade(kBone, tLook.fText));
         break;
+    case Pad::kTouchSlot:
+        Slot(tControl, szName, tLook, fOpacity);
+        break;
     }
 }
+
+// Names for the forced view's slots: short, long, one word too long for a line, accented, outside Latin, and an empty slot.
+constexpr const char* kSampleSkills[Pad::kTouchSlots] = {
+    "Attack",    "Blessed Hammer",  "Lightning Sentry", "Raise Skeletal Mage", "",
+    "Teleport",  "Frozen Orb",      "Eisr\xC3\xBCstung", "Blitzschlagfallenmeister",
+    "\xE6\x8A\x80\xE8\x83\xBD", "Fire Claws",       "Scroll of Town Portal",
+};
 
 // The forced touch views have no real fingers: a TouchLogic of their own, fed two in the game view.
 int ForcedControls(Pad::OverlayView eView, Pad::TouchControl* pControls, int nMax) {
@@ -1064,10 +1198,17 @@ int ForcedControls(Pad::OverlayView eView, Pad::TouchControl* pControls, int nMa
         s_nFedHeight = tLayout.nWindowHeight;
     }
     const Pad::Context eContext = eView == Pad::kOverlayTouchGame ? Pad::kContextGame : Pad::kContextMenu;
+    tLayout.bGear = true;  // the menu view shows all a menu can have
+    tLayout.bSlots = true;
+    int nGameWidth = 0;
+    Pad::GetGameSize(&nGameWidth, &tLayout.nGameHeight);
     const uint64_t nNow = Pad::NowMs();
     Pad::Intent tIntent;
     Pad::TouchPointer tPointer;
     Pad::SetTouchLayout(s_pLogic, tLayout);
+    if (bFresh) {
+        Pad::ArmTouchSlot(s_pLogic, 1);
+    }
     Pad::StepTouchLogic(s_pLogic, eContext, nNow, &tIntent, &tPointer);
     if (bFresh && eContext == Pad::kContextGame) {
         const Pad::PadRect& rc = tLayout.rcSafe;
@@ -1299,7 +1440,12 @@ void DrawOverlay() {
     }
     const float fOpacity = GetSettings().fTouchOpacity;
     for (int i = 0; i < nControls; i++) {
-        Control(aControls[i], nOutputHeight, fOpacity);
+        const char* szName = nullptr;
+        if (aControls[i].eShape == kTouchSlot) {
+            const int nSlot = aControls[i].eCommand - kCmdSkill1;
+            szName = eView == kOverlayAuto ? TouchSlotName(nSlot) : kSampleSkills[nSlot];
+        }
+        Control(aControls[i], nOutputHeight, fOpacity, szName);
     }
     Flush();
 }
