@@ -583,6 +583,7 @@ struct TouchView {
     bool bSkillList;
     bool bNewStats;   // the game would show its own button for them
     bool bNewSkills;
+    bool bCarrying;  // an item is in the hand
     int nArmSlot;  // the slot to arm when the list opens, -1 for none
     PadRect rcUse;  // game pixels, the belt while no panel is open: a tap in it is the right button's click, which drinks. Empty for none
     char aszSlots[kTouchSlots][32];  // the name of the skill in each slot, UTF-8; empty for an empty slot
@@ -590,7 +591,8 @@ struct TouchView {
 // Holds for the next ReadTouchIntent and no longer, so the game sets it every frame and the front end has none of it.
 void SetTouchView(const TouchView& tView);
 // Which screens, boxes and menus are open, as any number that changes with them; the game and the front end set it every frame. A finger's click
-// counts only on the screen the finger came down on, and in menus not in the first kNewScreenMs of one.
+// counts only on the screen the finger came down on, and in menus, or with an item in the hand, not in the first kNewScreenMs
+// of one.
 constexpr uint64_t kNewScreenMs = 500;
 void SetTouchScreen(uint64_t nScreen);
 // The game's picture was drawn, so what the game finds while it draws (item labels) goes with where the pointer is; DrawOverlay calls it.
