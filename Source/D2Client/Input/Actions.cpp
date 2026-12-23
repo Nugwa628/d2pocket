@@ -90,6 +90,7 @@ struct Walk {
     bool bActive = false;  // a stop is owed once the stick rests
     bool bSent = false;    // the last PadMove found a way
     Goal tGoal = {};       // of the last PadMove: with another goal it is no longer the stick's walk
+    Goal tEnd = {};        // where its way ends; the game walks on to there when stamina runs out
     bool bRun = false;
     Direction2 tDir = {};
     Direction2 tWay = {};  // where the character was really sent: along a wall it is not tDir
@@ -146,6 +147,11 @@ bool IsStanding(const D2UnitStrc* pPlayer) {
 Goal WalkGoal(const D2UnitStrc* pPlayer) {
     const D2DynamicPathStrc* pPath = pPlayer->pPath.pDynamicPath;
     return {pPath->tPrevTargetCoord.nX, pPath->tPrevTargetCoord.nY};
+}
+
+Goal WalkEnd(const D2UnitStrc* pPlayer) {
+    const D2DynamicPathStrc* pPath = pPlayer->pPath.pDynamicPath;
+    return {pPath->tTargetCoord.nX, pPath->tTargetCoord.nY};
 }
 
 bool SameGoal(const Goal& tA, const Goal& tB) {
@@ -519,7 +525,8 @@ WayPoint PathAhead(D2UnitStrc* pPlayer, float fTiles) {
 // A move to a point close ahead, on the path first, takes the place of the long one, but never of what a click has begun.
 // While there is no way to any of them, the character walks on and the stop is still owed.
 void StopWalk(D2UnitStrc* pPlayer, bool bWalking, uint32_t nTick) {
-    if (!bWalking || IsActionQueued(pPlayer) || !SameGoal(WalkGoal(pPlayer), s_tWalk.tGoal)) {
+    const Goal tGoal = WalkGoal(pPlayer);
+    if (!bWalking || IsActionQueued(pPlayer) || !(SameGoal(tGoal, s_tWalk.tGoal) || SameGoal(tGoal, s_tWalk.tEnd))) {
         s_tWalk.bActive = false;
         return;
     }
@@ -556,6 +563,7 @@ void SendWalk(D2UnitStrc* pPlayer, Direction2 tDir, bool bWalking, uint32_t nTic
         if (eResult == PAD_MOVE_SENT) {
             s_tWalk.tWay = tWay;
             s_tWalk.tGoal = WalkGoal(pPlayer);
+            s_tWalk.tEnd = WalkEnd(pPlayer);
             s_tWalk.fSide = fTurn == 0.0f ? s_tWalk.fSide : fTurn > 0.0f ? 1.0f : -1.0f;
             break;
         }
