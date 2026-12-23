@@ -28,10 +28,17 @@
 //   <ms> place <x> <y>          move the window to x,y of the screen in points, as dragging its
 //                               title bar does
 //   <ms> exit <code>            call exit(code) on the main thread, as the game's fatal paths do
+//   <ms> pad <button> down|up   a button of a virtual gamepad, by its ButtonName; the triggers
+//                               and stick directions move their axis all the way
+//   <ms> axis <name> <value>    an axis of that pad, by SDL's name ("leftx", "righttrigger"):
+//                               sticks -1 to 1, right and down positive; triggers 0 to 1
+//   <ms> finger <id> down|move|up <x> <y>
+//                               a finger (id 1 or more) at a point of the window, as wclick's
 // The file is read again while the game runs: a line appended later as `+<ms> <verb> ...` runs
 // that long after it is read, so a run can be driven step by step (append, wait for the shot,
 // look, append). At most kMaxSteps steps are kept. The input goes through the same translation
-// as SDL's own events, so it reaches the game as the window messages a person's would.
+// as SDL's own events, so it reaches the game as the window messages a person's would. The pad
+// is attached to SDL on its first step, so its events are SDL's own.
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include "Source/StormMac/Win32Posix/UserInternal.h"
@@ -72,6 +79,7 @@ struct Script {
     char szPath[1024];     // the script, read again for appended steps
     long nReadOffset;      // the file offset read up to (whole lines only)
     uint64_t nLastReadMs;
+    SDL_Joystick* pPad;  // the virtual gamepad, once a step has asked for it
 };
 
 Script& S() {
@@ -210,6 +218,137 @@ void Key(Wnd* pWnd, const Step& t, bool bPress, bool bRelease) {
     }
 }
 
+// The virtual pad is SDL's standard layout: its buttons and axes are numbered as SDL_Gamepad's.
+bool AttachPad(Script& s) {
+    // A scripted run may have no focused window (headless, or behind others), and SDL drops a press then.
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    SDL_VirtualJoystickDesc tDesc;
+    SDL_INIT_INTERFACE(&tDesc);
+    tDesc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+    tDesc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+    tDesc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    tDesc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+    tDesc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+    tDesc.name = "D2Pocket script pad";
+    SDL_JoystickID nId = SDL_AttachVirtualJoystick(&tDesc);
+    s.pPad = nId ? SDL_OpenJoystick(nId) : nullptr;
+    if (!s.pPad) {
+        fprintf(stderr, "Win32Posix: script: no virtual gamepad: %s\n", SDL_GetError());
+    }
+    return s.pPad != nullptr;
+}
+
+// What a button's step moves on the pad, in PadButton's order: a button, or an axis to nDown and back.
+struct PadControl {
+    int nButton;  // SDL_GamepadButton, or SDL_GAMEPAD_BUTTON_INVALID for an axis
+    SDL_GamepadAxis eAxis;
+    Sint16 nDown;
+};
+
+constexpr PadControl Button(SDL_GamepadButton eButton) {
+    return {eButton, SDL_GAMEPAD_AXIS_INVALID, 0};
+}
+constexpr PadControl Push(SDL_GamepadAxis eAxis, Sint16 nDown) {
+    return {SDL_GAMEPAD_BUTTON_INVALID, eAxis, nDown};
+}
+
+constexpr PadControl kPadControls[Pad::kPadButtonCount] = {
+    Button(SDL_GAMEPAD_BUTTON_SOUTH),
+    Button(SDL_GAMEPAD_BUTTON_EAST),
+    Button(SDL_GAMEPAD_BUTTON_WEST),
+    Button(SDL_GAMEPAD_BUTTON_NORTH),
+    Button(SDL_GAMEPAD_BUTTON_LEFT_SHOULDER),
+    Button(SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER),
+    Push(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, SDL_JOYSTICK_AXIS_MAX),
+    Button(SDL_GAMEPAD_BUTTON_BACK),
+    Button(SDL_GAMEPAD_BUTTON_START),
+    Button(SDL_GAMEPAD_BUTTON_LEFT_STICK),
+    Button(SDL_GAMEPAD_BUTTON_RIGHT_STICK),
+    Button(SDL_GAMEPAD_BUTTON_DPAD_UP),
+    Button(SDL_GAMEPAD_BUTTON_DPAD_DOWN),
+    Button(SDL_GAMEPAD_BUTTON_DPAD_LEFT),
+    Button(SDL_GAMEPAD_BUTTON_DPAD_RIGHT),
+    Button(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE1),
+    Button(SDL_GAMEPAD_BUTTON_LEFT_PADDLE1),
+    Button(SDL_GAMEPAD_BUTTON_RIGHT_PADDLE2),
+    Button(SDL_GAMEPAD_BUTTON_LEFT_PADDLE2),
+    Push(SDL_GAMEPAD_AXIS_LEFTY, -SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_LEFTY, SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_LEFTX, -SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_LEFTX, SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_RIGHTY, -SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_RIGHTY, SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_RIGHTX, -SDL_JOYSTICK_AXIS_MAX),
+    Push(SDL_GAMEPAD_AXIS_RIGHTX, SDL_JOYSTICK_AXIS_MAX),
+};
+
+void PadButtonStep(Script& s, const Step& t) {
+    char szName[32] = "", szWay[8] = "";
+    sscanf(t.szArg, "%31s %7s", szName, szWay);
+    bool bDown = !strcmp(szWay, "down");
+    int i = 0;
+    while (i < Pad::kPadButtonCount && SDL_strcasecmp(szName, Pad::ButtonName((Pad::PadButton)i))) {
+        i++;
+    }
+    if (i == Pad::kPadButtonCount || (!bDown && strcmp(szWay, "up"))) {
+        fprintf(stderr, "Win32Posix: script: no button step \"%s\"\n", t.szArg);
+        return;
+    }
+    const PadControl& c = kPadControls[i];
+    if (c.nButton != SDL_GAMEPAD_BUTTON_INVALID) {
+        SDL_SetJoystickVirtualButton(s.pPad, c.nButton, bDown);
+    } else {
+        bool bTrigger = c.eAxis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || c.eAxis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
+        Sint16 nUp = bTrigger ? SDL_JOYSTICK_AXIS_MIN : 0;
+        SDL_SetJoystickVirtualAxis(s.pPad, c.eAxis, bDown ? c.nDown : nUp);
+    }
+    SDL_UpdateJoysticks();  // the event now, so a release in the same pump stays a second one
+}
+
+void PadAxisStep(Script& s, const Step& t) {
+    char szName[32] = "";
+    float fValue = 0;
+    int nRead = sscanf(t.szArg, "%31s %f", szName, &fValue);
+    SDL_GamepadAxis eAxis = SDL_GetGamepadAxisFromString(szName);
+    if (nRead != 2 || eAxis == SDL_GAMEPAD_AXIS_INVALID) {
+        fprintf(stderr, "Win32Posix: script: no axis step \"%s\"\n", t.szArg);
+        return;
+    }
+    // The joystick's axis runs over its whole range, a trigger's too.
+    if (eAxis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || eAxis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+        fValue = SDL_clamp(fValue, 0.0f, 1.0f) * 2.0f - 1.0f;
+    }
+    SDL_SetJoystickVirtualAxis(s.pPad, eAxis, (Sint16)(SDL_clamp(fValue, -1.0f, 1.0f) * SDL_JOYSTICK_AXIS_MAX));
+    SDL_UpdateJoysticks();
+}
+
+void Finger(Wnd* pWnd, const Step& t) {
+    unsigned long long nId = 0;
+    char szPhase[8] = "";
+    float fX = 0, fY = 0;
+    int nRead = sscanf(t.szArg, "%llu %7s %f %f", &nId, szPhase, &fX, &fY);
+    Uint32 nType = !strcmp(szPhase, "down")   ? SDL_EVENT_FINGER_DOWN
+                   : !strcmp(szPhase, "move") ? SDL_EVENT_FINGER_MOTION
+                   : !strcmp(szPhase, "up")   ? SDL_EVENT_FINGER_UP
+                                              : 0;
+    int nW = 0, nH = 0;
+    if (nRead != 4 || !nId || !nType || !pWnd->pSdlWindow || !SDL_GetWindowSize(pWnd->pSdlWindow, &nW, &nH)) {
+        fprintf(stderr, "Win32Posix: script: no finger step \"%s\"\n", t.szArg);
+        return;
+    }
+    SDL_Event tEvent;
+    SDL_zero(tEvent);
+    tEvent.type = nType;
+    tEvent.tfinger.windowID = pWnd->nSdlId;
+    tEvent.tfinger.touchID = 1;
+    tEvent.tfinger.fingerID = nId;
+    tEvent.tfinger.x = fX / (float)nW;  // SDL's fingers are in parts of the window
+    tEvent.tfinger.y = fY / (float)nH;
+    tEvent.tfinger.pressure = nType == SDL_EVENT_FINGER_UP ? 0.0f : 1.0f;
+    TranslateSdlEvent(tEvent);
+}
+
 }  // namespace
 
 void RunScript() {
@@ -223,7 +362,13 @@ void RunScript() {
         ReadSteps(s, nNow);
     }
     while (s.nNext < s.nSteps && s.aSteps[s.nNext].nAtMs <= nNow) {
-        const Step& t = s.aSteps[s.nNext++];
+        const Step& t = s.aSteps[s.nNext];
+        bool bPadStep = !strcmp(t.szVerb, "pad") || !strcmp(t.szVerb, "axis");
+        // The next pump's events open a new pad; a step that moved it before then would send none.
+        if (bPadStep && !s.pPad && AttachPad(s)) {
+            return;
+        }
+        s.nNext++;
         Wnd* pWnd = WndFromHandle(MainWindow());
         fprintf(stderr, "Win32Posix: script %llu ms: %s %s\n", (unsigned long long)nNow, t.szVerb, t.szArg);
         if (!strcmp(t.szVerb, "shot")) {
@@ -248,6 +393,10 @@ void RunScript() {
         } else if (!strcmp(t.szVerb, "exit")) {
             // The game's fatal path: exit() from the main thread while its other threads run.
             exit(atoi(t.szArg));
+        } else if (bPadStep) {
+            if (s.pPad) {
+                t.szVerb[0] == 'p' ? PadButtonStep(s, t) : PadAxisStep(s, t);
+            }
         } else if (!pWnd) {
             fprintf(stderr, "Win32Posix: script: no main window yet\n");
         } else if (!strcmp(t.szVerb, "move")) {
@@ -276,6 +425,8 @@ void RunScript() {
         } else if (!strcmp(t.szVerb, "down") || !strcmp(t.szVerb, "up")) {
             Mouse(pWnd, t, false, false);
             Mouse(pWnd, t, true, t.szVerb[0] == 'd');
+        } else if (!strcmp(t.szVerb, "finger")) {
+            Finger(pWnd, t);
         } else if (!strcmp(t.szVerb, "type")) {
             Text(pWnd, t);
         } else if (!strcmp(t.szVerb, "key")) {
