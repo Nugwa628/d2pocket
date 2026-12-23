@@ -211,12 +211,14 @@ static bool RemapScreenTakes(const SDL_Event& tEvent) {
 
 // The front end says it in every turn of its loop that finds no message, and a game never does. Turns, not time: a stall has none.
 constexpr int kBackQuitsTurns = 10;
+static bool s_bFrontEnd;  // it has said something, no longer ago than that
 static bool s_bBackQuits;
 static int s_nBackQuitsTurns;  // without a message, since it was said
 
 namespace Pad {
 
 void SetBackQuits(bool bQuits) {
+    s_bFrontEnd = true;
     s_bBackQuits = bQuits;
     s_nBackQuitsTurns = 0;
 }
@@ -224,9 +226,19 @@ void SetBackQuits(bool bQuits) {
 }  // namespace Pad
 
 static void NoteIdleTurn() {
-    if (s_bBackQuits && ++s_nBackQuitsTurns > kBackQuitsTurns) {
+    if (s_bFrontEnd && ++s_nBackQuitsTurns > kBackQuitsTurns) {
+        s_bFrontEnd = false;
         s_bBackQuits = false;
     }
+}
+
+// Input can lead to another screen, and Back may quit from that one: it counts as quitting until the front end has spoken again.
+static void DoubtBack() {
+    s_bBackQuits = s_bFrontEnd;
+}
+
+static bool IsKeyOrButton(UINT uMsg) {
+    return (uMsg >= kWmKeyDown && uMsg <= kWmSysKeyUp) || (uMsg >= kWmLButtonDown && uMsg <= kWmRButtonUp);
 }
 
 // Android's Back where Escape would quit. A release goes where its press went.
@@ -237,6 +249,7 @@ static bool IsBackDropped(const SDL_Event& tEvent) {
     }
     if (tEvent.type == SDL_EVENT_KEY_DOWN && !tEvent.key.repeat) {
         s_bDropped = s_bBackQuits;
+        DoubtBack();  // the next one can be pumped before this one has reached its screen
     }
     return s_bDropped;
 }
@@ -510,6 +523,9 @@ static bool TakeMessage(MSG* pMsg, HWND hFilter, UINT nMin, UINT nMax, bool bRem
 taken:
     if (bRemove) {
         ApplyKeyMessage(*pMsg);
+        if (IsKeyOrButton(pMsg->message)) {
+            DoubtBack();
+        }
     }
     return true;
 }

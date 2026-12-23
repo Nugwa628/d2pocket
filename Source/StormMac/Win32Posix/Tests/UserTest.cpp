@@ -863,7 +863,19 @@ static void CheckRemapDevices() {
     Check(!Back(), "said again each turn, it stays");
     Pad::SetBackQuits(false);
     Check(Back(), "and ends at once when taken back");
+    Check(!Back(), "a second one waits until the next screen has spoken");
     Pad::SetBackQuits(false);
+    Check(Back(), "which may take it");
+    Pad::SetBackQuits(false);
+    PushButton(SDL_BUTTON_LEFT, true, 5, 6);
+    PushButton(SDL_BUTTON_LEFT, false, 5, 6);
+    Drain();
+    Check(!Back(), "nor right after a click, which can change the screen");
+    Pad::SetBackQuits(false);
+    for (int i = 0; i < 11; i++) {
+        Drain();
+    }
+    Check(Back() && Back(), "a game never speaks, and gets every one");
 
     Begin("remap: a key held as it closes types nothing");
     TestPad tPad = AttachPad();
