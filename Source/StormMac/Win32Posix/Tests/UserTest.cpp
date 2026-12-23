@@ -1834,12 +1834,13 @@ static void CheckMenuFingers() {
     Check(nToGame == 0 && CountButtons() == 0, "the game gets none of them");
 }
 
-// nTurns turns of a game that says each time what is open and draws each time. The buttons' messages that came.
+// nTurns turns of a game that says each time what is open, before it reads the intent, and draws each time. The buttons' messages that came.
 static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool bCarrying, const Pad::PadRect& rcUse = {}) {
     Pad::Intent t;
     int nButtons = 0;
     for (int i = 0; i < nTurns; i++) {
-        Turn(&t, eContext);
+        s_nLog = 0;
+        Drain();
         nButtons += CountButtons();
         Pad::TouchView tView = {};
         tView.nArmSlot = -1;
@@ -1847,6 +1848,7 @@ static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool b
         tView.rcUse = rcUse;
         Pad::SetTouchView(tView);
         Pad::SetTouchScreen(nScreen);
+        Pad::ReadIntent(eContext, Pad::NowMs() + s_nAheadMs, &t);
         Pad::NoteFrameDrawn();
     }
     return nButtons;
@@ -1906,6 +1908,76 @@ static void CheckNewScreen() {
     Check(PlayTurns(1, kGame, 12, true) + PlayTurns(5, kGame, 12, true) == 0, "not when the finger was there before the item");
     s_nAheadMs += 1000;
     PlayTurns(4, kGame, 12, false);
+    SettleFingers(kMenu);
+}
+
+// The game's loop without a game: loading or leaving.
+static int LoadTurns(int nTurns, Pad::Context eContext) {
+    Pad::Intent t;
+    int nButtons = 0;
+    for (int i = 0; i < nTurns; i++) {
+        s_nLog = 0;
+        Drain();
+        nButtons += CountButtons();
+        Pad::TouchView tView = {};
+        tView.nArmSlot = -1;
+        tView.bLoading = true;
+        Pad::SetTouchView(tView);
+        Pad::ReadIntent(eContext, Pad::NowMs() + s_nAheadMs, &t);
+        Pad::NoteFrameDrawn();
+        Check(!Pad::IsTouchPointerDown(), "no finger is the mouse while loading");
+    }
+    return nButtons;
+}
+
+static void CheckLateScreen() {
+    const Pad::Context kMenu = Pad::kContextMenu, kGame = Pad::kContextGame;
+
+    Begin("finger: the screen changes between a tap's move and its click");
+    PlayTurns(2, kMenu, 30, false);
+    s_nAheadMs += 1000;
+    FingerTap(330, 240);
+    PlayTurns(1, kMenu, 30, false);
+    Check(PlayTurns(5, kMenu, 31, false) == 0, "no click");
+
+    Begin("finger: an item comes into the hand between a tap's move and its press");
+    PlayTurns(2, kGame, 32, false);
+    s_nAheadMs += 1000;
+    FingerTap(330, 240);
+    PlayTurns(1, kGame, 32, false);
+    Check(PlayTurns(6, kGame, 32, true) == 0, "it does not drop the item");
+    PlayTurns(2, kGame, 32, false);
+
+    Begin("finger: a tap while the game loads");
+    s_nAheadMs += 1000;
+    FingerTap(330, 240);
+    Check(LoadTurns(6, kGame) == 0, "is no click");
+    FingerTap(330, 240);
+    int nButtons = LoadTurns(1, kGame);
+    Check(nButtons + PlayTurns(6, kGame, 32, false) == 0, "nor once the game starts");
+    LoadTurns(2, kGame);
+    FingerTap(330, 240);
+    Check(PlayTurns(6, kGame, 32, false) == 0, "nor one that comes with the start");
+    LoadTurns(2, kGame);
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    nButtons = LoadTurns(3, kGame) + PlayTurns(3, kGame, 32, false);
+    Check(!Pad::IsTouchPointerDown(), "a finger held on is not the mouse");
+    Finger(SDL_EVENT_FINGER_UP, 1, 330, 240);
+    Check(nButtons + PlayTurns(4, kGame, 32, false) == 0, "nor does it click");
+    s_nAheadMs += 1;
+    FingerTap(330, 240);
+    Check(PlayTurns(6, kGame, 32, false) == 2, "the next one does");
+
+    Begin("finger: the stick held while the game loads");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 100, 280);
+    Finger(SDL_EVENT_FINGER_MOTION, 1, 160, 280);
+    LoadTurns(3, kGame);
+    Pad::Intent t;
+    Turn(&t);
+    Check(t.fMoveX > 0.9f, "still walks");
+    Finger(SDL_EVENT_FINGER_UP, 1, 160, 280);
+    PlayTurns(3, kGame, 32, false);
+    s_nAheadMs += 1000;
     SettleFingers(kMenu);
 }
 
@@ -2149,6 +2221,7 @@ static void CheckFingers() {
     CheckGameFingers();
     CheckMenuFingers();
     CheckNewScreen();
+    CheckLateScreen();
     CheckBeltFinger();
     CheckRemapFingers();
     CheckFingerControls();

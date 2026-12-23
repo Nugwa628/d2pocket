@@ -35,6 +35,7 @@ struct TakenTap {
 };
 
 TakenTap s_tTaken;
+bool s_bPublished;          // PublishTouch was called in this frame
 bool s_bListOpen;           // in the last frame
 int s_nPressedEmpty = -1;   // the empty slot whose button went down in the last frame
 bool s_bRemapping;          // the remapping screen was open at the end of the last frame
@@ -141,13 +142,12 @@ bool GetTextEntryBox(Pad::PadRect* pBox) {
 
 }  // namespace
 
-void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
-    const bool bListOpen = bPlaying && UI::ui::GetUIFlag(UI_SKILLSELECT);
-    if (!bListOpen) {
-        s_tTaken = {};
-    }
+void PublishTouch(bool bPlaying) {
+    Pad::TouchView tView = {};
+    tView.nArmSlot = -1;
+    tView.bLoading = !bPlaying;
     if (bPlaying) {
-        Pad::TouchView tView = {};
+        const bool bListOpen = UI::ui::GetUIFlag(UI_SKILLSELECT);
         tView.bEscMenu = UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG);
         tView.bSkillList = bListOpen;
         tView.bNewStats = IsNewPointsButton(UI_NEWSTATS, &UI::ui::CanAllocStatPoint);
@@ -156,13 +156,29 @@ void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
         if (!tView.bCarrying && GetContext() == Pad::kContextGame) {
             tView.rcUse = BeltRect();
         }
-        tView.nArmSlot = bListOpen && !s_bListOpen ? s_nPressedEmpty : -1;
+        if (bListOpen && !s_bListOpen) {
+            tView.nArmSlot = s_nPressedEmpty;
+        }
         for (int i = 0; i < Pad::kTouchSlots; i++) {
             SlotName(i, tView.aszSlots[i]);
         }
-        Pad::SetTouchView(tView);
         // The remapping screen lies over the Esc menu, so the game itself does not know of it.
         Pad::SetTouchScreen(ScreenKey(false) ^ (Pad::IsRemapScreenOpen() ? 1 : 0));
+    }
+    Pad::SetTouchView(tView);
+    s_bPublished = true;
+}
+
+void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
+    if (!s_bPublished) {
+        PublishTouch(bPlaying);  // Frame did not
+    }
+    s_bPublished = false;
+    const bool bListOpen = bPlaying && UI::ui::GetUIFlag(UI_SKILLSELECT);
+    if (!bListOpen) {
+        s_tTaken = {};
+    }
+    if (bPlaying) {
         ForgetNewPoints(*pIntent);
     }
     s_nPressedEmpty = bPlaying && !bListOpen ? PressedEmptySlot(*pIntent) : -1;

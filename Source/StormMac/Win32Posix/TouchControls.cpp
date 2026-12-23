@@ -48,8 +48,8 @@ struct Touch {
 
     uint64_t nScreen;     // SetTouchScreen
     bool bScreen;         // it was called
-    uint64_t nScreenMs;   // when it last changed, 0 for never
-    uint64_t nStepMs;     // the time of the last step
+    bool bNewScreen;      // it changed since the last step
+    uint64_t nScreenMs;   // the time of the step after its last change, 0 for never
     bool bCarrying;       // TouchView::bCarrying, as of this step
     uint64_t nCarryMs;    // when an item last came into the hand
     PadRect rcUse;        // TouchView::rcUse, as of this step
@@ -148,7 +148,7 @@ bool IsStale(const PointerStep& tStep) {
         return false;
     }
     const uint64_t nWaitMs = t.eContext == kContextMenu || t.bCarrying ? kNewScreenMs : 0;
-    return (t.nScreenMs && tStep.nDownMs < t.nScreenMs + nWaitMs) || (t.bCarrying && t.eContext == kContextGame && tStep.nDownMs < t.nCarryMs);
+    return (t.nScreenMs && tStep.nDownMs <= t.nScreenMs + nWaitMs) || (t.bCarrying && t.eContext == kContextGame && tStep.nDownMs <= t.nCarryMs);
 }
 
 // Drops the first acts of the queue as long as they are stale, a press with its release.
@@ -300,10 +300,17 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     t.eContext = eContext;
     t.eDevice = ActiveDevice();
     t.bTap = false;
-    t.nStepMs = nNowMs;
 
     const bool bView = t.bView;
     t.bView = false;
+    const bool bLoading = bView && t.tView.bLoading;
+    if (bLoading) {
+        SetTouchScreen(~0ull);  // so that the start of the game is a new screen
+    }
+    if (t.bNewScreen) {
+        t.nScreenMs = nNowMs;
+        t.bNewScreen = false;
+    }
     const bool bCarried = t.bCarrying;
     t.bCarrying = bView && t.tView.bCarrying;
     if (t.bCarrying && !bCarried) {
@@ -336,6 +343,12 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
         if ((tPointer.bClick || tPointer.bRightClick) && !IsStale({kActClick, tPointer.fX, tPointer.fY, tPointer.nDownMs})) {
             TapRemapScreen(tPointer.fX, tPointer.fY);
         }
+        return;
+    }
+    if (bLoading) {
+        DropPointer();
+        t.bLost = tPointer.bActive && !tPointer.bReleased;  // a finger held on is not the mouse when the game starts either
+        t.bPointing = false;
         return;
     }
     StepPointerFinger(tPointer, nNowMs);
@@ -374,9 +387,7 @@ void SetTouchView(const TouchView& tView) {
 
 void SetTouchScreen(uint64_t nScreen) {
     Touch& t = T();
-    if (t.bScreen && nScreen != t.nScreen) {
-        t.nScreenMs = t.nStepMs;
-    }
+    t.bNewScreen = t.bNewScreen || (t.bScreen && nScreen != t.nScreen);
     t.bScreen = true;
     t.nScreen = nScreen;
 }

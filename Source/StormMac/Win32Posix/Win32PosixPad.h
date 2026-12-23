@@ -588,10 +588,12 @@ struct TouchView {
     bool bNewStats;   // the game would show its own button for them
     bool bNewSkills;
     bool bCarrying;  // an item is in the hand
+    bool bLoading;   // the game's loop runs without a game, while it loads or is left: no finger is the mouse, nor its tap a click later
     int nArmSlot;  // the slot to arm when the list opens, -1 for none
     PadRect rcUse;  // game pixels, the belt while no panel is open: a tap in it is the right button's click, which drinks. Empty for none
     char aszSlots[kTouchSlots][32];  // the name of the skill in each slot, UTF-8; empty for an empty slot
 };
+// Both this and SetTouchScreen come before ReadIntent, so that the step has what is open now and not what was in the frame before.
 // Holds for the next ReadTouchIntent and no longer, so the game sets it every frame and the front end has none of it.
 void SetTouchView(const TouchView& tView);
 // Which screens, boxes and menus are open, as any number that changes with them; the game and the front end set it every frame. A finger's click
