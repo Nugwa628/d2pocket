@@ -189,6 +189,9 @@ void StepTextEntry(bool bPlaying);
 // In the menu context: binds a skill of the open list to an on-screen skill button. nPressedOther is always 0 for touch, so the pad's way
 // can't. True when it used this step's press: the panels then don't get it.
 bool AssignSlotByTouch(const Pad::Intent& tIntent);
+// The congratulations screen after a game, where Frame no longer runs: before each draw, nTurn counting from 0, and once with bOver when its loop
+// has ended. A, B, Start, a tap on OK and Android's Back become Escape.
+void StepCongratz(uint32_t nTurn, bool bOver);
 
 // ---- PadTestCall.cpp (W5, W6) ----
 

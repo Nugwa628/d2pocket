@@ -28,6 +28,12 @@ namespace {
 constexpr int kClassicSlots = 9;         // without the expansion the game has keys for these only
 constexpr uint16_t kSoundCannot = 0x14;  // PlayPlayerSound's "impossible"
 
+// SetTouchScreen's numbers for the congratulations screen, before and after its first draw.
+constexpr uint64_t kCongratzUndrawn = 0x436F6E6772617430;
+constexpr uint64_t kCongratzDrawn = 0x436F6E6772617431;
+constexpr uint64_t kCongratzCloses =
+    Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuBack) | Pad::CommandBit(Pad::kCmdMenuClose);
+
 // A tap taken from the skill list: the game's mouse position is on its icon one frame later.
 struct TakenTap {
     int nSlot = -1;  // -1: none
@@ -140,6 +146,21 @@ bool GetTextEntryBox(Pad::PadRect* pBox) {
     return true;
 }
 
+// Takes a menu tap of this step; true when it is on the congratulations screen's OK, as CongratzHandleOkButton has it. Without -wide the window's
+// client stays 800x600 while a classic game's screen is 640x480: the game's own click would miss the button that is drawn.
+bool TakeCongratzTap() {
+    float fX, fY;
+    int nWidth, nHeight;
+    if (!Pad::GetTouchTap(&fX, &fY, true) || !Pad::GetGameSize(&nWidth, &nHeight)) {
+        return false;
+    }
+    const int nX = static_cast<int>(fX * static_cast<float>(UI::ui::ScreenSizeX) / static_cast<float>(nWidth));
+    const int nY = static_cast<int>(fY * static_cast<float>(UI::Inv::ScreenSizeY) / static_cast<float>(nHeight));
+    const int nLeft = UI::ui::ScreenSizeX / 2 - 0x30;
+    const int nBottom = UI::Inv::ScreenSizeY - 0x50;
+    return nX >= nLeft && nX <= nLeft + 0x60 && nY >= nBottom - 0x20 && nY <= nBottom;
+}
+
 }  // namespace
 
 void PublishTouch(bool bPlaying) {
@@ -240,6 +261,31 @@ bool AssignSlotByTouch(const Pad::Intent& tIntent) {
         s_tTaken = {nSlot, nIcon};
     }
     return true;
+}
+
+void StepCongratz(uint32_t nTurn, bool bOver) {
+    static uint64_t s_nHoldUntilMs;
+    if (bOver) {
+        // Nothing held here goes on in the main menu, where Escape quits.
+        Pad::ReleasePointer();
+        Pad::ResetTouch();
+        Pad::ResetPad();
+        Pad::HoldBack();
+        return;
+    }
+    const uint64_t nNowMs = Pad::NowMs();
+    // The first draw loads the pictures, so the time runs from the turn after it. Fingers get the same time from the screen's number.
+    if (nTurn <= 1) {
+        s_nHoldUntilMs = nNowMs + Pad::kNewScreenMs;
+    }
+    const bool bTooSoon = nNowMs <= s_nHoldUntilMs;
+    Pad::SetTouchScreen(nTurn == 0 ? kCongratzUndrawn : kCongratzDrawn);
+    Pad::SetBackQuits(bTooSoon);  // true drops Back; false also ends the hold from the game's end
+    Pad::Intent tIntent;
+    Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
+    if ((!bTooSoon && (tIntent.nPressed & kCongratzCloses)) || TakeCongratzTap()) {
+        Pad::TapKey(Pad::kKeyEscape);
+    }
 }
 
 }  // namespace D2Client::Input

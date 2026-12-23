@@ -2515,6 +2515,20 @@ uint32_t __stdcall DrawCongratz(uint32_t dwUnused) {
     return 0;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// DrawCongratz with the touch and pad step before it. None once the screen is closing: what the step sends would reach the main menu.
+static uint32_t __stdcall DrawCongratzWithInput(uint32_t nTurn) {
+    if (!gCongratzOkClicked) {
+      Input::StepCongratz(nTurn, false);
+    }
+    const uint32_t nResult = DrawCongratz(nTurn);
+    if (nResult) {
+      Input::StepCongratz(nTurn, true);
+    }
+    return nResult;
+}
+#endif
+
 // 1.14d mac: 00070e16
 void __stdcall ShowEndGameCutscene() {
     gShowEndGameCutscene = 1;
@@ -3004,7 +3018,12 @@ static uint32_t gdwHostGameThreadId; D2_STATIC_GUARD_BSS(gdwHostGameThreadId, "D
         ClearInGameUIFlags();
         ClientModeInGame::SetScreenResolution(0);
         _Message::RegisterEventHandlerBatch(D2gfx::D2GFX::GetHwnd(), g_UIFlagInitGameDataPanel4, 9);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        Win32Posix::Pad::HoldBack();  // a Back from before the screen
+        _Message::MessageGameLoop((::fpGameLoopFunction)DrawCongratzWithInput);
+#else
         _Message::MessageGameLoop((::fpGameLoopFunction)DrawCongratz);
+#endif
       } else {
         if (gExitCutsceneState.pendingCutsceneId) {
           ExitGamePlayCutScene(7);
@@ -3039,7 +3058,12 @@ static uint32_t gdwHostGameThreadId; D2_STATIC_GUARD_BSS(gdwHostGameThreadId, "D
         ClearInGameUIFlags();
         ClientModeInGame::SetScreenResolution(2);
         _Message::RegisterEventHandlerBatch(D2gfx::D2GFX::GetHwnd(), g_UIFlagInitGameDataPanel4, 9);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        Win32Posix::Pad::HoldBack();  // a Back from before the screen
+        _Message::MessageGameLoop((::fpGameLoopFunction)DrawCongratzWithInput);
+#else
         _Message::MessageGameLoop((::fpGameLoopFunction)DrawCongratz);
+#endif
       }
     }
 
