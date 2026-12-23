@@ -25,6 +25,7 @@
 #include "Source/D2Common/D2SkillsTxt.h"
 #include "Source/D2Common/D2UnitStrc.h"
 #include "Source/D2Common/DataTbls/MonsterTbls.h"
+#include "Source/D2Common/Dungeon/Dungeon.h"
 #include "Source/D2Common/Inventory/Inventory.h"
 #include "Source/D2Common/Skills/Skills.h"
 #include "Source/D2Common/Units/Units.h"
@@ -48,7 +49,7 @@ constexpr float kNewWayDegrees = 30.0f;   // so far off, the stick means somethi
 constexpr uint32_t kApproachTicks = 75;   // the longest a tilted stick waits for a walk that a tap began
 constexpr uint32_t kBufferTicks = 10;     // how long a tap waits for the character to be free
 constexpr uint32_t kAuraTicks = 2;        // after the cast is sent, the character is busy with it
-constexpr int kInteractFirstTiles = 4;    // so near, a thing goes before skill 1, unless an enemy is within kEnemyFirstTiles
+constexpr int kInteractFirstTiles = 4;    // so near, a thing goes before skill 1 outside a town, unless an enemy is within kEnemyFirstTiles
 constexpr int kEnemyFirstTiles = 6;
 constexpr int kPointTiles = 10;    // where a skill lands with nothing to aim at
 constexpr int kMaxPointTiles = 18;
@@ -488,7 +489,10 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
 // What the interact button would interact with now, NULL when it is skill 1.
 D2UnitStrc* FindInteractFirst(const Aim& tAim) {
     D2UnitStrc* pThing = FindInteractable(tAim, AreLabelsShown());
-    return pThing && TilesToPlayer(pThing) <= kInteractFirstTiles && !IsEnemyWithin(kEnemyFirstTiles) ? pThing : nullptr;
+    // Attack does nothing in a town, so there a thing goes before skill 1 from as far as it can be reached.
+    const bool bInTown = pThing && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(D2Common::Units::UnitGetRoom(GetPlayerUnitUI()));
+    const bool bNear = pThing && (bInTown || TilesToPlayer(pThing) <= kInteractFirstTiles);
+    return bNear && !IsEnemyWithin(kEnemyFirstTiles) ? pThing : nullptr;
 }
 
 void BeginPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eCommand) {
