@@ -1928,13 +1928,13 @@ int __fastcall ClickMap(int32_t clickType, int32_t nX, int32_t nY, uint16_t mous
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 // The pad's entries beside ClickMap (D2Client/Input/PadGame.h).
 
-// The player, when a click on the world would count now: a game is loaded and the Esc menu is closed.
+// The player, when a click on the world would count now: a game is loaded, the character is in a room and the Esc menu is closed.
 static D2UnitStrc* sPadGetPlayer() {
     if (!GAME::Game::ServerLoadingComplete || UI::ui::GetUIFlag(UI_ESCMENU)) {
       return nullptr;
     }
     D2UnitStrc* pPlayer = GetPlayerUnitUI();
-    return pPlayer && UnitGetType(pPlayer) == UNIT_PLAYER ? pPlayer : nullptr;
+    return pPlayer && UnitGetType(pPlayer) == UNIT_PLAYER && D2Common::Units::UnitGetRoom(pPlayer) ? pPlayer : nullptr;
 }
 
 static BOOL sPadCanRun(D2UnitStrc* pPlayer, BOOL bRun) {
@@ -1964,14 +1964,14 @@ static BOOL sPadBeginClick(D2UnderMouseStrc* pMouse, PadPhase ePhase, D2UnitStrc
 }
 
 // Not through the mouse's button-up handlers: they walk on to the cursor and need a player.
-static BOOL sPadEndPress() {
+static PadPressResult sPadEndPress() {
     D2UnderMouseStrc mouse;
     memset(&mouse, 0, sizeof(mouse));
     mouse.flags = 0x10;
     IsUnitNotMoving(&mouse);
     // The handlers leave the selection locked, which would keep the mouse from picking a unit.
     GAME::Select::ClearSelectedUnit();
-    return TRUE;
+    return PAD_PRESS_DONE;
 }
 
 PadMoveResult PadMove(int nX, int nY, BOOL bRun) {
@@ -1997,14 +1997,14 @@ PadMoveResult PadMove(int nX, int nY, BOOL bRun) {
     }
 }
 
-BOOL PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun, BOOL bStandStill) {
+PadPressResult PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun, BOOL bStandStill) {
     if (ePhase == PAD_UP) {
       return sPadEndPress();
     }
 
     D2UnderMouseStrc mouse;
     if (!sPadBeginClick(&mouse, ePhase, pTarget, nX, nY, bRun)) {
-      return FALSE;
+      return PAD_PRESS_NONE;
     }
 
     mouse.flags |= (bLeftHand ? 1 : 2) | (bStandStill ? 0x20 : 0);
@@ -2016,12 +2016,12 @@ BOOL PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int 
 
     D2SkillStrc* pSkill = bLeftHand ? D2Common::Units::GetLeftSkill(mouse.pPlayer) : D2Common::Units::GetRightSkill(mouse.pPlayer);
     if (!pSkill) {
-      return TRUE;
+      return PAD_PRESS_DONE;
     }
     if (!sPadCanAct(mouse.pPlayer, pSkill)) {
       // The press is open all the same, so holding acts as soon as the character can.
       IsUnitNotMoving(&mouse);
-      return FALSE;
+      return PAD_PRESS_BUSY;
     }
 
     if (ePhase == PAD_DOWN) {
@@ -2035,34 +2035,34 @@ BOOL PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int 
     } else {
       sInputHandleRightClickRepeat(&mouse);
     }
-    return TRUE;
+    return PAD_PRESS_DONE;
 }
 
 // Straight to the interaction, not through the left click: the left skill's own target search could make it an attack.
-BOOL PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun) {
+PadPressResult PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun) {
     if (ePhase == PAD_UP) {
       return sPadEndPress();
     }
 
     D2UnderMouseStrc mouse;
     if (!sPadBeginClick(&mouse, ePhase, pTarget, 0, 0, bRun)) {
-      return FALSE;
+      return PAD_PRESS_NONE;
     }
 
     mouse.flags |= 1;
     const BOOL bPressed = IsUnitNotMoving(&mouse);
     if (!sPadCanAct(mouse.pPlayer, D2Common::Units::GetLeftSkill(mouse.pPlayer))) {
-      return FALSE;
+      return PAD_PRESS_BUSY;
     }
     // As for a click, talking to an NPC takes a fresh press too.
     if (!pTarget || !bPressed || (ePhase == PAD_HOLD && UnitGetType(pTarget) == UNIT_MONSTER)) {
-      return TRUE;
+      return PAD_PRESS_DONE;
     }
 
     // Without a skill it only chooses walking or running and clears what was queued.
     sInputCheckSkillAction(&mouse);
     sInteractWithUnitByType(UnitGetType(pTarget), UnitGetId(pTarget), &mouse);
-    return TRUE;
+    return PAD_PRESS_DONE;
 }
 #endif
 

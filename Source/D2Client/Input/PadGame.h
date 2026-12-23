@@ -34,16 +34,23 @@ enum PadMoveResult {
     PAD_MOVE_BUSY,     // the character cannot move now: try again next tick
 };
 
+enum PadPressResult {
+    PAD_PRESS_NONE,  // nothing was done: this frame's click is used, or there is no player to act. A PAD_DOWN opened no press: send it again
+    PAD_PRESS_BUSY,  // the press is open, but the character is busy: send PAD_HOLD
+    PAD_PRESS_DONE,  // PAD_UP always; also a PAD_DOWN that dropped the item on the cursor, which ends its press
+};
+
 // Clears a pending interaction and walks or runs to a world point; bRun counts only with stamina left. No repeat timer in here.
 PadMoveResult PadMove(int nX, int nY, BOOL bRun);
-// Uses a hand's selected skill. FALSE when PAD_DOWN or PAD_HOLD did nothing as the character is busy: buffer the press. PAD_UP is TRUE.
-BOOL PadSkill(BOOL bLeftHand,      // on it PAD_DOWN drops an item held on the cursor, as a left click does
-              PadPhase ePhase,
-              D2UnitStrc* pTarget,  // NULL: at the world point nX,nY
-              int nX, int nY, BOOL bRun,
-              BOOL bStandStill);  // never turns into a walk
-// Interacts with pTarget, walking there first when it is far; objects and items act on PAD_DOWN only. PAD_UP takes NULL. FALSE as above.
-BOOL PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun);
+// Uses a hand's selected skill.
+PadPressResult PadSkill(BOOL bLeftHand,      // on it PAD_DOWN drops an item held on the cursor, as a left click does
+                        PadPhase ePhase,
+                        D2UnitStrc* pTarget,  // NULL: at the world point nX,nY
+                        int nX, int nY, BOOL bRun,
+                        BOOL bStandStill);  // never turns into a walk
+// Interacts with pTarget, walking there first when it is far; objects and items act on PAD_DOWN only, NPCs too: after PAD_PRESS_BUSY they
+// need a new press. PAD_UP takes NULL.
+PadPressResult PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun);
 
 }  // namespace D2Client::UNIT::Player
 
