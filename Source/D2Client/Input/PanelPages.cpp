@@ -204,11 +204,14 @@ void LeavePages() {
     s_nPressScreen = 0;
 }
 
-uint64_t PageKey() {
+uint64_t PageKey(bool bTabs) {
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
-    // Without points left a click on a skill does something else: it takes the skill for the right button.
-    const bool bPoints = IsOpen(UI_SKILLTREE) && pPlayer && D2Common::Stats::StatsEx::GetUnitStat(pPlayer, UNITSTAT_newskills, 0) > 0;
-    return TravelKey() << 8 | static_cast<uint64_t>(UI::SpellSel::PadGetSkillTreeTab() + 1) << 1 | (bPoints ? 1 : 0);
+    const auto HasPoints = [pPlayer](eD2UIvars eScreen, eD2UnitStat eStat) {
+        return static_cast<uint64_t>(IsOpen(eScreen) && pPlayer && D2Common::Stats::StatsEx::GetUnitStat(pPlayer, eStat, 0) > 0);
+    };
+    // The first new stat point puts the + buttons under the pointer; without skill points a click takes the skill for the right button instead.
+    const uint64_t nPoints = HasPoints(UI_STATSCREEN, UNITSTAT_statpts) << 1 | HasPoints(UI_SKILLTREE, UNITSTAT_newskills);
+    return bTabs ? TravelKey() << 8 | static_cast<uint64_t>(UI::SpellSel::PadGetSkillTreeTab() + 1) << 2 | nPoints : nPoints;
 }
 
 }  // namespace D2Client::Input

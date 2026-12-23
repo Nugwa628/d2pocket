@@ -28,8 +28,8 @@ void PointAt(const PanelList& tList, int iItem);
 
 // The places of the panels without items; sets iFirst if it is still < 0.
 void AddPages(PanelList* pList);
-// Another number for each page of these panels: the open tab, and whether skill points are left.
-uint64_t PageKey();
+// Another number for each page of these panels: the open tabs (not with bTabs false), and whether stat and skill points are left.
+uint64_t PageKey(bool bTabs = true);
 // Before Pad::StepMenu: may take presses out of the intent and set the view's tabs.
 void StepPages(::Win32Posix::Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, ::Win32Posix::Pad::MenuView* pView, uint64_t nNowMs);
 // Whenever no panel is stepped: what is kept between two steps is over.
