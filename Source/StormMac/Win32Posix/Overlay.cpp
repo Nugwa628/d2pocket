@@ -1198,8 +1198,10 @@ int ForcedControls(Pad::OverlayView eView, Pad::TouchControl* pControls, int nMa
         s_nFedHeight = tLayout.nWindowHeight;
     }
     const Pad::Context eContext = eView == Pad::kOverlayTouchGame ? Pad::kContextGame : Pad::kContextMenu;
-    tLayout.bGear = true;  // the menu view shows all a menu can have
+    tLayout.bGear = true;  // the views show all a menu and the game can have
     tLayout.bSlots = true;
+    tLayout.bNewStats = true;
+    tLayout.bNewSkills = true;
     int nGameWidth = 0;
     Pad::GetGameSize(&nGameWidth, &tLayout.nGameHeight);
     const uint64_t nNow = Pad::NowMs();

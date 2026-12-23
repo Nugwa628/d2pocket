@@ -4,6 +4,7 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include <math.h>
+#include <initializer_list>
 #include <stdint.h>
 #include <string.h>
 
@@ -13,7 +14,7 @@ namespace {
 
 constexpr int kMaxFingers = 16;
 constexpr int kMaxPointerEdges = 8;  // the game pointer's presses and releases not yet reported
-constexpr int kMaxStaticControls = 20;  // 16 in the game; Esc, Shift, the gear and the slots in a menu
+constexpr int kMaxStaticControls = 20;  // 18 in the game; Esc, Shift, the gear and the slots in a menu
 constexpr float kPi = 3.14159265358979323846f;
 constexpr float kDegToRad = kPi / 180.0f;
 constexpr float kStickRadiusMm = 9.0f;
@@ -35,6 +36,10 @@ constexpr float kMaxMenuScale = 1.5f;  // the remapping screen's largest; larger
 // UI/SpellSel.cpp DrawSkillGrid: rows of 48 from 86 above the bottom, at most five (four ListRows and the charged skills).
 constexpr float kSkillListReach = 86.0f + 5.0f * 48.0f;  // game pixels from the bottom
 constexpr int kDefaultGameHeight = 600;
+constexpr float kLevelUpWidthMm = 10.0f;  // "+Stat" and "+Skill"
+constexpr float kLevelUpHeightMm = 7.2f;
+constexpr float kMonsterNameHalfWidth = 110.0f;  // game pixels either side of the middle that a long monster's name takes
+constexpr float kLevelUpMaxYFrac = 0.36f;  // "+Stat" and "+Skill" end above this much of the picture
 
 enum ControlId : int {
     kIdStick = 1,
@@ -58,6 +63,8 @@ enum ControlId : int {
     kIdMenuShift = 19,
     kIdMenuRemap = 20,
     kIdSlot1 = 21,  // to kIdSlot1 + kTouchSlots - 1
+    kIdNewStats = kIdSlot1 + kTouchSlots,
+    kIdNewSkills,
 };
 
 enum FingerOwner : uint8_t {
@@ -125,7 +132,7 @@ static bool SameLayout(const TouchLayout& tA, const TouchLayout& tB) {
            SameRect(tA.rcSafe, tB.rcSafe) && SameRect(tA.rcPicture, tB.rcPicture) &&
            tA.fPixelsPerMm == tB.fPixelsPerMm && tA.fScale == tB.fScale && tA.bControls == tB.bControls &&
            tA.bMenuKeys == tB.bMenuKeys && tA.bGear == tB.bGear && tA.bSlots == tB.bSlots &&
-           tA.nGameHeight == tB.nGameHeight;
+           tA.nGameHeight == tB.nGameHeight && tA.bNewStats == tB.bNewStats && tA.bNewSkills == tB.bNewSkills;
 }
 
 static RectF ClampRectToWindow(const PadRect& rc, int nW, int nH) {
@@ -532,6 +539,78 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     for (int i = 0; i < 4; ++i) {
         pOut[nCount++] = aBelt[i];
     }
+
+    // "+Stat" and "+Skill": a pair in the highest clear spot right of the middle, away from the chat lines at the top left (UI/Text.cpp).
+    const RectF rcTop = RectValid(rcPic) ? rcPic : rcInner;
+    const float fPicH = rcTop.fBottom - rcTop.fTop;
+    const float fGameHeight = (float)(tLayout.nGameHeight > 0 ? tLayout.nGameHeight : kDefaultGameHeight);
+    const float fMiddle = 0.5f * (rcTop.fLeft + rcTop.fRight);
+    // Best just right of a monster's name (UI/ui.cpp DrawMonsterHealthBar), else as near to that as there is room.
+    const float fBestLeft = fMiddle + kMonsterNameHalfWidth * fPicH / fGameHeight;
+    float fUpW = kLevelUpWidthMm * fPx;
+    float fUpH = kLevelUpHeightMm * fPx;
+    float fRowLeft = 0.0f;
+    float fRowTop = 0.0f;
+    bool bStacked = false;
+    // The highest spot, and in that the nearest to the best, is at the top or just under a control, and beside one or at an end.
+    auto FindSpot = [&]() {
+        const float fRowW = bStacked ? fUpW : 2.0f * fUpW + fGap;
+        const float fRowH = bStacked ? 2.0f * fUpH + fGap : fUpH;
+        const float fMostLeft = fminf(rcTop.fRight, rcInner.fRight) - fRowW;
+        const float fLowest = rcTop.fTop + kLevelUpMaxYFrac * fPicH - fRowH;
+        const float fAway = 1.02f * fMinGap;
+        bool bFound = false;
+        for (int i = -1; i < nCount; ++i) {
+            const float fTop = i < 0 ? rcInner.fTop : ControlRect(pOut[i]).fBottom + fAway;
+            if (fTop < rcInner.fTop || fTop > fLowest || (bFound && fTop > fRowTop)) {
+                continue;
+            }
+            for (int j = -2; j < 2 * nCount; ++j) {
+                float fLeft = j == -2 ? fminf(fBestLeft, fMostLeft) : fMiddle;
+                if (j >= 0) {
+                    const RectF rc = ControlRect(pOut[j / 2]);
+                    fLeft = j % 2 ? rc.fRight + fAway : rc.fLeft - fAway - fRowW;
+                }
+                const RectF rcRow = {fLeft, fTop, fLeft + fRowW, fTop + fRowH};
+                bool bClear = fLeft >= fMiddle && fLeft <= fMostLeft && RectInside(rcRow, rcBounds) &&
+                              !HitsForbidden(rcRow, tForb, 0.0f);
+                for (int k = 0; bClear && k < nCount; ++k) {
+                    const RectF rc = ControlRect(pOut[k]);
+                    bClear = !RectsOverlap({rc.fLeft - fMinGap, rc.fTop - fMinGap, rc.fRight + fMinGap, rc.fBottom + fMinGap}, rcRow);
+                }
+                if (bClear && (!bFound || fTop < fRowTop || fabsf(fLeft - fBestLeft) < fabsf(fRowLeft - fBestLeft))) {
+                    fRowLeft = fLeft;
+                    fRowTop = fTop;
+                    bFound = true;
+                }
+            }
+        }
+        return bFound;
+    };
+    auto FindEither = [&]() {
+        bStacked = false;
+        if (FindSpot()) {
+            return true;
+        }
+        bStacked = true;
+        return FindSpot();
+    };
+    // Where a large control scale leaves no room for a row or a stack, these two alone give way: square first, then down to their
+    // height at scale 1.
+    const float fLeastH = fminf(fUpH, kLevelUpHeightMm * tLayout.fPixelsPerMm);
+    while (!FindEither()) {
+        if (fUpW > fUpH) {
+            fUpW = fmaxf(0.95f * fUpW, fUpH);
+        } else if (fUpH > fLeastH) {
+            fUpW = fUpH = fmaxf(0.95f * fUpH, fLeastH);
+        } else {
+            return false;
+        }
+    }
+    pOut[nCount++] = MakeControl(kIdNewStats, kTouchBar, kCmdCharacter, fRowLeft + 0.5f * fUpW, fRowTop + 0.5f * fUpH,
+                                 0.5f * fUpW, 0.5f * fUpH, "+Stat");
+    pOut[nCount++] = MakeControl(kIdNewSkills, kTouchBar, kCmdSkillTree, fRowLeft + (bStacked ? 0.5f * fUpW : 1.5f * fUpW + fGap),
+                                 fRowTop + (bStacked ? 1.5f * fUpH + fGap : 0.5f * fUpH), 0.5f * fUpW, 0.5f * fUpH, "+Skill");
 
     if (!ValidateControls(pOut, nCount, rcBounds, tForb, &rcStickKeepOut, rcPic.fLeft, fMinGap)) {
         return false;
@@ -1157,6 +1236,15 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
     if (tLayout.bControls) {
         pLogic->fGameScale = SearchScale(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, true,
                                          pLogic->aGameControls, &pLogic->nGameControls);
+        // Laid out with both, then filtered: nothing else moves as they come and go.
+        int nShown = 0;
+        for (int i = 0; i < pLogic->nGameControls; ++i) {
+            const int nId = pLogic->aGameControls[i].nId;
+            if ((nId != kIdNewStats || tLayout.bNewStats) && (nId != kIdNewSkills || tLayout.bNewSkills)) {
+                pLogic->aGameControls[nShown++] = pLogic->aGameControls[i];
+            }
+        }
+        pLogic->nGameControls = nShown;
     } else if (bWasControls) {
         LiftControlFingers(pLogic);
     }

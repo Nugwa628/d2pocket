@@ -1899,6 +1899,190 @@ static void TestPointerDownTimes() {
     }
 }
 
+// "+Stat" and "+Skill": finger-sized at the top, clear of everything, and nothing else moves as they come and go.
+static void TestLevelUpPlaces() {
+    struct Row {
+        int nW;
+        int nH;
+        PadRect rcSafe;
+        PadRect rcPic;
+        float fPxPerMm;
+    };
+    static const Row kRows[] = {
+        {800, 600, {0, 0, 800, 600}, {0, 0, 800, 600}, 3.78f},
+        {1068, 600, {0, 0, 1068, 600}, {0, 0, 1068, 600}, 3.78f},
+        {3120, 1440, {0, 0, 3120, 1440}, {600, 0, 2520, 1440}, 22.05f},
+        {3120, 1440, {0, 0, 3120, 1440}, {278, 0, 2841, 1440}, 22.05f},
+        {3120, 1440, {145, 84, 3015, 1328}, {278, 0, 2841, 1440}, 22.05f},
+        {3120, 1440, {105, 84, 2975, 1328}, {600, 0, 2520, 1440}, 22.05f},
+    };
+    for (const Row& tRow : kRows) {
+        for (int nTenths = 5; nTenths <= 15; ++nTenths) {
+            TouchLayout tL = {};
+            tL.nWindowWidth = tRow.nW;
+            tL.nWindowHeight = tRow.nH;
+            tL.rcSafe = tRow.rcSafe;
+            tL.rcPicture = tRow.rcPic;
+            tL.fPixelsPerMm = tRow.fPxPerMm;
+            tL.fScale = 0.1f * (float)nTenths;
+            tL.bControls = true;
+            tL.bNewStats = tL.bNewSkills = true;
+            Rig t(tL);
+            const TouchControl* pStat = t.Find(kCmdCharacter);
+            const TouchControl* pSkill = t.Find(kCmdSkillTree);
+            PAD_CHECK(t.nCtrls == 18 && pStat && pSkill);
+            if (!pStat || !pSkill) {
+                continue;
+            }
+            PAD_CHECK(pStat->nId != pSkill->nId && strcmp(pStat->szLabel, "+Stat") == 0 && strcmp(pSkill->szLabel, "+Skill") == 0);
+            const float fMm = tL.fPixelsPerMm * tL.fScale;
+            const float fMiddle = 0.5f * (float)(tL.rcPicture.nLeft + tL.rcPicture.nRight);
+            for (const TouchControl* p : {pStat, pSkill}) {
+                PAD_CHECK(p->eShape == kTouchBar && p->fHalfWidth == (p == pStat ? pSkill : pStat)->fHalfWidth);
+                // Their full size to scale 1; above that the room may run out, but they stay as tall as at scale 1.
+                PAD_CHECK(p->fHalfHeight >= 3.55f * tL.fPixelsPerMm * fminf(tL.fScale, 1.0f));
+                PAD_CHECK(p->fHalfWidth >= p->fHalfHeight - 0.01f);
+                PAD_CHECK(tL.fScale > 1.0f || p->fHalfWidth >= 4.9f * fMm);
+                PAD_CHECK(p->fY + p->fHalfHeight <= 0.36f * (float)tL.nWindowHeight);  // near the top
+                PAD_CHECK(p->fX - p->fHalfWidth >= fMiddle);  // the chat lines start at the left
+                PAD_CHECK(p->fX + p->fHalfWidth <= (float)tL.rcPicture.nRight);
+                PAD_CHECK(p->fX - p->fHalfWidth >= (float)tL.rcSafe.nLeft && p->fY - p->fHalfHeight >= (float)tL.rcSafe.nTop);
+                for (int i = 0; i < t.nCtrls; ++i) {
+                    PAD_CHECK(&t.aCtrls[i] == p || !ControlsOverlap(t.aCtrls[i], *p));
+                }
+            }
+
+            // Shown or hidden, every place stays what it is.
+            TouchControl aAll[kMaxTouchControls];
+            const int nAll = t.nCtrls;
+            memcpy(aAll, t.aCtrls, sizeof(aAll));
+            for (int nMask = 0; nMask < 4; ++nMask) {
+                tL.bNewStats = (nMask & 1) != 0;
+                tL.bNewSkills = (nMask & 2) != 0;
+                t.Layout(tL);
+                PAD_CHECK(t.nCtrls == 16 + (nMask & 1) + (nMask >> 1));
+                PAD_CHECK((t.Find(kCmdCharacter) != nullptr) == tL.bNewStats);
+                PAD_CHECK((t.Find(kCmdSkillTree) != nullptr) == tL.bNewSkills);
+                for (int i = 0; i < t.nCtrls; ++i) {
+                    bool bSame = false;
+                    for (int j = 0; j < nAll; ++j) {
+                        bSame = bSame || (t.aCtrls[i].nId == aAll[j].nId && t.aCtrls[i].fX == aAll[j].fX &&
+                                          t.aCtrls[i].fY == aAll[j].fY && t.aCtrls[i].fHalfWidth == aAll[j].fHalfWidth &&
+                                          t.aCtrls[i].fHalfHeight == aAll[j].fHalfHeight);
+                    }
+                    PAD_CHECK(bSame);
+                }
+            }
+        }
+    }
+}
+
+static void TestLevelUpFingers() {
+    for (TouchLayout tL : {MakePhoneWideLayout(), MakeSmallLayout()}) {
+        tL.bNewStats = tL.bNewSkills = true;
+        Rig t(tL);
+        const TouchControl* pStat = t.Find(kCmdCharacter);
+        const TouchControl* pSkill = t.Find(kCmdSkillTree);
+        const TouchControl* pAct = t.Find(kCmdInteract);
+        PAD_CHECK(pStat && pSkill && pAct);
+        if (!pStat || !pSkill || !pAct) {
+            continue;
+        }
+        const float fAx = pStat->fX, fAy = pStat->fY, fKx = pSkill->fX, fKy = pSkill->fY, fBx = pAct->fX, fBy = pAct->fY;
+        const float fStickX = 0.14f * (float)tL.nWindowWidth, fStickY = 0.70f * (float)tL.nWindowHeight;
+        const float fPtrX = 0.7f * (float)tL.nWindowWidth, fPtrY = 0.3f * (float)tL.nWindowHeight;
+
+        // A press and a lift, with a second finger on the other button.
+        t.Down(1, fAx, fAy);
+        t.Step();
+        PAD_CHECK(t.tIntent.nPressed == CommandBit(kCmdCharacter) && t.NoPointer());
+        t.Down(2, fKx, fKy);
+        t.Step();
+        PAD_CHECK(t.tIntent.nPressed == CommandBit(kCmdSkillTree));
+        t.Up(1, fAx, fAy);
+        t.Step();
+        PAD_CHECK(t.tIntent.nReleased == CommandBit(kCmdCharacter) && t.tIntent.nCancelled == 0);
+        t.Cancel(2, fKx, fKy);
+        t.Step();
+        PAD_CHECK(t.tIntent.nReleased == CommandBit(kCmdSkillTree) && t.tIntent.nCancelled == t.tIntent.nReleased);
+
+        // With II on both stay, and do the same.
+        const TouchControl* pSecond = t.Find(kCmdSecondBar);
+        PAD_CHECK(pSecond != nullptr);
+        if (!pSecond) {
+            continue;
+        }
+        const float fSx = pSecond->fX, fSy = pSecond->fY;
+        for (int nRound = 0; nRound < 2; ++nRound) {  // II on, then off again
+            t.Down(8, fSx, fSy);
+            t.Step();
+            t.Up(8, fSx, fSy);
+            t.Step();
+            PAD_CHECK(t.Find(kCmdCharacter) && t.Find(kCmdSkillTree));
+            t.Down(9, fAx, fAy);
+            t.Down(10, fKx, fKy);
+            t.Step();
+            PAD_CHECK(t.tIntent.nPressed == (CommandBit(kCmdCharacter) | CommandBit(kCmdSkillTree)));
+            t.Up(9, fAx, fAy);
+            t.Cancel(10, fKx, fKy);
+            t.Step();
+            PAD_CHECK(t.tIntent.nReleased == (CommandBit(kCmdCharacter) | CommandBit(kCmdSkillTree)));
+            PAD_CHECK(t.tIntent.nCancelled == CommandBit(kCmdSkillTree));
+        }
+
+        // The button goes under a finger: cancelled. The stick, the pointer and Act go on as they were.
+        t.Down(3, fStickX, fStickY);
+        t.Move(3, fStickX + 5.0f * tL.fPixelsPerMm, fStickY);
+        t.Down(4, fPtrX, fPtrY);
+        t.Down(5, fBx, fBy);
+        t.Down(6, fAx, fAy);
+        t.Step();
+        PAD_CHECK(t.tIntent.nPressed == (CommandBit(kCmdInteract) | CommandBit(kCmdCharacter)) && t.tPtr.bPressed);
+        const float fMoveX = t.tIntent.fMoveX;
+        PAD_CHECK(fMoveX > 0.0f);
+        tL.bNewStats = false;
+        t.Layout(tL);
+        t.Step();
+        PAD_CHECK(t.tIntent.nReleased == CommandBit(kCmdCharacter) && t.tIntent.nCancelled == t.tIntent.nReleased);
+        PAD_CHECK(t.tIntent.nDown == CommandBit(kCmdInteract) && t.tIntent.fMoveX == fMoveX);
+        PAD_CHECK(t.tPtr.bActive && !t.tPtr.bReleased);
+        tL.bNewStats = true;
+        t.Layout(tL);
+        t.Step();
+        PAD_CHECK(t.tIntent.nPressed == 0 && t.tIntent.nDown == CommandBit(kCmdInteract));  // the old finger presses nothing
+        t.Up(6, fAx, fAy);
+        t.Up(3, fStickX, fStickY);
+        t.Up(4, fPtrX, fPtrY);
+        t.Up(5, fBx, fBy);
+        t.Step();
+        PAD_CHECK(t.tIntent.nReleased == CommandBit(kCmdInteract) && t.tPtr.bReleased);
+
+        // It comes under a finger already down there: that one stays the pointer.
+        tL.bNewStats = false;
+        t.Layout(tL);
+        t.Down(7, fAx, fAy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bPressed);
+        tL.bNewStats = true;
+        t.Layout(tL);
+        t.Step();
+        PAD_CHECK(t.tIntent.nDown == 0 && t.tPtr.bActive && !t.tPtr.bReleased);
+        t.Cancel(7, fAx, fAy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bReleased);
+
+        // None in a menu, and none without the controls.
+        t.eContext = kContextMenu;
+        t.Step();
+        PAD_CHECK(!t.Find(kCmdCharacter) && !t.Find(kCmdSkillTree));
+        t.eContext = kContextGame;
+        tL.bControls = false;
+        t.Layout(tL);
+        t.Step();
+        PAD_CHECK(t.nCtrls == 0);
+    }
+}
+
 }  // namespace
 
 void TestPadTouch() {
@@ -1922,6 +2106,8 @@ void TestPadTouch() {
     TestSkillSlots();
     TestMainButton();
     TestPointerDownTimes();
+    TestLevelUpPlaces();
+    TestLevelUpFingers();
 }
 
 #else
