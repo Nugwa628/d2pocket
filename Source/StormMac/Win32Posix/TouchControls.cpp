@@ -10,6 +10,11 @@ void OnSdlFinger(const SDL_TouchFingerEvent& tFinger) {
 
 namespace Pad {
 
+bool GetTouchLayout(TouchLayout* pLayout) {
+    *pLayout = {};
+    return false;
+}
+
 void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     *pIntent = {};
     pIntent->eDevice = kDeviceTouch;
