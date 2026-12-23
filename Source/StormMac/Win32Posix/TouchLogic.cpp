@@ -22,6 +22,8 @@ constexpr uint64_t kMenuLongPressMs = 400;
 constexpr float kStickZoneMaxXFrac = 0.40f;
 constexpr float kStickZoneMinYFrac = 0.40f;
 constexpr float kBarColumnMaxYFrac = 0.70f;  // how far down the left black bar a column may reach into the stick's zone
+constexpr float kBarButtonMinMm = 5.0f;  // buttons made smaller to fit a black bar keep this size
+constexpr float kBarEdgeMm = 0.3f;  // and this much free on both sides
 constexpr float kTouchSlopMm = 0.5f;  // a control's hit area reaches this far past its edge: half the smallest gap
 
 enum ControlId : int {
@@ -250,6 +252,29 @@ static bool ValidateControls(const TouchControl* pCtrls, int nCount, const RectF
     return true;
 }
 
+// A column of buttons made to fit a black bar: Android's gesture strips and the cutout leave little of it.
+struct BarColumn {
+    float fX;
+    float fTop;
+    float fHalfW;
+    float fHalfH;
+    float fPitch;
+};
+
+static bool FitBarColumn(const RectF& rcBar, int nCount, float fWidth, float fHeight, float fGap, float fMinGap,
+                         float fPixelsPerMm, BarColumn* pOut) {
+    const float fMinSize = kBarButtonMinMm * fPixelsPerMm;
+    const float fSpace = rcBar.fBottom - rcBar.fTop;
+    const float fW = fminf(fWidth, rcBar.fRight - rcBar.fLeft - 2.0f * kBarEdgeMm * fPixelsPerMm);
+    const float fH = fminf(fHeight, (fSpace - (float)(nCount - 1) * fMinGap) / (float)nCount);
+    if (fW < fminf(fWidth, fMinSize) || fH < fminf(fHeight, fMinSize)) {
+        return false;
+    }
+    const float fFreeGap = (fSpace - (float)nCount * fH) / (float)(nCount - 1);
+    *pOut = {0.5f * (rcBar.fLeft + rcBar.fRight), rcBar.fTop, 0.5f * fW, 0.5f * fH, fH + fminf(fGap, fFreeGap)};
+    return true;
+}
+
 static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, const RectF& rcPic,
                           const ForbiddenSet& tForb, float fEffScale, TouchControl* pOut, int* pnOut) {
     const float fPx = tLayout.fPixelsPerMm * fEffScale;
@@ -351,6 +376,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     const bool bColumn = fLeftBarW >= fUtilW &&
                          (fAboveStickH >= fColH || (!bGrid && rcInner.fTop + fColH <= kBarColumnMaxYFrac * (float)tLayout.nWindowHeight));
 
+    BarColumn tBar;
     if (bColumn) {
         const float fColX = rcInner.fLeft + 0.5f * fLeftBarW;
         for (int i = 0; i < 5; ++i) {
@@ -368,6 +394,14 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
                                          fStartX + (float)nCol * (fUtilW + fGap),
                                          rcInner.fTop + fUtilHalfH + (float)nRow * (fUtilH + fGap), fUtilHalfW,
                                          fUtilHalfH, kUtilLabels[i]);
+        }
+    } else if (RectValid(rcPic) &&
+               FitBarColumn({rcBounds.fLeft, rcInner.fTop, rcPic.fLeft, kBarColumnMaxYFrac * (float)tLayout.nWindowHeight}, 5,
+                            fUtilW, fUtilH, fGap, 1.05f * fMinGap, tLayout.fPixelsPerMm, &tBar)) {
+        for (int i = 0; i < 5; ++i) {
+            pOut[nCount++] = MakeControl(kUtilIds[i], kTouchBar, kUtilCmds[i], tBar.fX,
+                                         tBar.fTop + tBar.fHalfH + (float)i * tBar.fPitch, tBar.fHalfW, tBar.fHalfH,
+                                         kUtilLabels[i]);
         }
     } else {
         const float fRowY = rcInner.fTop + fUtilHalfH;
@@ -435,6 +469,26 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
         }
         if (ClusterClearForBelt(aBelt, 4)) {
             bBeltPlaced = true;
+        }
+    }
+
+    if (!bBeltPlaced && RectValid(rcPic)) {
+        // Down to the highest button of the cluster that reaches into the bar.
+        float fBottom = rcInner.fBottom;
+        for (int i = 0; i < 7; ++i) {
+            const RectF rc = ControlRect(aCluster[i]);
+            if (rc.fRight > rcPic.fRight) {
+                fBottom = fminf(fBottom, rc.fTop - 1.05f * fMinGap);
+            }
+        }
+        if (FitBarColumn({rcPic.fRight, rcInner.fTop, rcBounds.fRight, fBottom}, 4, fBeltW, fBeltH, fBeltGap, 1.05f * fMinGap,
+                         tLayout.fPixelsPerMm, &tBar)) {
+            for (int i = 0; i < 4; ++i) {
+                aBelt[i] = MakeControl(kBeltIds[i], kTouchBar, kBeltCmds[i], tBar.fX,
+                                       tBar.fTop + tBar.fHalfH + (float)i * tBar.fPitch, tBar.fHalfW, tBar.fHalfH,
+                                       kBeltLabels[i]);
+            }
+            bBeltPlaced = ClusterClearForBelt(aBelt, 4);
         }
     }
 

@@ -177,6 +177,8 @@ static void TestLayoutTable() {
         {"phone_wide_full", 3120, 1440, {0, 0, 3120, 1440}, {278, 0, 278 + 2563, 1440}, 20.2f},
         {"phone_wide_cutL", 3120, 1440, {140, 0, 3120, 1440}, {278, 0, 278 + 2563, 1440}, 20.2f},
         {"phone_wide_cutR", 3120, 1440, {0, 0, 3120 - 140, 1440}, {278, 0, 278 + 2563, 1440}, 20.2f},
+        {"phone_wide_rot90", 3120, 1440, {145, 84, 3015, 1328}, {278, 0, 2841, 1440}, 22.05f},  // measured on Android
+        {"phone_wide_rot270", 3120, 1440, {105, 84, 2975, 1328}, {278, 0, 2841, 1440}, 22.05f},
         {"phone_4x3_full", 3120, 1440, {0, 0, 3120, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
         {"phone_4x3_cutL", 3120, 1440, {140, 0, 3120, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
         {"phone_4x3_cutR", 3120, 1440, {0, 0, 3120 - 140, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
@@ -329,6 +331,37 @@ static void TestBarColumnAndSlop() {
         PAD_CHECK(!FeedFinger(pLogic, {4, kFingerDown, pMain->fX, pMain->fY + pMain->fHalfWidth + 0.6f * fMm, 40}));
     }
     DestroyTouchLogic(pLogic);
+}
+
+// With the cutout and the gesture strips of a real phone off both sides, the bars still take the left buttons and the belt.
+static void TestBarColumnsOnPhone() {
+    static const PadRect kSafe[2] = {{145, 84, 3015, 1328}, {105, 84, 2975, 1328}};
+    static const Command kLeft[5] = {kCmdEscape, kCmdMap, kCmdInventory, kCmdItemLabels, kCmdToggleRun};
+    static const Command kRight[4] = {kCmdBelt1, kCmdBelt2, kCmdBelt3, kCmdBelt4};
+    for (const PadRect& rcSafe : kSafe) {
+        TouchLayout tL = MakePhoneWideLayout();
+        tL.rcSafe = rcSafe;
+        tL.fPixelsPerMm = 22.05f;
+        TouchLogic* pLogic = CreateTouchLogic();
+        SetTouchLayout(pLogic, tL);
+        Intent tIntent = {};
+        TouchPointer tPtr = {};
+        StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+        TouchControl aCtrls[kMaxTouchControls];
+        const int nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+        const float fMinHalf = 0.5f * 5.0f * tL.fPixelsPerMm;
+        for (Command eCommand : kLeft) {
+            const TouchControl* pCtrl = FindByCmd(aCtrls, nCtrls, eCommand);
+            PAD_CHECK(pCtrl && pCtrl->fX + pCtrl->fHalfWidth <= (float)tL.rcPicture.nLeft);
+            PAD_CHECK(pCtrl && pCtrl->fHalfWidth >= fMinHalf && pCtrl->fHalfHeight >= fMinHalf);
+        }
+        for (Command eCommand : kRight) {
+            const TouchControl* pCtrl = FindByCmd(aCtrls, nCtrls, eCommand);
+            PAD_CHECK(pCtrl && pCtrl->fX - pCtrl->fHalfWidth >= (float)tL.rcPicture.nRight);
+            PAD_CHECK(pCtrl && pCtrl->fHalfWidth >= fMinHalf && pCtrl->fHalfHeight >= fMinHalf);
+        }
+        DestroyTouchLogic(pLogic);
+    }
 }
 
 static void TestStickAndMultiFinger() {
@@ -858,6 +891,7 @@ void TestPadTouch() {
     TestLayoutTable();
     TestTapWithinOneStepAndUpDownInOneStep();
     TestBarColumnAndSlop();
+    TestBarColumnsOnPhone();
     TestStickAndMultiFinger();
     TestSlideToAimAndSecondBarLatch();
     TestCancelResetContextAndControlsOff();
