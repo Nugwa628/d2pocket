@@ -773,6 +773,8 @@ void DrawRemapScreen(SDL_Renderer* pRenderer) {
     }
     SDL_BlendMode eBlend = SDL_BLENDMODE_NONE;
     SDL_GetRenderDrawBlendMode(pRenderer, &eBlend);
+    SDL_FColor tDrawColor = {0, 0, 0, 1};
+    SDL_GetRenderDrawColorFloat(pRenderer, &tDrawColor.r, &tDrawColor.g, &tDrawColor.b, &tDrawColor.a);
     SDL_SetRenderDrawBlendMode(pRenderer, SDL_BLENDMODE_BLEND);
     float u = tLayout.fUnit;
     const SDL_FRect& rcPanel = tLayout.rcPanel;
@@ -800,6 +802,7 @@ void DrawRemapScreen(SDL_Renderer* pRenderer) {
         DrawBox(pRenderer, tScreen, tLayout);
     }
     SDL_SetRenderDrawBlendMode(pRenderer, eBlend);
+    SDL_SetRenderDrawColorFloat(pRenderer, tDrawColor.r, tDrawColor.g, tDrawColor.b, tDrawColor.a);
 }
 
 namespace Pad {
