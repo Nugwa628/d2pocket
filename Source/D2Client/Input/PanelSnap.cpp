@@ -8,6 +8,7 @@
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Input/PanelLogic.h"
+#include "Source/D2Client/Input/PanelPages.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.data.h"
 #include "Source/D2Client/UI/Inv.h"
@@ -29,12 +30,6 @@ namespace {
 
 constexpr uint16_t kSoundCannot = 0x13;  // "I can't do that", as Inv.cpp plays it
 constexpr int kInInventoryGrid = 1;      // ItemGetItemDataD2InventoryGridType: on a page, not worn or in the belt
-
-struct PanelList {
-    Pad::SnapItem aItems[Pad::kMaxSnapItems];
-    int nItems;
-    int iFirst;  // where the pointer goes when the panel opens, -1 for nowhere
-};
 
 // The item A lifts from a grid, to put the pointer where the same A lays it back.
 struct Lift {
@@ -89,11 +84,15 @@ D2UnitStrc* HandItem() {
     return pPlayer && pPlayer->pInventory ? D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory) : nullptr;
 }
 
+}  // namespace
+
 void Add(PanelList* pList, const Pad::PadRect& rc, Pad::SnapGroup eGroup, int nId) {
     if (pList->nItems < Pad::kMaxSnapItems) {
         pList->aItems[pList->nItems++] = {rc, eGroup, nId};
     }
 }
+
+namespace {
 
 void ItemSize(D2UnitStrc* pItem, int* pnWidth, int* pnHeight) {
     uint8_t nWidth = 1, nHeight = 1;
@@ -219,7 +218,10 @@ void ListPanels(PanelList* pList) {
     if (pList->nItems == nBelt) {
         pList->nItems = 0;
     }
+    AddPages(pList);
 }
+
+}  // namespace
 
 // The game has a cursor of its own, in the middle after a load, and hears nothing of a move to where the pointer already is.
 void MovePointer(float fX, float fY) {
@@ -236,6 +238,8 @@ void PointAt(const Pad::PadRect& rc) {
 void PointAt(const PanelList& tList, int iItem) {
     PointAt(tList.aItems[iItem].rc);
 }
+
+namespace {
 
 // Whether a panel or the control panel lies there, and not the world.
 bool IsCovered(float fX, float fY) {
@@ -324,6 +328,7 @@ void LeavePanels() {
     s_tGuard = {};
     s_tLift = {};
     s_bEscStart = false;
+    LeavePages();
 }
 
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
@@ -352,8 +357,8 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     PanelList tList;
     ListPanels(&tList);
     Pad::Intent tStep = tIntent;
+    const bool bHand = HandItem() != nullptr;
     if (tList.nItems) {
-        const bool bHand = HandItem() != nullptr;
         StepLift(tStep, tList, bHand, nNowMs);
         if (bHand) {
             HoldItem(&tStep, tList);
@@ -365,6 +370,7 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     tView.pItems = tList.aItems;
     tView.nItems = tList.nItems;
     tView.nCurrentTab = -1;
+    StepPages(&tStep, tList, bHand, &tView, nNowMs);
     Pad::StepMenu(tStep, tView, nNowMs);
 }
 
