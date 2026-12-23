@@ -184,8 +184,9 @@ struct Settings {
     uint32_t nRepeatIntervalMs = 120;
     float fPointerSpeed = 1.0f;  // a factor on the menu pointer's speed
     bool bSwapSticks = false;    // the right stick walks and moves the menu pointer, the left aims; bindings are not swapped
-    bool bLabelToggle = false;   // kCmdItemLabels flips the labels instead of showing them while held
-    bool bAutoGold = false;
+    bool bLabelToggle = true;    // the labels are shown until kCmdItemLabels flips them; false: only while it is held
+    bool bLabelsShown = true;    // what the last flip left
+    bool bAutoGold = true;
     bool bHints = true;  // the button hints (SetHints) while the pad is in use
     bool bTouchControls = true;  // false: no touch controls, the first finger is the mouse
     float fTouchScale = 1.0f;    // a factor on the controls' size
@@ -193,12 +194,14 @@ struct Settings {
     Binding aaBindings[kCommandCount][kBindingsPerCommand];
 };
 
-// The settings in use, read from the ini (POSIX_SettingsFile) on the first call. The reference stays valid and follows SaveSettings.
+// The settings in use, read from the ini (POSIX_SettingsFile), upgraded first, on the first call. The reference stays valid and follows SaveSettings.
 const Settings& GetSettings();
 // Makes tSettings the ones in use and writes the ini; false when it could not be written (they are in use anyway).
 bool SaveSettings(const Settings& tSettings);
 // The defaults, bindings included.
 void DefaultSettings(Settings* pSettings);
+// Gives an ini from before the Version key the new LabelToggle and AutoGold, once; every other key stays. False when it could not be written.
+bool UpgradeSettingsFile(const char* szIniFile);
 // Reads szIniFile over the defaults; the count of unknown values, each logged with its key and left at its default.
 int ReadSettingsFile(const char* szIniFile, Settings* pSettings);
 // Writes szIniFile (a Windows path, as POSIX_SettingsFile gives); false on failure. Other sections are kept.

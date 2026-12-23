@@ -98,8 +98,9 @@ void TestDefaults() {
     PAD_CHECK(tSettings.nRepeatIntervalMs == 120);
     PAD_CHECK(tSettings.fPointerSpeed == 1.0f);
     PAD_CHECK(!tSettings.bSwapSticks);
-    PAD_CHECK(!tSettings.bLabelToggle);
-    PAD_CHECK(!tSettings.bAutoGold);
+    PAD_CHECK(tSettings.bLabelToggle);
+    PAD_CHECK(tSettings.bLabelsShown);
+    PAD_CHECK(tSettings.bAutoGold);
     PAD_CHECK(tSettings.bHints);
     PAD_CHECK(tSettings.bTouchControls);
     PAD_CHECK(tSettings.fTouchScale == 1.0f);
@@ -209,8 +210,9 @@ void TestRoundTripAndOtherSection() {
     tOut.nRepeatIntervalMs = 85;
     tOut.fPointerSpeed = 1.75f;
     tOut.bSwapSticks = true;
-    tOut.bLabelToggle = true;
-    tOut.bAutoGold = true;
+    tOut.bLabelToggle = false;
+    tOut.bLabelsShown = false;
+    tOut.bAutoGold = false;
     tOut.bHints = false;
     tOut.bTouchControls = false;
     tOut.fTouchScale = 1.35f;
@@ -243,8 +245,9 @@ void TestRoundTripAndOtherSection() {
     PAD_CHECK(tIn.nRepeatIntervalMs == 85);
     PAD_CHECK(NearFloat(tIn.fPointerSpeed, 1.75f));
     PAD_CHECK(tIn.bSwapSticks);
-    PAD_CHECK(tIn.bLabelToggle);
-    PAD_CHECK(tIn.bAutoGold);
+    PAD_CHECK(!tIn.bLabelToggle);
+    PAD_CHECK(!tIn.bLabelsShown);
+    PAD_CHECK(!tIn.bAutoGold);
     PAD_CHECK(!tIn.bHints);
     PAD_CHECK(!tIn.bTouchControls);
     PAD_CHECK(NearFloat(tIn.fTouchScale, 1.35f));
@@ -343,6 +346,48 @@ void TestOneWrite() {
     PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut) && ReadAll(sPath) != sText);
 }
 
+// An ini from before the Version key: the two new defaults once, nothing else touched, and the player's later choice kept.
+void TestUpgrade() {
+    TempIni tIni;
+    const std::string sPath = Win32Posix::Path_ToPosix(tIni.szPath);
+    if (FILE* pFile = fopen(sPath.c_str(), "wb")) {
+        fputs("[Video]\r\nScale=smooth\r\n[Pad]\r\nLeftDeadZone=0.31\r\nLabelToggle=0\r\nAutoGold=0\r\nHints=0\r\nMine=7\r\n\r\n"
+              "[PadGame]\r\nSkill2=Third+X\r\n", pFile);
+        fclose(pFile);
+    }
+    PAD_CHECK(UpgradeSettingsFile(tIni.szPath));
+    PAD_CHECK(ReadAll(sPath) == "[Video]\r\nScale=smooth\r\n[Pad]\r\nLeftDeadZone=0.31\r\nLabelToggle=1\r\nAutoGold=1\r\nHints=0\r\nMine=7\r\n"
+                                "Version=1\r\n\r\n[PadGame]\r\nSkill2=Third+X\r\n");
+    Settings tIn;
+    ReadSettingsFile(tIni.szPath, &tIn);
+    PAD_CHECK(tIn.bLabelToggle && tIn.bLabelsShown && tIn.bAutoGold && !tIn.bHints);
+
+    tIn.bLabelToggle = false;
+    tIn.bAutoGold = false;
+    PAD_CHECK(WriteSettingsFile(tIni.szPath, tIn));
+    const std::string sChosen = ReadAll(sPath);
+    PAD_CHECK(UpgradeSettingsFile(tIni.szPath));
+    PAD_CHECK(ReadAll(sPath) == sChosen);
+    ReadSettingsFile(tIni.szPath, &tIn);
+    PAD_CHECK(!tIn.bLabelToggle && !tIn.bAutoGold);
+
+    // No file: none is made.
+    remove(sPath.c_str());
+    PAD_CHECK(UpgradeSettingsFile(tIni.szPath));
+    PAD_CHECK(access(sPath.c_str(), F_OK) != 0);
+
+    // It cannot be written: said, and left as it was.
+    if (FILE* pFile = fopen(sPath.c_str(), "wb")) {
+        fputs("[Pad]\r\nAutoGold=0\r\n", pFile);
+        fclose(pFile);
+    }
+    const std::string sBlock = sPath + ".tmp";
+    PAD_CHECK(mkdir(sBlock.c_str(), 0700) == 0);
+    PAD_CHECK(!UpgradeSettingsFile(tIni.szPath));
+    PAD_CHECK(ReadAll(sPath) == "[Pad]\r\nAutoGold=0\r\n");
+    rmdir(sBlock.c_str());
+}
+
 void TestBadValuesAndDuplicates() {
     TempIni tIni;
     PAD_CHECK(tIni.szPath[0] != '\0');
@@ -355,7 +400,8 @@ void TestBadValuesAndDuplicates() {
     WritePrivateProfileStringA("Pad", "RepeatIntervalMs", "0", tIni.szPath);
     WritePrivateProfileStringA("Pad", "PointerSpeed", "inf", tIni.szPath);
     WritePrivateProfileStringA("Pad", "SwapSticks", "maybe", tIni.szPath);
-    WritePrivateProfileStringA("Pad", "LabelToggle", "1", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "LabelToggle", "0", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "LabelsShown", "yes?", tIni.szPath);
     WritePrivateProfileStringA("Pad", "AutoGold", "2", tIni.szPath);
     WritePrivateProfileStringA("Pad", "Hints", "off?", tIni.szPath);
     WritePrivateProfileStringA("Touch", "Controls", "nope", tIni.szPath);
@@ -376,7 +422,7 @@ void TestBadValuesAndDuplicates() {
 
     Settings tIn;
     int nErrors = ReadSettingsFile(tIni.szPath, &tIn);
-    PAD_CHECK(nErrors == 21);
+    PAD_CHECK(nErrors == 22);
     PAD_CHECK(tIn.fLeftDeadZone == 0.2f);
     PAD_CHECK(tIn.fRightDeadZone == 0.2f);
     PAD_CHECK(tIn.fTriggerPoint == 0.5f);
@@ -385,8 +431,9 @@ void TestBadValuesAndDuplicates() {
     PAD_CHECK(tIn.nRepeatIntervalMs == 120);
     PAD_CHECK(tIn.fPointerSpeed == 1.0f);
     PAD_CHECK(!tIn.bSwapSticks);
-    PAD_CHECK(tIn.bLabelToggle);
-    PAD_CHECK(!tIn.bAutoGold);
+    PAD_CHECK(!tIn.bLabelToggle);
+    PAD_CHECK(tIn.bLabelsShown);
+    PAD_CHECK(tIn.bAutoGold);
     PAD_CHECK(tIn.bHints);
     PAD_CHECK(tIn.bTouchControls);
     PAD_CHECK(tIn.fTouchScale == 1.0f);
@@ -618,6 +665,7 @@ void TestPadSettings() {
     TestRoundTripAndOtherSection();
     TestOpacityMinimum();
     TestOneWrite();
+    TestUpgrade();
     TestBadValuesAndDuplicates();
     TestMissingFileAndPartialIni();
     TestNeededCommands();

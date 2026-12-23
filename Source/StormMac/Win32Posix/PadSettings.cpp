@@ -159,6 +159,8 @@ constexpr DefaultBind kDefaultBindings[] = {
 };
 
 constexpr char kMissingSentinel[] = "\x01";
+constexpr char kVersionKey[] = "Version";  // in [Pad]; missing in an ini from before the labels were always shown
+constexpr uint32_t kVersion = 1;
 constexpr const char* kUnboundToken = "None";
 
 Settings s_tSettings;
@@ -641,6 +643,7 @@ void RestoreNeeded(Settings* pSettings) {
 
 const Settings& GetSettings() {
     if (!s_bLoaded) {
+        UpgradeSettingsFile(POSIX_SettingsFile());
         ReadSettingsFile(POSIX_SettingsFile(), &s_tSettings);
         s_bLoaded = true;
     }
@@ -663,6 +666,26 @@ void DefaultSettings(Settings* pSettings) {
     }
 }
 
+bool UpgradeSettingsFile(const char* szIniFile) {
+    if (!szIniFile || !*szIniFile) {
+        return false;
+    }
+    const std::string sPath = Path_ToPosix(szIniFile);
+    IniFile tIni;
+    if (!tIni.Load(sPath) || IniFile::Find(tIni.Get("Pad"), kVersionKey)) {
+        return true;
+    }
+    const Settings tNew;
+    SetBoolKey(&tIni, "Pad", "LabelToggle", tNew.bLabelToggle);
+    SetBoolKey(&tIni, "Pad", "AutoGold", tNew.bAutoGold);
+    SetUint32Key(&tIni, "Pad", kVersionKey, kVersion);
+    if (!tIni.Save(sPath)) {
+        fprintf(stderr, "Win32Posix: cannot write the upgraded settings to %s\n", sPath.c_str());
+        return false;
+    }
+    return true;
+}
+
 int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
     if (!pSettings) {
         return 0;
@@ -681,6 +704,7 @@ int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
     ReadFloatKey(szIniFile, "Pad", "PointerSpeed", 0.1f, 10.0f, &pSettings->fPointerSpeed, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "SwapSticks", &pSettings->bSwapSticks, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "LabelToggle", &pSettings->bLabelToggle, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "LabelsShown", &pSettings->bLabelsShown, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "AutoGold", &pSettings->bAutoGold, &nErrors);
     ReadBoolKey(szIniFile, "Pad", "Hints", &pSettings->bHints, &nErrors);
 
@@ -714,8 +738,10 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
     SetFloatKey(&tIni, "Pad", "PointerSpeed", tSettings.fPointerSpeed);
     SetBoolKey(&tIni, "Pad", "SwapSticks", tSettings.bSwapSticks);
     SetBoolKey(&tIni, "Pad", "LabelToggle", tSettings.bLabelToggle);
+    SetBoolKey(&tIni, "Pad", "LabelsShown", tSettings.bLabelsShown);
     SetBoolKey(&tIni, "Pad", "AutoGold", tSettings.bAutoGold);
     SetBoolKey(&tIni, "Pad", "Hints", tSettings.bHints);
+    SetUint32Key(&tIni, "Pad", kVersionKey, kVersion);
     SetBoolKey(&tIni, "Touch", "Controls", tSettings.bTouchControls);
     SetFloatKey(&tIni, "Touch", "Scale", tSettings.fTouchScale);
     SetFloatKey(&tIni, "Touch", "Opacity", tSettings.fTouchOpacity);

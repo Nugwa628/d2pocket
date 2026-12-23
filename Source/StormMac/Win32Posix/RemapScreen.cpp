@@ -37,7 +37,7 @@ constexpr const char* kOptionTitles[kOptionCount] = {
     "Trigger point",
     "Pointer speed",
     "Swap sticks",
-    "Item labels button",
+    "Item names",
     "Button hints",
     "Pick up gold",
     "Touch controls",
@@ -572,7 +572,7 @@ void DrawValue(SDL_Renderer* pRenderer, int nOption, const SDL_FRect& rc, float 
         return;
     }
     if (bool* pbValue = FlagOf(&tSettings, nOption)) {
-        const char* szValueName = nOption == kOptItemLabels ? (*pbValue ? "Toggle" : "Hold") : (*pbValue ? "On" : "Off");
+        const char* szValueName = nOption == kOptItemLabels ? (*pbValue ? "Always" : "Hold") : (*pbValue ? "On" : "Off");
         Button(pRenderer, rc, szValueName, u, bChosen);
         return;
     }
