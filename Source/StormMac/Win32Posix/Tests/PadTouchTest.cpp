@@ -296,6 +296,41 @@ static void TestTapWithinOneStepAndUpDownInOneStep() {
     DestroyTouchLogic(pLogic);
 }
 
+// The left buttons stand on the black bar where it holds them, the stick has what is left of its zone, and a near miss still hits.
+static void TestBarColumnAndSlop() {
+    const TouchLayout tL = MakePhoneWideLayout();
+    TouchLogic* pLogic = CreateTouchLogic();
+    SetTouchLayout(pLogic, tL);
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+    TouchControl aCtrls[kMaxTouchControls];
+    const int nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    static const Command kLeft[5] = {kCmdEscape, kCmdMap, kCmdInventory, kCmdItemLabels, kCmdToggleRun};
+    for (Command eCommand : kLeft) {
+        const TouchControl* pCtrl = FindByCmd(aCtrls, nCtrls, eCommand);
+        PAD_CHECK(pCtrl && pCtrl->fX + pCtrl->fHalfWidth <= (float)tL.rcPicture.nLeft);
+        PAD_CHECK(pCtrl && pCtrl->fY + pCtrl->fHalfHeight <= 0.7f * (float)tL.nWindowHeight);
+    }
+    const TouchControl* pRun = FindByCmd(aCtrls, nCtrls, kCmdToggleRun);
+    if (pRun) {
+        PAD_CHECK(FeedFinger(pLogic, {1, kFingerDown, pRun->fX, pRun->fY, 10}));
+        PAD_CHECK(FeedFinger(pLogic, {2, kFingerDown, pRun->fX, 1300.0f, 10}));  // below it, still on the bar: the stick
+        StepTouchLogic(pLogic, kContextGame, 20, &tIntent, &tPtr);
+        PAD_CHECK(tIntent.nPressed == CommandBit(kCmdToggleRun));
+        PAD_CHECK(ListTouchControls(pLogic, aCtrls, kMaxTouchControls) == nCtrls + 1);
+        ResetTouchLogic(pLogic);
+        StepTouchLogic(pLogic, kContextGame, 30, &tIntent, &tPtr);
+    }
+    const TouchControl* pMain = FindByCmd(aCtrls, nCtrls, kCmdInteract);
+    if (pMain) {
+        const float fMm = tL.fPixelsPerMm;
+        PAD_CHECK(FeedFinger(pLogic, {3, kFingerDown, pMain->fX, pMain->fY + pMain->fHalfWidth + 0.4f * fMm, 40}));
+        PAD_CHECK(!FeedFinger(pLogic, {4, kFingerDown, pMain->fX, pMain->fY + pMain->fHalfWidth + 0.6f * fMm, 40}));
+    }
+    DestroyTouchLogic(pLogic);
+}
+
 static void TestStickAndMultiFinger() {
     TouchLogic* pLogic = CreateTouchLogic();
     const TouchLayout tL = MakePhoneWideLayout();
@@ -723,6 +758,7 @@ static void TestBadInput() {
 void TestPadTouch() {
     TestLayoutTable();
     TestTapWithinOneStepAndUpDownInOneStep();
+    TestBarColumnAndSlop();
     TestStickAndMultiFinger();
     TestSlideToAimAndSecondBarLatch();
     TestCancelResetContextAndControlsOff();

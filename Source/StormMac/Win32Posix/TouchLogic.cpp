@@ -21,6 +21,8 @@ constexpr float kMenuMoveThresholdMm = 2.5f;
 constexpr uint64_t kMenuLongPressMs = 400;
 constexpr float kStickZoneMaxXFrac = 0.40f;
 constexpr float kStickZoneMinYFrac = 0.40f;
+constexpr float kBarColumnMaxYFrac = 0.70f;  // how far down the left black bar a column may reach into the stick's zone
+constexpr float kTouchSlopMm = 0.5f;  // a control's hit area reaches this far past its edge: half the smallest gap
 
 enum ControlId : int {
     kIdStick = 1,
@@ -226,7 +228,7 @@ static TouchControl MakeControl(int nId, TouchShape eShape, Command eCmd, float 
 }
 
 static bool ValidateControls(const TouchControl* pCtrls, int nCount, const RectF& rcBounds, const ForbiddenSet& tForb,
-                             const RectF* pStickZone, float fMinGap) {
+                             const RectF* pStickZone, float fBarRight, float fMinGap) {
     for (int i = 0; i < nCount; ++i) {
         const RectF rc = ControlRect(pCtrls[i]);
         if (!RectInside(rc, rcBounds)) {
@@ -235,7 +237,8 @@ static bool ValidateControls(const TouchControl* pCtrls, int nCount, const RectF
         if (HitsForbidden(rc, tForb, 0.0f)) {
             return false;
         }
-        if (pStickZone && RectsOverlap(rc, *pStickZone)) {
+        // On the black bar left of the picture a control may stand in the stick's zone: it takes its fingers first.
+        if (pStickZone && rc.fRight > fBarRight && RectsOverlap(rc, *pStickZone)) {
             return false;
         }
         for (int j = i + 1; j < nCount; ++j) {
@@ -343,15 +346,19 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     const float fLeftBarRight = RectValid(rcPic) ? fminf(rcPic.fLeft, rcInner.fRight) : rcInner.fLeft;
     const float fLeftBarW = fLeftBarRight - rcInner.fLeft;
     const float fAboveStickH = rcStickKeepOut.fTop - rcInner.fTop;
+    const float fColH = 5.0f * fUtilH + 4.0f * fGap;
+    const bool bGrid = fLeftBarW >= 2.0f * fUtilW + fGap && fAboveStickH >= 3.0f * fUtilH + 2.0f * fGap;
+    const bool bColumn = fLeftBarW >= fUtilW &&
+                         (fAboveStickH >= fColH || (!bGrid && rcInner.fTop + fColH <= kBarColumnMaxYFrac * (float)tLayout.nWindowHeight));
 
-    if (fLeftBarW >= fUtilW && fAboveStickH >= 5.0f * fUtilH + 4.0f * fGap) {
+    if (bColumn) {
         const float fColX = rcInner.fLeft + 0.5f * fLeftBarW;
         for (int i = 0; i < 5; ++i) {
             pOut[nCount++] = MakeControl(kUtilIds[i], kTouchBar, kUtilCmds[i], fColX,
                                          rcInner.fTop + fUtilHalfH + (float)i * (fUtilH + fGap), fUtilHalfW,
                                          fUtilHalfH, kUtilLabels[i]);
         }
-    } else if (fLeftBarW >= 2.0f * fUtilW + fGap && fAboveStickH >= 3.0f * fUtilH + 2.0f * fGap) {
+    } else if (bGrid) {
         const float fGridW = 2.0f * fUtilW + fGap;
         const float fStartX = rcInner.fLeft + 0.5f * (fLeftBarW - fGridW) + fUtilHalfW;
         for (int i = 0; i < 5; ++i) {
@@ -445,7 +452,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
         pOut[nCount++] = aBelt[i];
     }
 
-    if (!ValidateControls(pOut, nCount, rcBounds, tForb, &rcStickKeepOut, fMinGap)) {
+    if (!ValidateControls(pOut, nCount, rcBounds, tForb, &rcStickKeepOut, rcPic.fLeft, fMinGap)) {
         return false;
     }
     *pnOut = nCount;
@@ -508,7 +515,7 @@ static bool TryLayoutMenu(const TouchLayout& tLayout, const RectF& rcBounds, con
     pOut[1] = tShift;
     pOut[2] = MakeControl(kIdMenuRemap, kTouchGear, kCmdMenuRemap, fGearX, fGearY, fGearR, fGearR, "");
 
-    if (!ValidateControls(pOut, 3, rcBounds, tForb, nullptr, fMinGap)) {
+    if (!ValidateControls(pOut, 3, rcBounds, tForb, nullptr, 0.0f, fMinGap)) {
         return false;
     }
     *pnOut = 3;
@@ -519,13 +526,14 @@ static bool IsAimableControl(int nId) {
     return nId >= kIdMain && nId <= kIdSkill6;
 }
 
-static bool HitTestControl(const TouchControl& tCtrl, float fX, float fY) {
+static bool HitTestControl(const TouchControl& tCtrl, float fX, float fY, float fSlop) {
     if (tCtrl.eShape == kTouchCircle || tCtrl.eShape == kTouchGear) {
         const float fDx = fX - tCtrl.fX;
         const float fDy = fY - tCtrl.fY;
-        return fDx * fDx + fDy * fDy <= tCtrl.fHalfWidth * tCtrl.fHalfWidth;
+        const float fReach = tCtrl.fHalfWidth + fSlop;
+        return fDx * fDx + fDy * fDy <= fReach * fReach;
     }
-    return fabsf(fX - tCtrl.fX) <= tCtrl.fHalfWidth && fabsf(fY - tCtrl.fY) <= tCtrl.fHalfHeight;
+    return fabsf(fX - tCtrl.fX) <= tCtrl.fHalfWidth + fSlop && fabsf(fY - tCtrl.fY) <= tCtrl.fHalfHeight + fSlop;
 }
 
 }  // namespace
@@ -983,8 +991,10 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
 
         int nControls = 0;
         const TouchControl* pControls = CurrentControls(pLogic, &nControls);
+        const float fSlop = kTouchSlopMm * pLogic->tLayout.fPixelsPerMm *
+                            (pLogic->eContext == kContextGame ? pLogic->fGameScale : pLogic->fMenuScale);
         for (int i = 0; i < nControls; ++i) {
-            if (HitTestControl(pControls[i], tEvent.fX, tEvent.fY)) {
+            if (HitTestControl(pControls[i], tEvent.fX, tEvent.fY, fSlop)) {
                 pSlot->eOwner = kOwnerControl;
                 pSlot->nControlId = pControls[i].nId;
                 pSlot->eBoundCmd = EffectiveCommandForControl(pLogic, pControls[i]);
