@@ -6,6 +6,10 @@
 #include <string.h>
 
 #include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/Engine/Cursor.h"
+#include "Source/D2Client/UI/Dialog.h"
+#include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Common/D2Common.globals.h"
@@ -20,6 +24,14 @@ namespace {
 constexpr int kColumnX = 56;
 constexpr int kColumnAboveBottom = 112;
 constexpr int kRowHeight = 24;
+// A row: over a panel, on the plain strip above its 320 by 480 pixels, else in the middle above the control panel. The room for a label, a letter
+// and what is between two hints.
+constexpr int kRowAbovePanel = 11;
+constexpr int kRowAboveBottom = 78;
+constexpr int kLabelWidth = 30;
+constexpr int kMenuLabelWidth = 54;  // a word in a frame
+constexpr int kLetterWidth = 7;
+constexpr int kRowGap = 18;
 
 // The hints under way.
 struct HintList {
@@ -87,12 +99,62 @@ void ListWorldHints(HintList* pList) {
     }
 }
 
+struct RowHint {
+    Pad::Command eCommand;
+    const char* szText;
+};
+
+int LabelRoom(const RowHint& tHint) {
+    return tHint.eCommand == Pad::kCmdMenuClose ? kMenuLabelWidth : kLabelWidth;
+}
+
+int RowWidth(const RowHint& tHint) {
+    return LabelRoom(tHint) + kLetterWidth * (int)strlen(tHint.szText);
+}
+
+void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
+    int nWidth = kRowGap * (nRow - 1);
+    for (int i = 0; i < nRow; i++) {
+        nWidth += RowWidth(pRow[i]);
+    }
+    int nX = (UI::ui::ScreenSizeX - nWidth) / 2, nY = UI::Inv::ScreenSizeY - kRowAboveBottom;
+    if (const uint32_t nBorder = UI::Path::DrawGetTypeOfBorder()) {  // 1: a panel on the right, 2: on the left, 3: on both
+        nX += nBorder & 1 ? 160 : -160;
+        nY = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 - kRowAbovePanel;
+        nY = nY < kRowAbovePanel ? kRowAbovePanel : nY;
+    }
+    for (int i = 0; i < nRow; i++) {
+        if (Pad::Hint* pHint = AddHint(pList, pRow[i].eCommand, nX + LabelRoom(pRow[i]) / 2, nY)) {
+            SetText(pHint, pRow[i].szText);
+        }
+        nX += RowWidth(pRow[i]) + kRowGap;
+    }
+}
+
+// Panels, boxes and the Esc menu.
+void ListMenuHints(HintList* pList) {
+    static constexpr RowHint kPlain[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuBack, "Back"}};
+    static constexpr RowHint kItems[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuUse, "Use"}, {Pad::kCmdMenuBack, "Close"}};
+    static constexpr RowHint kHeld[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuClose, "Close"}};  // B closes nothing now
+    const bool bItems = !UI::ui::GetUIFlag(UI_NPCSHOP) && !UI::ui::GetUIFlag(UI_ESCMENU) && !UI::Dialog::GetDialogCounter() &&
+                        (UI::ui::GetUIFlag(UI_INVENTORY) || UI::ui::GetUIFlag(UI_STASH) || UI::ui::GetUIFlag(UI_CUBE));
+    if (!bItems) {
+        ListRow(pList, kPlain, 2);
+    } else if (Cursor::GetCursorItem()) {
+        ListRow(pList, kHeld, 2);
+    } else {
+        ListRow(pList, kItems, 3);
+    }
+}
+
 }  // namespace
 
 int ListGameHints(Pad::Hint* pHints, int nMax) {
     HintList tList = {pHints, nMax, 0};
     if (GetContext() == Pad::kContextGame) {
         ListWorldHints(&tList);
+    } else if (!Pad::IsRemapScreenOpen()) {
+        ListMenuHints(&tList);
     }
     return tList.nCount;
 }
