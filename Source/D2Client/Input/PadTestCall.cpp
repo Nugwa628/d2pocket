@@ -10,25 +10,47 @@
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Common/D2CharStatsTxt.h"
+#include "Source/D2Common/D2DynamicPathStrc.h"
 #include "Source/D2Common/D2MonStatsTxt.h"
 #include "Source/D2Common/D2RoomStrc.h"
+#include "Source/D2Common/D2SkillStrc.h"
+#include "Source/D2Common/D2SkillsTxt.h"
 #include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/DataTbls/ItemStats.h"
+#include "Source/D2Common/DataTbls/ItemTbls.h"
 #include "Source/D2Common/DataTbls/MonsterTbls.h"
 #include "Source/D2Common/Dungeon/Dungeon.h"
 #include "Source/D2Common/Inventory/Inventory.h"
+#include "Source/D2Common/Items/Items.h"
+#include "Source/D2Common/Path/DynamicPath.h"
 #include "Source/D2Common/Skills/Skills.h"
 #include "Source/D2Common/Stats/StatsEx.h"
 #include "Source/D2Common/Units/Units.h"
+#include "Source/D2Game/D2Game.h"
 #include "Source/D2Game/D2GameRoot.h"
 #include "Source/D2Game/Game/Level.h"
+#include "Source/D2Game/Game/SCmd.h"
 #include "Source/D2Game/Game/Server.h"
+#include "Source/D2Game/Game/Event.h"
+#include "Source/D2Game/Items/ItemMode.h"
+#include "Source/D2Game/Monster/MonsterMode.h"
 #include "Source/D2Game/Monsters/Spawn.h"
+#include "Source/D2Game/Player/Player.h"
+#include "Source/D2Game/Player/PlayerMsg.data.h"
+#include "Source/D2Game/Player/PlayerMsg.h"
+#include "Source/D2Game/Skills/SkillsServer.h"
+#include "Source/D2Game/Unit/SUNITNPC.h"
+#include "Source/D2Game/Unit/SUnit.h"
+#include "Source/D2Headers/D2PacketIds.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 
+#include <initializer_list>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -690,6 +712,19 @@ struct ServerPlayer {
 // The zombies the steps made: number 1 is the first.
 UnitRef g_aSpawned[16];
 int g_nSpawned;
+// Every monster a step put there, which `clear` spares.
+int g_anOurs[64];
+int g_nOurs;
+
+// A zombie on the free place nearest to a world point; NULL when there is none.
+D2UnitStrc* SpawnZombie(ServerPlayer& tServer, Point tAt) {
+    D2UnitStrc* pMonster =
+        D2Game::Monsters::Spawn::SpawnMonster(tServer.pGame, D2Common::Units::UnitGetRoom(tServer.pUnit), 5, tAt.nX, tAt.nY, 1);
+    if (pMonster && g_nOurs < 64) {
+        g_anOurs[g_nOurs++] = (int)UnitGetId(pMonster);
+    }
+    return pMonster;
+}
 
 bool Spawn(int nX, int nY) {
     if (g_nSpawned == 16) {
@@ -697,7 +732,7 @@ bool Spawn(int nX, int nY) {
     }
     ServerPlayer tServer;
     const Point tAt = PlaceOf(tServer.pUnit);
-    D2UnitStrc* pMonster = D2Game::Monsters::Spawn::SpawnMonster(tServer.pGame, D2Common::Units::UnitGetRoom(tServer.pUnit), 5, tAt.nX + nX, tAt.nY + nY, 1);
+    D2UnitStrc* pMonster = SpawnZombie(tServer, {tAt.nX + nX, tAt.nY + nY});
     if (pMonster) {
         g_aSpawned[g_nSpawned++] = {UNIT_MONSTER, (int)UnitGetId(pMonster)};
         Log("zombie %d is id %d", g_nSpawned, (int)UnitGetId(pMonster));
@@ -916,25 +951,49 @@ Result StepHit(Run& r) {
     return bOthers ? kFailed : kPassed;
 }
 
-// The rule for things to interact with: the nearest, and within 2 tiles of it by class, then by the left stick. bItems: only items count.
-int ExpectInteractable(const SeenList& tAll, Stick tLeft, bool bItems) {
-    SeenList tList = tAll;
-    for (int i = 0; i < tList.nCount; i++) {
-        if (bItems && tList.a[i].eClass != kInteractItem) {
-            tList.a[i].fTiles = 1000.0f;
+// The rule for things to interact with: of those within kTieTiles of the nearest, the class decides among the ones faced about as much as the
+// best; walled-off ones come last, and with bItems every item before anything else.
+int ExpectInteractable(const SeenList& tList, Stick tLeft, bool bItems) {
+    const auto fOff = [&](int i) { return OffStick(tList.a[i], tLeft); };
+    const auto fFaced = [&](int i) { return fminf(fOff(i), 90.0f); };
+    for (const bool bItemsOnly : {true, false}) {
+        if (bItemsOnly && !bItems) {
+            continue;
+        }
+        for (const bool bWall : {false, true}) {
+            const auto bUse = [&](int i) {
+                const Seen& t = tList.a[i];
+                return t.bWall == bWall && (!bItemsOnly || t.eClass == kInteractItem) && t.fTiles <= kInteractRange;
+            };
+            int nNearest = -1;
+            for (int i = 0; i < tList.nCount; i++) {
+                if (bUse(i) && (nNearest < 0 || tList.a[i].fTiles < tList.a[nNearest].fTiles)) {
+                    nNearest = i;
+                }
+            }
+            if (nNearest < 0) {
+                continue;
+            }
+            const float fFar = tList.a[nNearest].fTiles + kTieTiles;
+            const auto bNear = [&](int i) { return bUse(i) && tList.a[i].fTiles <= fFar; };
+            int nBest = nNearest;
+            for (int i = 0; i < tList.nCount; i++) {
+                if (bNear(i) && fOff(i) < fOff(nBest)) {
+                    nBest = i;
+                }
+            }
+            const float fLimit = fFaced(nBest) + kFacedDegrees;
+            for (int i = 0; i < tList.nCount; i++) {
+                const InteractClass eClass = tList.a[i].eClass;
+                if (bNear(i) && fFaced(i) <= fLimit &&
+                    (eClass < tList.a[nBest].eClass || (eClass == tList.a[nBest].eClass && fOff(i) < fOff(nBest)))) {
+                    nBest = i;
+                }
+            }
+            return nBest;
         }
     }
-    const int nNearest = NearestSeen(tList, kInteractRange, {});
-    int nBest = nNearest;
-    for (int i = 0; i < tList.nCount && nNearest >= 0; i++) {
-        const Seen& t = tList.a[i];
-        const Seen& tBest = tList.a[nBest];
-        if (t.fTiles <= kInteractRange && t.bWall == tList.a[nNearest].bWall && t.fTiles <= tList.a[nNearest].fTiles + 2.0f &&
-            (t.eClass != tBest.eClass ? t.eClass < tBest.eClass : OffStick(t, tLeft) < OffStick(tBest, tLeft))) {
-            nBest = i;
-        }
-    }
-    return nBest;
+    return -1;
 }
 
 // The left stick points at the nearest of a kind, and FindInteractable must take it.
@@ -1057,6 +1116,653 @@ Result StepWait(Run& r) {
     return r.nTicks >= r.nArg[0] ? kPassed : kRunning;
 }
 
+// ---- a character and a scene for the pad's skills ----
+
+// Screen angles run clockwise from the right, as a stick's atan2(y, x): 0 right, 90 down.
+int AngleOf(int nX, int nY) {
+    Seen tSeen = {};
+    tSeen.fX = (float)nX;
+    tSeen.fY = (float)nY;
+    return ScreenAngle(StickTo(tSeen));
+}
+
+// The point so many tiles from here at a screen angle.
+Point Polar(Point tFrom, float fAngle, float fTiles) {
+    const Direction2 tDir = ScreenToWorld(cosf(fAngle / kDegrees), sinf(fAngle / kDegrees));
+    return {tFrom.nX + (int)lroundf(tDir.fX * fTiles), tFrom.nY + (int)lroundf(tDir.fY * fTiles)};
+}
+
+template <typename Fn>
+void EachNear(Fn fn) {
+    D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(Player());
+    if (!pRoom) {
+        return;
+    }
+    D2RoomStrc** ppRooms;
+    int nRooms;
+    D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(pRoom, &ppRooms, &nRooms);
+    for (int i = 0; i < nRooms; i++) {
+        for (D2UnitStrc* pUnit = ppRooms[i]->pUnitList; pUnit; pUnit = pUnit->pRoomNext) {
+            fn(pUnit);
+        }
+    }
+}
+
+enum Side { kSideNone, kSideEnemy, kSideFriend, kSideCorpse };
+
+// A monster near, by the server's alignment: hostile ones have none, pets and mercenaries have one.
+Side SideOf(const ServerPlayer& tServer, D2UnitStrc* pUnit) {
+    if (UnitGetType(pUnit) != UNIT_MONSTER || IsTownNpc(pUnit)) {
+        return kSideNone;
+    }
+    D2UnitStrc* pTheirs = D2Game::UNIT::SUnit::FindUnitFromTable(tServer.pGame, UNIT_MONSTER, UnitGetId(pUnit));
+    if (!pTheirs) {
+        return kSideNone;
+    }
+    const bool bDead = UNIT::CUnit::IsActive(pUnit);
+    if (D2Common::Stats::StatsEx::StatsGetAlignment(pTheirs)) {
+        return bDead ? kSideNone : kSideFriend;
+    }
+    return bDead ? kSideCorpse : IsEnemy(pUnit) ? kSideEnemy : kSideNone;
+}
+
+int CountSide(Side eSide) {
+    ServerPlayer tServer;
+    int nCount = 0;
+    EachNear([&](D2UnitStrc* pUnit) { nCount += SideOf(tServer, pUnit) == eSide; });
+    return nCount;
+}
+
+bool IsOurs(int nGUID) {
+    for (int i = 0; i < g_nOurs; i++) {
+        if (g_anOurs[i] == nGUID) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Takes the monsters the steps did not make out of the game, on both sides; bCorpses: the dead ones too.
+int RemoveStrangers(bool bCorpses) {
+    ServerPlayer tServer;
+    int anGone[128];
+    int nGone = 0;
+    EachNear([&](D2UnitStrc* pUnit) {
+        const Side eSide = SideOf(tServer, pUnit);
+        if ((eSide == kSideEnemy || (bCorpses && eSide == kSideCorpse)) && nGone < 128 && !IsOurs((int)UnitGetId(pUnit))) {
+            anGone[nGone++] = (int)UnitGetId(pUnit);
+        }
+    });
+    for (int i = 0; i < nGone; i++) {
+        D2UnitStrc* pTheirs = D2Game::UNIT::SUnit::FindUnitFromTable(tServer.pGame, UNIT_MONSTER, anGone[i]);
+        if (pTheirs && D2Common::Units::UnitGetRoom(pTheirs)) {
+            D2Common::DUNGEON::Dungeon::AllocDrlgDelete(D2Common::Units::UnitGetRoom(pTheirs), UNIT_MONSTER, anGone[i]);
+            D2Game::UNIT::SUnit::FreeServerUnit(tServer.pGame, pTheirs);
+        }
+    }
+    return nGone;
+}
+
+bool g_bClear;
+// Monsters whose AI is put off every tick, so that they stand.
+int g_anStill[16];
+int g_nStill;
+
+void KeepScene() {
+    if (g_bClear) {
+        RemoveStrangers(false);
+    }
+    if (!g_nStill) {
+        return;
+    }
+    ServerPlayer tServer;
+    for (int i = 0; i < g_nStill; i++) {
+        D2UnitStrc* pMonster = D2Game::UNIT::SUnit::FindUnitFromTable(tServer.pGame, UNIT_MONSTER, g_anStill[i]);
+        if (pMonster) {
+            D2Game::GAME::Event::RemoveUnitTimersByType(tServer.pGame, pMonster, UNITEVENTCALLBACK_AITHINK, 0);
+        }
+    }
+}
+
+D2SkillStrc* OwnSkill(int nSkillId) {
+    return D2Common::Skills::GetSkillByIdAndOwner(Player(), (eD2Skills)nSkillId, -1);
+}
+
+// hero [LEVEL]: that character level, with stats, life, mana and stamina for any skill and item.
+Result StepHero(Run& r) {
+    const int nLevel = r.nArgs ? r.nArg[0] : 60;
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        const struct {
+            eD2UnitStat eStat;
+            int nValue;
+        } aStats[] = {{UNITSTAT_level, nLevel},          {UNITSTAT_strength, 250},       {UNITSTAT_dexterity, 250},
+                      {UNITSTAT_vitality, 200},          {UNITSTAT_energy, 200},         {UNITSTAT_maxhp, 3000 << 8},
+                      {UNITSTAT_hitpoints, 3000 << 8},   {UNITSTAT_maxmana, 1500 << 8},  {UNITSTAT_mana, 1500 << 8},
+                      {UNITSTAT_maxstamina, 1000 << 8},  {UNITSTAT_stamina, 1000 << 8}};
+        for (const auto& t : aStats) {
+            D2Common::Stats::StatsEx::SetUnitStat(tServer.pUnit, t.eStat, t.nValue, 0);
+            D2Game::PLAYER::PlayerMsg::SendAttributeUpdate(tServer.pUnit, t.eStat, t.nValue, tServer.pUnit);
+        }
+        NextPhase();
+        return kRunning;
+    }
+    const int nMana = D2Common::Stats::StatsEx::GetUnitStat(Player(), UNITSTAT_mana, 0) >> 8;
+    if (D2Common::Stats::StatsEx::GetUnitStat(Player(), UNITSTAT_level, 0) == nLevel && nMana >= 1000) {
+        Log("level %d, mana %d", nLevel, nMana);
+        return kPassed;
+    }
+    return r.nTicks > 100 ? kFailed : kRunning;
+}
+
+// skill ID [LEVEL]: the character has it at that level (player_skills.tsv lists the ids).
+Result StepSkill(Run& r) {
+    const int nSkillId = r.nArg[0];
+    const int nLevel = r.nArgs > 1 ? r.nArg[1] : 1;
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        D2Game::SKILLS::SkillsServer::SetSkill(tServer.pUnit, (eD2Skills)nSkillId, nLevel, FALSE);
+        D2Game::GAME::SCmd::SendSetSkillLevel(D2Game::UNIT::SUnit::UnitGetClient(tServer.pUnit, (char*)"PadTestCall.cpp", 0), tServer.pUnit, nSkillId,
+                                              nLevel, 0);
+        NextPhase();
+        return kRunning;
+    }
+    D2SkillStrc* pSkill = OwnSkill(nSkillId);
+    if (pSkill && pSkill->nLevel == nLevel) {
+        SkillInfo tInfo = {};
+        DescribeSkill(Player(), pSkill, &tInfo);
+        Log("skill %d level %d: kind %d, targets 0x%x, range %d, %s hand", nSkillId, nLevel, (int)tInfo.eKind, (unsigned)tInfo.nTargets,
+            tInfo.nRangeTiles, tInfo.bLeftHand ? "left" : "right");
+        return kPassed;
+    }
+    return r.nTicks > 100 ? kFailed : kRunning;
+}
+
+// hotkey N ID [left]: slot N, 1 to 16, as assigning it from the right (or left) skill list does.
+Result StepHotkey(Run& r) {
+    const int nSlot = r.nArg[0] - 1;
+    const int nSkillId = r.nArg[1];
+    const bool bLeft = strstr(r.szStep, " left") != nullptr;
+    if (nSlot < 0 || nSlot >= Pad::kSkillSlots || !OwnSkill(nSkillId)) {
+        Log("no slot %d, or the character has no skill %d", nSlot + 1, nSkillId);
+        return kFailed;
+    }
+    if (r.nPhase == 0) {
+        for (int i = 0; i < Pad::kSkillSlots; i++) {
+            UI::SpellSel::PadSkillSlot tSlot;
+            UI::SpellSel::PadGetSkillSlot(i, &tSlot);
+            if (i != nSlot && tSlot.nSkillId == nSkillId && tSlot.nOwnerGUID == -1) {
+                UI::SpellSel::SetSkillSlot(i, -1, -1, -1);
+                GAME::Msg::D2GSSendIntInt(0x51, i * 0x10000 + 0xffff, -1);
+            }
+        }
+        UI::SpellSel::SetSkillSlot(nSlot, nSkillId, bLeft, -1);
+        GAME::Msg::D2GSSendIntInt(0x51, nSlot * 0x10000 + (bLeft ? 0x8000 : 0) + nSkillId, -1);
+        NextPhase();
+        return kRunning;
+    }
+    UI::SpellSel::PadSkillSlot tSlot;
+    const BOOL bUsable = UI::SpellSel::PadGetSkillSlot(nSlot, &tSlot);
+    Log("slot %d holds skill %d, %s hand, usable %d", nSlot + 1, tSlot.nSkillId, tSlot.bLeftHand ? "left" : "right", bUsable);
+    return bUsable && tSlot.nSkillId == nSkillId ? kPassed : kFailed;
+}
+
+constexpr struct {
+    const char* szName;
+    eD2BodyLoc eLoc;
+} kBodyLocs[] = {{"head", BODYLOC_HEAD},     {"neck", BODYLOC_NECK},     {"torso", BODYLOC_TORSO},   {"rarm", BODYLOC_R_ARM},
+                 {"larm", BODYLOC_L_ARM},    {"rring", BODYLOC_R_RING},  {"lring", BODYLOC_L_RING},  {"belt", BODYLOC_BELT},
+                 {"feet", BODYLOC_FEET},     {"gloves", BODYLOC_GLOVES}};
+
+int ItemClassAt(eD2BodyLoc eLoc) {
+    D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetItemByGridOffset(Player()->pInventory, eLoc);
+    return pItem ? (int)UnitGetClass(pItem) : -1;
+}
+
+// equip CODE [LOC]: a new item of that code at a body slot (rarm when unnamed). rarm empties both hands first, another slot itself only.
+// unequip LOC empties it.
+Result StepEquipAt(Run& r, const char* szCode, const char* szLoc) {
+    eD2BodyLoc eLoc = BODYLOC_NONE;
+    for (const auto& t : kBodyLocs) {
+        if (!strcmp(t.szName, szLoc)) {
+            eLoc = t.eLoc;
+        }
+    }
+    int nItemClass = -1;
+    uint32_t nCode = 0x20202020;  // four spaces: a code is padded with them
+    if (*szCode) {
+        memcpy(&nCode, szCode, strlen(szCode));
+        D2Common::DATATBLS::ItemTbls::ConvertItemCodeToClassIdAndGetItemsTxtLine(nCode, &nItemClass);
+    }
+    if (eLoc == BODYLOC_NONE || (*szCode && nItemClass < 0)) {
+        Log("no body slot \"%s\", or no item \"%s\"", szLoc, szCode);
+        return kFailed;
+    }
+
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        for (const eD2BodyLoc eEmptied : {eLoc, BODYLOC_L_ARM}) {
+            if (eEmptied != eLoc && !(*szCode && eLoc == BODYLOC_R_ARM)) {
+                continue;
+            }
+            D2UnitStrc* pOld = D2Common::INVENTORY::Inventory::GetItemByGridOffset(tServer.pUnit->pInventory, eEmptied);
+            if (pOld) {
+                D2Game::ITEMS::ItemMode::RemoveItemFromCurrentLocation(tServer.pGame, tServer.pUnit, pOld);
+            }
+        }
+        NextPhase();
+    } else if (r.nPhase == 1 && PhaseTicks() >= 5) {
+        if (!*szCode) {
+            return ItemClassAt(eLoc) < 0 ? kPassed : kFailed;
+        }
+        ServerPlayer tServer;
+        D2CharItemStrc tItem = {};
+        tItem.dwItemCode = (int)nCode;
+        tItem.nBodyLoc = (char)eLoc;
+        tItem.nItemCount = 1;
+        D2CharStatsTxt* pStats = D2Common::ITEMS::Items::sgptDataTable->pTxtCharStats + UnitGetClass(tServer.pUnit);
+        D2Game::PLAYER::Player::CreateStarterItems(tServer.pGame, tServer.pUnit, pStats, 1, &tItem);
+        D2UnitStrc* pNew = D2Common::INVENTORY::Inventory::GetItemByGridOffset(tServer.pUnit->pInventory, eLoc);
+        if (pNew && D2Common::ITEMS::Items::IsStackable(pNew)) {
+            D2Common::Stats::StatsEx::SetUnitStat(pNew, UNITSTAT_quantity, D2Common::ITEMS::Items::GetMaxStack(pNew), 0);
+        }
+        NextPhase();
+    } else if (r.nPhase == 2 && ItemClassAt(eLoc) == nItemClass) {
+        D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetItemByGridOffset(Player()->pInventory, eLoc);
+        Log("\"%s\" worn at %s, quantity %d", szCode, szLoc, D2Common::Stats::StatsEx::GetUnitStat(pItem, UNITSTAT_quantity, 0));
+        return kPassed;
+    }
+    return r.nTicks > 100 ? kFailed : kRunning;
+}
+
+Result StepEquip(Run& r) {
+    char szCode[8] = "", szLoc[8] = "rarm";
+    sscanf(r.szStep, "%*s %4s %7s", szCode, szLoc);
+    return StepEquipAt(r, szCode, szLoc);
+}
+
+Result StepUnequip(Run& r) {
+    char szLoc[8] = "";
+    sscanf(r.szStep, "%*s %7s", szLoc);
+    return StepEquipAt(r, "", szLoc);
+}
+
+// dummy ANGLE TILES [LIFE]: a zombie there that stands still, with that life (20000).
+Result StepDummy(Run& r) {
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        D2UnitStrc* pMonster = g_nStill < 16 && g_nSpawned < 16 ? SpawnZombie(tServer, Polar(PlaceOf(tServer.pUnit), r.fArg[0], r.fArg[1])) : nullptr;
+        if (!pMonster) {
+            return kFailed;
+        }
+        const int nLife = (r.nArgs > 2 ? r.nArg[2] : 20000) << 8;
+        D2Common::Stats::StatsEx::SetUnitStat(pMonster, UNITSTAT_maxhp, nLife, 0);
+        D2Common::Stats::StatsEx::SetUnitStat(pMonster, UNITSTAT_hitpoints, nLife, 0);
+        g_aSpawned[g_nSpawned++] = {UNIT_MONSTER, (int)UnitGetId(pMonster)};
+        g_anStill[g_nStill++] = (int)UnitGetId(pMonster);
+        r.tTarget = g_aSpawned[g_nSpawned - 1];
+        NextPhase();
+        return kRunning;
+    }
+    D2UnitStrc* pUnit = UnitOf(r.tTarget);
+    if (pUnit) {
+        SetTarget(pUnit);
+        return kPassed;
+    }
+    return r.nTicks > 50 ? kFailed : kRunning;
+}
+
+// corpse [ANGLE TILES]: a dead zombie there (to the right, 5 tiles).
+Result StepCorpse(Run& r) {
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        const Point tAt = Polar(PlaceOf(tServer.pUnit), r.nArgs ? r.fArg[0] : 0.0f, r.nArgs > 1 ? r.fArg[1] : 5.0f);
+        D2UnitStrc* pMonster = SpawnZombie(tServer, tAt);
+        if (!pMonster) {
+            return kFailed;
+        }
+        D2ModeChangeStrc tDeath = {};
+        D2Game::Monster::MonsterMode::MonmodeInitModeChange(pMonster, eD2MonsterAnimMode_ns::Death, &tDeath);
+        D2Game::Monster::MonsterMode::ExecuteLifecycleTransition(tServer.pGame, &tDeath, 1);
+        r.tTarget = {UNIT_MONSTER, (int)UnitGetId(pMonster)};
+        NextPhase();
+        return kRunning;
+    }
+    D2UnitStrc* pUnit = UnitOf(r.tTarget);
+    if (pUnit && UNIT::CUnit::IsActive(pUnit) && PhaseTicks() > 40) {
+        SetTarget(pUnit);
+        return kPassed;
+    }
+    return r.nTicks > 150 ? kFailed : kRunning;
+}
+
+// merc: the act 1 mercenary, as Kashya's reward gives it.
+Result StepMerc(Run& r) {
+    if (r.nPhase == 0) {
+        r.nMode = CountSide(kSideFriend);
+        ServerPlayer tServer;
+        D2Game::UNIT::SUNITNPC::HireMercFromNpc(tServer.pGame, tServer.pUnit, 150);  // Kashya
+        NextPhase();
+        return kRunning;
+    }
+    if (CountSide(kSideFriend) > r.nMode) {
+        return kPassed;
+    }
+    return r.nTicks > 150 ? kFailed : kRunning;
+}
+
+// cast ID [ANGLE TILES]: casts it once with the right hand, on the nearest corpse when it takes one, else at that point (right, 4 tiles).
+// This is how the steps make pets: skill ID, then cast ID.
+Result StepCast(Run& r) {
+    D2SkillStrc* pSkill = OwnSkill(r.nArg[0]);
+    SkillInfo tInfo;
+    if (!DescribeSkill(Player(), pSkill, &tInfo)) {
+        Log("the character has no skill %d to cast", r.nArg[0]);
+        return kFailed;
+    }
+    if (r.nPhase == 0) {
+        r.nLife = CountSide(kSideFriend);
+        GAME::Msg::D2GSSendIntInt(0x3c, r.nArg[0], -1);
+        D2Common::Skills::SelectSkillRight(Player(), r.nArg[0], -1);
+        NextPhase();
+    } else if (r.nPhase == 1 && PhaseTicks() >= 3) {
+        D2UnitStrc* pTarget = nullptr;
+        if (tInfo.nTargets & kTargetCorpse) {
+            pTarget = Nearest([](D2UnitStrc* pUnit) { return UnitGetType(pUnit) == UNIT_MONSTER && UNIT::CUnit::IsActive(pUnit) != 0; });
+        }
+        const Point tAt = Polar(PlaceOf(Player()), r.nArgs > 1 ? r.fArg[1] : 0.0f, r.nArgs > 2 ? r.fArg[2] : 4.0f);
+        const PadPressResult eResult = PadSkill(FALSE, r.nTries ? PAD_HOLD : PAD_DOWN, pTarget, tAt.nX, tAt.nY, FALSE, FALSE);
+        r.nTries = eResult != PAD_PRESS_NONE;  // a press is open: hold it until it has acted
+        if (eResult == PAD_PRESS_DONE) {
+            NextPhase();
+        }
+    } else if (r.nPhase == 2) {
+        PadSkill(FALSE, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
+        NextPhase();
+    } else if (r.nPhase == 3 && PhaseTicks() >= 40 && IsStanding(Player())) {
+        Log("cast %d: %d pets and mercenaries near, %d before", r.nArg[0], CountSide(kSideFriend), r.nLife);
+        return kPassed;
+    }
+    return r.nTicks > 250 ? kFailed : kRunning;
+}
+
+// clear: removes every monster near that the steps did not make, and keeps the living ones away from then on.
+Result StepClear(Run& r) {
+    g_bClear = true;
+    if (r.nPhase == 0) {
+        Log("%d monsters removed", RemoveStrangers(true));
+        NextPhase();
+    }
+    if (PhaseTicks() < 10) {
+        return kRunning;
+    }
+    return kPassed;
+}
+
+// ---- trace: one line for each change, from the `trace` step on, also after the steps have ended ----
+
+bool g_bTrace;
+
+void Trace(const char* szFormat, ...) {
+    char szText[768];
+    va_list tArgs;
+    va_start(tArgs, szFormat);
+    vsnprintf(szText, sizeof(szText), szFormat, tArgs);
+    va_end(tArgs);
+    fprintf(stderr, "PadTrace t=%d %s\n", GAME::Game::GetEntryIndex(), szText);
+}
+
+struct Packet {
+    uint8_t nId;
+    const char* szName;
+    char cShape;  // p: a point; u: a unit; s: a skill to select; h: a hotkey
+};
+
+constexpr Packet kPackets[] = {
+    {0x01, "walk-to", 'p'},           {0x02, "walk-to-unit", 'u'},       {0x03, "run-to", 'p'},
+    {0x04, "run-to-unit", 'u'},       {0x05, "left-at-point", 'p'},      {0x06, "left-on-unit", 'u'},
+    {0x07, "left-on-unit-standing", 'u'}, {0x08, "left-held-point", 'p'}, {0x09, "left-held-unit", 'u'},
+    {0x0a, "left-held-unit-standing", 'u'}, {0x0c, "right-at-point", 'p'}, {0x0d, "right-on-unit", 'u'},
+    {0x0e, "right-on-unit-standing", 'u'}, {0x0f, "right-held-point", 'p'}, {0x10, "right-held-unit", 'u'},
+    {0x11, "right-held-unit-standing", 'u'}, {0x12, "stop-channel", 0},  {0x13, "interact", 'u'},
+    {0x16, "pick-up", 0},             {0x3c, "select", 's'},             {0x51, "hotkey", 'h'},
+};
+
+// Where a point or a unit lies from there: tiles and screen angle.
+void Where(char* szText, size_t nSize, Point tFrom, Point tTo) {
+    snprintf(szText, nSize, "%.1f tiles at angle %d", hypotf((float)(tTo.nX - tFrom.nX), (float)(tTo.nY - tFrom.nY)),
+             AngleOf(tTo.nX - tFrom.nX, tTo.nY - tFrom.nY));
+}
+
+// The same packet again is counted, not printed, until it stops coming for half a second.
+struct LastPacket {
+    char aBytes[16];
+    int nSize;
+    int nTick;
+    int nRepeats;
+} g_tLastPacket;
+
+void FlushRepeats() {
+    if (g_tLastPacket.nRepeats) {
+        Trace("packet repeated %d more times", g_tLastPacket.nRepeats);
+        g_tLastPacket.nRepeats = 0;
+    }
+}
+
+void TracePacket(D2UnitStrc* pUnit, const char* pBytes, uint32_t nSize) {
+    const Packet* pPacket = nullptr;
+    for (const Packet& t : kPackets) {
+        if (t.nId == (uint8_t)pBytes[0]) {
+            pPacket = &t;
+        }
+    }
+    if (!pPacket) {
+        return;
+    }
+    const int nTick = GAME::Game::GetEntryIndex();
+    const int nKept = nSize < sizeof(g_tLastPacket.aBytes) ? (int)nSize : (int)sizeof(g_tLastPacket.aBytes);
+    if (nKept == g_tLastPacket.nSize && nTick - g_tLastPacket.nTick <= 12 && !memcmp(pBytes, g_tLastPacket.aBytes, nKept)) {
+        g_tLastPacket.nTick = nTick;
+        g_tLastPacket.nRepeats++;
+        return;
+    }
+    FlushRepeats();
+    memcpy(g_tLastPacket.aBytes, pBytes, nKept);
+    g_tLastPacket.nSize = nKept;
+    g_tLastPacket.nTick = nTick;
+
+    char szText[96] = "";
+    const Point tFrom = PlaceOf(pUnit);
+    if (pPacket->cShape == 'p' && nSize >= 5) {
+        uint16_t aAt[2];
+        memcpy(aAt, pBytes + 1, 4);
+        char szWhere[48];
+        Where(szWhere, sizeof(szWhere), tFrom, {aAt[0], aAt[1]});
+        snprintf(szText, sizeof(szText), " %d,%d: %s", aAt[0], aAt[1], szWhere);
+    } else if (pPacket->cShape == 'u' && nSize >= 9) {
+        uint32_t aUnit[2];
+        memcpy(aUnit, pBytes + 1, 8);
+        D2UnitStrc* pTarget = aUnit[0] <= UNIT_MONSTER ? UNIT::CUnit::UnitGetFromId(aUnit[1], (eD2UnitType)aUnit[0]) : nullptr;
+        char szWhere[48] = "";
+        if (pTarget) {
+            Where(szWhere, sizeof(szWhere), tFrom, PlaceOf(pTarget));
+        }
+        snprintf(szText, sizeof(szText), " type %u id %u%s%s", aUnit[0], aUnit[1], pTarget ? ": " : "", szWhere);
+    } else if (pPacket->cShape == 's' && nSize >= 9) {
+        uint32_t aSkill[2];
+        memcpy(aSkill, pBytes + 1, 8);
+        snprintf(szText, sizeof(szText), " %s skill %u, item %d", aSkill[0] >> 31 ? "left" : "right", aSkill[0] & 0x7fffffff, (int)aSkill[1]);
+    } else if (pPacket->cShape == 'h' && nSize >= 9) {
+        uint32_t nArg;
+        memcpy(&nArg, pBytes + 1, 4);
+        snprintf(szText, sizeof(szText), " slot %u skill %d", (nArg >> 16) + 1, (nArg & 0x7fff) == 0x7fff ? -1 : (int)(nArg & 0x7fff));
+    }
+    Trace("packet %s%s", pPacket->szName, szText);
+}
+
+D2NET_SERVER_CLTtoD2GS g_apfnPacket[CCMD_COUNT];
+
+eD2ServerIncomingStatus __fastcall TracedPacket(::SGAMEDATA* pGame, D2UnitStrc* pUnit, char* pBytes, uint32_t nSize) {
+    TracePacket(pUnit, pBytes, nSize);
+    return g_apfnPacket[(uint8_t)pBytes[0]](pGame, pUnit, pBytes, nSize);
+}
+
+// The server runs in this program and on this thread: its handler table shows what reaches it.
+void HookPackets() {
+    for (const Packet& t : kPackets) {
+        if (NET_D2GS_SERVER_INCOMING[t.nId].fpHandler && NET_D2GS_SERVER_INCOMING[t.nId].fpHandler != TracedPacket) {
+            g_apfnPacket[t.nId] = NET_D2GS_SERVER_INCOMING[t.nId].fpHandler;
+            NET_D2GS_SERVER_INCOMING[t.nId].fpHandler = TracedPacket;
+        }
+    }
+}
+
+const char* ModeName(int nMode) {
+    static const char* const kNames[] = {"DT-death", "NU-neutral", "WL-walk", "RN-run", "GH-gethit", "TN-town-neutral", "TW-town-walk",
+                                         "A1-attack", "A2-attack", "BL-block", "SC-cast", "TH-throw", "KK-kick", "S1-skill", "S2-skill",
+                                         "S3-skill", "S4-skill", "DD-dead", "SQ-sequence", "KB-knockback"};
+    return nMode >= 0 && nMode < 20 ? kNames[nMode] : "?";
+}
+
+int FacingAngle() {
+    // The game's 64 directions go round the map, with world +y between 7 and 8.
+    const float fFacing = (D2Common::Units::PathGetCurrentDirection(Player()) - 7.5f) * 5.625f / kDegrees;
+    return AngleOf((int)lroundf(-sinf(fFacing) * 1000), (int)lroundf(cosf(fFacing) * 1000));
+}
+
+int SkillIdOf(D2SkillStrc* pSkill) {
+    return pSkill ? (int)D2Common::Skills::GetSkillId(pSkill, (char*)"PadTestCall.cpp", 0) : -1;
+}
+
+void AppendF(char* szText, size_t nSize, const char* szFormat, ...) {
+    const size_t nLength = strlen(szText);
+    va_list tArgs;
+    va_start(tArgs, szFormat);
+    vsnprintf(szText + nLength, nSize - nLength, szFormat, tArgs);
+    va_end(tArgs);
+}
+
+// Who is there, for the start of a trace.
+void TraceScene() {
+    ServerPlayer tServer;
+    const Point tAt = PlaceOf(Player());
+    int nShown = 0;
+    EachNear([&](D2UnitStrc* pUnit) {
+        const Side eSide = SideOf(tServer, pUnit);
+        if (eSide == kSideNone || nShown >= 40 || Distance(tAt, PlaceOf(pUnit)) > 30) {
+            return;
+        }
+        nShown++;
+        char szWhere[48];
+        Where(szWhere, sizeof(szWhere), tAt, PlaceOf(pUnit));
+        Trace("scene: %s id %d class %d, %s", eSide == kSideEnemy ? "enemy" : eSide == kSideFriend ? "friend" : "corpse", (int)UnitGetId(pUnit),
+              (int)UnitGetClass(pUnit), szWhere);
+    });
+    Trace("scene: %d of them within 30 tiles", nShown);
+}
+
+// The life of every monster near, to report the hits.
+struct Watched {
+    int nGUID;
+    int nLife;
+    bool bDead;
+};
+
+Watched g_aWatched[128];
+int g_nWatched;
+
+void TraceLives() {
+    EachNear([](D2UnitStrc* pUnit) {
+        if (UnitGetType(pUnit) != UNIT_MONSTER || IsTownNpc(pUnit)) {
+            return;
+        }
+        const int nGUID = (int)UnitGetId(pUnit);
+        const bool bDead = UNIT::CUnit::IsActive(pUnit) != 0;
+        const int nLife = bDead ? 0 : LifeOf(pUnit);
+        int i = 0;
+        while (i < g_nWatched && g_aWatched[i].nGUID != nGUID) {
+            i++;
+        }
+        if (i == g_nWatched) {
+            if (g_nWatched < 128) {
+                g_aWatched[g_nWatched++] = {nGUID, nLife, bDead};
+            }
+            return;
+        }
+        Watched& t = g_aWatched[i];
+        if (bDead && !t.bDead) {
+            Trace("monster %d died", nGUID);
+        } else if (!bDead && nLife != t.nLife) {
+            Trace("monster %d life %d -> %d (of the client's scale)", nGUID, t.nLife, nLife);
+        }
+        t.nLife = nLife;
+        t.bDead = bDead;
+    });
+}
+
+void TraceTick() {
+    static char s_szLast[768];
+    D2UnitStrc* pPlayer = Player();
+    const Point tAt = PlaceOf(pPlayer);
+    const int nMode = UnitGetMode(pPlayer);
+    char szText[768] = "";
+    AppendF(szText, sizeof(szText), "at %d,%d face %d mode %s left %d right %d", tAt.nX, tAt.nY, FacingAngle(), ModeName(nMode),
+            SkillIdOf(D2Common::Units::GetLeftSkill(pPlayer)), SkillIdOf(D2Common::Units::GetRightSkill(pPlayer)));
+
+    const bool bMoving = IsMoving(pPlayer);
+    if (!IsStanding(pPlayer) && pPlayer->pPath.pDynamicPath) {
+        D2UnitStrc* pTarget = D2Common::PATH::DynamicPath::GetTargetUnit(pPlayer->pPath.pDynamicPath);
+        const Point tGoal = {pPlayer->pPath.pDynamicPath->tTargetCoord.nX, pPlayer->pPath.pDynamicPath->tTargetCoord.nY};
+        if (!bMoving) {
+            AppendF(szText, sizeof(szText), " use %d", SkillIdOf(D2Common::Units::GetCurrentSkill(pPlayer)));
+        }
+        char szWhere[48];
+        if (pTarget) {
+            Where(szWhere, sizeof(szWhere), tAt, PlaceOf(pTarget));
+            AppendF(szText, sizeof(szText), " target unit %d:%d, %s", (int)UnitGetType(pTarget), (int)UnitGetId(pTarget), szWhere);
+        } else if (tGoal.nX || tGoal.nY) {
+            Where(szWhere, sizeof(szWhere), tAt, tGoal);
+            AppendF(szText, sizeof(szText), " %s %d,%d, %s", bMoving ? "heading to" : "target point", tGoal.nX, tGoal.nY, szWhere);
+        }
+    }
+
+    AppendF(szText, sizeof(szText), " mana %d life %d", D2Common::Stats::StatsEx::GetUnitStat(pPlayer, UNITSTAT_mana, 0) >> 8, LifeOf(pPlayer) >> 8);
+
+    const D2SkillStrc* pRight = D2Common::Units::GetRightSkill(pPlayer);
+    const int nAura = pRight && pRight->pRecord ? pRight->pRecord->aurastate : -1;
+    if (nAura > 0 && D2Common::DATATBLS::ItemStats::StatsGetState(pPlayer, (eD2States)nAura)) {
+        AppendF(szText, sizeof(szText), " aura %d", nAura);
+    } else {
+        AppendF(szText, sizeof(szText), " aura -");
+    }
+
+    AppendF(szText, sizeof(szText), " states");
+    bool bAny = false;
+    for (int i = 1; i < D2Common::ITEMS::Items::sgptDataTable->nTxtStatesSize; i++) {
+        if (D2Common::DATATBLS::ItemStats::StatsGetState(pPlayer, (eD2States)i)) {
+            AppendF(szText, sizeof(szText), "%c%d", bAny ? ',' : ' ', i);
+            bAny = true;
+        }
+    }
+    AppendF(szText, sizeof(szText), "%s friends %d", bAny ? "" : " -", CountSide(kSideFriend));
+
+    if (strcmp(szText, s_szLast)) {
+        snprintf(s_szLast, sizeof(s_szLast), "%s", szText);
+        Trace("%s", szText);
+    }
+    if (g_tLastPacket.nRepeats && GAME::Game::GetEntryIndex() - g_tLastPacket.nTick > 12) {
+        FlushRepeats();
+    }
+    TraceLives();
+}
+
+// trace: turns the trace on; who is near is listed when the steps end.
+Result StepTrace(Run&) {
+    g_bTrace = true;
+    HookPackets();
+    return kPassed;
+}
+
 struct StepEntry {
     const char* szVerb;
     Result (*pfnStep)(Run&);
@@ -1068,6 +1774,9 @@ constexpr StepEntry kSteps[] = {
     {"npc", StepNpc},   {"object", StepObject}, {"cancel", StepCancel},   {"press", StepPress},   {"wait", StepWait},
     {"moor", StepMoor}, {"spawn", StepSpawn},   {"aim", StepAim},         {"target", StepTarget}, {"hold", StepHold},
     {"hit", StepHit},   {"within", StepWithin}, {"finditem", StepFindItem}, {"findnpc", StepFindNpc},
+    {"hero", StepHero}, {"skill", StepSkill},   {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
+    {"dummy", StepDummy}, {"corpse", StepCorpse}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
+    {"trace", StepTrace},
 };
 
 const StepEntry* FindStep(const char* szVerb) {
@@ -1135,20 +1844,27 @@ void PadTestCall() {
             return;
         }
         s_bStarted = true;
+        fprintf(stderr, "PadTest: player class %d\n", (int)UnitGetClass(Player()));
         g_tRun.szNext = s_szTest;
         s_pStep = StartStep();
     }
-    if (!s_pStep) {
-        return;
-    }
 
-    const Result eResult = s_pStep->pfnStep(g_tRun);
-    g_tRun.nTicks++;
-    if (eResult != kRunning) {
-        Log(eResult == kPassed ? "PASS" : eResult == kFailed ? "FAIL" : "not possible here");
-        g_tRun.nFailed += eResult == kFailed;
-        g_tRun.nNotHere += eResult == kNotHere;
-        s_pStep = StartStep();
+    KeepScene();
+    if (s_pStep) {
+        const Result eResult = s_pStep->pfnStep(g_tRun);
+        g_tRun.nTicks++;
+        if (eResult != kRunning) {
+            Log(eResult == kPassed ? "PASS" : eResult == kFailed ? "FAIL" : "not possible here");
+            g_tRun.nFailed += eResult == kFailed;
+            g_tRun.nNotHere += eResult == kNotHere;
+            s_pStep = StartStep();
+            if (!s_pStep && g_bTrace) {
+                TraceScene();
+            }
+        }
+    }
+    if (g_bTrace) {
+        TraceTick();
     }
 }
 
