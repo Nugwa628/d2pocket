@@ -221,7 +221,8 @@ Command LayerCommand(Layer eLayer) {
     return eLayer == kLayerSecond ? kCmdSecondBar : kCmdItemLabels;
 }
 
-// Whether a pad can give eCommand: with a button alone, or in the game with one while another holds its layer.
+// Whether a pad can give eCommand: with a button alone, or in the game with one while another holds its layer. A button that
+// holds the layer itself always gives its own command; the other layer's button gives what is bound to it on this one.
 bool IsReachable(const Settings& tSettings, Command eCommand) {
     for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
         if (tBinding.eButton == kPadNone) {
@@ -233,10 +234,14 @@ bool IsReachable(const Settings& tSettings, Command eCommand) {
         if (ContextOf(eCommand) != kContextGame) {
             continue;  // menus have no layers
         }
+        bool bHeld = false, bHolds = false;
         for (const Binding& tHold : tSettings.aaBindings[LayerCommand(tBinding.eLayer)]) {
-            if (tHold.eButton != kPadNone && tHold.eLayer == kLayerBase && tHold.eButton != tBinding.eButton) {
-                return true;
+            if (tHold.eButton != kPadNone && tHold.eLayer == kLayerBase) {
+                (tHold.eButton == tBinding.eButton ? bHolds : bHeld) = true;
             }
+        }
+        if (bHeld && !bHolds) {
+            return true;
         }
     }
     return false;

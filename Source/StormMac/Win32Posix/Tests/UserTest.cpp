@@ -519,6 +519,29 @@ static void TapPad(const TestPad& tPad, SDL_GamepadButton eButton, int nTimes = 
     }
 }
 
+// Whether the pad logic gives eCommand for one of its buttons, alone or pressed while any other one is held.
+static bool CanPress(const Pad::Settings& tSettings, Pad::Command eCommand) {
+    for (const Pad::Binding& tBinding : tSettings.aaBindings[eCommand]) {
+        for (int nHold = 0; tBinding.eButton != Pad::kPadNone && nHold < Pad::kPadButtonCount; nHold++) {
+            const uint32_t nButton = Pad::ButtonBit(tBinding.eButton), nHeld = Pad::ButtonBit((Pad::PadButton)nHold);
+            const uint32_t anSteps[] = {0, nHeld & ~nButton, nHeld | nButton};
+            Pad::PadLogic* pLogic = Pad::CreatePadLogic();
+            Pad::Intent t = {};
+            for (int i = 0; i < 3; i++) {
+                Pad::PadState tState = {};
+                tState.bConnected = true;
+                tState.nButtons = anSteps[i];
+                Pad::StepPadLogic(pLogic, tState, tSettings, Pad::ContextOf(eCommand), 1000 + 16 * i, &t);
+            }
+            Pad::DestroyPadLogic(pLogic);
+            if (t.nPressed & Pad::CommandBit(eCommand)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // What the remapping screen refuses, driven with a pad: no change may leave the player without a way out.
 static void CheckRemapRules() {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -557,8 +580,113 @@ static void CheckRemapRules() {
     TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
     Check(Is(Pad::kCmdSecondBar, 0, tNone), "and it can be cleared when nothing needed is on it");
 
-    Begin("remap: Second Bar and Item Labels are kept without a layer");
     static constexpr Pad::Command kHolds[] = {Pad::kCmdSecondBar, Pad::kCmdItemLabels};
+    const auto HoldLayer = [&](Pad::Layer eLayer, bool bDown) {
+        if (eLayer == Pad::kLayerSecond) {
+            PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, bDown ? 1.0f : -1.0f);
+        } else {
+            PadSet(tPad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, bDown);
+        }
+        StepScreen();
+    };
+    for (int i = 0; i < 2; i++) {
+        Begin(i ? "remap: Escape on LB and Menu" : "remap: Escape on LT and Menu");
+        const Pad::Layer eLayer = i ? Pad::kLayerLabels : Pad::kLayerSecond;
+        OpenAt(tDefault, Pad::kCmdEscape);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_SOUTH);
+        HoldLayer(eLayer, true);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_START);
+        HoldLayer(eLayer, false);
+        Check(Is(Pad::kCmdEscape, 0, {Pad::kPadMenu, eLayer}), "it can go there");
+        const Pad::Settings tEscape = Pad::GetSettings();
+        OpenAt(tEscape, kHolds[i]);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_SOUTH);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_START);
+        Check(Is(kHolds[i], 1, tNone), "Menu cannot hold that layer as well");
+        Check(CanPress(Pad::GetSettings(), Pad::kCmdEscape), "Escape can still be pressed");
+        OpenAt(tEscape, kHolds[1 - i]);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_SOUTH);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_START);
+        Check(Is(kHolds[1 - i], 1, {Pad::kPadMenu, Pad::kLayerBase}), "but it can hold the other one");
+        Check(CanPress(Pad::GetSettings(), Pad::kCmdEscape), "and Escape can still be pressed");
+    }
+
+    Begin("remap: changes at random are refused exactly when the pad could not give Escape");
+    struct PoolButton {
+        SDL_GamepadButton eSdl;  // SDL_GAMEPAD_BUTTON_INVALID: the left trigger
+        Pad::PadButton ePad;
+    };
+    static constexpr PoolButton kPool[] = {{SDL_GAMEPAD_BUTTON_INVALID, Pad::kPadLT},
+                                           {SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, Pad::kPadLB},
+                                           {SDL_GAMEPAD_BUTTON_LEFT_STICK, Pad::kPadL3},
+                                           {SDL_GAMEPAD_BUTTON_START, Pad::kPadMenu},
+                                           {SDL_GAMEPAD_BUTTON_RIGHT_STICK, Pad::kPadR3}};
+    constexpr int kPoolSize = (int)SDL_arraysize(kPool);
+    const auto SetPool = [&](int i, bool bDown) {
+        if (kPool[i].eSdl == SDL_GAMEPAD_BUTTON_INVALID) {
+            PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, bDown ? 1.0f : -1.0f);
+        } else {
+            PadSet(tPad, kPool[i].eSdl, bDown);
+        }
+        StepScreen();
+    };
+    static constexpr Pad::Command kRows[] = {Pad::kCmdSecondBar, Pad::kCmdItemLabels, Pad::kCmdEscape};
+    Uint64 nSeed = 20261223;
+    int nRow = kRows[0], nRefused = 0, nOnLayer = 0, nWrong = 0;
+    OpenAt(tDefault, kRows[0]);
+    for (int i = 0; i < 200; i++) {
+        const Pad::Settings tBefore = Pad::GetSettings();
+        const Pad::Command eCommand = kRows[SDL_rand_r(&nSeed, 3)];
+        const int nSlot = SDL_rand_r(&nSeed, 2);
+        TapPad(tPad, nRow < eCommand ? SDL_GAMEPAD_BUTTON_DPAD_DOWN : SDL_GAMEPAD_BUTTON_DPAD_UP, abs(eCommand - nRow));
+        nRow = eCommand;
+        TapPad(tPad, nSlot ? SDL_GAMEPAD_BUTTON_DPAD_RIGHT : SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+        Pad::Settings tAsked = tBefore;
+        if (SDL_rand_r(&nSeed, 4) == 0) {
+            tAsked.aaBindings[eCommand][nSlot] = tNone;
+            TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+        } else {
+            // A button, or one while another holds its layer.
+            const auto LayerOf = [&](int n) {
+                const Pad::Command e = Pad::FindBinding(tBefore, Pad::kContextGame, {kPool[n].ePad, Pad::kLayerBase});
+                return e == Pad::kCmdSecondBar ? Pad::kLayerSecond : e == Pad::kCmdItemLabels ? Pad::kLayerLabels : Pad::kLayerBase;
+            };
+            const int nButton = SDL_rand_r(&nSeed, kPoolSize), nHold = SDL_rand_r(&nSeed, kPoolSize);
+            const bool bHold = LayerOf(nButton) == Pad::kLayerBase && LayerOf(nHold) != Pad::kLayerBase;
+            Pad::Binding tBinding = {kPool[nButton].ePad, bHold ? LayerOf(nHold) : Pad::kLayerBase};
+            if (eCommand != Pad::kCmdEscape) {
+                tBinding.eLayer = Pad::kLayerBase;
+            }
+            if (!Pad::SameBinding(tBefore.aaBindings[eCommand][nSlot], tBinding)) {
+                Pad::SetBinding(&tAsked, eCommand, nSlot, tBinding);
+            }
+            TapPad(tPad, SDL_GAMEPAD_BUTTON_SOUTH);
+            if (bHold) {
+                SetPool(nHold, true);
+            }
+            SetPool(nButton, true);
+            SetPool(nButton, false);
+            if (bHold) {
+                SetPool(nHold, false);
+            }
+        }
+        const bool bRefuse = !CanPress(tAsked, Pad::kCmdEscape);
+        const Pad::Settings& tExpected = bRefuse ? tBefore : tAsked;
+        for (int c = 0; c < Pad::kCommandCount; c++) {
+            for (int s = 0; s < Pad::kBindingsPerCommand; s++) {
+                nWrong += !Is((Pad::Command)c, s, tExpected.aaBindings[c][s]);
+            }
+        }
+        nRefused += bRefuse;
+        nOnLayer += !bRefuse && tAsked.aaBindings[Pad::kCmdEscape][0].eLayer != Pad::kLayerBase;
+    }
+    printf("   %d refused, %d taken with Escape on a layer\n", nRefused, nOnLayer);
+    Check(nWrong == 0, "each one went as the pad logic says");
+    Check(nRefused > 10 && nOnLayer > 10, "with enough of both kinds");
+
+    Begin("remap: Second Bar and Item Labels are kept without a layer");
     for (Pad::Command eCommand : kHolds) {
         OpenAt(tDefault, eCommand);
         TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
