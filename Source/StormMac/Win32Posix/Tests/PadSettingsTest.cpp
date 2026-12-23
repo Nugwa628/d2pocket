@@ -338,10 +338,16 @@ void TestLocaleIndependence() {
     const char* szPrev = setlocale(LC_NUMERIC, nullptr);
     std::string sSaved = szPrev ? szPrev : "C";
     const char* const aCommaLocales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"};
+    bool bComma = false;
     for (const char* szLoc : aCommaLocales) {
         if (setlocale(LC_NUMERIC, szLoc) != nullptr) {
+            bComma = true;
             break;
         }
+    }
+    if (!bComma) {
+        printf("SKIPPED %s: no locale with a decimal comma on this machine, so settings were not tested with one\n", __FILE__);
+        return;
     }
 
     Settings tOut;
