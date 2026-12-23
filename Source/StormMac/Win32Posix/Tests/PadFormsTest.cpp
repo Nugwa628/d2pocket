@@ -1112,9 +1112,28 @@ static void TestStickAfterGame() {
     Tap(SDL_GAMEPAD_BUTTON_SOUTH);
     CHECK(Pressed(kOther) == 1, "and A presses there");
     Tilt(0);
+    Hold(300);
     Tilt(1);
     Hold(200);
-    CHECK(!PointerIsAt(314, 418), "once centred, the stick moves it again");
+    CHECK(!PointerIsAt(314, 418), "once rested, the stick moves it again");
+    Tilt(0);
+
+    // The game lets go of everything as it ends, and the pad then reads a held stick as at rest until it next reports.
+    ListScreen();
+    Tilt(1);
+    Pad::ResetPad();
+    AfterGame();
+    Turn();
+    PointAt(314, 309);
+    Hold(100);
+    Tilt(0.98f);  // the held stick reports again
+    Hold(1000);
+    CHECK(PointerIsAt(314, 309), "nor does one that reports again after the game let go of it");
+    Tilt(0);
+    Hold(300);
+    Tilt(1);
+    Hold(200);
+    CHECK(!PointerIsAt(314, 309), "rested and pushed, it moves");
     Tilt(0);
 }
 

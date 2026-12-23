@@ -48,6 +48,8 @@ constexpr uint16_t kSinglePlayerString = 0x13F2;
 constexpr uint16_t kCreateCharString = 0x2A50;  // "Create New Character", on the character list alone
 // A menu loop draws within this of its first turn: it draws every 40 ms.
 constexpr uint64_t kFirstDrawMs = 50;
+// A held stick reports again well within this.
+constexpr uint64_t kStickRestMs = 200;
 // Windows' double-click time: a second press sooner than that was meant for the screen before.
 constexpr uint64_t kNewScreenMs = 500;
 constexpr uint64_t kClicks = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse);
@@ -106,7 +108,8 @@ Screen gScreen;
 
 // Set by Leave: a menu loop has ended, so a game lies between the last screen and the next.
 bool gbAfterLoop;
-bool gbStickWaits;  // the stick has not been centred since
+bool gbStickWaits;  // the stick has not rested since
+uint64_t gnStickMovedMs;
 
 // The controls that get input: the modal box to the list's end, or all of them.
 D2ControlStrc* ActiveForms() {
@@ -741,8 +744,12 @@ void Frame() {
     const bool bInput = Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
     const bool bAfterLoop = gbAfterLoop;
     gbAfterLoop = false;
-    // A stick still held from the game does not drive the menus: it counts again once it has been centred.
-    gbStickWaits = gbStickWaits && (tIntent.fMoveX != 0 || tIntent.fMoveY != 0);
+    // A stick still held from the game does not drive the menus. It counts again once it has rested a while: the game lets go of the pad as it
+    // ends, and a held stick then reads as centred until it next reports.
+    if (bAfterLoop || tIntent.fMoveX != 0 || tIntent.fMoveY != 0) {
+        gnStickMovedMs = nNowMs;
+    }
+    gbStickWaits = gbStickWaits && nNowMs - gnStickMovedMs < kStickRestMs;
     if (gbStickWaits) {
         tIntent.fMoveX = tIntent.fMoveY = 0;
     }
