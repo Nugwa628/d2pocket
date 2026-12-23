@@ -51,6 +51,7 @@ constexpr uint64_t kMessageMs = 4000;
 
 struct Screen {
     bool bOpen;
+    bool bPad;  // one was connected at the last step
     Tab eTab;
     int nRow;
     int nSlot;
@@ -215,9 +216,35 @@ bool IsBound(const Settings& tSettings, Command eCommand) {
     return false;
 }
 
-bool HasDirection(const Settings& tSettings) {
-    return IsBound(tSettings, kCmdMenuUp) || IsBound(tSettings, kCmdMenuDown) || IsBound(tSettings, kCmdMenuLeft) ||
-           IsBound(tSettings, kCmdMenuRight);
+// The command whose button holds eLayer.
+Command LayerCommand(Layer eLayer) {
+    return eLayer == kLayerSecond ? kCmdSecondBar : kCmdItemLabels;
+}
+
+// Whether a pad can give eCommand: with a button alone, or in the game with one while another holds its layer.
+bool IsReachable(const Settings& tSettings, Command eCommand) {
+    for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
+        if (tBinding.eButton == kPadNone) {
+            continue;
+        }
+        if (tBinding.eLayer == kLayerBase) {
+            return true;
+        }
+        if (ContextOf(eCommand) != kContextGame) {
+            continue;  // menus have no layers
+        }
+        for (const Binding& tHold : tSettings.aaBindings[LayerCommand(tBinding.eLayer)]) {
+            if (tHold.eButton != kPadNone && tHold.eLayer == kLayerBase && tHold.eButton != tBinding.eButton) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Either one gets to every row, as the lists go round; left and right do not.
+bool HasUpOrDown(const Settings& tSettings) {
+    return IsReachable(tSettings, kCmdMenuUp) || IsReachable(tSettings, kCmdMenuDown);
 }
 
 // Saves tNew unless it takes away what the menus, or the way back to this screen, cannot do without; false when it was refused.
@@ -225,13 +252,14 @@ bool Accept(const Settings& tNew) {
     const Settings& tOld = GetSettings();
     static constexpr Command kNeeded[] = {kCmdMenuSelect, kCmdMenuBack, kCmdMenuRemap, kCmdEscape};
     for (Command eCommand : kNeeded) {
-        if (IsBound(tOld, eCommand) && !IsBound(tNew, eCommand)) {
-            Say("Refused: %s needs a button", CommandTitle(eCommand));
+        if (IsReachable(tOld, eCommand) && !IsReachable(tNew, eCommand)) {
+            Say(IsBound(tNew, eCommand) ? "Refused: %s could not be pressed" : "Refused: %s needs a button",
+                CommandTitle(eCommand));
             return false;
         }
     }
-    if (HasDirection(tOld) && !HasDirection(tNew)) {
-        Say("Refused: the menus need a direction button");
+    if (HasUpOrDown(tOld) && !HasUpOrDown(tNew)) {
+        Say("Refused: the menus need Up or Down");
         return false;
     }
     s_tScreen.szMessage[0] = '\0';
@@ -243,6 +271,9 @@ bool Accept(const Settings& tNew) {
 
 void Assign(Binding tBinding) {
     Command eCommand = CommandOfRow(s_tScreen.eTab, s_tScreen.nRow);
+    if (eCommand == kCmdSecondBar || eCommand == kCmdItemLabels) {
+        tBinding.eLayer = kLayerBase;  // on a layer it could hold none
+    }
     if (SameBinding(GetSettings().aaBindings[eCommand][s_tScreen.nSlot], tBinding)) {
         return;
     }
@@ -341,7 +372,7 @@ Number NumberOf(Settings* pSettings, int nOption) {
         case kOptTouchSize:
             return {&pSettings->fTouchScale, 10.0f, 5, 15};
         case kOptTouchOpacity:
-            return {&pSettings->fTouchOpacity, 10.0f, 0, 10};
+            return {&pSettings->fTouchOpacity, 10.0f, 2, 10};
         default:
             return {};
     }
@@ -524,8 +555,7 @@ void Button(SDL_Renderer* pRenderer, const SDL_FRect& rc, const char* szText, fl
 
 // The button of the command that holds eLayer; kPadNone when it has none.
 PadButton LayerButton(Layer eLayer) {
-    Command eCommand = eLayer == kLayerSecond ? kCmdSecondBar : kCmdItemLabels;
-    for (const Binding& tBinding : GetSettings().aaBindings[eCommand]) {
+    for (const Binding& tBinding : GetSettings().aaBindings[LayerCommand(eLayer)]) {
         if (tBinding.eButton != kPadNone) {
             return tBinding.eButton;
         }
@@ -820,6 +850,7 @@ void OpenRemapScreen() {
     }
     s_tScreen = {};
     s_tScreen.bOpen = true;
+    s_tScreen.bPad = IsPadConnected();
     LetGo();
 }
 
@@ -842,6 +873,12 @@ void StepRemapScreen(const Intent& tIntent, uint64_t nNowMs) {
     if (!s_tScreen.bOpen) {
         return;
     }
+    bool bPad = IsPadConnected();
+    if (s_tScreen.bPad && !bPad && ActiveDevice() != kDeviceTouch) {
+        CloseRemapScreen();  // nothing is left that works it
+        return;
+    }
+    s_tScreen.bPad = bPad;
     if (s_tScreen.bCapture) {
         StepCaptureWait(nNowMs);
         return;
