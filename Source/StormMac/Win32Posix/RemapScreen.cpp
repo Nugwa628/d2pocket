@@ -220,10 +220,10 @@ bool HasDirection(const Settings& tSettings) {
            IsBound(tSettings, kCmdMenuRight);
 }
 
-// Saves tNew unless it takes away what the menus cannot do without; false when it was refused.
+// Saves tNew unless it takes away what the menus, or the way back to this screen, cannot do without; false when it was refused.
 bool Accept(const Settings& tNew) {
     const Settings& tOld = GetSettings();
-    static constexpr Command kNeeded[] = {kCmdMenuSelect, kCmdMenuBack};
+    static constexpr Command kNeeded[] = {kCmdMenuSelect, kCmdMenuBack, kCmdMenuRemap, kCmdEscape};
     for (Command eCommand : kNeeded) {
         if (IsBound(tOld, eCommand) && !IsBound(tNew, eCommand)) {
             Say("Refused: %s needs a button", CommandTitle(eCommand));
