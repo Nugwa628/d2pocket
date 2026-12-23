@@ -22,6 +22,7 @@
 #include "Source/D2Client/Game/SCmd.h"
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/Game/View.h"
+#include "Source/D2Client/Input/HidePointer.h"
 #include "Source/D2Client/Input/PadGame.h"
 #include "Source/D2Client/Message.h"
 #include "Source/D2Client/Sound/SoundHdr.h"
@@ -929,6 +930,9 @@ void __fastcall InGameDraw(int32_t bSkipCursor) {
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Input::BeginPointerDraw();
+#endif
     D2Win::Src::D2WinPalette::DrawSetOrReloadPalleteMain();
     UI::Path::DrawUpdateMouseWorldOffsets();
     uint32_t eBorderType = UI::Path::DrawGetTypeOfBorder();
@@ -939,6 +943,9 @@ void __fastcall InGameDraw(int32_t bSkipCursor) {
     UI::Draw::DrawUI(D2GameView);
     D2Win::Src::D2WinMain::RendererDrawOutOfGameScene();
     UI::ui::Unknown4(10, 10);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    bSkipCursor |= !Input::EndPointerDraw();
+#endif
     if (!bSkipCursor) {
       Cursor::DrawCursor();
     }
