@@ -431,6 +431,76 @@ static bool Step(Pad::Intent* pIntent, Pad::Context eContext = Pad::kContextGame
     return Pad::ReadIntent(eContext, Pad::NowMs(), pIntent);
 }
 
+// Opening and closing the remapping screen lets go of what is held: nothing held on one side acts on the other.
+static void CheckRemapHeld() {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    const UINT kLDown = 0x0201, kLUp = 0x0202, kKeyDown = 0x0100, kKeyUp = 0x0101;
+    const Pad::MenuView tView = {"test", Pad::kDpadSnap, false, nullptr, 0, -1};
+    Pad::Intent t;
+    const auto CountLog = [](UINT uMsg) {
+        int nCount = 0;
+        for (int i = 0; i < s_nLog; i++) {
+            nCount += s_aLog[i].uMsg == uMsg;
+        }
+        return nCount;
+    };
+    const auto Menu = [&] {
+        Step(&t, Pad::kContextMenu);
+        Pad::StepMenu(t, tView, Pad::NowMs());
+        Drain();
+    };
+    const auto Screen = [&] {
+        Step(&t, Pad::kContextMenu);
+        Pad::StepRemapScreen(t, Pad::NowMs());
+        Drain();
+    };
+    TestPad tPad = AttachPad();
+    Menu();
+    for (int k = 0; k < 2; k++) {
+        const SDL_GamepadButton e = k ? SDL_GAMEPAD_BUTTON_NORTH : SDL_GAMEPAD_BUTTON_SOUTH;
+        const UINT uDown = k ? kKeyDown : kLDown, uUp = k ? kKeyUp : kLUp;
+        Begin(k ? "remap: Y held as it opens" : "remap: A held as it opens");
+        PadSet(tPad, e, true);
+        Menu();
+        Check(CountLog(uDown) == 1 && CountLog(uUp) == 0, "held in the menu");
+        Pad::OpenRemapScreen();
+        Drain();
+        Check(CountLog(uUp) == 1, "let go by the opening");
+        Screen();
+        Screen();
+        PadSet(tPad, e, false);
+        Screen();
+        Check(Pad::IsRemapScreenOpen() && CountLog(uDown) == 1, "the held button does nothing on the screen");
+        // Held again inside, and closed with B while both are down.
+        PadSet(tPad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, true);
+        Screen();
+        PadSet(tPad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, false);
+        Screen();
+        if (k) {
+            PadSet(tPad, e, true);
+            Screen();
+        }
+        PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, true);
+        Screen();
+        Check(!Pad::IsRemapScreenOpen(), "B closes");
+        s_nLog = 0;
+        Menu();
+        Menu();
+        Check(CountLog(kLDown) + CountLog(kLUp) + CountLog(kKeyDown) + CountLog(kKeyUp) == 0, "nothing held inside comes out");
+        PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, false);
+        PadSet(tPad, e, false);
+        Menu();
+        s_nLog = 0;
+        PadSet(tPad, e, true);
+        Menu();
+        Check(CountLog(uDown) == 1, "the next press works");
+        PadSet(tPad, e, false);
+        Menu();
+        Check(CountLog(uUp) == 1, "and its release");
+    }
+    DetachPad(tPad);
+}
+
 static void CheckPads() {
     // The dummy driver focuses no window, and SDL drops a press then.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -1335,6 +1405,7 @@ static int RunTests() {
     Drain();
 
     CheckDevices();
+    CheckRemapHeld();
     CheckPads();
     CheckPadState();
     CheckReset();
