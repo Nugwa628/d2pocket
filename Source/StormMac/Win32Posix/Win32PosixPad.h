@@ -487,6 +487,7 @@ struct TouchControl {
     bool bFinger;       // a finger is on it: only that keeps the other devices out
     float fKnobX;       // the stick's knob from the centre, -1 to 1
     float fKnobY;
+    bool bMain;         // the large button, whatever it does now: with the second bar on it is a skill
 };
 
 constexpr int kMaxTouchControls = 32;
@@ -560,6 +561,17 @@ inline bool IsTouchCommandShown(Command eCommand) {
     }
     return false;
 }
+// Whether the large button is on the screen now: the game then hides what lies under it.
+inline bool IsTouchMainShown() {
+    TouchControl aControls[kMaxTouchControls];
+    const int nControls = GetTouchControls(aControls, kMaxTouchControls);
+    for (int i = 0; i < nControls; i++) {
+        if (aControls[i].bMain) {
+            return true;
+        }
+    }
+    return false;
+}
 // Whether a finger off the controls is the mouse now: the game's own selection and clicks then apply, as with a mouse.
 bool IsTouchPointerDown();
 // Lifts every finger: called on focus loss.
@@ -572,10 +584,17 @@ struct TouchView {
     bool bNewStats;   // the game would show its own button for them
     bool bNewSkills;
     int nArmSlot;  // the slot to arm when the list opens, -1 for none
+    PadRect rcUse;  // game pixels, the belt while no panel is open: a tap in it is the right button's click, which drinks. Empty for none
     char aszSlots[kTouchSlots][32];  // the name of the skill in each slot, UTF-8; empty for an empty slot
 };
 // Holds for the next ReadTouchIntent and no longer, so the game sets it every frame and the front end has none of it.
 void SetTouchView(const TouchView& tView);
+// Which screens, boxes and menus are open, as any number that changes with them; the game and the front end set it every frame. A finger's click
+// counts only on the screen the finger came down on, and in menus not in the first kNewScreenMs of one.
+constexpr uint64_t kNewScreenMs = 500;
+void SetTouchScreen(uint64_t nScreen);
+// The game's picture was drawn, so what the game finds while it draws (item labels) goes with where the pointer is; DrawOverlay calls it.
+void NoteFrameDrawn();
 const char* TouchSlotName(int nSlot);  // of the last view; never NULL
 int GetTouchSlot();  // the armed slot, -1 for none
 // A menu tap in the step that moves the pointer to it (game pixels); its click comes in the next one. bTake: no click follows.
