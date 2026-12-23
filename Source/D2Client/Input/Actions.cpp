@@ -347,7 +347,14 @@ UseResult UseSkill(D2UnitStrc* pPlayer, const Aim& tAim, uint32_t nTick) {
         return kUseOver;
     }
     SkillPlace tPlace;
-    if (!PlaceSkill(pPlayer, tInfo, tAim, &s_tPress.tTarget, &tPlace)) {
+    const UnitRef tBefore = s_tPress.tTarget;
+    const bool bPlaced = PlaceSkill(pPlayer, tInfo, tAim, &s_tPress.tTarget, &tPlace);
+    // A press used on an item or object ends with it: held Telekinesis must not go on to an enemy.
+    if (s_tPress.bTaken && (tBefore.nType == UNIT_ITEM || tBefore.nType == UNIT_OBJECT) &&
+        (s_tPress.tTarget.nType != tBefore.nType || s_tPress.tTarget.nGUID != tBefore.nGUID)) {
+        return kUseOver;
+    }
+    if (!bPlaced) {
         if (!s_tPress.bTaken) {
             UNIT::UnitSnd::PlayPlayerSound(pPlayer, kSoundCannot);
         }
