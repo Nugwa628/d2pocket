@@ -2853,7 +2853,7 @@ void __stdcall DrawPartyMessages() {
     ScreenMessage_t* pMessage = gTextState.tScreenPartyMessages.pHead;
     int32_t nScreenX = 15;
     if (ui::GetUIFlag(UI_NEWSTATS) || ui::GetUIFlag(UI_QUESTLOG)) {
-      nScreenX = 100 + WideArtOffsetX();
+      nScreenX = 100;
     }
 
     if (pMessage) {

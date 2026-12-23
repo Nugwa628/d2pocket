@@ -111,6 +111,22 @@ void __stdcall DrawBorderClassic() {
     D2gfx::D2GFX::DrawImage(&sGfxData, 0x240, Inv::ScreenSizeY - 0x30, -1, DRAW_SOLID, nullptr);
 }
 
+// The lower piece of a side line. In the wide view the outer skill labels (first line at y 0x19a) cross it, so it ends above them.
+static inline void DrawLowerSideXpac(D2GfxDataStrc* pGfxData, int nX) {
+#if D2_BACKEND_POSIX
+    if (WideArtOffsetX() > 0) {
+      D2GfxTileRectStrc sClipRect;
+      sClipRect.nX0 = 0;
+      sClipRect.nX1 = ui::ScreenSizeX;
+      sClipRect.nY0 = 0;
+      sClipRect.nY1 = 0x180;
+      D2gfx::D2GFX::DrawSprite6(pGfxData, nX, 0x200, &sClipRect, DRAW_SOLID);
+      return;
+    }
+#endif
+    D2gfx::D2GFX::DrawImage(pGfxData, nX, 0x200, -1, DRAW_SOLID, nullptr);
+}
+
 void __stdcall DrawBorderXpac() {
     D2GfxDataStrc sGfxData;
     memset(&sGfxData, 0, sizeof(sGfxData));
@@ -119,7 +135,7 @@ void __stdcall DrawBorderXpac() {
     sGfxData.nFrameNumber = 0;
     D2gfx::D2GFX::DrawImage(&sGfxData, WideArtOffsetX(), 0x100, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 1;
-    D2gfx::D2GFX::DrawImage(&sGfxData, WideArtOffsetX(), 0x200, -1, DRAW_SOLID, nullptr);
+    DrawLowerSideXpac(&sGfxData, WideArtOffsetX());
     sGfxData.nFrameNumber = 2;
     D2gfx::D2GFX::DrawImage(&sGfxData, 0x42 + WideArtOffsetX(), 0x14, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 3;
@@ -129,7 +145,7 @@ void __stdcall DrawBorderXpac() {
     sGfxData.nFrameNumber = 5;
     D2gfx::D2GFX::DrawImage(&sGfxData, 0x30c + WideArtOffsetX(), 0x100, -1, DRAW_SOLID, nullptr);
     sGfxData.nFrameNumber = 6;
-    D2gfx::D2GFX::DrawImage(&sGfxData, 0x30c + WideArtOffsetX(), 0x200, -1, DRAW_SOLID, nullptr);
+    DrawLowerSideXpac(&sGfxData, 0x30c + WideArtOffsetX());
 }
 
 // Same as DrawDarkOverlay 00494eb0: the two bodies are byte-identical apart
