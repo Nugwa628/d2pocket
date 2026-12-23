@@ -244,6 +244,7 @@ static TouchControl MakeControl(int nId, TouchShape eShape, Command eCmd, float 
                                 float fHalfH, const char* szLabel) {
     TouchControl tCtrl = {};
     tCtrl.nId = nId;
+    tCtrl.bMain = nId == kIdMain;
     tCtrl.eShape = eShape;
     tCtrl.eCommand = eCmd;
     tCtrl.fX = fX;

@@ -1789,6 +1789,38 @@ static void TestSkillSlots() {
     PAD_CHECK(t.tPtr.bClick && ArmedTouchSlot(t.pLogic) == -1);
 }
 
+// The large button is marked as such whatever it does, with and without II.
+static void TestMainButton() {
+    Rig t(MakePhoneWideLayout());
+    const TouchControl* pAct = t.Find(kCmdInteract);
+    const TouchControl* pSecond = t.Find(kCmdSecondBar);
+    PAD_CHECK(pAct && pSecond && pAct->bMain);
+    if (!pAct || !pSecond) {
+        return;
+    }
+    const float fMx = pAct->fX, fMy = pAct->fY, fSx = pSecond->fX, fSy = pSecond->fY;
+    for (int nRound = 0; nRound < 3; ++nRound) {  // as laid out, with II, without it again
+        int nMain = 0;
+        for (int i = 0; i < t.nCtrls; ++i) {
+            if (t.aCtrls[i].bMain) {
+                ++nMain;
+                PAD_CHECK(t.aCtrls[i].fX == fMx && t.aCtrls[i].fY == fMy);
+                PAD_CHECK((t.aCtrls[i].eCommand == kCmdInteract) == (nRound != 1));
+            }
+        }
+        PAD_CHECK(nMain == 1);
+        t.Down(1, fSx, fSy);
+        t.Step();
+        t.Up(1, fSx, fSy);
+        t.Step();
+    }
+    t.eContext = kContextMenu;
+    t.Step();
+    for (int i = 0; i < t.nCtrls; ++i) {
+        PAD_CHECK(!t.aCtrls[i].bMain);
+    }
+}
+
 }  // namespace
 
 void TestPadTouch() {
@@ -1810,6 +1842,7 @@ void TestPadTouch() {
     TestPointerQueueLeftovers();
     TestGear();
     TestSkillSlots();
+    TestMainButton();
 }
 
 #else

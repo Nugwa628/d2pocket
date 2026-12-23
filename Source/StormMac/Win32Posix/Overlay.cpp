@@ -1118,7 +1118,7 @@ void Control(const Pad::TouchControl& tControl, int nOutputHeight, float fOpacit
     const float fR = tControl.fHalfWidth;
     switch (tControl.eShape) {
     case Pad::kTouchCircle: {
-        const bool bMain = tControl.eCommand == Pad::kCmdInteract;
+        const bool bMain = tControl.bMain;
         Face(fX, fY, fR, bMain ? tLook.fRim * 1.8f : tLook.fRim, tLook);
         if (bMain) {
             Ring(fX, fY, fR * 0.83f, SDL_max(1.0f, tLook.fRim * 0.6f), Fade(kGold, tLook.fRimAlpha * 0.65f));
