@@ -33,6 +33,9 @@
 #include "Source/Fog/Fog.h"
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+#endif
 #include "Source/D2Client/UI/MiniPanel.data.h"
 #include "Source/D2Client/UI/Panel.data.h"
 #include "Source/D2Client/UI/Party.data.h"
@@ -2262,5 +2265,47 @@ D2UiPartyStrc * __fastcall FindUiParty(int32_t nRosterGUID) {
 }
 
 static void * keep_00498c10 = (0 ? (CmdUseBeltSlot(*(int *)0), (void *)0) : (void *)0);
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadListBeltBoxes(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || nMax <= 0 || !UNIT::Player::GetPlayerUnitUI() || GAME::Game::GetExitFlag3() || UNIT::Player::IsPlayerDead()) {
+      return 0;
+    }
+
+    D2BeltsTxt sBeltsTxt;
+    sGetBeltsLine(&sBeltsTxt);
+    int nBoxes = (int)(uint8_t)sBeltsTxt.nBoxes;
+    if (nBoxes > (int)_countof(sBeltsTxt.beltBoxes)) {
+      nBoxes = (int)_countof(sBeltsTxt.beltBoxes);
+    }
+    if (!((gnPanelBeltRowsExpanded || ui::GetUIFlag(UI_BELTROWS)) && !ui::GetUIFlag(UI_ESCMENU)) && nBoxes > 4) {
+      nBoxes = 4;
+    }
+
+    int nCount = 0;
+    for (int nBoxId = 0; nBoxId < nBoxes && nCount < nMax; ++nBoxId) {
+      D2BeltsEntryStrc sInvRect;
+      sGetBeltBoxRect(&sInvRect.nLeft, nBoxId);
+      pItems[nCount].rc = {sInvRect.nLeft, sInvRect.nTop, sInvRect.nRight + 1, sInvRect.nBottom + 1};
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapBelt;
+      pItems[nCount].nId = nBoxId;
+      ++nCount;
+    }
+    return nCount;
+}
+
+void PadUseBelt(int nColumn, BOOL bToMercenary) {
+    if (nColumn < 0 || nColumn >= 4 || GAME::Game::GetExitFlag3() || UNIT::Player::IsPlayerDead() || gabBeltSlotHasItem[nColumn] != 1) {
+      return;
+    }
+
+    D2UnitStrc* pUnit = UNIT::Player::GetPlayerUnitUI();
+    if (!pUnit || !pUnit->pInventory) {
+      return;
+    }
+
+    sClickBeltRight((uint32_t)nColumn, pUnit, pUnit->pInventory, bToMercenary ? 1 : 0);
+}
+#endif
 
 } // namespace D2Client::UI::Panel

@@ -22,6 +22,9 @@
 #include "Source/D2gfx/D2gfx.public.h"
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+#endif
 #include "Source/D2Client/Game/Game.data.h"
 #include "Source/D2Common/Units/Units.inline.h"
 #include "Source/D2Common/Skills/Skills.twin.inline.h"
@@ -2131,6 +2134,107 @@ void __stdcall SPELLSEL_ResetAndLayoutGrids() {
     DrawRightSkillGrid(0);
     DrawLeftSkillGridWithTooltips();
     DrawRightSkillGridWithTooltips();
+}
+#endif
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadListSkillTree(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || nMax <= 0 || !ui::GetUIFlag(UI_SKILLTREE)) {
+      return 0;
+    }
+
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    if (!pPlayer) {
+      return 0;
+    }
+
+    uint32_t nClassId = UnitGetClass(pPlayer);
+    int nSkillCount = D2Common::Skills::AmountOfSkillsByClassId(nClassId);
+    int nCount = 0;
+    for (int i = 0; i < nSkillCount && nCount < nMax; ++i) {
+      eD2Skills eSkill = D2Common::Skills::GetClassSkillByIndex(nClassId, i);
+      if (!D2Common::Skills::GetLine(eSkill)) {
+        continue;
+      }
+      D2SkillDescTxt* pSkillDesc = D2Common::Skills::GetSkillDescription(eSkill);
+      if (!pSkillDesc || nSkillTreeActiveTab != pSkillDesc->skillpage) {
+        continue;
+      }
+      int32_t nRowY = sGetSkillTreeRowOffset(pSkillDesc->skillrow);
+      int32_t nColumnX = sGetSkillTreeColumnOffset(pSkillDesc->skillcolumn);
+      if (!nRowY || !nColumnX) {
+        continue;
+      }
+      pItems[nCount].rc = {nColumnX + 1, nRowY - 0x30 + 1, nColumnX + 0x30, nRowY};
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapSkill;
+      pItems[nCount].nId = (int)eSkill;
+      ++nCount;
+    }
+
+    // Tabs ordered top to bottom (pages 3, 2, 1) matching InputSkillTreeLeftClick's bounds.
+    int nTabLeft = ui::ScreenSizeX - Inv::gnPanelOffsetX - 0x58;
+    int nTabRight = ui::ScreenSizeX - Inv::gnPanelOffsetX + 1;
+    int nBaseY = Inv::ScreenSizeY + Inv::gnPanelOffsetY;
+    const ::Win32Posix::Pad::PadRect aTabRects[3] = {
+      {nTabLeft, nBaseY - 0x174 + 1, nTabRight, nBaseY - 0x109},
+      {nTabLeft, nBaseY - 0x108 + 1, nTabRight, nBaseY - 0x9d},
+      {nTabLeft, nBaseY - 0x9c + 1, nTabRight, Inv::ScreenSizeY - 0x31},
+    };
+    for (int nTab = 0; nTab < 3 && nCount < nMax; ++nTab) {
+      pItems[nCount].rc = aTabRects[nTab];
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapTab;
+      pItems[nCount].nId = nTab;
+      ++nCount;
+    }
+    return nCount;
+}
+
+int PadGetSkillTreeTab() {
+    if (!ui::GetUIFlag(UI_SKILLTREE) || nSkillTreeActiveTab < 1 || nSkillTreeActiveTab > 3) {
+      return -1;
+    }
+    return 3 - nSkillTreeActiveTab;
+}
+
+int PadListSkillList(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || nMax <= 0 || !ui::GetUIFlag(UI_SKILLSELECT)) {
+      return 0;
+    }
+
+    int nGridCount = (int)gSpellSelGridRegion.sGridIndex[0];
+    if (nGridCount > (int)_countof(gSpellSelGridRegion.aSkillGrid)) {
+      nGridCount = (int)_countof(gSpellSelGridRegion.aSkillGrid);
+    }
+
+    int nCount = 0;
+    for (int i = 0; i < nGridCount && nCount < nMax; ++i) {
+      int nSlotX = gSpellSelGridRegion.aSkillGrid[i];
+      int nSlotY = gSpellSelGridRegion.aSkillGridRow2[i];
+      pItems[nCount].rc = {nSlotX, nSlotY - 0x30, nSlotX + 0x30 + 1, nSlotY + 1};
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapSkill;
+      pItems[nCount].nId = gSpellSelGridRegion.aLeftHandSlots[i];
+      ++nCount;
+    }
+    return nCount;
+}
+
+BOOL PadGetSkillSlot(int nSlot, PadSkillSlot* pSlot) {
+    if (nSlot < 0 || nSlot >= (int)_countof(gSpellSelectionSkillIDs)) {
+      if (pSlot) {
+        pSlot->nSkillId = -1;
+        pSlot->nOwnerGUID = -1;
+        pSlot->bLeftHand = FALSE;
+      }
+      return FALSE;
+    }
+
+    if (pSlot) {
+      pSlot->nSkillId = gSpellSelectionSkillIDs[nSlot];
+      // Misnamed decompiler arrays: LeftSkillBindings holds owner GUID, RightSkillBindings holds 1 for left hand.
+      pSlot->nOwnerGUID = gSpellSelLeftSkillBindings[nSlot];
+      pSlot->bLeftHand = gSpellSelRightSkillBindings[nSlot] == 1 ? TRUE : FALSE;
+    }
+    return sIsSkillSlotValid(nSlot) ? TRUE : FALSE;
 }
 #endif
 

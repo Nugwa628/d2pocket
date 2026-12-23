@@ -27,6 +27,9 @@ extern int gWaypointPhasePad0, gWaypointPhasePad1, gWaypointPhasePad2, gWaypoint
 #include "Source/D2gfx/D2gfx.public.h"
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -661,5 +664,83 @@ void __stdcall InputWaypointMouseDown(D2UIMouseMsgStrc * pMsg) {
 }
 
 static void * keep_0049c470 = (0 ? (IsOnCloseButton(*(int *)0, *(int *)0), (void *)0) : (void *)0);
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static bool sPadIsActUnlocked(int nAct, bool bIsExpansion) {
+    if (nAct == 0 || nAct == (int)WaypointCurrentSelectedAct) {
+      return true;
+    }
+    D2BitBufferStrc* pQuest = npcmenu::GetQuestInfo();
+    if (!pQuest || !D2Common::QuestRecord::GetQuestState(pQuest, QUEST_AbleGoToAct2, QUESTSTATE_Completed)) {
+      return false;
+    }
+    if (nAct >= 2 && !D2Common::QuestRecord::GetQuestState(pQuest, QUEST_AbleGoToAct3, QUESTSTATE_Completed)) {
+      return false;
+    }
+    if (nAct >= 3 && !D2Common::QuestRecord::GetQuestState(pQuest, QUEST_AbleGoToAct4, QUESTSTATE_Completed)) {
+      return false;
+    }
+    if (nAct >= 4 && (!bIsExpansion || !D2Common::QuestRecord::GetQuestState(pQuest, QUEST_AbleGoToAct5, QUESTSTATE_Completed))) {
+      return false;
+    }
+    return true;
+}
+
+int PadListWaypoints(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || nMax <= 0 || !ui::GetUIFlag(UI_WAYPOINT)) {
+      return 0;
+    }
+
+    int nOffX = Inv::gnPanelOffsetX;
+    int nOffY = -Inv::gnPanelOffsetY;
+    int nCount = 0;
+
+    for (int nIndex = 0; nIndex < (int)_countof(gaWaypointListEntries) && nCount < nMax; ++nIndex) {
+      if (!gaWaypointListEntries[nIndex].bActivated) {
+        continue;
+      }
+      int nHitX = gaWaypointRowLayout[nIndex].nHitX + nOffX;
+      int nHitY = gaWaypointRowLayout[nIndex].nHitY + nOffY;
+      pItems[nCount].rc = {nHitX + 1, nHitY + 1, nHitX + 0x118, nHitY + 0x1e};
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapRow;
+      pItems[nCount].nId = nIndex;
+      ++nCount;
+    }
+
+    bool bIsExpansion = Fog::D2CheckExpansionGame() && GAME::Game::CheckExpansion();
+    int nActCount = bIsExpansion ? 5 : 4;
+    if (nActCount > gnWaypointActCount) {
+      nActCount = gnWaypointActCount;
+    }
+    int nTabWidth = bIsExpansion ? 0x40 : 0x50;
+    for (int nAct = 0; nAct < nActCount && nCount < nMax; ++nAct) {
+      if (!sPadIsActUnlocked(nAct, bIsExpansion)) {
+        continue;
+      }
+      int nLeft = nAct * nTabWidth + nOffX;
+      int nRight = (nAct + 1) * nTabWidth + nOffX + (nAct == nActCount - 1 ? 1 : 0);
+      pItems[nCount].rc = {nLeft, nOffY, nRight, 0x1e + nOffY + 1};
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapTab;
+      pItems[nCount].nId = nAct;
+      ++nCount;
+    }
+
+    if (nCount < nMax) {
+      pItems[nCount].rc = {0x111 + nOffX, 0x183 + nOffY, 0x134 + nOffX + 1, 0x1a4 + nOffY + 1};
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapButton;
+      pItems[nCount].nId = 0;
+      ++nCount;
+    }
+
+    return nCount;
+}
+
+int PadGetWaypointTab() {
+    if (!ui::GetUIFlag(UI_WAYPOINT)) {
+      return -1;
+    }
+    return (int)WaypointCurrentSelectedAct;
+}
+#endif
 
 } // namespace D2Client::UI::Waypoint

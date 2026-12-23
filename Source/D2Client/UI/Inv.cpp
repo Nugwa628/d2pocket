@@ -39,6 +39,9 @@
 #include "Source/globals/globals.h"
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+#endif
 #include "Source/D2Client/UI/Help.data.h"
 #include "Source/D2Client/UI/Inv.data.h"
 #include "Source/D2Client/UI/Panel.data.h"
@@ -9287,6 +9290,36 @@ static void * keep_00487ba0 = (0 ? (sHandleShopAction(*(DWORD *)0, *(D2UnitStrc 
 static void * keep_0048b640 = (0 ? (GetMercenaryUnit(), (void *)0) : (void *)0);
 static void * keep_00487da0 = (0 ? (SetNpcButtonRepairAll(*(int32_t *)0), (void *)0) : (void *)0);
 static void * keep_00487de0 = (0 ? (SetNpcButtonRepair(*(int32_t *)0), (void *)0) : (void *)0);
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadListBodySlots(::Win32Posix::Pad::SnapItem* pItems, int nMax, BOOL bMercenary) {
+    if (!pItems || nMax <= 0 || !UNIT::Player::GetPlayerUnitUI()) {
+      return 0;
+    }
+    if (bMercenary) {
+      if (!ui::GetUIFlag(UI_MERCINV) || !GAME::Game::CheckExpansion() || !GetMercenaryUnit()) {
+        return 0;
+      }
+    } else if (!ui::GetUIFlag(UI_INVENTORY) && !ui::GetUIFlag(UI_MPTRADE) && !ui::GetUIFlag(UI_STASH) && !ui::GetUIFlag(UI_NPCSHOP) && !ui::GetUIFlag(UI_ANVIL) && !ui::GetUIFlag(UI_CUBE)) {
+      return 0;
+    }
+
+    InitializeiInventoryPages();
+    const D2InventoryEntryStrc* pSlots = bMercenary ? gaHirelingBodySlotScreenCoords : gaPlayerBodySlotScreenCoords;
+    int nCount = 0;
+    for (int i = 1; i < (int)_countof(gaPlayerBodySlotScreenCoords) && nCount < nMax; ++i) {
+      // Unused hireling slots keep nLeft == nRight even after WideArtOffsetX() shifts both.
+      if ((bMercenary && pSlots[i].nLeft <= 0) || pSlots[i].nRight <= pSlots[i].nLeft || pSlots[i].nBottom <= pSlots[i].nTop) {
+        continue;
+      }
+      pItems[nCount].rc = {pSlots[i].nLeft, pSlots[i].nTop, pSlots[i].nRight + 1, pSlots[i].nBottom + 1};
+      pItems[nCount].eGroup = ::Win32Posix::Pad::kSnapBody;
+      pItems[nCount].nId = i;
+      ++nCount;
+    }
+    return nCount;
+}
+#endif
 
 } // namespace D2Client::UI::Inv
 
