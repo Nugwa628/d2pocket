@@ -22,23 +22,44 @@
 #if defined(__APPLE__)
 #include <mach-o/dyld.h>
 #endif
+#if defined(__ANDROID__)
+#include <SDL3/SDL.h>
+#endif
 
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 
 namespace Win32Posix {
 
 std::string HomeDir() {
+#ifdef __ANDROID__
+    const char* szInternal = getenv("D2POCKET_INTERNAL_DIR");
+    if (!szInternal || !*szInternal) {
+        szInternal = SDL_GetAndroidInternalStoragePath();
+    }
+    std::string s = szInternal && *szInternal ? szInternal : "";
+    if (s.empty()) {
+        const char* szHome = getenv("HOME");
+        s = szHome && *szHome ? szHome : "/data/local/tmp";
+    }
+    while (s.size() > 1 && s.back() == '/') {
+        s.pop_back();
+    }
+    return s;
+#else
     const char* szHome = getenv("HOME");
     if (szHome && *szHome) {
         return szHome;
     }
     struct passwd* pEntry = getpwuid(getuid());
     return pEntry && pEntry->pw_dir ? pEntry->pw_dir : "/tmp";
+#endif
 }
 
 std::string AppSupportDir() {
 #if defined(__APPLE__)
     return HomeDir() + "/Library/Application Support";
+#elif defined(__ANDROID__)
+    return HomeDir();
 #else
     const char* szData = getenv("XDG_DATA_HOME");
     return szData && *szData ? std::string(szData) : HomeDir() + "/.local/share";
@@ -189,6 +210,7 @@ const std::string& InstallDir() {
 
 namespace {
 
+#if !defined(__ANDROID__)
 // The directory the game data is looked for in beside the program: the one holding the .app
 // when the executable runs from a bundle (X.app/Contents/MacOS/X), else the executable's own.
 // Empty when the executable's path is not known.
@@ -218,6 +240,7 @@ std::string ExecutableNeighbourDir() {
     }
     return s;
 }
+#endif
 
 std::string RealDir(const std::string& sDir) {
     std::string s = StripTrailingSlash(sDir);
@@ -231,6 +254,18 @@ std::string& MpqDirSlot() {
         if (szEnv && *szEnv) {
             return RealDir(szEnv);
         }
+#ifdef __ANDROID__
+        const char* szExt = getenv("D2POCKET_EXTERNAL_DIR");
+        if (!szExt || !*szExt) {
+            szExt = SDL_GetAndroidExternalStoragePath();
+        }
+        if (szExt && *szExt) {
+            std::string sExt = StripTrailingSlash(szExt);
+            MakeDirs(sExt);
+            return RealDir(sExt);
+        }
+        return InstallDir();
+#else
         std::string sBeside = ExecutableNeighbourDir();
         if (!sBeside.empty() && HasGameData(sBeside)) {
             return RealDir(sBeside);
@@ -243,6 +278,7 @@ std::string& MpqDirSlot() {
             return RealDir(szValue[0] == '/' ? std::string(szValue) : Path_ToPosix(szValue));
         }
         return InstallDir();
+#endif
     }();
     return sDir;
 }
@@ -382,8 +418,22 @@ const char* POSIX_SettingsFile(void) {
 }
 
 DWORD GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer) {
+#ifdef __ANDROID__
+    const char* szCache = getenv("D2POCKET_CACHE_DIR");
+    if (!szCache || !*szCache) {
+        szCache = SDL_GetAndroidCachePath();
+    }
+    std::string sDir;
+    if (szCache && *szCache) {
+        sDir = StripTrailingSlash(szCache);
+    } else {
+        sDir = InstallDir() + "/tmp";
+        MakeDirs(sDir);
+    }
+#else
     const char* szTmp = getenv("TMPDIR");
     std::string sDir = StripTrailingSlash(szTmp && *szTmp ? szTmp : "/tmp");
+#endif
     char szReal[PATH_MAX];
     if (realpath(sDir.c_str(), szReal)) {
         sDir = szReal;

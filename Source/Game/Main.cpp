@@ -1909,9 +1909,90 @@ extern "C" int32_t __stdcall WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstanc
 #endif
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX && D2_TARGET_CLIENT
+#ifdef __ANDROID__
+#include <SDL3/SDL_main.h>
+#include <android/log.h>
+#include <cerrno>
+#include <cstdio>
+#include <mutex>
+#include <thread>
+#include <unistd.h>
+
+extern "C" void POSIX_SetAndroidCommandLine(int argc, char** argv);
+extern "C" void D2RunCppStaticInitializers(void);
+
+// Pipe stdout/stderr to logcat once so re-entering SDL_main in the same process does not stack threads.
+static void StartAndroidLogPipe() {
+    static std::once_flag s_tLogOnce;
+    std::call_once(s_tLogOnce, [] {
+        int aPipe[2];
+        if (pipe(aPipe) != 0) {
+            return;
+        }
+        fflush(stdout);
+        fflush(stderr);
+        if (dup2(aPipe[1], STDOUT_FILENO) < 0 || dup2(aPipe[1], STDERR_FILENO) < 0) {
+            close(aPipe[0]);
+            close(aPipe[1]);
+            return;
+        }
+        if (aPipe[1] > STDERR_FILENO) {
+            close(aPipe[1]);
+        }
+        setvbuf(stdout, nullptr, _IOLBF, 0);
+        setvbuf(stderr, nullptr, _IOLBF, 0);
+        int nReadFd = aPipe[0];
+        std::thread([nReadFd]() {
+            char szChunk[512];
+            char szLine[1024];
+            size_t nLine = 0;
+            for (;;) {
+                ssize_t nRead = read(nReadFd, szChunk, sizeof(szChunk));
+                if (nRead < 0) {
+                    if (errno == EINTR) {
+                        continue;
+                    }
+                    break;
+                }
+                if (nRead == 0) {
+                    break;
+                }
+                for (ssize_t i = 0; i < nRead; i++) {
+                    char c = szChunk[i];
+                    if (c == '\r') {
+                        continue;
+                    }
+                    if (c == '\n' || nLine + 1 >= sizeof(szLine)) {
+                        szLine[nLine] = '\0';
+                        if (nLine > 0) {
+                            __android_log_print(ANDROID_LOG_INFO, "D2Pocket", "%s", szLine);
+                        }
+                        nLine = 0;
+                        if (c != '\n') {
+                            szLine[nLine++] = c;
+                        }
+                    } else {
+                        szLine[nLine++] = c;
+                    }
+                }
+            }
+            if (nLine > 0) {
+                szLine[nLine] = '\0';
+                __android_log_print(ANDROID_LOG_INFO, "D2Pocket", "%s", szLine);
+            }
+            close(nReadFd);
+        }).detach();
+    });
+}
+#endif
 // The POSIX process entry: WinMain's client path (the server's is Redivivus/Server/ServerMain.cpp). Windows hands WinMain the command line as one
 // string, and PreInitApplication reads it as its last argument, so the arguments are joined.
 int main(int argc, char** argv) {
+#ifdef __ANDROID__
+    StartAndroidLogPipe();
+    POSIX_SetAndroidCommandLine(argc, argv);
+    D2RunCppStaticInitializers();
+#endif
     static char szCommandLine[0x400];
     size_t nUsed = 0;
     for (int nArg = 1; nArg < argc; nArg++) {
