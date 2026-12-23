@@ -3,49 +3,351 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include <algorithm>
+#include <math.h>
+
+#include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/D2ClientRoot.h"
+#include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Game/Roster.h"
+#include "Source/D2Client/Game/Select.h"
+#include "Source/D2Client/Game/View.h"
+#include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/ui.h"
+#include "Source/D2Client/Unit/CUnit.h"
+#include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Common/D2SkillStrc.h"
+#include "Source/D2Common/D2SkillsTxt.h"
+#include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/DataTbls/MonsterTbls.h"
+#include "Source/D2Common/DataTbls/ObjectTbls.h"
+#include "Source/D2Common/Dungeon/Dungeon.h"
+#include "Source/D2Common/Items/Items.h"
+#include "Source/D2Common/Skills/Skills.h"
+#include "Source/D2Common/Units/Units.h"
+#include "Source/D2Headers/D2UnitAccess.h"
+#include "Source/D2Headers/d2_enums.h"
+
 namespace D2Client::Input {
 
+namespace {
+
+// More than fit on a screen; the ones beyond are left out.
+constexpr int kMaxCandidates = 256;
+// What stops the character and its missiles, as the interaction code tests it: a wall or a closed door.
+constexpr int32_t kBlocking = COLLIDE_WALL | COLLIDE_DOOR;
+constexpr float kTurn = 6.2831853f;
+
+struct CandidateList {
+    Candidate aCandidates[kMaxCandidates];
+    D2UnitStrc* apUnits[kMaxCandidates];
+    int nCount = 0;
+};
+
+D2UnitStrc* GetPlayer() {
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    return pPlayer && D2Common::Units::UnitGetRoom(pPlayer) ? pPlayer : nullptr;
+}
+
+bool IsInTown(D2UnitStrc* pPlayer) {
+    return D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(D2Common::Units::UnitGetRoom(pPlayer));
+}
+
+// HitTestScreen's flag stays set on a unit that has left the screen, so the place is tested here.
+bool IsOnScreen(D2UnitStrc* pUnit) {
+    const int nX = D2Common::Units::GetScreenX(pUnit) - UI::Path::DrawGetWorldOffsetX();
+    const int nY = D2Common::Units::GetScreenY(pUnit) - UI::Path::DrawGetWorldOffsetY();
+    return nX >= 0 && nX < UI::ui::ScreenSizeX && nY >= 0 && nY < UI::Inv::ScreenSizeY;
+}
+
+Direction2 OffsetTo(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
+    return {static_cast<float>(D2Common::Units::GetXPosFromDynamicPathUnit(pUnit) - D2Common::Units::GetXPosFromDynamicPathUnit(pPlayer)),
+            static_cast<float>(D2Common::Units::GetYPosFromDynamicPathUnit(pUnit) - D2Common::Units::GetYPosFromDynamicPathUnit(pPlayer))};
+}
+
+bool IsTownNpc(D2UnitStrc* pUnit) {
+    const D2MonStatsTxt* pStats = D2Common::DATATBLS::MonsterTbls::MonStatsGetLine(UnitGetClass(pUnit));
+    return pStats && (pStats->npc || pStats->interact);
+}
+
+bool IsEnemy(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
+    if (UnitGetType(pUnit) != UNIT_MONSTER && UnitGetType(pUnit) != UNIT_PLAYER) {
+        return false;
+    }
+    if (!(pUnit->eUnitFlags & UNITFLAG_CANBEATTACKED) || UNIT::CUnit::IsActive(pUnit) || !UNIT::CUnit::CanInteractWith(pPlayer, pUnit)) {
+        return false;
+    }
+    return UnitGetType(pUnit) == UNIT_PLAYER || !IsTownNpc(pUnit);
+}
+
+// The record's SelectProc, which HitTestScreen asks too, but there of both hands' skills.
+bool IsUsableCorpse(int nSelectProc, D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
+    if (UnitGetType(pUnit) != UNIT_MONSTER) {
+        return false;
+    }
+    switch (nSelectProc) {
+        case 1:
+            return SkillSelectProcIsSelectableCorpse2(pPlayer, pUnit);
+        case 2:
+            return SkillSelectProcIsCorpseConsumableBasic(pPlayer, pUnit);
+        case 3:
+            return SkillSelectProcIsConvertibleCorpse(pPlayer, pUnit);
+        case 4:
+            return SkillSelectProcIsCorpseValidForRevive(pPlayer, pUnit);
+        case 5:
+            return SkillSelectProcIsSelectableCorpse(pPlayer, pUnit);
+        case 6:
+            return SkillSelectProcCanReviveMonster(pPlayer, pUnit);
+    }
+    return false;
+}
+
+bool IsFriend(uint32_t nTargets, D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
+    if (UnitGetType(pUnit) != UNIT_MONSTER && UnitGetType(pUnit) != UNIT_PLAYER || UNIT::CUnit::IsActive(pUnit)) {
+        return false;
+    }
+    return (nTargets & kTargetPet && UNIT::CUnit::SkillIsTargetOwnedPet(pPlayer, pUnit)) || (nTargets & kTargetAlly && UNIT::CUnit::SkillIsTargetAlliedUnit(pPlayer, pUnit));
+}
+
+// Iron Golem takes only what the item table allows, the test Select.cpp makes for it.
+bool IsUsableItem(int nSkillId, D2UnitStrc* pUnit) {
+    return UnitGetType(pUnit) == UNIT_ITEM && (nSkillId != SKILL_IronGolem || D2Common::ITEMS::Items::GetBitFieldAnd0x02(UnitGetClass(pUnit)));
+}
+
+bool IsOwnCorpse(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
+    const D2RosterStrc* pRoster = GAME::Roster::GetRosterByGUID(UnitGetId(pUnit));
+    return pRoster && UNIT::CUnit::IsActive(pUnit) && pRoster == GAME::Roster::GetRosterByGUID(UnitGetId(pPlayer));
+}
+
+// What a unit is to PickInteractable; false when it is nothing to interact with.
+bool ClassifyInteractable(D2UnitStrc* pPlayer, D2UnitStrc* pUnit, InteractClass* pClass) {
+    switch (UnitGetType(pUnit)) {
+        case UNIT_PLAYER:
+            *pClass = kInteractObject;
+            return IsOwnCorpse(pPlayer, pUnit);
+        case UNIT_MONSTER: {
+            const D2MonStatsTxt* pStats = D2Common::DATATBLS::MonsterTbls::MonStatsGetLine(UnitGetClass(pUnit));
+            *pClass = kInteractNpc;
+            return pStats && pStats->interact && !UNIT::CUnit::IsActive(pUnit);
+        }
+        case UNIT_OBJECT: {
+            const D2ObjectsTxt* pObject = D2Common::DATATBLS::ObjectTbls::ObjectsGetLine(UnitGetClass(pUnit));
+            const bool bPortal = pObject && pObject->SubClass & 4;
+            *pClass = bPortal ? kInteractExit : kInteractObject;
+            return true;
+        }
+        case UNIT_WARP:
+            *pClass = kInteractExit;
+            return true;
+        case UNIT_ITEM:
+            *pClass = kInteractItem;
+            return true;
+    }
+    return false;
+}
+
+// Lists the units around the player that pfnAccept takes, that the game would let a click select, and that are on screen in range.
+template <typename Accept>
+void ListCandidates(D2UnitStrc* pPlayer, int nRangeTiles, CandidateList* pList, Accept bAccept) {
+    D2RoomStrc** ppRooms = nullptr;
+    int nRooms = 0;
+    D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(D2Common::Units::UnitGetRoom(pPlayer), &ppRooms, &nRooms);
+    for (int nRoom = 0; nRoom < nRooms; nRoom++) {
+        for (D2UnitStrc* pUnit = ppRooms[nRoom]->pUnitList; pUnit; pUnit = pUnit->pRoomNext) {
+            if (pUnit == pPlayer || UnitGetType(pUnit) == UNIT_MISSILE || pList->nCount == kMaxCandidates) {
+                continue;
+            }
+            Candidate tCandidate = {};
+            const Direction2 tOffset = OffsetTo(pPlayer, pUnit);
+            if (hypotf(tOffset.fX, tOffset.fY) > nRangeTiles || !bAccept(pUnit, &tCandidate.eClass) || !UNIT::CUnit::HitTestScreen(pUnit, 0, 0, nullptr) || !IsOnScreen(pUnit)) {
+                continue;
+            }
+            tCandidate.fX = tOffset.fX;
+            tCandidate.fY = tOffset.fY;
+            // An exit lies inside the wall it leads through.
+            tCandidate.bBlocked = UnitGetType(pUnit) != UNIT_WARP && D2Common::Units::TestCollisionBetweenInteractingUnits(pPlayer, pUnit, kBlocking);
+            pList->aCandidates[pList->nCount] = tCandidate;
+            pList->apUnits[pList->nCount++] = pUnit;
+        }
+    }
+}
+
+// Where the character faces, as a world direction. The game's 64 directions run clockwise on the screen, with world +y between 7 and 8.
+Direction2 FacingDirection(D2UnitStrc* pPlayer) {
+    const float fAngle = (D2Common::Units::PathGetCurrentDirection(pPlayer) + 0.5f - 8.0f) * kTurn / 64.0f;
+    return {-sinf(fAngle), cosf(fAngle)};
+}
+
+// The left stick, else where the character faces.
+Direction2 MoveOrFacing(D2UnitStrc* pPlayer, const Aim& tAim) {
+    const Direction2 tMove = ScreenToWorld(tAim.fMoveX, tAim.fMoveY);
+    return tMove.fX != 0.0f || tMove.fY != 0.0f ? tMove : FacingDirection(pPlayer);
+}
+
+// The exit whose tiles ShowTarget lit up.
+UnitRef s_tLitExit;
+
+// Clearing the selection leaves an exit's tiles lit; only selecting something else in its place puts them out.
+void PutOutExit(const D2UnitStrc* pNext) {
+    D2UnitStrc* pExit = FindUnit(s_tLitExit);
+    if (pExit && pExit != pNext && D2Common::Units::UnitGetRoom(pExit)) {
+        D2Common::DUNGEON::Dungeon::UpdateWarpRoomDeselect(D2Common::Units::UnitGetRoom(pExit), UnitGetClass(pExit));
+        GAME::View::SetFlag0x1(GAME::Game::D2GameView);
+    }
+    s_tLitExit = pNext && UnitGetType(pNext) == UNIT_WARP ? RefUnit(pNext) : UnitRef{};
+}
+
+}  // namespace
+
 UnitRef RefUnit(const D2UnitStrc* pUnit) {
-    return {};
+    return pUnit ? UnitRef{static_cast<int>(UnitGetType(pUnit)), static_cast<int>(UnitGetId(pUnit))} : UnitRef{};
 }
 
 D2UnitStrc* FindUnit(const UnitRef& tRef) {
-    return nullptr;
+    return tRef.nType < 0 ? nullptr : UNIT::CUnit::UnitGetFromId(tRef.nGUID, static_cast<eD2UnitType>(tRef.nType));
 }
 
 bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo) {
     *pInfo = {};
-    return false;
+    const D2SkillsTxt* pRecord = pSkill ? D2Common::Skills::GetSkillsTxt(pSkill) : nullptr;
+    if (!pRecord) {
+        return false;
+    }
+
+    SkillFlags tFlags = {};
+    tFlags.nRange = pRecord->range;
+    tFlags.bPassive = pRecord->passive;
+    tFlags.bAura = pRecord->aura;
+    tFlags.bLeftSkill = pRecord->leftskill;
+    tFlags.bSearchEnemyXY = pRecord->SearchEnemyXY;
+    tFlags.bSearchEnemyNear = pRecord->SearchEnemyNear;
+    tFlags.bSearchOpenXY = pRecord->SearchOpenXY;
+    tFlags.bTargetableOnly = pRecord->TargetableOnly;
+    tFlags.bTargetCorpse = pRecord->TargetCorpse;
+    tFlags.bTargetPet = pRecord->TargetPet;
+    tFlags.bTargetAlly = pRecord->TargetAlly;
+    tFlags.bTargetItem = pRecord->TargetItem;
+    tFlags.bAttackNoMana = pRecord->AttackNoMana;
+    tFlags.bInTown = pRecord->InTown;
+    tFlags.bWeaponIsRanged = D2Common::Skills::GetSkillWeaponClass(pUnit, pSkill) == 2;
+    tFlags.bWarp = pRecord->warp;
+    tFlags.bNeedsSight = pRecord->lineofsight != 0;
+    tFlags.bSummons = pRecord->summon >= 0;
+    tFlags.bClientEffect = pRecord->cltdofunc != 0;
+
+    pInfo->nSkillId = pRecord->skill;
+    pInfo->eKind = ClassifySkill(tFlags);
+    pInfo->nTargets = SkillTargets(tFlags);
+    pInfo->nRangeTiles = SkillRangeTiles(tFlags);
+    pInfo->bLeftHand = tFlags.bLeftSkill && D2Common::Skills::GetOwnerGUID(pSkill) == -1;
+    pInfo->bInTown = tFlags.bInTown;
+    return pInfo->eKind != kSkillNone;
 }
 
 D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const UnitRef& tCurrent) {
-    return nullptr;
+    D2UnitStrc* pPlayer = GetPlayer();
+    if (!pPlayer || !tSkill.nTargets) {
+        return nullptr;
+    }
+
+    const D2UnitStrc* pCurrent = FindUnit(tCurrent);
+    const auto Pick = [&](auto bAccept) -> D2UnitStrc* {
+        CandidateList tList;
+        ListCandidates(pPlayer, tSkill.nRangeTiles, &tList, bAccept);
+        ScoreInput tInput = {};
+        tInput.tFacing = MoveOrFacing(pPlayer, tAim);
+        tInput.tAim = ScreenToWorld(tAim.fAimX, tAim.fAimY);
+        tInput.nCurrent = static_cast<int>(std::find(tList.apUnits, tList.apUnits + tList.nCount, pCurrent) - tList.apUnits);
+        tInput.fRangeTiles = static_cast<float>(tSkill.nRangeTiles);
+        tInput.fTieTiles = kTieTiles;
+        tInput.fConeDegrees = kConeDegrees;
+        const int nPick = PickEnemy(tList.aCandidates, tList.nCount, tInput);
+        return nPick < 0 ? nullptr : tList.apUnits[nPick];
+    };
+
+    // A town lets nobody be attacked, but its other players pass for enemies in CanInteractWith.
+    if (tSkill.nTargets & kTargetEnemy && !IsInTown(pPlayer)) {
+        if (D2UnitStrc* pEnemy = Pick([&](D2UnitStrc* pUnit, InteractClass*) { return IsEnemy(pPlayer, pUnit); })) {
+            return pEnemy;
+        }
+    }
+
+    const D2SkillsTxt* pRecord = D2Common::Skills::GetLine(static_cast<eD2Skills>(tSkill.nSkillId));
+    const int nSelectProc = tSkill.nTargets & kTargetCorpse && pRecord ? pRecord->SelectProc : 0;
+    D2UnitStrc* pOther = Pick([&](D2UnitStrc* pUnit, InteractClass*) {
+        return IsUsableCorpse(nSelectProc, pPlayer, pUnit) || IsFriend(tSkill.nTargets, pPlayer, pUnit) || (tSkill.nTargets & kTargetItem && IsUsableItem(tSkill.nSkillId, pUnit));
+    });
+    return pOther || !(tSkill.nTargets & kTargetSelf) ? pOther : pPlayer;
 }
 
 D2UnitStrc* FindInteractable(const Aim& tAim, bool bLabelsShown) {
-    return nullptr;
+    D2UnitStrc* pPlayer = GetPlayer();
+    if (!pPlayer) {
+        return nullptr;
+    }
+
+    CandidateList tList;
+    ListCandidates(pPlayer, kInteractTiles, &tList, [&](D2UnitStrc* pUnit, InteractClass* pClass) { return ClassifyInteractable(pPlayer, pUnit, pClass); });
+    ScoreInput tInput = {};
+    tInput.tFacing = MoveOrFacing(pPlayer, tAim);
+    tInput.nCurrent = -1;
+    tInput.fRangeTiles = static_cast<float>(kInteractTiles);
+    tInput.fTieTiles = kTieTiles;
+    tInput.bItemsFirst = bLabelsShown;
+    const int nPick = PickInteractable(tList.aCandidates, tList.nCount, tInput);
+    return nPick < 0 ? nullptr : tList.apUnits[nPick];
 }
 
 bool IsEnemyWithin(int nTiles) {
-    return false;
+    D2UnitStrc* pPlayer = GetPlayer();
+    if (!pPlayer || IsInTown(pPlayer)) {
+        return false;
+    }
+    CandidateList tList;
+    ListCandidates(pPlayer, nTiles, &tList, [&](D2UnitStrc* pUnit, InteractClass*) { return IsEnemy(pPlayer, pUnit); });
+    return tList.nCount > 0;
 }
 
 int TilesToPlayer(D2UnitStrc* pUnit) {
-    return 0;
+    D2UnitStrc* pPlayer = GetPlayer();
+    if (!pPlayer || !pUnit) {
+        return 0;
+    }
+    const Direction2 tOffset = OffsetTo(pPlayer, pUnit);
+    return static_cast<int>(lroundf(hypotf(tOffset.fX, tOffset.fY)));
 }
 
 Direction2 AimDirection(const Aim& tAim) {
-    return {1.0f, 0.0f};
+    const Direction2 tStick = ScreenToWorld(tAim.fAimX, tAim.fAimY);
+    if (tStick.fX != 0.0f || tStick.fY != 0.0f) {
+        return tStick;
+    }
+    D2UnitStrc* pPlayer = GetPlayer();
+    return pPlayer ? MoveOrFacing(pPlayer, tAim) : Direction2{1.0f, 0.0f};
 }
 
 bool AimPoint(const Aim& tAim, int nTiles, int nMaxTiles, int* pnX, int* pnY) {
-    return false;
+    D2UnitStrc* pPlayer = GetPlayer();
+    if (!pPlayer) {
+        return false;
+    }
+    const float fTilt = std::min(hypotf(tAim.fAimX, tAim.fAimY), 1.0f);
+    const float fTiles = fTilt > 0.0f ? 1.0f + fTilt * (nMaxTiles - 1) : static_cast<float>(nTiles);
+    const Direction2 tDir = AimDirection(tAim);
+    *pnX = D2Common::Units::GetXPosFromDynamicPathUnit(pPlayer) + static_cast<int>(lroundf(tDir.fX * fTiles));
+    *pnY = D2Common::Units::GetYPosFromDynamicPathUnit(pPlayer) + static_cast<int>(lroundf(tDir.fY * fTiles));
+    return true;
 }
 
 void ShowTarget(D2UnitStrc* pUnit) {
+    PutOutExit(pUnit);
+    GAME::Select::UpdateUnitSelection(pUnit);
 }
 
 void ClearTarget() {
+    PutOutExit(nullptr);
+    GAME::Select::ClearSelectedUnit();
 }
 
 }  // namespace D2Client::Input

@@ -33,6 +33,10 @@ struct SkillFlags {
     bool bAttackNoMana;
     bool bInTown;
     bool bWeaponIsRanged;  // the player's: decides nRange 3
+    bool bWarp;            // moves the caster at once
+    bool bNeedsSight;      // LineOfSight: the place aimed at must be in sight
+    bool bSummons;         // names a monster to summon
+    bool bClientEffect;    // cltdofunc: draws something where it lands, as the curses do
 };
 
 enum SkillKind : uint8_t {
@@ -59,9 +63,15 @@ enum TargetFlag : uint32_t {
 constexpr int kRangedTiles = 24;
 constexpr int kMeleeTiles = 10;
 constexpr int kInteractTiles = 8;
+constexpr float kTieTiles = 2.0f;
+constexpr float kConeDegrees = 20.0f;
 
 // The row of the skill table in phase2-input.md, section 4, that the flags fall in.
+// Most spells have nRange 0 in the real data, so the other flags decide for them.
 SkillKind ClassifySkill(const SkillFlags& tFlags);
+// Its SkillInfo::nTargets and nRangeTiles; both 0 for a kind that takes no target.
+uint32_t SkillTargets(const SkillFlags& tFlags);
+int SkillRangeTiles(const SkillFlags& tFlags);
 
 // ---- choosing ----
 
