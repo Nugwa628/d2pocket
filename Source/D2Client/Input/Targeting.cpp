@@ -111,13 +111,14 @@ bool IsFriend(uint32_t nTargets, D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
     return (nTargets & kTargetPet && UNIT::CUnit::SkillIsTargetOwnedPet(pPlayer, pUnit)) || (nTargets & kTargetAlly && UNIT::CUnit::SkillIsTargetAlliedUnit(pPlayer, pUnit));
 }
 
-// Iron Golem takes only what the item table allows, as Select.cpp tests it; Telekinesis picks up only what SrvDoFuncTelekenis lists.
+// Iron Golem takes what CltStFuncCheckTargetIsUnclaimedGroundItem does; Telekinesis picks up only what SrvDoFuncTelekenis lists.
 bool IsUsableItem(int nSkillId, D2UnitStrc* pUnit) {
     if (UnitGetType(pUnit) != UNIT_ITEM) {
         return false;
     }
     if (nSkillId == SKILL_IronGolem) {
-        return D2Common::ITEMS::Items::GetBitFieldAnd0x02(UnitGetClass(pUnit)) != 0;
+        return D2Common::ITEMS::Items::GetBitFieldAnd0x02(UnitGetClass(pUnit)) && UnitGetMode(pUnit) == eD2ItemAnimMode_ns::Ground &&
+               D2Common::ITEMS::Items::CheckItemFlag(pUnit, ITEMFLAG_IDENTIFIED, 0, (char*)"Targeting.cpp") && !D2Common::Stats::StatsEx::SeverItemGetOwner(pUnit, nullptr);
     }
     if (nSkillId == SKILL_Telekinesis) {
         const auto eTypes = {ITEMTYPE_Scroll, ITEMTYPE_Gold, ITEMTYPE_MissilePotion, ITEMTYPE_Missile, ITEMTYPE_Potion, ITEMTYPE_Key};
