@@ -254,9 +254,10 @@ static void RestartTextInput(SDL_Window* pWindow, bool bKeyboard) {
 static SDL_Rect BoxInWindow(const Wnd* pWnd, const Pad::PadRect& tBox) {
     float fScale, fOffX, fOffY;
     ClientFit(pWnd, &fScale, &fOffX, &fOffY);
+    // Twice the box's height, so the keyboard leaves the frame drawn round the box in view too.
     return {(int)(fOffX + (float)tBox.nLeft * fScale), (int)(fOffY + (float)tBox.nTop * fScale),
             (int)((float)(tBox.nRight - tBox.nLeft) * fScale + 0.5f),
-            (int)((float)(tBox.nBottom - tBox.nTop) * fScale + 0.5f)};
+            (int)((float)(2 * (tBox.nBottom - tBox.nTop)) * fScale + 0.5f)};
 }
 
 // Whether the left button went down since the last call. Each press writes 1; the 2 left here still reads as pressed to GetAsyncKeyState.
