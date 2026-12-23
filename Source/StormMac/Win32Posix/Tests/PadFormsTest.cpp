@@ -935,6 +935,38 @@ static void TestCancelPoints() {
     }
 }
 
+// FormsWndProc stands in for the game's InputFormMouseHandler, so whether that one calls OnMouseUp, before its buttons get the release and only
+// here, is read from the source.
+static void TestHookCall() {
+    static const char* const kLines[] = {
+        "void __stdcall InputFormMouseHandler(D2UIMouseMsgStrc * pMsg) {",
+        "case 0x202:",
+        "case 0x205:",
+        "#if !defined(_WIN32) && D2_BACKEND_POSIX",
+        "PadForms::OnMouseUp((uint32_t)pMsg->nWParam);",
+        "#endif",
+        "pControl->fpMouse((D2ControlMsg*)pMsg);",
+    };
+    FILE* pFile = fopen(D2_TEST_SOURCE_DIR "/D2Win/Src/D2WinMain.cpp", "r");
+    size_t nFound = 0;
+    int nCallsBefore = 0;
+    char szLine[2048];
+    while (pFile && nFound < SDL_arraysize(kLines) && fgets(szLine, sizeof(szLine), pFile)) {
+        const char* pText = szLine + strspn(szLine, " \t");
+        const size_t nLength = strcspn(pText, "\r\n");
+        const bool bIsNext = nLength == strlen(kLines[nFound]) && !strncmp(pText, kLines[nFound], nLength);
+        nCallsBefore += !bIsNext && nFound > 0 && strstr(pText, "->fpMouse(") != nullptr;
+        nFound += bIsNext;
+        if (nFound > 0 && szLine[0] == '}') {
+            break;  // the handler's end
+        }
+    }
+    if (pFile) {
+        fclose(pFile);
+    }
+    CHECK(nFound == SDL_arraysize(kLines) && !nCallsBefore, "the game's mouse handler calls OnMouseUp before its buttons get a release");
+}
+
 static void AttachPad() {
     SDL_VirtualJoystickDesc tDesc;
     SDL_INIT_INTERFACE(&tDesc);
@@ -988,6 +1020,7 @@ int RunFormsTests() {
     AttachPad();
     TestMouse();
     TestCancelPoints();
+    TestHookCall();
     char szIni[sizeof(szInstall) + 32];
     snprintf(szIni, sizeof(szIni), "%s/Win32Posix.ini", szInstall);
     remove(szIni);
