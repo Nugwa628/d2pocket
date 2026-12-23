@@ -7,11 +7,15 @@ not upstream.
 
 **State:** early. Single player plays in 16:9 widescreen, by touch or with an Xbox-style controller. It is
 tested on the x86_64 Android emulator (API 35) at the Pixel 6 Pro's 3120x1440, and on Linux. On a real
-phone the arm64 build starts; playing on one is not tested yet. Cutscenes do not play, save files cannot be
+phone the arm64 build has only been played briefly. Cutscenes do not play, save files cannot be
 imported or exported in the app, and there is no protection yet against losing progress when Android closes
 the app in the background: use Save and Exit first. Uninstalling the app deletes its characters.
 
-**Bring your own game.** No game data and no builds are distributed here. You need your own, legally
+**Download.** Ready-made APKs will be on this repository's
+[Releases page](https://github.com/Nugwa628/d2pocket/releases). The first one is not out yet; until then, build it
+as described below.
+
+**Bring your own game.** The APK contains no game data, and none is offered here. You need your own, legally
 owned Diablo II: Lord of Destruction 1.14d.
 
 Building needs the Android SDK, NDK 27.2.12479018, a JDK, CMake and Ninja, and SDL 3.4.12 built once
