@@ -23,6 +23,7 @@
 #include "Source/D2Win/Src/D2WinFont.h"
 #include "Source/D2gfx/Src/D2GFX.h"
 #include "Source/Storm/Storm.h"
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 namespace D2Client::UI::ui {
 
@@ -157,6 +158,12 @@ int __stdcall GetNewSkillPointsCount() {
 
 // 1.14d mac: 000bf6c1
 void __stdcall InputStatScreenButtonDown(D2UIMouseMsgStrc * pMsg) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (Win32Posix::Pad::IsTouchCommandShown(Win32Posix::Pad::kCmdCharacter)) {
+      pMsg->bHandled = 0;
+      return;
+    }
+#endif
     int nMouseX = pMsg->uLParam.sMousePos.nMouseX;
     int nMouseY = pMsg->uLParam.sMousePos.nMouseY;
     DWORD eResMode = D2gfx::D2GFX::GetResolutionMode();
@@ -197,6 +204,12 @@ void __stdcall InputStatScreenButtonDown(D2UIMouseMsgStrc * pMsg) {
 
 // 1.14d mac: 000bf7a0
 void __stdcall InputSkillTreeButtonDown(D2UIMouseMsgStrc * pMsg) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (Win32Posix::Pad::IsTouchCommandShown(Win32Posix::Pad::kCmdSkillTree)) {
+      pMsg->bHandled = 0;
+      return;
+    }
+#endif
     int nMouseX = pMsg->uLParam.sMousePos.nMouseX;
     int nMouseY = pMsg->uLParam.sMousePos.nMouseY;
     DWORD eResMode = D2gfx::D2GFX::GetResolutionMode();
@@ -389,6 +402,13 @@ void __stdcall DrawLevelUpButtonLeft() {
 
 // 1.14d mac: 000bfb96
 void __stdcall DrawNewStatPointsII() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // The touch controls have a larger one.
+    if (Win32Posix::Pad::IsTouchCommandShown(Win32Posix::Pad::kCmdCharacter)) {
+      gbUIStatButtonHovered = 0;
+      return;
+    }
+#endif
     uint32_t eBorderType = Path::DrawGetTypeOfBorder();
     if (D2gfx::D2GFX::GetResolutionMode() != 2 && CanAllocStatPoint(eBorderType)) {
       gbUIStatButtonHovered = 0;
@@ -490,6 +510,12 @@ void __stdcall DrawLevelUpButtonRight() {
 
 // 1.14d mac: 000bffb2
 void __stdcall DrawUINewStatPoints() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (Win32Posix::Pad::IsTouchCommandShown(Win32Posix::Pad::kCmdSkillTree)) {
+      gbUISkillButtonHovered = 0;
+      return;
+    }
+#endif
     uint32_t eBorderType = Path::DrawGetTypeOfBorder();
     if (D2gfx::D2GFX::GetResolutionMode() != 2 && GetNewSkillPointsForClass(eBorderType)) {
       gbUISkillButtonHovered = 0;

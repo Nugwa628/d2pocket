@@ -506,6 +506,8 @@ struct TouchLayout {
     bool bMenuKeys;
     bool bGear;   // menus: the gear is there, as in the Esc menu
     bool bSlots;  // menus, with bControls: the skill slots are there, as while the skill list is open
+    bool bNewStats;   // game, with bControls: a button for the character sheet, as points wait to be spent
+    bool bNewSkills;  // the same for the skill tree. Neither moves another control
 };
 
 // What the first finger off the controls does as the mouse, in this step. One that comes down outside rcPicture is ignored until it lifts.
@@ -546,6 +548,17 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 // The controls to draw now, for Overlay: none while a pad is connected or they are switched off, and none on a desktop before a
 // finger has touched. A forced view does not change it: Overlay lays that one out with a TouchLogic of its own.
 int GetTouchControls(TouchControl* pControls, int nMax);
+// Whether a control for eCommand is on the screen now: the game then hides its own small button for the same, or one that lies under it.
+inline bool IsTouchCommandShown(Command eCommand) {
+    TouchControl aControls[kMaxTouchControls];
+    const int nControls = GetTouchControls(aControls, kMaxTouchControls);
+    for (int i = 0; i < nControls; i++) {
+        if (aControls[i].eCommand == eCommand) {
+            return true;
+        }
+    }
+    return false;
+}
 // Whether a finger off the controls is the mouse now: the game's own selection and clicks then apply, as with a mouse.
 bool IsTouchPointerDown();
 // Lifts every finger: called on focus loss.
@@ -555,6 +568,8 @@ void ResetTouch();
 struct TouchView {
     bool bEscMenu;
     bool bSkillList;
+    bool bNewStats;   // the game would show its own button for them
+    bool bNewSkills;
     int nArmSlot;  // the slot to arm when the list opens, -1 for none
     char aszSlots[kTouchSlots][32];  // the name of the skill in each slot, UTF-8; empty for an empty slot
 };

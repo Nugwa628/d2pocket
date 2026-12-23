@@ -18,6 +18,7 @@
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Client/UI/Help.data.h"
 #include "Source/D2Client/UI/ui.data.h"
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -380,6 +381,14 @@ void __stdcall DrawHelpButton() {
       gpHelpScrollButtonUp = 1;
       return;
     }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // The large touch button lies over it.
+    if (Win32Posix::Pad::IsTouchCommandShown(Win32Posix::Pad::kCmdInteract)) {
+      gpHelpScrollButtonUp = 1;
+      return;
+    }
+#endif
 
     gpHelpScrollButtonUp = 0;
     if (!GetSeenHelpMenuValue()) {
