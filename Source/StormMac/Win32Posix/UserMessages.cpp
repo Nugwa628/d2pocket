@@ -146,12 +146,65 @@ static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
     Pad::NoteDeviceUse(Pad::kDeviceMouse);
 }
 
+// The remapping screen keeps the mouse and the keyboard from the game while it is open, and Esc closes it. A release goes
+// where its press went, so the game neither misses one nor gets one whose press it did not see.
+static bool RemapScreenTakes(const SDL_Event& tEvent) {
+    static bool s_abKeys[SDL_SCANCODE_COUNT];  // pressed on the screen
+    static uint32_t s_nButtons;
+    if (s_bSynthetic) {
+        return false;
+    }
+    const bool bOpen = Pad::IsRemapScreenOpen();
+    switch (tEvent.type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP: {
+        const SDL_KeyboardEvent& tKey = tEvent.key;
+        if ((uint32_t)tKey.scancode >= SDL_SCANCODE_COUNT) {
+            return bOpen;
+        }
+        bool& bTaken = s_abKeys[tKey.scancode];
+        const bool bWasTaken = bTaken;
+        if (tEvent.type == SDL_EVENT_KEY_UP) {
+            bTaken = false;
+            return bWasTaken;
+        }
+        if (tKey.repeat) {
+            return bOpen || bWasTaken;
+        }
+        bTaken = bOpen;
+        if (bOpen && (tKey.key == SDLK_ESCAPE || tKey.key == SDLK_AC_BACK)) {
+            Pad::CloseRemapScreen();
+        }
+        return bOpen;
+    }
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP: {
+        const uint32_t nBit = 1u << (tEvent.button.button & 31);
+        const bool bTaken = tEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN ? bOpen : (s_nButtons & nBit) != 0;
+        s_nButtons &= ~nBit;
+        if (tEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN && bOpen) {
+            s_nButtons |= nBit;
+        }
+        return bTaken;
+    }
+    case SDL_EVENT_TEXT_INPUT:
+    case SDL_EVENT_MOUSE_MOTION:
+    case SDL_EVENT_MOUSE_WHEEL:
+        return bOpen;
+    default:
+        return false;
+    }
+}
+
 void TranslateSdlEvent(const SDL_Event& tEvent) {
     State& g = G();
     if (OnMacCommandEvent(tEvent)) {
         return;
     }
     NoteMouseOrKeyUse(tEvent);
+    if (RemapScreenTakes(tEvent)) {
+        return;
+    }
     switch (tEvent.type) {
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
