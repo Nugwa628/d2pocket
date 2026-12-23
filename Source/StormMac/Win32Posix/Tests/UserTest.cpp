@@ -366,7 +366,7 @@ struct TestPad {
     SDL_Joystick* pJoystick;
 };
 
-static TestPad AttachPad(Uint16 nVendor = 0, Uint16 nProduct = 0) {
+static TestPad AttachPad(Uint16 nVendor = 0, Uint16 nProduct = 0, bool bPump = true) {
     SDL_VirtualJoystickDesc tDesc;
     SDL_INIT_INTERFACE(&tDesc);
     tDesc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
@@ -379,7 +379,9 @@ static TestPad AttachPad(Uint16 nVendor = 0, Uint16 nProduct = 0) {
     TestPad tPad = {SDL_AttachVirtualJoystick(&tDesc), nullptr};
     tPad.pJoystick = SDL_OpenJoystick(tPad.nId);
     Check(tPad.pJoystick != nullptr, "a virtual gamepad attaches");
-    Drain();
+    if (bPump) {
+        Drain();
+    }
     return tPad;
 }
 
@@ -594,6 +596,140 @@ static void CheckPads() {
     Pad::GetButtonLabel(Pad::kPadA, &tLabel);
     Check(tLabel.eShape == Pad::kLabelPsCross, "a PlayStation pad's bottom button is a cross");
     DetachPad(tPad);
+    Step(&t);
+}
+
+// A button or the right trigger, in SDL only: the event stays queued until the next pump.
+static void PadHold(const TestPad& tPad, bool bTrigger, bool bDown) {
+    if (bTrigger) {
+        SDL_SetJoystickVirtualAxis(tPad.pJoystick, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER,
+                                   bDown ? SDL_JOYSTICK_AXIS_MAX : SDL_JOYSTICK_AXIS_MIN);
+    } else {
+        SDL_SetJoystickVirtualButton(tPad.pJoystick, SDL_GAMEPAD_BUTTON_SOUTH, bDown);
+    }
+    SDL_UpdateJoysticks();
+}
+
+// SDL's state is ahead of its events: a step in between must not take the edge the event brings.
+static void CheckLateEvents(const TestPad& tPad, bool bTrigger, bool bFromTouch) {
+    char szName[80];
+    snprintf(szName, sizeof(szName), "a step before the event: %s, from the %s", bTrigger ? "a trigger" : "a button",
+             bFromTouch ? "finger" : "mouse");
+    Begin(szName);
+    const Pad::PadButton eButton = bTrigger ? Pad::kPadRT : Pad::kPadA;
+    const Pad::Command eCommand = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {eButton, Pad::kLayerBase});
+    const uint64_t nBit = Pad::CommandBit(eCommand);
+    Check(nBit != 0, "it is bound in the game");
+    Pad::Intent t;
+    if (bFromTouch) {
+        PushFinger(SDL_EVENT_FINGER_DOWN, 1);
+        PushFinger(SDL_EVENT_FINGER_UP, 1);
+        Drain();
+    } else {
+        MoveMouse();
+    }
+    Step(&t);
+    Check(t.eDevice == (bFromTouch ? Pad::kDeviceTouch : Pad::kDeviceMouse), "the other device has it");
+
+    PadHold(tPad, bTrigger, true);
+    Step(&t);
+    Check(!t.nPressed && !t.nDown, "nothing before the event");
+    Drain();
+    Step(&t);
+    Check(t.eDevice == Pad::kDevicePad && t.nPressed == nBit && t.nDown == nBit, "one press, as the pad's");
+    Step(&t);
+    Check(!t.nPressed && t.nDown == nBit, "no second press");
+
+    PadHold(tPad, bTrigger, false);
+    Step(&t);
+    Check(t.nDown == nBit && !t.nReleased, "still down before the release's event");
+    Drain();
+    Step(&t);
+    Check(t.nReleased == nBit && !t.nDown && !t.nPressed, "one release");
+    Step(&t);
+    Check(!t.nReleased && !t.nPressed && !t.nDown, "then at rest");
+}
+
+static void CheckPadState() {
+    TestPad tPad = AttachPad();
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Pad::Intent t;
+    Step(&t);
+    Step(&t);
+    for (int i = 0; i < 4; i++) {
+        CheckLateEvents(tPad, (i & 1) != 0, (i & 2) == 0);
+    }
+
+    Begin("a trigger pulled and let go between two steps");
+    const Pad::Command eRT = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {Pad::kPadRT, Pad::kLayerBase});
+    PadHold(tPad, true, true);
+    PadHold(tPad, true, false);
+    Drain();
+    Check(Step(&t) && Pad::IsPressed(t, eRT), "is a press");
+    Check(Step(&t) && Pad::IsReleased(t, eRT) && !t.nDown, "and then a release");
+
+    Begin("SDL drops presses without focus, not releases");
+    DetachPad(tPad);
+    tPad = AttachPad();
+    // SDL takes an axis's first report as its rest: a move of another axis reports these at rest.
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHTY, 0.01f);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0f);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 1.0f);
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -1.0f);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.0f);
+    Pad::PadRaw tRaw = RawPad();
+    Check(tRaw.bConnected && !tRaw.nButtons && tRaw.afAxes[Pad::kAxisRightTrigger] == 0.0f &&
+              tRaw.afAxes[Pad::kAxisLeftX] == 0.0f,
+          "all let go");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Check(!RawPad().nButtons, "a press SDL drops is not held");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    Step(&t);
+    Step(&t);
+
+    Begin("a new mapping leaves nothing down");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Step(&t);
+    SDL_Event tEvent;
+    SDL_zero(tEvent);
+    tEvent.type = SDL_EVENT_GAMEPAD_REMAPPED;
+    tEvent.gdevice.which = tPad.nId;
+    SDL_PushEvent(&tEvent);
+    Drain();
+    Check(RawPad().bConnected && !RawPad().nButtons, "the pad starts at rest");
+    Check(Step(&t) && !t.nDown && t.nReleased, "released");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Step(&t);
+
+    Begin("another pad's state when it takes over");
+    TestPad tSecond = AttachPad();
+    PadSet(tSecond, SDL_GAMEPAD_BUTTON_WEST, true);
+    DetachPad(tPad);
+    PadSet(tSecond, SDL_GAMEPAD_BUTTON_EAST, true);
+    Check(RawPad().nButtons == (Pad::ButtonBit(Pad::kPadX) | Pad::ButtonBit(Pad::kPadB)),
+          "with what it has held since before");
+    DetachPad(tSecond);
+    Step(&t);
+    Step(&t);
+
+    Begin("a button down when the pad is opened");
+    tPad = AttachPad(0, 0, false);  // held before the pad is opened
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true, false);
+    Drain();
+    Check(!Step(&t) && !RawPad().bConnected, "it does nothing by itself");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, true);
+    Check(RawPad().nButtons == Pad::ButtonBit(Pad::kPadB), "nor with another button");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, false);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Check(RawPad().nButtons == Pad::ButtonBit(Pad::kPadA), "pressed again, it counts");
+    DetachPad(tPad);
+    Step(&t);
     Step(&t);
 }
 
@@ -972,6 +1108,7 @@ static int RunTests() {
 
     CheckDevices();
     CheckPads();
+    CheckPadState();
 
     Begin("clipboard");
     if (OpenClipboard(hWnd)) {

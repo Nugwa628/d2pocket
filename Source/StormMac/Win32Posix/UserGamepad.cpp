@@ -38,11 +38,20 @@ constexpr ButtonMap kButtons[] = {
 static_assert((int)SDL_GAMEPAD_AXIS_LEFTX == Pad::kAxisLeftX && (int)SDL_GAMEPAD_AXIS_RIGHTY == Pad::kAxisRightY &&
               (int)SDL_GAMEPAD_AXIS_RIGHT_TRIGGER == Pad::kAxisRightTrigger);
 
+// An open pad as its handled events have it. SDL's own state runs ahead of them: a step would take edges too early.
+struct OpenedPad {
+    SDL_Gamepad* pGamepad;  // NULL: the slot is free
+    SDL_JoystickID nId;
+    uint32_t nButtons;  // ButtonBit mask, as PadRaw's
+    float afAxes[Pad::kPadAxisCount];
+};
+
 Pad::InputDevice s_eDevice = Pad::kDeviceMouse;
 Pad::Context s_eContext = Pad::kContextMenu;
 Pad::InputDevice s_eLastDevice = Pad::kDeviceMouse;  // of the last ReadIntent
 uint64_t s_nHeld;                                    // the nDown it gave, released when the device changes
-SDL_Gamepad* s_pPad;                                 // the active pad
+OpenedPad s_aPads[16];
+OpenedPad* s_pPad;  // the active one
 uint32_t s_nTapped;  // buttons pressed since the last step, so a tap that is over before the step still counts
 uint32_t s_nBlocked;                                 // down at a ResetPad: no commands until up again
 
@@ -55,20 +64,23 @@ Pad::PadLogic* Logic() {
     return pLogic;
 }
 
-void ReadRaw(SDL_Gamepad* pPad, Pad::PadRaw* pRaw) {
+OpenedPad* FindPad(SDL_JoystickID nId) {
+    for (OpenedPad& t : s_aPads) {
+        if (t.pGamepad && t.nId == nId) {
+            return &t;
+        }
+    }
+    return nullptr;
+}
+
+void ReadRaw(const OpenedPad* pPad, Pad::PadRaw* pRaw) {
     *pRaw = {};
     if (!pPad) {
         return;
     }
     pRaw->bConnected = true;
-    for (const ButtonMap& t : kButtons) {
-        if (SDL_GetGamepadButton(pPad, t.eSdl)) {
-            pRaw->nButtons |= Pad::ButtonBit(t.ePad);
-        }
-    }
-    for (int i = 0; i < Pad::kPadAxisCount; i++) {
-        pRaw->afAxes[i] = SDL_clamp(SDL_GetGamepadAxis(pPad, (SDL_GamepadAxis)i) / 32767.0f, -1.0f, 1.0f);
-    }
+    pRaw->nButtons = pPad->nButtons;
+    SDL_memcpy(pRaw->afAxes, pPad->afAxes, sizeof(pRaw->afAxes));
 }
 
 Pad::PadState Normalize(const Pad::PadRaw& tRaw) {
@@ -103,26 +115,36 @@ bool IsTouchHeld() {
 Pad::PadState TakeState() {
     Pad::PadRaw tRaw;
     ReadRaw(s_pPad, &tRaw);
-    tRaw.nButtons |= s_nTapped;
+    Pad::PadState tState = Normalize(tRaw);
+    tState.nButtons |= s_nTapped;
     s_nTapped = 0;
-    return Normalize(tRaw);
+    return tState;
 }
 
+// A new pad is at rest here, whatever is down on it: that shows with its next event, and nothing acts by itself.
 void OpenPad(SDL_JoystickID nId) {
-    if (SDL_GetGamepadFromID(nId)) {
+    if (FindPad(nId)) {
         return;  // already open: a second open would need a second close
     }
-    SDL_Gamepad* pPad = SDL_OpenGamepad(nId);
-    if (!pPad) {
-        fprintf(stderr, "Win32Posix: SDL_OpenGamepad: %s\n", SDL_GetError());
+    for (OpenedPad& t : s_aPads) {
+        if (t.pGamepad) {
+            continue;
+        }
+        SDL_Gamepad* pGamepad = SDL_OpenGamepad(nId);
+        if (!pGamepad) {
+            fprintf(stderr, "Win32Posix: SDL_OpenGamepad: %s\n", SDL_GetError());
+            return;
+        }
+        t = {pGamepad, nId};
+        const char* szName = SDL_GetGamepadName(pGamepad);
+        fprintf(stderr, "Win32Posix: gamepad connected: %s\n", szName ? szName : "?");
         return;
     }
-    const char* szName = SDL_GetGamepadName(pPad);
-    fprintf(stderr, "Win32Posix: gamepad connected: %s\n", szName ? szName : "?");
+    fprintf(stderr, "Win32Posix: too many gamepads, one is left closed\n");
 }
 
 void ClosePad(SDL_JoystickID nId) {
-    SDL_Gamepad* pPad = SDL_GetGamepadFromID(nId);
+    OpenedPad* pPad = FindPad(nId);
     if (!pPad) {
         return;
     }
@@ -139,28 +161,52 @@ void ClosePad(SDL_JoystickID nId) {
         }
     }
     fprintf(stderr, "Win32Posix: gamepad disconnected\n");
-    SDL_CloseGamepad(pPad);
+    SDL_CloseGamepad(pPad->pGamepad);
+    *pPad = {};
 }
 
-void OnButtonDown(const SDL_GamepadButtonEvent& tButton) {
-    for (const ButtonMap& t : kButtons) {
-        if (t.eSdl != tButton.button) {
-            continue;
-        }
-        SDL_Gamepad* pPad = SDL_GetGamepadFromID(tButton.which);
-        if (!pPad || (s_pPad && pPad != s_pPad)) {
-            return;
-        }
-        s_pPad = pPad;
-        s_nTapped |= Pad::ButtonBit(t.ePad);
-        Pad::NoteDeviceUse(Pad::kDevicePad);
-        return;
+// A new mapping can send a held button's release under another name: the pad starts at rest again.
+void RestPad(SDL_JoystickID nId) {
+    if (OpenedPad* pPad = FindPad(nId)) {
+        *pPad = {pPad->pGamepad, pPad->nId};
     }
 }
 
+Pad::PadButton FromSdl(Uint8 nButton) {
+    for (const ButtonMap& t : kButtons) {
+        if (t.eSdl == nButton) {
+            return t.ePad;
+        }
+    }
+    return Pad::kPadNone;
+}
+
+void OnButton(const SDL_GamepadButtonEvent& tButton) {
+    OpenedPad* pPad = FindPad(tButton.which);
+    const uint32_t nBit = Pad::ButtonBit(FromSdl(tButton.button));  // 0 for one we have no name for
+    if (!pPad || !nBit) {
+        return;
+    }
+    if (!tButton.down) {
+        pPad->nButtons &= ~nBit;
+        return;
+    }
+    pPad->nButtons |= nBit;
+    if (s_pPad && pPad != s_pPad) {
+        return;
+    }
+    s_pPad = pPad;
+    s_nTapped |= nBit;
+    Pad::NoteDeviceUse(Pad::kDevicePad);
+}
+
 void OnAxisMotion(const SDL_GamepadAxisEvent& tAxis) {
-    SDL_Gamepad* pPad = SDL_GetGamepadFromID(tAxis.which);
-    if (!pPad || (s_pPad && pPad != s_pPad)) {
+    OpenedPad* pPad = FindPad(tAxis.which);
+    if (!pPad || tAxis.axis >= Pad::kPadAxisCount) {
+        return;
+    }
+    pPad->afAxes[tAxis.axis] = SDL_clamp(tAxis.value / 32767.0f, -1.0f, 1.0f);
+    if (s_pPad && pPad != s_pPad) {
         return;
     }
     Pad::PadRaw tRaw;
@@ -169,6 +215,8 @@ void OnAxisMotion(const SDL_GamepadAxisEvent& tAxis) {
     // A pad takes over with a clear push, one that counts as a button: drift does not.
     if (s_pPad ? IsHeld(tState) : tState.nButtons != 0) {
         s_pPad = pPad;
+        // A trigger let go before the step still counts. Not a stick: between its two axes it points elsewhere.
+        s_nTapped |= tState.nButtons & (Pad::ButtonBit(Pad::kPadLT) | Pad::ButtonBit(Pad::kPadRT));
         Pad::NoteDeviceUse(Pad::kDevicePad);
     }
 }
@@ -183,8 +231,12 @@ void OnSdlGamepad(const SDL_Event& tEvent) {
     case SDL_EVENT_GAMEPAD_REMOVED:
         ClosePad(tEvent.gdevice.which);
         break;
+    case SDL_EVENT_GAMEPAD_REMAPPED:
+        RestPad(tEvent.gdevice.which);
+        break;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN:
-        OnButtonDown(tEvent.gbutton);
+    case SDL_EVENT_GAMEPAD_BUTTON_UP:
+        OnButton(tEvent.gbutton);
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         OnAxisMotion(tEvent.gaxis);
@@ -216,7 +268,12 @@ Context CurrentContext() {
 }
 
 bool IsPadConnected() {
-    return SDL_HasGamepad();
+    for (const OpenedPad& t : s_aPads) {
+        if (t.pGamepad) {
+            return true;
+        }
+    }
+    return false;
 }
 
 void GetPadRaw(PadRaw* pRaw) {
@@ -320,7 +377,7 @@ void GetButtonLabel(PadButton eButton, ButtonLabel* pLabel) {
     if (!s_pPad || eButton > kPadY) {
         return;
     }
-    switch (SDL_GetGamepadButtonLabel(s_pPad, kButtons[eButton].eSdl)) {
+    switch (SDL_GetGamepadButtonLabel(s_pPad->pGamepad, kButtons[eButton].eSdl)) {
     case SDL_GAMEPAD_BUTTON_LABEL_A:
         *pLabel = kXbox[kPadA];
         break;
