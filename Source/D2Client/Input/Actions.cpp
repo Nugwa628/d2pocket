@@ -187,22 +187,6 @@ void NoteRightSkill(D2UnitStrc* pPlayer, const SkillRef& tSkill, bool bAura, uin
     }
 }
 
-void StepAuraReturn(D2UnitStrc* pPlayer, uint32_t nTick) {
-    const SkillRef tAura = s_tAuraReturn.tAura;
-    if (tAura.nSkillId == -1 || s_tPress.eKind != kPressNone) {
-        return;
-    }
-    D2SkillStrc* pAura = D2Common::Skills::GetSkillByIdAndOwner(pPlayer, tAura.nSkillId, tAura.nOwnerGUID);
-    if (!pAura || !SameSkill(SelectedSkill(pPlayer, false), s_tAuraReturn.tCast)) {
-        s_tAuraReturn = {};
-        return;
-    }
-    if (nTick - s_tAuraReturn.nTick >= kAuraTicks && CanAct(pPlayer, pAura) && !IsActionQueued(pPlayer)) {
-        SelectSkill(pPlayer, tAura, false);
-        s_tAuraReturn = {};
-    }
-}
-
 // The skill a button casts. The interact button falls back on the left hand's own: a new character has no slot set.
 bool SkillOf(D2UnitStrc* pPlayer, Pad::Command eCommand, SkillRef* pSkill, SkillInfo* pInfo) {
     UI::SpellSel::PadSkillSlot tSlot;
@@ -220,6 +204,29 @@ bool SkillOf(D2UnitStrc* pPlayer, Pad::Command eCommand, SkillRef* pSkill, Skill
     }
     pInfo->bLeftHand = pInfo->bLeftHand || !bUsable;
     return true;
+}
+
+// Whether the press is or will be a cast with the right hand.
+bool IsRightHandPress(D2UnitStrc* pPlayer) {
+    SkillRef tSkill;
+    SkillInfo tInfo;
+    return s_tPress.eKind == kPressSkill && (s_tPress.bOpen ? !s_tPress.bLeftHand : SkillOf(pPlayer, s_tPress.eCommand, &tSkill, &tInfo) && !tInfo.bLeftHand);
+}
+
+void StepAuraReturn(D2UnitStrc* pPlayer, uint32_t nTick) {
+    const SkillRef tAura = s_tAuraReturn.tAura;
+    if (tAura.nSkillId == -1 || IsRightHandPress(pPlayer)) {
+        return;
+    }
+    D2SkillStrc* pAura = D2Common::Skills::GetSkillByIdAndOwner(pPlayer, tAura.nSkillId, tAura.nOwnerGUID);
+    if (!pAura || !SameSkill(SelectedSkill(pPlayer, false), s_tAuraReturn.tCast)) {
+        s_tAuraReturn = {};
+        return;
+    }
+    if (nTick - s_tAuraReturn.nTick >= kAuraTicks && CanAct(pPlayer, pAura) && !IsActionQueued(pPlayer)) {
+        SelectSkill(pPlayer, tAura, false);
+        s_tAuraReturn = {};
+    }
 }
 
 // Where a skill goes: a unit, or with pUnit NULL a point.
@@ -567,8 +574,8 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
         return;
     }
 
+    StepAuraReturn(pPlayer, nTick);  // before a waiting press opens
     StepPress(pPlayer, tIntent, nTick);
-    StepAuraReturn(pPlayer, nTick);
     StepWalk(pPlayer, tIntent, nTick);
     StepShownTarget(pPlayer, tIntent);
     if (tIntent.eContext == Pad::kContextGame) {
