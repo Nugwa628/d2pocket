@@ -5,10 +5,11 @@ Lord of Destruction 1.14d recovered as C++ source that builds. It runs the game 
 and the software renderer. It is not an official Redivivus build: please report Android problems here,
 not upstream.
 
-**State:** early. Single player starts, creates a character and plays in Act 1 on the x86_64 Android
-emulator (API 35), at tablet size and at the Pixel 6 Pro's 3120x1440. The arm64 build has not been
-run on a phone yet. There are no on-screen controls: a tap is a left click, and everything else needs
-a keyboard or mouse.
+**State:** early. Single player plays in 16:9 widescreen, by touch or with an Xbox-style controller. It is
+tested on the x86_64 Android emulator (API 35) at the Pixel 6 Pro's 3120x1440, and on Linux. On a real
+phone the arm64 build starts; playing on one is not tested yet. Cutscenes do not play, save files cannot be
+imported or exported in the app, and there is no protection yet against losing progress when Android closes
+the app in the background: use Save and Exit first. Uninstalling the app deletes its characters.
 
 **Bring your own game.** No game data and no builds are distributed here. You need your own, legally
 owned Diablo II: Lord of Destruction 1.14d.
@@ -41,6 +42,31 @@ installation in and start it again:
 adb push d2data.mpq d2exp.mpq d2char.mpq d2sfx.mpq d2music.mpq d2speech.mpq d2video.mpq \
   d2xmusic.mpq d2xtalk.mpq d2xvideo.mpq Patch_D2.mpq /sdcard/Android/data/com.d2pocket.app/files/
 ```
+
+### Controls
+
+**Touch.** The left thumb is a stick, a tap in the world walks, attacks, talks or picks up, and the on-screen
+buttons are skills, belt, map, inventory and the rest. They hide while a controller or a mouse is in use.
+
+**Controller.** Skills are cast at the nearest monster; the right stick aims elsewhere. The default layout:
+
+|Button|Action|
+|-|-|
+|Left stick, pressed|Move, run on or off|
+|Right stick, pressed|Aim, swap weapons|
+|A|Talk, open or pick up what is near, else skill 1|
+|X, B, Y, RB, RT|Skills 2 to 6; with LT held, 7 to 12|
+|LB held|Show item names|
+|D-pad left, up, right, down|Belt 1 to 4; with LB held, for the mercenary|
+|LT + D-pad up, left, right, down|Inventory, character, skills, quests|
+|LT + View|Skill list|
+|View, Menu|Map, close or game menu|
+
+In menus and panels the D-pad jumps from place to place, A clicks, X is the right click and B goes back.
+
+The gear button in the game menu opens the screen where every button can be changed, and where the button
+hints, the touch controls with their size and opacity, automatic gold pickup and the item name toggle are
+switched. A mouse and a keyboard work as in the original.
 
 The rest of this file is Redivivus's own README.
 
@@ -153,6 +179,7 @@ databases and applied with you as the git author. The rules, the tools and which
   difference classes it measures.
 - [D2MOO](https://github.com/ThePhrozenKeep/D2MOO) supplied many of the structure layouts
   this work started from in 2021, though it went another direction since.
+- D2Pocket's controller play owes ideas, not code, to PyreFly's controller-qol.
 
 ## License
 
