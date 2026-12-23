@@ -1,7 +1,15 @@
 // Win32Posix: the pad and touch settings and bindings, kept in Win32Posix.ini. No SDL: the server build compiles it too.
-#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
-
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+
+#include <ctype.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+
+#include "Source/StormMac/Win32Posix/Win32PosixHost.h"
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 namespace Win32Posix::Pad {
 
@@ -148,17 +156,411 @@ constexpr DefaultBind kDefaultBindings[] = {
     {kCmdMenuRemap, kPadView, kLayerBase},
 };
 
+constexpr char kMissingSentinel[] = "\x01";
+constexpr const char* kUnboundToken = "None";
+
 Settings s_tSettings;
+bool s_bLoaded = false;
+
+std::string Trim(const char* szBegin, const char* szEnd) {
+    while (szBegin < szEnd && (*szBegin == ' ' || *szBegin == '\t')) {
+        ++szBegin;
+    }
+    while (szEnd > szBegin && (szEnd[-1] == ' ' || szEnd[-1] == '\t')) {
+        --szEnd;
+    }
+    return std::string(szBegin, static_cast<size_t>(szEnd - szBegin));
+}
+
+bool ReadIniKey(const char* szIniFile, const char* szSection, const char* szKey, char* szOut, size_t nSize) {
+    DWORD nRead = GetPrivateProfileStringA(szSection, szKey, kMissingSentinel, szOut, static_cast<DWORD>(nSize), szIniFile);
+    if (nRead == 1 && szOut[0] == kMissingSentinel[0]) {
+        return false;
+    }
+    return true;
+}
+
+void LogInvalid(const char* szSection, const char* szKey, const char* szValue) {
+    fprintf(stderr, "Win32Posix: [%s] %s: ignoring invalid value \"%s\"\n", szSection, szKey, szValue);
+}
+
+// Parses a finite ASCII decimal float with '.' only, independent of LC_NUMERIC.
+bool ParseFloatAscii(const char* szText, float* pfOut) {
+    if (!szText || !*szText) {
+        return false;
+    }
+    const char* p = szText;
+    bool bNeg = false;
+    if (*p == '-') {
+        bNeg = true;
+        ++p;
+    } else if (*p == '+') {
+        ++p;
+    }
+    uint64_t uMantissa = 0;
+    int nDigits = 0;
+    int nSigDigits = 0;
+    int nExpAdjust = 0;
+    while (*p >= '0' && *p <= '9') {
+        ++nDigits;
+        if (uMantissa != 0 || *p != '0') {
+            if (nSigDigits < 18) {
+                uMantissa = uMantissa * 10u + static_cast<uint64_t>(*p - '0');
+                ++nSigDigits;
+            } else {
+                ++nExpAdjust;
+            }
+        }
+        ++p;
+    }
+    if (*p == '.') {
+        ++p;
+        while (*p >= '0' && *p <= '9') {
+            ++nDigits;
+            if (nSigDigits < 18) {
+                if (uMantissa != 0 || *p != '0') {
+                    uMantissa = uMantissa * 10u + static_cast<uint64_t>(*p - '0');
+                    ++nSigDigits;
+                }
+                if (nExpAdjust > -10000) {
+                    --nExpAdjust;
+                }
+            }
+            ++p;
+        }
+    }
+    if (nDigits == 0) {
+        return false;
+    }
+    int nExp = 0;
+    if (*p == 'e' || *p == 'E') {
+        ++p;
+        bool bExpNeg = false;
+        if (*p == '-') {
+            bExpNeg = true;
+            ++p;
+        } else if (*p == '+') {
+            ++p;
+        }
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        while (*p >= '0' && *p <= '9') {
+            if (nExp < 10000) {
+                nExp = nExp * 10 + (*p - '0');
+            }
+            ++p;
+        }
+        if (bExpNeg) {
+            nExp = -nExp;
+        }
+    }
+    if (*p != '\0') {
+        return false;
+    }
+    double dVal = static_cast<double>(uMantissa);
+    if (dVal != 0.0) {
+        int nTotalExp = nExp + nExpAdjust;
+        if (nTotalExp > 308) {
+            return false;
+        }
+        if (nTotalExp < -324) {
+            dVal = 0.0;
+        } else {
+            dVal *= pow(10.0, static_cast<double>(nTotalExp));
+        }
+    }
+    if (bNeg) {
+        dVal = -dVal;
+    }
+    float fVal = static_cast<float>(dVal);
+    if (!isfinite(fVal)) {
+        return false;
+    }
+    *pfOut = fVal;
+    return true;
+}
+
+// Formats a finite float with '.' and up to 6 fractional digits, independent of LC_NUMERIC.
+void FormatFloatAscii(float fVal, char* szOut, size_t nSize) {
+    if (!isfinite(fVal)) {
+        snprintf(szOut, nSize, "NaN");
+        return;
+    }
+    bool bNeg = fVal < 0.0f;
+    double dAbs = bNeg ? -static_cast<double>(fVal) : static_cast<double>(fVal);
+    uint64_t nScaled = static_cast<uint64_t>(dAbs * 1000000.0 + 0.5);
+    uint64_t nWhole = nScaled / 1000000u;
+    uint64_t nFrac = nScaled % 1000000u;
+    if (nScaled == 0) {
+        bNeg = false;
+    }
+    if (nFrac == 0) {
+        snprintf(szOut, nSize, "%s%llu", bNeg ? "-" : "", static_cast<unsigned long long>(nWhole));
+        return;
+    }
+    char szFrac[16];
+    snprintf(szFrac, sizeof(szFrac), "%06llu", static_cast<unsigned long long>(nFrac));
+    int nEnd = 6;
+    while (nEnd > 0 && szFrac[nEnd - 1] == '0') {
+        --nEnd;
+    }
+    szFrac[nEnd] = '\0';
+    snprintf(szOut, nSize, "%s%llu.%s", bNeg ? "-" : "", static_cast<unsigned long long>(nWhole), szFrac);
+}
+
+bool ParseUint32Ascii(const char* szText, uint32_t nMin, uint32_t nMax, uint32_t* pnOut) {
+    if (!szText || !*szText) {
+        return false;
+    }
+    uint64_t nVal = 0;
+    for (const char* p = szText; *p; ++p) {
+        if (*p < '0' || *p > '9') {
+            return false;
+        }
+        nVal = nVal * 10u + static_cast<uint64_t>(*p - '0');
+        if (nVal > nMax) {
+            return false;
+        }
+    }
+    if (nVal < nMin) {
+        return false;
+    }
+    *pnOut = static_cast<uint32_t>(nVal);
+    return true;
+}
+
+bool ParseBoolAscii(const char* szText, bool* pbOut) {
+    if (!szText || !*szText) {
+        return false;
+    }
+    if (strcmp(szText, "1") == 0 || strcasecmp(szText, "true") == 0) {
+        *pbOut = true;
+        return true;
+    }
+    if (strcmp(szText, "0") == 0 || strcasecmp(szText, "false") == 0) {
+        *pbOut = false;
+        return true;
+    }
+    return false;
+}
+
+PadButton ParseButtonName(const char* szName) {
+    for (int i = 0; i < kPadButtonCount; ++i) {
+        if (strcasecmp(szName, kButtonNames[i]) == 0) {
+            return static_cast<PadButton>(i);
+        }
+    }
+    return kPadNone;
+}
+
+// Binding format: "None", "<Button>", or "Second+<Button>" / "Labels+<Button>"; a second slot follows ", ".
+bool ParseOneBinding(const std::string& sToken, Context eContext, Binding* pOut) {
+    if (sToken.empty()) {
+        return false;
+    }
+    if (strcasecmp(sToken.c_str(), kUnboundToken) == 0) {
+        *pOut = Binding{};
+        return true;
+    }
+    Layer eLayer = kLayerBase;
+    std::string sBtn = sToken;
+    size_t nPlus = sToken.find('+');
+    if (nPlus != std::string::npos) {
+        if (eContext == kContextMenu || sToken.find('+', nPlus + 1) != std::string::npos) {
+            return false;
+        }
+        std::string sLayer = Trim(sToken.c_str(), sToken.c_str() + nPlus);
+        sBtn = Trim(sToken.c_str() + nPlus + 1, sToken.c_str() + sToken.size());
+        if (strcasecmp(sLayer.c_str(), "Second") == 0) {
+            eLayer = kLayerSecond;
+        } else if (strcasecmp(sLayer.c_str(), "Labels") == 0) {
+            eLayer = kLayerLabels;
+        } else {
+            return false;
+        }
+    }
+    PadButton eButton = ParseButtonName(sBtn.c_str());
+    if (eButton == kPadNone) {
+        return false;
+    }
+    *pOut = Binding{eButton, eLayer};
+    return true;
+}
+
+bool ParseBindingPair(const char* szValue, Context eContext, Binding aOut[kBindingsPerCommand]) {
+    aOut[0] = Binding{};
+    aOut[1] = Binding{};
+    if (!szValue || !*szValue) {
+        return false;
+    }
+    const char* szComma = strchr(szValue, ',');
+    if (!szComma) {
+        return ParseOneBinding(Trim(szValue, szValue + strlen(szValue)), eContext, &aOut[0]);
+    }
+    if (strchr(szComma + 1, ',') != nullptr) {
+        return false;
+    }
+    std::string sFirst = Trim(szValue, szComma);
+    std::string sSecond = Trim(szComma + 1, szValue + strlen(szValue));
+    return ParseOneBinding(sFirst, eContext, &aOut[0]) && ParseOneBinding(sSecond, eContext, &aOut[1]);
+}
+
+std::string FormatOneBinding(Binding tBind, Context eContext) {
+    if (tBind.eButton >= kPadButtonCount || tBind.eLayer >= kLayerCount) {
+        return kUnboundToken;
+    }
+    const char* szBtn = kButtonNames[tBind.eButton];
+    if (eContext == kContextGame && tBind.eLayer == kLayerSecond) {
+        return std::string("Second+") + szBtn;
+    }
+    if (eContext == kContextGame && tBind.eLayer == kLayerLabels) {
+        return std::string("Labels+") + szBtn;
+    }
+    return szBtn;
+}
+
+std::string FormatBindingPair(const Binding aBinds[kBindingsPerCommand], Context eContext) {
+    std::string sFirst = FormatOneBinding(aBinds[0], eContext);
+    if (aBinds[1].eButton >= kPadButtonCount || aBinds[1].eLayer >= kLayerCount) {
+        return sFirst;
+    }
+    return sFirst + ", " + FormatOneBinding(aBinds[1], eContext);
+}
+
+void ReadFloatKey(const char* szIniFile, const char* szSection, const char* szKey, float fMin, float fMax,
+                  float* pfTarget, int* pnErrors) {
+    char szValue[128];
+    if (!ReadIniKey(szIniFile, szSection, szKey, szValue, sizeof(szValue))) {
+        return;
+    }
+    float fVal = 0.0f;
+    if (!ParseFloatAscii(szValue, &fVal) || fVal < fMin || fVal > fMax) {
+        LogInvalid(szSection, szKey, szValue);
+        ++(*pnErrors);
+        return;
+    }
+    *pfTarget = fVal;
+}
+
+void ReadUint32Key(const char* szIniFile, const char* szSection, const char* szKey, uint32_t nMin, uint32_t nMax,
+                   uint32_t* pnTarget, int* pnErrors) {
+    char szValue[128];
+    if (!ReadIniKey(szIniFile, szSection, szKey, szValue, sizeof(szValue))) {
+        return;
+    }
+    uint32_t nVal = 0;
+    if (!ParseUint32Ascii(szValue, nMin, nMax, &nVal)) {
+        LogInvalid(szSection, szKey, szValue);
+        ++(*pnErrors);
+        return;
+    }
+    *pnTarget = nVal;
+}
+
+void ReadBoolKey(const char* szIniFile, const char* szSection, const char* szKey, bool* pbTarget, int* pnErrors) {
+    char szValue[128];
+    if (!ReadIniKey(szIniFile, szSection, szKey, szValue, sizeof(szValue))) {
+        return;
+    }
+    bool bVal = false;
+    if (!ParseBoolAscii(szValue, &bVal)) {
+        LogInvalid(szSection, szKey, szValue);
+        ++(*pnErrors);
+        return;
+    }
+    *pbTarget = bVal;
+}
+
+bool WriteFloatKey(const char* szIniFile, const char* szSection, const char* szKey, float fVal) {
+    char szValue[64];
+    FormatFloatAscii(fVal, szValue, sizeof(szValue));
+    return WritePrivateProfileStringA(szSection, szKey, szValue, szIniFile) != 0;
+}
+
+bool WriteUint32Key(const char* szIniFile, const char* szSection, const char* szKey, uint32_t nVal) {
+    char szValue[32];
+    snprintf(szValue, sizeof(szValue), "%u", nVal);
+    return WritePrivateProfileStringA(szSection, szKey, szValue, szIniFile) != 0;
+}
+
+bool WriteBoolKey(const char* szIniFile, const char* szSection, const char* szKey, bool bVal) {
+    return WritePrivateProfileStringA(szSection, szKey, bVal ? "1" : "0", szIniFile) != 0;
+}
+
+void ReadContextBindings(const char* szIniFile, const char* szSection, Context eContext, Settings* pSettings,
+                         int* pnErrors) {
+    Binding aaParsed[kCommandCount][kBindingsPerCommand];
+    bool abPresent[kCommandCount] = {};
+    for (int i = 0; i < kCommandCount; ++i) {
+        const Command eCmd = static_cast<Command>(i);
+        if (ContextOf(eCmd) != eContext) {
+            continue;
+        }
+        char szValue[128];
+        if (!ReadIniKey(szIniFile, szSection, kCommands[i].szKey, szValue, sizeof(szValue))) {
+            continue;
+        }
+        if (!ParseBindingPair(szValue, eContext, aaParsed[i])) {
+            LogInvalid(szSection, kCommands[i].szKey, szValue);
+            ++(*pnErrors);
+            continue;
+        }
+        abPresent[i] = true;
+    }
+
+    // Earlier command in Command order keeps a duplicate binding; later duplicates are cleared and counted.
+    bool aClaimed[kLayerCount][kPadButtonCount] = {};
+    for (int i = 0; i < kCommandCount; ++i) {
+        const Command eCmd = static_cast<Command>(i);
+        if (ContextOf(eCmd) != eContext || !abPresent[i]) {
+            continue;
+        }
+        for (int s = 0; s < kBindingsPerCommand; ++s) {
+            Binding tBind = aaParsed[i][s];
+            if (tBind.eButton != kPadNone) {
+                if (aClaimed[tBind.eLayer][tBind.eButton]) {
+                    std::string sText = FormatOneBinding(tBind, eContext);
+                    fprintf(stderr, "Win32Posix: [%s] %s: duplicate binding \"%s\", cleared\n", szSection,
+                            kCommands[i].szKey, sText.c_str());
+                    ++(*pnErrors);
+                    tBind = Binding{};
+                } else {
+                    aClaimed[tBind.eLayer][tBind.eButton] = true;
+                }
+            }
+            pSettings->aaBindings[i][s] = tBind;
+        }
+    }
+
+    for (int i = 0; i < kCommandCount; ++i) {
+        const Command eCmd = static_cast<Command>(i);
+        if (ContextOf(eCmd) != eContext || abPresent[i]) {
+            continue;
+        }
+        for (int s = 0; s < kBindingsPerCommand; ++s) {
+            const Binding tBind = pSettings->aaBindings[i][s];
+            if (tBind.eButton != kPadNone && aClaimed[tBind.eLayer][tBind.eButton]) {
+                pSettings->aaBindings[i][s] = Binding{};
+            }
+        }
+    }
+}
 
 }  // namespace
 
 const Settings& GetSettings() {
+    if (!s_bLoaded) {
+        ReadSettingsFile(POSIX_SettingsFile(), &s_tSettings);
+        s_bLoaded = true;
+    }
     return s_tSettings;
 }
 
 bool SaveSettings(const Settings& tSettings) {
     s_tSettings = tSettings;
-    return false;
+    s_bLoaded = true;
+    return WriteSettingsFile(POSIX_SettingsFile(), s_tSettings);
 }
 
 void DefaultSettings(Settings* pSettings) {
@@ -172,15 +574,65 @@ void DefaultSettings(Settings* pSettings) {
 }
 
 int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
-    (void)szIniFile;
+    if (!pSettings) {
+        return 0;
+    }
     DefaultSettings(pSettings);
-    return 0;
+    if (!szIniFile || !*szIniFile) {
+        return 0;
+    }
+    int nErrors = 0;
+    ReadFloatKey(szIniFile, "Pad", "LeftDeadZone", 0.0f, 0.9f, &pSettings->fLeftDeadZone, &nErrors);
+    ReadFloatKey(szIniFile, "Pad", "RightDeadZone", 0.0f, 0.9f, &pSettings->fRightDeadZone, &nErrors);
+    ReadFloatKey(szIniFile, "Pad", "TriggerPoint", 0.01f, 1.0f, &pSettings->fTriggerPoint, &nErrors);
+    ReadFloatKey(szIniFile, "Pad", "StickPress", 0.01f, 1.0f, &pSettings->fStickPress, &nErrors);
+    ReadUint32Key(szIniFile, "Pad", "RepeatDelayMs", 0, 10000, &pSettings->nRepeatDelayMs, &nErrors);
+    ReadUint32Key(szIniFile, "Pad", "RepeatIntervalMs", 1, 10000, &pSettings->nRepeatIntervalMs, &nErrors);
+    ReadFloatKey(szIniFile, "Pad", "PointerSpeed", 0.1f, 10.0f, &pSettings->fPointerSpeed, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "SwapSticks", &pSettings->bSwapSticks, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "LabelToggle", &pSettings->bLabelToggle, &nErrors);
+    ReadBoolKey(szIniFile, "Pad", "AutoGold", &pSettings->bAutoGold, &nErrors);
+
+    ReadBoolKey(szIniFile, "Touch", "Controls", &pSettings->bTouchControls, &nErrors);
+    ReadFloatKey(szIniFile, "Touch", "Scale", 0.25f, 4.0f, &pSettings->fTouchScale, &nErrors);
+    ReadFloatKey(szIniFile, "Touch", "Opacity", 0.0f, 1.0f, &pSettings->fTouchOpacity, &nErrors);
+
+    ReadContextBindings(szIniFile, "PadGame", kContextGame, pSettings, &nErrors);
+    ReadContextBindings(szIniFile, "PadMenu", kContextMenu, pSettings, &nErrors);
+    return nErrors;
 }
 
 bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
-    (void)szIniFile;
-    (void)tSettings;
-    return false;
+    if (!szIniFile || !*szIniFile) {
+        return false;
+    }
+    if (!WriteFloatKey(szIniFile, "Pad", "LeftDeadZone", tSettings.fLeftDeadZone) ||
+        !WriteFloatKey(szIniFile, "Pad", "RightDeadZone", tSettings.fRightDeadZone) ||
+        !WriteFloatKey(szIniFile, "Pad", "TriggerPoint", tSettings.fTriggerPoint) ||
+        !WriteFloatKey(szIniFile, "Pad", "StickPress", tSettings.fStickPress) ||
+        !WriteUint32Key(szIniFile, "Pad", "RepeatDelayMs", tSettings.nRepeatDelayMs) ||
+        !WriteUint32Key(szIniFile, "Pad", "RepeatIntervalMs", tSettings.nRepeatIntervalMs) ||
+        !WriteFloatKey(szIniFile, "Pad", "PointerSpeed", tSettings.fPointerSpeed) ||
+        !WriteBoolKey(szIniFile, "Pad", "SwapSticks", tSettings.bSwapSticks) ||
+        !WriteBoolKey(szIniFile, "Pad", "LabelToggle", tSettings.bLabelToggle) ||
+        !WriteBoolKey(szIniFile, "Pad", "AutoGold", tSettings.bAutoGold)) {
+        return false;
+    }
+    if (!WriteBoolKey(szIniFile, "Touch", "Controls", tSettings.bTouchControls) ||
+        !WriteFloatKey(szIniFile, "Touch", "Scale", tSettings.fTouchScale) ||
+        !WriteFloatKey(szIniFile, "Touch", "Opacity", tSettings.fTouchOpacity)) {
+        return false;
+    }
+    for (int i = 0; i < kCommandCount; ++i) {
+        const Command eCmd = static_cast<Command>(i);
+        const Context eContext = ContextOf(eCmd);
+        const char* szSection = eContext == kContextGame ? "PadGame" : "PadMenu";
+        std::string sVal = FormatBindingPair(tSettings.aaBindings[i], eContext);
+        if (!WritePrivateProfileStringA(szSection, kCommands[i].szKey, sVal.c_str(), szIniFile)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 void SetBinding(Settings* pSettings, Command eCommand, int nSlot, Binding tBinding) {

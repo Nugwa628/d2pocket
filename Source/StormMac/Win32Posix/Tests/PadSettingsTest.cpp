@@ -1,12 +1,37 @@
 // Tests of PadSettings.cpp.
+#include <locale.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "Source/StormMac/Win32Posix/Win32PosixHost.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
-
-#include <string.h>
 
 using namespace Win32Posix::Pad;
 
 namespace {
+
+struct TempIni {
+    char szPath[MAX_PATH] = {};
+
+    TempIni() {
+        char szDir[MAX_PATH] = {};
+        if (GetTempPathA(sizeof(szDir), szDir) > 0) {
+            GetTempFileNameA(szDir, "PAD", 0, szPath);
+        }
+    }
+
+    ~TempIni() {
+        if (szPath[0] != '\0') {
+            DeleteFileA(szPath);
+        }
+    }
+};
+
+bool NearFloat(float fA, float fB) {
+    return fabsf(fA - fB) < 1e-5f;
+}
 
 void TestNames() {
     for (int i = 0; i < kCommandCount; ++i) {
@@ -158,10 +183,193 @@ void TestSetAndFindBinding() {
     PAD_CHECK(FindBinding(tSettings, kContextGame, Binding{kPadX, kLayerBase}) == kCmdSkill2);
 }
 
+void TestRoundTripAndOtherSection() {
+    TempIni tIni;
+    PAD_CHECK(tIni.szPath[0] != '\0');
+    PAD_CHECK(WritePrivateProfileStringA("Video", "Scale", "smooth", tIni.szPath) != 0);
+    PAD_CHECK(WritePrivateProfileStringA("Other", "KeepMe", "stay", tIni.szPath) != 0);
+
+    Settings tOut;
+    DefaultSettings(&tOut);
+    tOut.fLeftDeadZone = 0.05f;
+    tOut.fRightDeadZone = 0.45f;
+    tOut.fTriggerPoint = 0.65f;
+    tOut.fStickPress = 0.72f;
+    tOut.nRepeatDelayMs = 550;
+    tOut.nRepeatIntervalMs = 85;
+    tOut.fPointerSpeed = 1.75f;
+    tOut.bSwapSticks = true;
+    tOut.bLabelToggle = true;
+    tOut.bAutoGold = true;
+    tOut.bTouchControls = false;
+    tOut.fTouchScale = 1.35f;
+    tOut.fTouchOpacity = 0.85f;
+
+    SetBinding(&tOut, kCmdInteract, 0, Binding{kPadNone, kLayerBase});
+    SetBinding(&tOut, kCmdSkill1, 0, Binding{kPadPaddle1, kLayerBase});
+    SetBinding(&tOut, kCmdSkill1, 1, Binding{kPadLeftStickUp, kLayerSecond});
+    SetBinding(&tOut, kCmdSkill2, 0, Binding{kPadNone, kLayerBase});
+    SetBinding(&tOut, kCmdSkill2, 1, Binding{kPadPaddle2, kLayerLabels});
+    SetBinding(&tOut, kCmdMenuSelect, 0, Binding{kPadNone, kLayerBase});
+    SetBinding(&tOut, kCmdMenuUse, 1, Binding{kPadPaddle3, kLayerBase});
+
+    PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut));
+
+    char szOther[64] = {};
+    PAD_CHECK(GetPrivateProfileStringA("Video", "Scale", "", szOther, sizeof(szOther), tIni.szPath) == 6 &&
+              strcmp(szOther, "smooth") == 0);
+    PAD_CHECK(GetPrivateProfileStringA("Other", "KeepMe", "", szOther, sizeof(szOther), tIni.szPath) == 4 &&
+              strcmp(szOther, "stay") == 0);
+
+    Settings tIn;
+    int nErrors = ReadSettingsFile(tIni.szPath, &tIn);
+    PAD_CHECK(nErrors == 0);
+    PAD_CHECK(NearFloat(tIn.fLeftDeadZone, 0.05f));
+    PAD_CHECK(NearFloat(tIn.fRightDeadZone, 0.45f));
+    PAD_CHECK(NearFloat(tIn.fTriggerPoint, 0.65f));
+    PAD_CHECK(NearFloat(tIn.fStickPress, 0.72f));
+    PAD_CHECK(tIn.nRepeatDelayMs == 550);
+    PAD_CHECK(tIn.nRepeatIntervalMs == 85);
+    PAD_CHECK(NearFloat(tIn.fPointerSpeed, 1.75f));
+    PAD_CHECK(tIn.bSwapSticks);
+    PAD_CHECK(tIn.bLabelToggle);
+    PAD_CHECK(tIn.bAutoGold);
+    PAD_CHECK(!tIn.bTouchControls);
+    PAD_CHECK(NearFloat(tIn.fTouchScale, 1.35f));
+    PAD_CHECK(NearFloat(tIn.fTouchOpacity, 0.85f));
+
+    for (int i = 0; i < kCommandCount; ++i) {
+        for (int s = 0; s < kBindingsPerCommand; ++s) {
+            PAD_CHECK(SameBinding(tIn.aaBindings[i][s], tOut.aaBindings[i][s]));
+        }
+    }
+    PAD_CHECK(tIn.aaBindings[kCmdInteract][0].eButton == kPadNone);
+    PAD_CHECK(tIn.aaBindings[kCmdMenuSelect][0].eButton == kPadNone);
+    PAD_CHECK(tIn.aaBindings[kCmdSkill2][0].eButton == kPadNone);
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill2][1], Binding{kPadPaddle2, kLayerLabels}));
+}
+
+void TestBadValuesAndDuplicates() {
+    TempIni tIni;
+    PAD_CHECK(tIni.szPath[0] != '\0');
+
+    WritePrivateProfileStringA("Pad", "LeftDeadZone", "NaN", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "RightDeadZone", "0.95", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "TriggerPoint", "-0.1", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "StickPress", "0,5", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "RepeatDelayMs", "-5", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "RepeatIntervalMs", "0", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "PointerSpeed", "inf", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "SwapSticks", "maybe", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "LabelToggle", "1", tIni.szPath);
+    WritePrivateProfileStringA("Pad", "AutoGold", "2", tIni.szPath);
+    WritePrivateProfileStringA("Touch", "Controls", "nope", tIni.szPath);
+    WritePrivateProfileStringA("Touch", "Scale", "0.05", tIni.szPath);
+    WritePrivateProfileStringA("Touch", "Opacity", "1.5", tIni.szPath);
+    WritePrivateProfileStringA("PadGame", "Interact", "NotAButton", tIni.szPath);
+    WritePrivateProfileStringA("PadGame", "Skill2", "Third+X", tIni.szPath);
+    WritePrivateProfileStringA("PadGame", "Skill3", "Second+None", tIni.szPath);
+    WritePrivateProfileStringA("PadGame", "Skill4", "", tIni.szPath);
+    WritePrivateProfileStringA("PadGame", "Skill5", "A, B, Y", tIni.szPath);
+    WritePrivateProfileStringA("PadMenu", "MenuSelect", "Second+A", tIni.szPath);
+
+    // Duplicate bindings within one context: earlier command keeps it, later is cleared and counted.
+    WritePrivateProfileStringA("PadGame", "Skill13", "Paddle1", tIni.szPath);
+    WritePrivateProfileStringA("PadGame", "Skill14", "Paddle1", tIni.szPath);
+    WritePrivateProfileStringA("PadGame", "Skill15", "Paddle2, Paddle2", tIni.szPath);
+    WritePrivateProfileStringA("PadMenu", "MenuUse", "Paddle1", tIni.szPath);
+
+    Settings tIn;
+    int nErrors = ReadSettingsFile(tIni.szPath, &tIn);
+    PAD_CHECK(nErrors == 20);
+    PAD_CHECK(tIn.fLeftDeadZone == 0.2f);
+    PAD_CHECK(tIn.fRightDeadZone == 0.2f);
+    PAD_CHECK(tIn.fTriggerPoint == 0.5f);
+    PAD_CHECK(tIn.fStickPress == 0.5f);
+    PAD_CHECK(tIn.nRepeatDelayMs == 400);
+    PAD_CHECK(tIn.nRepeatIntervalMs == 120);
+    PAD_CHECK(tIn.fPointerSpeed == 1.0f);
+    PAD_CHECK(!tIn.bSwapSticks);
+    PAD_CHECK(tIn.bLabelToggle);
+    PAD_CHECK(!tIn.bAutoGold);
+    PAD_CHECK(tIn.bTouchControls);
+    PAD_CHECK(tIn.fTouchScale == 1.0f);
+    PAD_CHECK(tIn.fTouchOpacity == 0.6f);
+
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdInteract][0], Binding{kPadA, kLayerBase}));
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill2][0], Binding{kPadX, kLayerBase}));
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill3][0], Binding{kPadB, kLayerBase}));
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill4][0], Binding{kPadY, kLayerBase}));
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill5][0], Binding{kPadRB, kLayerBase}));
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSelect][0], Binding{kPadA, kLayerBase}));
+
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill13][0], Binding{kPadPaddle1, kLayerBase}));
+    PAD_CHECK(tIn.aaBindings[kCmdSkill14][0].eButton == kPadNone);
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill15][0], Binding{kPadPaddle2, kLayerBase}));
+    PAD_CHECK(tIn.aaBindings[kCmdSkill15][1].eButton == kPadNone);
+    PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuUse][0], Binding{kPadPaddle1, kLayerBase}));
+}
+
+void TestMissingFileAndPartialIni() {
+    TempIni tIni;
+    DeleteFileA(tIni.szPath);
+
+    Settings tDefaults;
+    DefaultSettings(&tDefaults);
+    Settings tMissing;
+    PAD_CHECK(ReadSettingsFile(tIni.szPath, &tMissing) == 0);
+    PAD_CHECK(tMissing.fLeftDeadZone == tDefaults.fLeftDeadZone);
+    PAD_CHECK(SameBinding(tMissing.aaBindings[kCmdInteract][0], Binding{kPadA, kLayerBase}));
+
+    // Partial INI claiming another command's default clears the unmentioned default without counting an error.
+    WritePrivateProfileStringA("PadGame", "Skill1", "X", tIni.szPath);
+    Settings tPartial;
+    PAD_CHECK(ReadSettingsFile(tIni.szPath, &tPartial) == 0);
+    PAD_CHECK(SameBinding(tPartial.aaBindings[kCmdSkill1][0], Binding{kPadX, kLayerBase}));
+    PAD_CHECK(tPartial.aaBindings[kCmdSkill2][0].eButton == kPadNone);
+
+    PAD_CHECK(!WriteSettingsFile("C:\\no_such_dir_padsettings_test\\bad.ini", tDefaults));
+}
+
+void TestLocaleIndependence() {
+    TempIni tIni;
+    PAD_CHECK(tIni.szPath[0] != '\0');
+
+    const char* szPrev = setlocale(LC_NUMERIC, nullptr);
+    std::string sSaved = szPrev ? szPrev : "C";
+    const char* const aCommaLocales[] = {"de_DE.UTF-8", "de_DE.utf8", "fr_FR.UTF-8", "fr_FR.utf8"};
+    for (const char* szLoc : aCommaLocales) {
+        if (setlocale(LC_NUMERIC, szLoc) != nullptr) {
+            break;
+        }
+    }
+
+    Settings tOut;
+    DefaultSettings(&tOut);
+    tOut.fLeftDeadZone = 0.25f;
+    tOut.fTouchOpacity = 0.75f;
+    PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut));
+
+    char szRaw[64] = {};
+    PAD_CHECK(GetPrivateProfileStringA("Pad", "LeftDeadZone", "", szRaw, sizeof(szRaw), tIni.szPath) > 0);
+    PAD_CHECK(strcmp(szRaw, "0.25") == 0);
+
+    Settings tIn;
+    PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+    PAD_CHECK(NearFloat(tIn.fLeftDeadZone, 0.25f));
+    PAD_CHECK(NearFloat(tIn.fTouchOpacity, 0.75f));
+
+    setlocale(LC_NUMERIC, sSaved.c_str());
+}
+
 }  // namespace
 
 void TestPadSettings() {
     TestNames();
     TestDefaults();
     TestSetAndFindBinding();
+    TestRoundTripAndOtherSection();
+    TestBadValuesAndDuplicates();
+    TestMissingFileAndPartialIni();
+    TestLocaleIndependence();
 }
