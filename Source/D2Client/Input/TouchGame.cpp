@@ -3,20 +3,196 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include <string.h>
+
+#include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/Engine/Cursor.h"
+#include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/UI/Editbox/EditBoxWrapper.h"
+#include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/SkillDesc.h"
+#include "Source/D2Client/UI/SpellSel.h"
+#include "Source/D2Client/UI/ui.h"
+#include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Client/Unit/UnitSnd.h"
+#include "Source/D2Headers/d2_enums.h"
+#include "Source/D2Lang/D2Lang.h"
+#include "Source/D2gfx/Src/D2GFX.h"
+
 namespace D2Client::Input {
 
+namespace {
+
+constexpr int kClassicSlots = 9;         // without the expansion the game has keys for these only
+constexpr uint16_t kSoundCannot = 0x14;  // PlayPlayerSound's "impossible"
+
+// A tap taken from the skill list: the game's mouse position is on its icon one frame later.
+struct TakenTap {
+    int nSlot = -1;  // -1: none
+    int nIcon = -1;
+};
+
+TakenTap s_tTaken;
+bool s_bListOpen;           // in the last frame
+int s_nPressedEmpty = -1;   // the empty slot whose button went down in the last frame
+bool s_bRemapping;          // the remapping screen was open at the end of the last frame
+
+// The game's own name of the slot's skill, cut to the buffer between two characters; empty for an empty slot.
+void SlotName(int nSlot, char (&szName)[32]) {
+    szName[0] = '\0';
+    UI::SpellSel::PadSkillSlot tSlot;
+    UI::SpellSel::PadGetSkillSlot(nSlot, &tSlot);
+    if (tSlot.nSkillId == -1) {
+        return;
+    }
+    const uint16_t* wszName = D2Lang::StrTable::strtable::GetLocaleString(UI::SkillDesc::GetStatNameString(tSlot.nSkillId, 0));
+    char szLong[sizeof(szName) + 8];  // WideCharToUTF8 can write a whole character past the size it is given
+    D2Lang::WideCharToUTF8(szLong, reinterpret_cast<const UnicodeChar*>(wszName), sizeof(szName));
+    size_t nLength = strlen(szLong);
+    if (nLength >= sizeof(szName)) {
+        nLength = sizeof(szName) - 1;
+        while (nLength > 0 && (szLong[nLength] & 0xC0) == 0x80) {
+            nLength--;
+        }
+    }
+    memcpy(szName, szLong, nLength);
+    szName[nLength] = '\0';
+}
+
+// The slot of a skill button on the screen that goes down now and has no skill, -1 for none: StepActions opens the skill list for it.
+int PressedEmptySlot(const Pad::Intent& tIntent) {
+    if (tIntent.eDevice != Pad::kDeviceTouch) {
+        return -1;
+    }
+    for (int i = 0; i < Pad::kTouchSlots; i++) {
+        UI::SpellSel::PadSkillSlot tSlot;
+        if (Pad::IsPressed(tIntent, static_cast<Pad::Command>(Pad::kCmdSkill1 + i)) && !UI::SpellSel::PadGetSkillSlot(i, &tSlot) && tSlot.nSkillId == -1) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// The icon of the open skill list at a point in game pixels, -1 for none.
+int IconAt(float fX, float fY) {
+    Pad::SnapItem aIcons[60];
+    const int nIcons = UI::SpellSel::PadListSkillList(aIcons, 60);
+    return Pad::SnapItemAt(aIcons, nIcons, fX, fY);
+}
+
+// Whether the game would draw its own small button for new stat or skill points. At 800x600 it does so whatever is open.
+bool IsNewPointsButton(eD2UIvars eFlag, bool (__stdcall* pfnRefused)(int32_t)) {
+    return UI::ui::GetUIFlag(eFlag) &&
+           (D2gfx::D2GFX::GetResolutionMode() == 2 || !pfnRefused(static_cast<int32_t>(UI::Path::DrawGetTypeOfBorder())));
+}
+
+// Off 800x600 a click on the game's button turns the button off before the panel opens; a tap on the larger one does the same.
+void ForgetNewPoints(const Pad::Intent& tIntent) {
+    if (tIntent.eDevice != Pad::kDeviceTouch || D2gfx::D2GFX::GetResolutionMode() == 2) {
+        return;
+    }
+    if (Pad::IsPressed(tIntent, Pad::kCmdCharacter)) {
+        UI::ui::SetUIFlag(UI_NEWSTATS, UI_RESET, 0);
+    }
+    if (Pad::IsPressed(tIntent, Pad::kCmdSkillTree)) {
+        UI::ui::SetUIFlag(UI_NEWSKILLS, UI_RESET, 0);
+    }
+}
+
+// The edit box with the keyboard, as Chat::DrawChatInput and the gold dialog show it. False when none has it.
+bool GetTextEntryBox(Pad::PadRect* pBox) {
+    if (!IsTextEntryActive()) {
+        return false;
+    }
+    if (UI::ui::GetUIFlag(UI_CHATBOX)) {
+        *pBox = {0x7f, UI::Inv::ScreenSizeY - 0x67, UI::ui::ScreenSizeX - 0x80, UI::Inv::ScreenSizeY - 0x38};
+        return true;
+    }
+    // The frame around the amount is part of the dialog's picture, wider than the text the edit box draws in it.
+    const ::EditBoxImplementation* pGold = UI::ui::gpDialogDefaultActionCallback->pImplementation;
+    *pBox = {pGold->nTextX - 14, pGold->nTextY - 20, pGold->nTextX + 153, pGold->nTextY + 6};
+    return true;
+}
+
+}  // namespace
+
 void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
+    const bool bListOpen = bPlaying && UI::ui::GetUIFlag(UI_SKILLSELECT);
+    if (!bListOpen) {
+        s_tTaken = {};
+    }
+    if (bPlaying) {
+        Pad::TouchView tView = {};
+        tView.bEscMenu = UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG);
+        tView.bSkillList = bListOpen;
+        tView.bNewStats = IsNewPointsButton(UI_NEWSTATS, &UI::ui::CanAllocStatPoint);
+        tView.bNewSkills = IsNewPointsButton(UI_NEWSKILLS, &UI::ui::GetNewSkillPointsForClass);
+        tView.nArmSlot = bListOpen && !s_bListOpen ? s_nPressedEmpty : -1;
+        for (int i = 0; i < Pad::kTouchSlots; i++) {
+            SlotName(i, tView.aszSlots[i]);
+        }
+        Pad::SetTouchView(tView);
+        ForgetNewPoints(*pIntent);
+    }
+    s_nPressedEmpty = bPlaying && !bListOpen ? PressedEmptySlot(*pIntent) : -1;
+    s_bListOpen = bListOpen;
 }
 
 bool StepRemapping(const Pad::Intent& tIntent, bool bPlaying, uint64_t nNowMs) {
-    return false;
+    const bool bWasOpen = s_bRemapping;
+    const bool bEscMenu = bPlaying && UI::ui::GetUIFlag(UI_ESCMENU);
+    if (Pad::IsRemapScreenOpen()) {
+        if (bEscMenu) {
+            Pad::StepRemapScreen(tIntent, nNowMs);
+        } else {
+            Pad::CloseRemapScreen();  // the game was left, or the menu under it went away
+        }
+    } else if (!bWasOpen && bEscMenu && Pad::IsPressed(tIntent, Pad::kCmdMenuRemap)) {
+        Pad::OpenRemapScreen();
+    }
+    s_bRemapping = Pad::IsRemapScreenOpen();
+    // Also in the frame it closes: the button that closed it is still in this intent.
+    return bWasOpen || s_bRemapping;
 }
 
+// PadForms::Frame does it for the menus' loop, which never runs together with the game's: here nothing is left on while loading.
 void StepTextEntry(bool bPlaying) {
+    Pad::PadRect tBox;
+    if (bPlaying && GetTextEntryBox(&tBox)) {
+        Pad::SetTextEntry(true, &tBox);
+    } else {
+        Pad::SetTextEntry(false);
+    }
 }
 
 bool AssignSlotByTouch(const Pad::Intent& tIntent) {
-    return false;
+    const TakenTap tTaken = s_tTaken;
+    s_tTaken = {};
+    if (!UI::ui::GetUIFlag(UI_SKILLSELECT)) {
+        return false;
+    }
+    if (tTaken.nSlot >= 0 && IconAt(static_cast<float>(Cursor::GetMouseX()), static_cast<float>(Cursor::GetMouseY())) == tTaken.nIcon) {
+        UI::SpellSel::HandleSkillSelection(tTaken.nSlot);
+        UI::ui::SetUIFlag(UI_SKILLSELECT, UI_RESET, 0);
+        return true;
+    }
+
+    float fX, fY;
+    const int nSlot = Pad::GetTouchSlot();
+    if (nSlot < 0 || !Pad::GetTouchTap(&fX, &fY, false)) {
+        return false;
+    }
+    const int nIcon = IconAt(fX, fY);
+    if (nIcon < 0) {
+        return false;
+    }
+    Pad::GetTouchTap(&fX, &fY, true);
+    if (nSlot >= kClassicSlots && !GAME::Game::CheckExpansion()) {
+        UNIT::UnitSnd::PlayPlayerSound(UNIT::Player::GetPlayerUnitUI(), kSoundCannot);
+    } else {
+        s_tTaken = {nSlot, nIcon};
+    }
+    return true;
 }
 
 }  // namespace D2Client::Input
