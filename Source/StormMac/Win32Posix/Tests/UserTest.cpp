@@ -425,6 +425,10 @@ static bool IsRawRest(const Pad::PadRaw& t) {
     return bRest;
 }
 
+static bool Step(Pad::Intent* pIntent, Pad::Context eContext = Pad::kContextGame) {
+    return Pad::ReadIntent(eContext, Pad::NowMs(), pIntent);
+}
+
 static void CheckPads() {
     // The dummy driver focuses no window, and SDL drops a press then.
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -483,6 +487,97 @@ static void CheckPads() {
     Check(RawPad().nButtons == Pad::ButtonBit(Pad::kPadB), "it is once used");
     DetachPad(tSecond);
 
+    Begin("intent: press, then leave with the button held");
+    const Pad::Command eA = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {Pad::kPadA, Pad::kLayerBase});
+    Check(eA != Pad::kNoCommand, "A is bound in the game");
+    Pad::Intent t;
+    Step(&t);
+    tPad = AttachPad();
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Check(Step(&t) && t.eDevice == Pad::kDevicePad && Pad::IsPressed(t, eA) && Pad::IsDown(t, eA), "A is pressed");
+    Check(Step(&t) && !Pad::IsPressed(t, eA) && Pad::IsDown(t, eA), "and held");
+    DetachPad(tPad);
+    Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nDown && !t.nPressed, "released when the pad leaves");
+    Check(t.eDevice == Pad::kDeviceMouse, "as the mouse's step");
+    Check(!Step(&t) && !t.nDown && !t.nReleased, "then at rest");
+
+    Begin("intent: a tap between two steps");
+    tPad = AttachPad();
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true, false);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Check(Step(&t) && Pad::IsPressed(t, eA), "is a press");
+    Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nDown, "and then a release");
+
+    Begin("intent: the device changes");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Check(Step(&t) && Pad::IsDown(t, eA), "A is down");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    MoveMouse();
+    Check(Step(&t) && t.eDevice == Pad::kDeviceMouse && Pad::IsReleased(t, eA) && !t.nDown,
+          "the mouse's first step releases what the pad held");
+    Check(!Step(&t), "once");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Check(Step(&t) && t.eDevice == Pad::kDevicePad && Pad::IsPressed(t, eA), "back to the pad with its first press");
+
+    Begin("intent: a context change");
+    Check(Step(&t, Pad::kContextMenu) && Pad::IsReleased(t, eA) && !t.nDown, "releases");
+    Check(Pad::CurrentContext() == Pad::kContextMenu, "CurrentContext");
+    Check(!Step(&t, Pad::kContextMenu), "the held button does nothing until it is up");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Step(&t);
+
+    Begin("intent: focus loss lets go");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Check(Step(&t) && Pad::IsDown(t, eA), "A is down");
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    Drain();
+    Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nDown, "released");
+    Check(!Step(&t), "and not pressed again while held");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Step(&t);
+
+    Begin("capture");
+    Pad::Binding tBinding;
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureOff, "none runs");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Step(&t);
+    Pad::StartCapture(Pad::kContextGame);
+    Check(Step(&t) && Pad::IsReleased(t, eA) && !t.nDown, "starting one releases what was held");
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "it waits for every button up");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "armed");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, true);
+    Check(!Step(&t), "no commands while it runs");
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureDone &&
+              Pad::SameBinding(tBinding, {Pad::kPadB, Pad::kLayerBase}),
+          "B is taken");
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureOff, "and it is over");
+    Check(!Step(&t), "the chosen button is no command while held");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, false);
+    Step(&t);
+    Pad::StartCapture(Pad::kContextGame);
+    Pad::CancelCapture();
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureOff, "cancelled by the caller");
+    Pad::StartCapture(Pad::kContextGame);
+    DetachPad(tPad);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureCancelled, "cancelled when the pad leaves");
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureOff, "reported once");
+    tPad = AttachPad();
+    Pad::StartCapture(Pad::kContextGame);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "it waits for a pad not used yet");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, true);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "the press that takes the pad up only arms it");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, false);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureWaiting, "armed with every button up");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, true);
+    Check(Pad::PollCapture(&tBinding) == Pad::kCaptureDone &&
+              Pad::SameBinding(tBinding, {Pad::kPadB, Pad::kLayerBase}),
+          "the next press is taken");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_EAST, false);
+    DetachPad(tPad);
+    Step(&t);
+
     Begin("button labels");
     Pad::ButtonLabel tLabel;
     Pad::GetButtonLabel(Pad::kPadA, &tLabel);
@@ -499,6 +594,7 @@ static void CheckPads() {
     Pad::GetButtonLabel(Pad::kPadA, &tLabel);
     Check(tLabel.eShape == Pad::kLabelPsCross, "a PlayStation pad's bottom button is a cross");
     DetachPad(tPad);
+    Step(&t);
 }
 
 static int RunTests() {
