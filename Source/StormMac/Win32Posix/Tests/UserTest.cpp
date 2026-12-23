@@ -1981,6 +1981,98 @@ static void CheckLateScreen() {
     SettleFingers(kMenu);
 }
 
+// What the game's loop calls as a game ends.
+static void EndGame() {
+    Pad::ReleasePointer();  // first: it lets go where nothing takes the click, ResetTouch where the finger is
+    Pad::ResetTouch();
+    Pad::ResetPad();
+}
+
+// One turn of the front end. The buttons' messages that came.
+static int FrontTurns(int nTurns, Pad::Intent* pIntent) {
+    int nButtons = 0;
+    for (int i = 0; i < nTurns; i++) {
+        s_nLog = 0;
+        Drain();
+        nButtons += CountButtons();
+        Pad::SetTouchScreen(40);
+        Pad::ReadIntent(Pad::kContextMenu, Pad::NowMs() + s_nAheadMs, pIntent);
+        Pad::StepMenu(*pIntent, {"front test", Pad::kDpadSnap, false, nullptr, 0, -1}, Pad::NowMs() + s_nAheadMs);
+    }
+    return nButtons;
+}
+
+static void CheckGameEnd() {
+    const UINT kLUp = 0x0202;
+    const Pad::Context kMenu = Pad::kContextMenu, kGame = Pad::kContextGame;
+    const Pad::MenuView tMenu = {"menu test", Pad::kDpadSnap, false, nullptr, 0, -1};
+    Pad::Intent t;
+    Pad::TouchControl tShift;
+
+    Begin("the game ends: Shift latched and a tap waiting");
+    PlayTurns(2, kMenu, 33, false);
+    s_nAheadMs += 1000;
+    Check(FindTouchControl(Pad::kCmdMenuShift, &tShift), "Shift in a menu");
+    FingerTap(tShift.fX, tShift.fY);
+    Turn(&t, kMenu);
+    Pad::StepMenu(t, tMenu, Pad::NowMs());
+    Check(Pad::IsDown(t, Pad::kCmdMenuShift) && GetAsyncKeyState(0x10) < 0, "it is held");
+    FingerTap(330, 240);
+    PlayTurns(1, kMenu, 33, false);
+    LoadTurns(1, kMenu);
+    EndGame();
+    int nButtons = FrontTurns(6, &t);
+    Check(nButtons == 0, "the front end gets no click");
+    Check(!Pad::IsDown(t, Pad::kCmdMenuShift) && GetAsyncKeyState(0x10) >= 0, "and Shift is up");
+    Check(FindTouchControl(Pad::kCmdMenuShift, &tShift) && !tShift.bPressed, "on the screen too");
+
+    Begin("the game ends: a finger is down");
+    for (int j = 0; j < 2; j++) {
+        const Pad::Context eContext = j ? kMenu : kGame;
+        PlayTurns(2, eContext, 34 + j, false);
+        s_nAheadMs += 1000;
+        Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+        PlayTurns(4, eContext, 34 + j, false);
+        EndGame();
+        s_nLog = 0;
+        Drain();
+        const Logged* pUp = Find(kLUp);
+        Check(j ? !pUp : pUp && (pUp->wParam & Pad::kOwnCancelFlag), j ? "in a menu: no button was down" : "in the world: its press is taken away");
+        Finger(SDL_EVENT_FINGER_MOTION, 1, 400, 200);
+        nButtons = FrontTurns(2, &t);
+        s_nAheadMs += 600;
+        nButtons += FrontTurns(2, &t);
+        Check(!Pad::IsTouchPointerDown() && CountMsg(0x0200) == 0, "it moves nothing");
+        Finger(SDL_EVENT_FINGER_UP, 1, 400, 200);
+        nButtons += FrontTurns(4, &t);
+        Check(nButtons == 0, "and does not click");
+        FingerTap(330, 240);
+        Check(FrontTurns(5, &t) == 2, "the next finger does");
+    }
+
+    Begin("the game ends: a pad's button is down");
+    TestPad tPad = AttachPad();
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    Turn(&t, kMenu);
+    Check(Pad::IsPressed(t, Pad::kCmdMenuSelect), "A pressed in a menu");
+    EndGame();
+    for (int i = 0; i < 3; i++) {
+        FrontTurns(1, &t);
+        Check(!Pad::IsPressed(t, Pad::kCmdMenuSelect) && !Pad::IsDown(t, Pad::kCmdMenuSelect), "held on, it is no press in the front end");
+    }
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    FrontTurns(2, &t);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    FrontTurns(1, &t);
+    Check(Pad::IsPressed(t, Pad::kCmdMenuSelect), "pressed again, it is");
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    FrontTurns(2, &t);
+    DetachPad(tPad);
+    FingerTap(320, 100);
+    s_nAheadMs += 1000;
+    SettleFingers(kMenu);
+}
+
 static void CheckBeltFinger() {
     const UINT kLDown = 0x0201, kRDown = 0x0204, kRUp = 0x0205;
     const Pad::Context kGame = Pad::kContextGame;
@@ -2222,6 +2314,7 @@ static void CheckFingers() {
     CheckMenuFingers();
     CheckNewScreen();
     CheckLateScreen();
+    CheckGameEnd();
     CheckBeltFinger();
     CheckRemapFingers();
     CheckFingerControls();
