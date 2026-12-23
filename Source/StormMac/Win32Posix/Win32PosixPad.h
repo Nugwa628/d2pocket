@@ -635,7 +635,7 @@ void SetTextEntry(bool bOn, const PadRect* pBox = nullptr);
 // ---- Android's Back (UserMessages.cpp) ----
 
 // Whether Escape would quit the game now, as in the main menu: Back, which is Escape elsewhere, then does nothing. Set every front-end frame: a
-// true holds for a quarter of a second, so none is left over in a game.
+// true ends by itself after ten turns of the message loop without a call, so none is left over in a game and a stall does not end it.
 void SetBackQuits(bool bQuits);
 
 }  // namespace Win32Posix::Pad
