@@ -2,6 +2,7 @@
 #include "Source/D2Client/Input/TargetScore.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
+#include <initializer_list>
 #include <math.h>
 
 using namespace D2Client::Input;
@@ -40,8 +41,10 @@ bool IsNear(Direction2 tDir, float fX, float fY) {
     return fabsf(tDir.fX - fX) < 0.001f && fabsf(tDir.fY - fY) < 0.001f;
 }
 
-Direction2 AtDegrees(float fDegrees) {
-    return TurnDirection(kPlusX, fDegrees);
+// The world direction a stick gives, by its angle on the screen: 0 is right, 90 down.
+Direction2 OnScreen(int nDegrees) {
+    const float fAngle = nDegrees * 3.14159265f / 180.0f;
+    return ScreenToWorld(cosf(fAngle), sinf(fAngle));
 }
 
 void TestDirections() {
@@ -108,16 +111,22 @@ void TestRightStick() {
     PAD_CHECK(Enemy(aAround, Input(kPlusX)) == 1);
     PAD_CHECK(Enemy(aAround, Input(kPlusX, {0, -1})) == -1);
 
-    const Direction2 tInside = AtDegrees(19), tOutside = AtDegrees(21);
-    const Candidate aInside[] = {At(10 * tInside.fX, 10 * tInside.fY)};
-    const Candidate aOutside[] = {At(10 * tOutside.fX, 10 * tOutside.fY)};
-    PAD_CHECK(Enemy(aInside, Input(kPlusY, kPlusX)) == 0);
-    PAD_CHECK(Enemy(aOutside, Input(kPlusY, kPlusX)) == -1);
+    // The cone is as wide on the screen whichever way the stick points.
+    for (int nStick = 0; nStick < 360; nStick += 45) {
+        const ScoreInput tInput = Input(kPlusY, OnScreen(nStick));
+        for (const int nSide : {-1, 1}) {
+            const Direction2 tInside = OnScreen(nStick + nSide * 19), tOutside = OnScreen(nStick + nSide * 21);
+            const Candidate aInside[] = {At(10 * tInside.fX, 10 * tInside.fY)};
+            const Candidate aOutside[] = {At(10 * tOutside.fX, 10 * tOutside.fY)};
+            PAD_CHECK(Enemy(aInside, tInput) == 0);
+            PAD_CHECK(Enemy(aOutside, tInput) == -1);
+        }
+    }
 
     // In the cone it is the nearest, not the best centred, whatever the character faces.
-    const Direction2 tEdge = AtDegrees(15);
-    const Candidate aCone[] = {At(6, 0), At(5 * tEdge.fX, 5 * tEdge.fY)};
-    PAD_CHECK(Enemy(aCone, Input(kPlusX, kPlusX)) == 1);
+    const Direction2 tMiddle = OnScreen(0), tEdge = OnScreen(15);
+    const Candidate aCone[] = {At(6 * tMiddle.fX, 6 * tMiddle.fY), At(5 * tEdge.fX, 5 * tEdge.fY)};
+    PAD_CHECK(Enemy(aCone, Input(tMiddle, tMiddle)) == 1);
     const Candidate aConeBlocked[] = {At(5, 0, true), At(9, 0)};
     PAD_CHECK(Enemy(aConeBlocked, Input(kPlusX, kPlusX)) == 1);
 }

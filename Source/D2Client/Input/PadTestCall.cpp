@@ -544,14 +544,18 @@ float Apart(float fA, float fB) {
     return fabsf(remainderf(fA - fB, 360.0f));
 }
 
-// Degrees between a unit and the stick on the map, where the 20 degrees count; without a stick, from where the character faces.
+// Degrees between a unit and the stick on the screen; without a stick, from where the character faces.
 float OffStick(const Seen& tSeen, Stick tStick) {
     if (!IsTilted(tStick)) {
-        const Point tAt = PlaceOf(Player());
-        const int nTo = D2Common::Units::GetDirectionToCoords(Player(), tAt.nX + (int)tSeen.fX, tAt.nY + (int)tSeen.fY);
-        return Apart(nTo * 5.625f, D2Common::Units::PathGetCurrentDirection(Player()) * 5.625f);
+        // The game's 64 directions go round the map, with world +y between 7 and 8.
+        const float fFacing = (D2Common::Units::PathGetCurrentDirection(Player()) - 7.5f) * 5.625f / kDegrees;
+        Seen tAhead = {};
+        tAhead.fX = -sinf(fFacing);
+        tAhead.fY = cosf(fFacing);
+        tStick = StickTo(tAhead);
     }
-    return Apart(atan2f(tSeen.fY, tSeen.fX) * kDegrees, atan2f(2 * tStick.fY - tStick.fX, tStick.fX + 2 * tStick.fY) * kDegrees);
+    const Stick tTo = StickTo(tSeen);
+    return Apart(atan2f(tTo.fY, tTo.fX) * kDegrees, atan2f(tStick.fY, tStick.fX) * kDegrees);
 }
 
 bool IsOnScreen(D2UnitStrc* pUnit) {

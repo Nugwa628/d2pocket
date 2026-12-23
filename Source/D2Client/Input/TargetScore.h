@@ -102,7 +102,7 @@ struct ScoreInput {
     int nCurrent;          // the index of the target held so far, -1 for none
     float fRangeTiles;
     float fTieTiles;       // how much farther than the nearest still counts as near
-    float fConeDegrees;    // to either side of tAim
+    float fConeDegrees;    // to either side of tAim, on the screen
     bool bItemsFirst;      // item labels are held
 };
 

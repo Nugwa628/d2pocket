@@ -23,10 +23,18 @@ float Distance(const Candidate& tCandidate) {
     return hypotf(tCandidate.fX, tCandidate.fY);
 }
 
-// The cosine of the angle between a candidate and a direction; 1 for one on the player's own tile, and for no direction.
+// A world direction as it lies on the screen, where a tile is twice as wide as high.
+Direction2 WorldToScreen(float fX, float fY) {
+    return {fX - fY, (fX + fY) / 2.0f};
+}
+
+// The cosine of the angle between a candidate and a direction as the player sees it; on the map, 20 degrees to the right would be 10 on the
+// screen. 1 for one on the player's own tile, and for no direction.
 float Alignment(const Candidate& tCandidate, Direction2 tDir) {
-    const float fLength = Distance(tCandidate) * hypotf(tDir.fX, tDir.fY);
-    return fLength > 0.0f ? (tCandidate.fX * tDir.fX + tCandidate.fY * tDir.fY) / fLength : 1.0f;
+    const Direction2 tTo = WorldToScreen(tCandidate.fX, tCandidate.fY);
+    const Direction2 tAlong = WorldToScreen(tDir.fX, tDir.fY);
+    const float fLength = hypotf(tTo.fX, tTo.fY) * hypotf(tAlong.fX, tAlong.fY);
+    return fLength > 0.0f ? (tTo.fX * tAlong.fX + tTo.fY * tAlong.fY) / fLength : 1.0f;
 }
 
 bool IsAllowed(const Candidate& tCandidate, const ScoreInput& tInput) {
