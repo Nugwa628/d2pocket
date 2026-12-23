@@ -1689,6 +1689,8 @@ static void CheckGameFingers() {
     SettleFingers(Pad::kContextGame);
 }
 
+static float s_fDoneX;  // the remapping screen's Done, found by CheckMenuFingers
+
 static void CheckMenuFingers() {
     const UINT kMove = 0x0200, kLDown = 0x0201, kLUp = 0x0202, kRDown = 0x0204, kRUp = 0x0205;
     Pad::Intent t;
@@ -1760,7 +1762,8 @@ static void CheckMenuFingers() {
     int nToGame = 0;
     // Done is on the right of the title: nothing else there changes a setting.
     for (int nX = 632; nX > 320 && Pad::IsRemapScreenOpen(); nX -= 16) {
-        FingerTap((float)nX, 24);
+        s_fDoneX = (float)nX;
+        FingerTap(s_fDoneX, 24);
         for (int i = 0; i < 3; i++) {
             Turn(&t, Pad::kContextMenu);
             nToGame += CountButtons();
@@ -1889,6 +1892,44 @@ static void CheckBeltFinger() {
     SettleFingers(Pad::kContextMenu);
 }
 
+static void CheckRemapFingers() {
+    const Pad::Context kMenu = Pad::kContextMenu;
+    PlayTurns(2, kMenu, 20, false);
+    s_nAheadMs += 1000;
+
+    Begin("finger: a long press on the remapping screen");
+    Pad::OpenRemapScreen();
+    PlayTurns(2, kMenu, 21, false);
+    s_nAheadMs += 600;
+    Finger(SDL_EVENT_FINGER_DOWN, 1, s_fDoneX, 24);
+    int nButtons = PlayTurns(2, kMenu, 21, false);
+    Check(Pad::IsRemapScreenOpen(), "nothing yet");
+    s_nAheadMs += 500;
+    nButtons += PlayTurns(2, kMenu, 21, false);
+    Finger(SDL_EVENT_FINGER_UP, 1, s_fDoneX, 24);
+    nButtons += PlayTurns(4, kMenu, 21, false);
+    Check(!Pad::IsRemapScreenOpen() && nButtons == 0, "is a tap, and the game gets nothing");
+    Pad::CloseRemapScreen();
+
+    Begin("finger: the second of two taps, on the remapping screen");
+    PlayTurns(2, kMenu, 20, false);
+    s_nAheadMs += 1000;
+    Pad::OpenRemapScreen();
+    PlayTurns(1, kMenu, 21, false);
+    s_nAheadMs += 120;
+    FingerTap(s_fDoneX, 24);
+    PlayTurns(3, kMenu, 21, false);
+    Check(Pad::IsRemapScreenOpen(), "does nothing");
+    s_nAheadMs += 500;
+    FingerTap(s_fDoneX, 24);
+    PlayTurns(3, kMenu, 21, false);
+    Check(!Pad::IsRemapScreenOpen(), "a later one does");
+    Pad::CloseRemapScreen();
+    PlayTurns(2, kMenu, 20, false);
+    s_nAheadMs += 1000;
+    SettleFingers(kMenu);
+}
+
 static void CheckFingerControls() {
     Pad::Intent t;
     Pad::TouchControl tControl;
@@ -2012,6 +2053,7 @@ static void CheckFingers() {
     CheckMenuFingers();
     CheckNewScreen();
     CheckBeltFinger();
+    CheckRemapFingers();
     CheckFingerControls();
     CheckLatch();
 }

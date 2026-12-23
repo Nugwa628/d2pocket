@@ -332,7 +332,8 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     if (IsRemapScreenOpen()) {
         DropPointer();
         t.bPointing = false;
-        if (tPointer.bClick) {
+        // A long press is a tap here: the screen has no right click.
+        if ((tPointer.bClick || tPointer.bRightClick) && !IsStale({kActClick, tPointer.fX, tPointer.fY, tPointer.nDownMs})) {
             TapRemapScreen(tPointer.fX, tPointer.fY);
         }
         return;
