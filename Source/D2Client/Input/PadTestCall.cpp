@@ -1782,8 +1782,8 @@ Result StepLife(Run& r) {
 
 enum Placed { kPlaced, kNoRoom, kNoSuchItem };
 
-// A new normal item of that code, into a page of the server's inventory or into the belt.
-Placed Give(const ServerPlayer& tServer, const char* szCode, const char* szWhere) {
+// A new normal item of that code, into a page of the server's inventory or into the belt; bWorn: with 1 durability left.
+Placed Give(const ServerPlayer& tServer, const char* szCode, const char* szWhere, bool bWorn) {
     uint32_t nCode = 0x20202020;  // four spaces: a code is padded with them
     memcpy(&nCode, szCode, strnlen(szCode, 4));
     int nClass = -1;
@@ -1807,6 +1807,9 @@ Placed Give(const ServerPlayer& tServer, const char* szCode, const char* szWhere
     if (D2Common::ITEMS::Items::IsStackable(pItem)) {
         D2Common::Stats::StatsEx::SetUnitStat(pItem, UNITSTAT_quantity, D2Common::ITEMS::Items::GetMaxStack(pItem), 0);
     }
+    if (bWorn) {
+        D2Common::Stats::StatsEx::SetUnitStat(pItem, UNITSTAT_durability, 1, 0);
+    }
     D2Common::ITEMS::Items::SetItemDataPage(pItem, bBelt ? INVPAGE_INVENTORY : (eInventoryPage)nPage);
     bool bPlaced;
     if (bBelt) {
@@ -1824,7 +1827,7 @@ Placed Give(const ServerPlayer& tServer, const char* szCode, const char* szWhere
     return kPlaced;
 }
 
-// give CODE [inv|stash|cube|belt] [COUNT]: new items of that code there. fill CODE [inv|stash|cube]: as many as there is room for.
+// give CODE [inv|stash|cube|belt] [COUNT] [worn]: new items of that code there, worn: in need of repair. fill CODE [inv|stash|cube]: as many as there is room for.
 Result StepGive(Run& r) {
     if (r.nPhase == 0) {
         char szCode[8] = "", szWhere[8] = "inv";
@@ -1840,7 +1843,8 @@ Result StepGive(Run& r) {
         ServerPlayer tServer;
         int nPlaced = 0;
         Placed ePlaced = kPlaced;
-        while (nPlaced < (bFill ? 200 : nCount) && (ePlaced = Give(tServer, szCode, szWhere)) == kPlaced) {
+        const bool bWorn = strstr(r.szStep, " worn") != nullptr;
+        while (nPlaced < (bFill ? 200 : nCount) && (ePlaced = Give(tServer, szCode, szWhere, bWorn)) == kPlaced) {
             nPlaced++;
         }
         Log("%d \"%s\" put in %s", nPlaced, szCode, szWhere);
@@ -1892,6 +1896,19 @@ Result StepWaypoints(Run& r) {
             D2Common::Waypoints::EnableWaypoint(pWaypoint, (uint16_t)i);
         }
         D2Common::QuestRecord::SetQuestState(D2Game::Quests::QUESTS::GetQuestBitBuffer(tServer.pGame, tServer.pUnit), QUEST_AbleGoToAct2,
+                                             QUESTSTATE_Completed);
+        D2Game::Quests::QUESTS::SendQuestInfoToUnit(tServer.pGame, tServer.pUnit);
+        NextPhase();
+        return kRunning;
+    }
+    return PhaseTicks() > 10 ? kPassed : kRunning;
+}
+
+// quest N: that quest (eD2Quests) done, as for Kashya's hire list.
+Result StepQuest(Run& r) {
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        D2Common::QuestRecord::SetQuestState(D2Game::Quests::QUESTS::GetQuestBitBuffer(tServer.pGame, tServer.pUnit), (eD2Quests)r.nArg[0],
                                              QUESTSTATE_Completed);
         D2Game::Quests::QUESTS::SendQuestInfoToUnit(tServer.pGame, tServer.pUnit);
         NextPhase();
@@ -2490,6 +2507,7 @@ struct StepEntry {
 constexpr StepEntry kSteps[] = {
     {"gold", StepGold}, {"points", StepPoints}, {"life", StepLife},     {"give", StepGive},     {"fill", StepGive},
     {"cursor", StepCursor}, {"waypoints", StepWaypoints}, {"near", StepNear}, {"later", StepLater}, {"owns", StepOwns},
+    {"quest", StepQuest},
     {"walk", StepWalk}, {"run", StepRun},       {"replace", StepReplace}, {"wall", StepWall},     {"goto", StepGoto},
     {"left", StepLeft}, {"right", StepRight},   {"swing", StepSwing},     {"drop", StepDrop},     {"pickup", StepPickup},
     {"npc", StepNpc},   {"object", StepObject}, {"cancel", StepCancel},   {"press", StepPress},   {"wait", StepWait},
