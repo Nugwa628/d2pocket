@@ -44,6 +44,7 @@ Pad::InputDevice s_eLastDevice = Pad::kDeviceMouse;  // of the last ReadIntent
 uint64_t s_nHeld;                                    // the nDown it gave, released when the device changes
 SDL_Gamepad* s_pPad;                                 // the active pad
 uint32_t s_nTapped;  // buttons pressed since the last step, so a tap that is over before the step still counts
+uint32_t s_nBlocked;                                 // down at a ResetPad: no commands until up again
 
 Pad::CaptureResult s_eCapture = Pad::kCaptureOff;  // kCaptureCancelled: not yet reported
 Pad::CaptureState s_tCapture;
@@ -128,6 +129,7 @@ void ClosePad(SDL_JoystickID nId) {
     if (pPad == s_pPad) {
         s_pPad = nullptr;
         s_nTapped = 0;
+        s_nBlocked = 0;
         Pad::ResetPadLogic(Logic());
         if (s_eCapture == Pad::kCaptureWaiting) {
             s_eCapture = Pad::kCaptureCancelled;
@@ -225,6 +227,8 @@ void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     PadState tState = {};
     if (s_eCapture != kCaptureWaiting) {
         tState = TakeState();
+        s_nBlocked &= tState.nButtons;
+        tState.nButtons &= ~s_nBlocked;
     }
     StepPadLogic(Logic(), tState, GetSettings(), eContext, nNowMs, pIntent);
 }
@@ -260,6 +264,10 @@ bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
 
 void ResetPad() {
     s_nTapped = 0;
+    // The logic blocks only what a step has shown it, and a capture shows it nothing.
+    PadRaw tRaw;
+    ReadRaw(s_pPad, &tRaw);
+    s_nBlocked = Normalize(tRaw).nButtons;
     ResetPadLogic(Logic());
 }
 
@@ -272,7 +280,8 @@ void StartCapture(Context eContext) {
 
 CaptureResult PollCapture(Binding* pBinding) {
     CaptureResult eResult = s_eCapture;
-    if (eResult == kCaptureWaiting) {
+    // With no pad used yet there is none to have left: wait for one.
+    if (eResult == kCaptureWaiting && s_pPad) {
         eResult = StepCapture(&s_tCapture, TakeState(), GetSettings(), s_eCaptureContext, pBinding);
         if (eResult != kCaptureWaiting) {
             ResetPad();  // the chosen button is still down: it must not act as a command
