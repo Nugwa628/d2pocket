@@ -2976,6 +2976,7 @@ static uint32_t gdwHostGameThreadId; D2_STATIC_GUARD_BSS(gdwHostGameThreadId, "D
     D2CLIENT_ExitVar3 = 1;
     Input::Frame();
     D2CLIENT_ExitVar3 = bExit;
+    Win32Posix::Pad::HoldBack();  // until the menu says whether Android's Back would quit it
 #endif
     GetTickCount();
     D2Sound::Src::D2SoundSmp::FreeSoundBuffer(0xb4);

@@ -215,6 +215,10 @@ static bool s_bFrontEnd;  // it has said something, no longer ago than that
 static bool s_bBackQuits;
 static int s_nBackQuitsTurns;  // without a message, since it was said
 static bool s_bPressAlone;     // Back's press is queued and no release follows it
+constexpr uint64_t kHoldBackMs = 5000;
+static uint64_t s_nHoldBackEndMs;  // since a game ended: Back does nothing before this, or before the front end speaks
+static bool s_bBackDown;           // Android's Back is pressed and not let go
+static bool s_bBackTaken;          // its repeats and its release go no further
 
 namespace Pad {
 
@@ -222,6 +226,33 @@ void SetBackQuits(bool bQuits) {
     s_bFrontEnd = true;
     s_bBackQuits = bQuits;
     s_nBackQuitsTurns = 0;
+    s_nHoldBackEndMs = 0;
+}
+
+void HoldBack() {
+    s_nHoldBackEndMs = SDL_GetTicks() + kHoldBackMs;
+    s_bFrontEnd = s_bBackQuits = false;  // what the menu said before the game no longer holds
+    if (!s_bBackDown || s_bBackTaken) {
+        return;
+    }
+    // Pressed in the game and still down. A menu's button acts on a release too, so none gets this one, and the key is let go here.
+    s_bBackTaken = true;
+    State& g = G();
+    {
+        Lock tGuard;
+        for (uint32_t i = 0; i < g.nQueue;) {
+            if (g.aQueue[i].message == kWmKeyDown && g.aQueue[i].wParam == kVkEscape) {
+                RemoveAt(i);
+            } else {
+                i++;
+            }
+        }
+    }
+    SetAsyncKey(kVkEscape, false);
+    MSG tUp = {};
+    tUp.message = kWmKeyUp;
+    tUp.wParam = kVkEscape;
+    ApplyKeyMessage(tUp);
 }
 
 }  // namespace Pad
@@ -246,22 +277,22 @@ static bool IsKeyOrButton(UINT uMsg) {
 // hotkey acts on the release too, and that would reach the screen the press opened. In a game a release goes where its press
 // went.
 static bool TakeBack(const SDL_Event& tEvent) {
-    static bool s_bTaken;  // the repeats and the release go no further
     if ((tEvent.type != SDL_EVENT_KEY_DOWN && tEvent.type != SDL_EVENT_KEY_UP) || tEvent.key.key != SDLK_AC_BACK) {
         return false;
     }
+    s_bBackDown = tEvent.type == SDL_EVENT_KEY_DOWN;
     if (tEvent.type == SDL_EVENT_KEY_DOWN && !tEvent.key.repeat) {
-        const bool bDrop = s_bBackQuits;
+        const bool bDrop = s_bBackQuits || SDL_GetTicks() < s_nHoldBackEndMs;
         const bool bAlone = !bDrop && s_bFrontEnd;
         DoubtBack();  // the next one can be pumped before this one has reached its screen
-        s_bTaken = bDrop || bAlone;
+        s_bBackTaken = bDrop || bAlone;
         if (bAlone) {
             OnSdlKey(tEvent.key);
             SetAsyncKey(kVkEscape, false);
             s_bPressAlone = true;
         }
     }
-    return s_bTaken;
+    return s_bBackTaken;
 }
 
 void TranslateSdlEvent(const SDL_Event& tEvent) {

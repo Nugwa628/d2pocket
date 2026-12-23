@@ -661,6 +661,7 @@ void SetTextEntry(bool bOn, const PadRect* pBox = nullptr);
 // Whether Escape would quit the game now, as in the main menu: Back, which is Escape elsewhere, then does nothing. Set every front-end frame: a
 // true ends by itself after ten turns of the message loop without a call, so none is left over in a game and a stall does not end it.
 void SetBackQuits(bool bQuits);
+void HoldBack();  // a game has ended: Back does nothing until the front end speaks, for 5 s at most
 
 }  // namespace Win32Posix::Pad
 

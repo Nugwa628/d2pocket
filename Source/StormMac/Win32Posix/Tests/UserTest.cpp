@@ -883,6 +883,47 @@ static void CheckRemapDevices() {
     Check(Back() && Back(), "a game never speaks, and gets every one");
     Check(Find(kKeyDown) && Find(kKeyUp), "with its release");
 
+    Begin("Android's Back after a game has ended");
+    Pad::HoldBack();
+    Check(!Back(), "does nothing");
+    for (int i = 0; i < 11; i++) {
+        Drain();
+    }
+    Check(!Back(), "nor after turns in which nobody spoke");
+    s_nLog = 0;
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true);
+    Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, false);
+    Check(Find(kKeyDown) && Find(kKeyUp), "a keyboard's Escape still arrives");
+    Pad::SetBackQuits(false);
+    Check(Back(), "until the front end speaks");
+    Pad::HoldBack();
+    SDL_Delay(5100);
+    Check(Back(), "or until 5 s have passed");
+    for (int i = 0; i < 11; i++) {
+        Drain();
+    }
+    s_nLog = 0;
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
+    Check(Find(kKeyDown) && (GetKeyState(0x1B) & 0x8000), "pressed in a game, it is held there");
+    Pad::HoldBack();
+    Check(!(GetKeyState(0x1B) & 0x8000) && !(GetAsyncKeyState(0x1B) & 0x8000), "the game's end lets it go");
+    s_nLog = 0;
+    Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
+    Pad::SetBackQuits(true);
+    Check(Input() == 0, "and its release reaches no menu");
+    for (int i = 0; i < 11; i++) {
+        Drain();
+    }
+    s_nLog = 0;
+    PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
+    MSG tPeek;
+    PeekMessageA(&tPeek, nullptr, 0, 0, PM_NOREMOVE);  // into the queue, not out of it
+    Pad::HoldBack();
+    PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
+    Drain();
+    Check(Input() == 0 && !(GetKeyState(0x1B) & 0x8000), "one still queued as the game ends is dropped too");
+    Pad::SetBackQuits(false);
+
     Begin("remap: a key held as it closes types nothing");
     TestPad tPad = AttachPad();
     Pad::OpenRemapScreen();
