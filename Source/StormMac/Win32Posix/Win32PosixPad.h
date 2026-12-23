@@ -307,8 +307,6 @@ void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 // Lets go of everything the pad holds: called on focus loss, and by whoever opens a modal screen.
 void ResetPad();
-// While a video plays, once a frame: whether A, B or Menu went down since the last call. A true lets go of the pad, so that press does nothing afterwards.
-bool TakeVideoSkip();
 
 // Raw capture for remapping: between Start and a result other than waiting the pad gives no commands.
 void StartCapture(Context eContext);
@@ -635,7 +633,8 @@ void SetTextEntry(bool bOn, const PadRect* pBox = nullptr);
 
 // ---- Android's Back (UserMessages.cpp) ----
 
-// Whether Escape would quit the game now, as in the main menu: Back, which is Escape elsewhere, then does nothing. Set every front-end frame.
+// Whether Escape would quit the game now, as in the main menu: Back, which is Escape elsewhere, then does nothing. Set every front-end frame: a
+// true holds for a quarter of a second, so none is left over in a game.
 void SetBackQuits(bool bQuits);
 
 }  // namespace Win32Posix::Pad
