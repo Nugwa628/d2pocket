@@ -2061,6 +2061,10 @@ PadPressResult PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun) {
 
     // Without a skill it only chooses walking or running and clears what was queued.
     sInputCheckSkillAction(&mouse);
+    // A click also calls off an identify scroll or tome that waits for its item: used on itself, it stays where it is.
+    if (Cursor::GetItemType() == 6) {
+      UI::ui::DropCursorItemOnGround();
+    }
     sInteractWithUnitByType(UnitGetType(pTarget), UnitGetId(pTarget), &mouse);
     return PAD_PRESS_DONE;
 }
