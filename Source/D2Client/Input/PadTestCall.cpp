@@ -47,6 +47,7 @@
 #include "Source/D2Game/Skills/SkillsServer.h"
 #include "Source/D2Game/Unit/SUNITNPC.h"
 #include "Source/D2Game/Unit/SUnit.h"
+#include "Source/D2Game/Unit/sunitproxy.h"
 #include "Source/D2Headers/D2PacketIds.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 
@@ -1441,7 +1442,13 @@ Result StepMerc(Run& r) {
     if (r.nPhase == 0) {
         r.nMode = CountSide(kSideFriend);
         ServerPlayer tServer;
-        D2Game::UNIT::SUNITNPC::HireMercFromNpc(tServer.pGame, tServer.pUnit, 150);  // Kashya
+        int nNpc;
+        D2GameNpcStrc* pKashya = D2Game::UNIT::sunitproxy::GetGameNpcbyClassId(tServer.pGame, 150, &nNpc);
+        if (!pKashya) {
+            return kFailed;
+        }
+        D2Game::UNIT::SUNITNPC::InitNpcInventory(tServer.pGame, 150, pKashya);  // her hire list, else made when she is first talked to
+        D2Game::UNIT::SUNITNPC::HireMercFromNpc(tServer.pGame, tServer.pUnit, 150);
         NextPhase();
         return kRunning;
     }
