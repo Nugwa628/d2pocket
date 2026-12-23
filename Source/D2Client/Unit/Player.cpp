@@ -1974,27 +1974,44 @@ static PadPressResult sPadEndPress() {
     return PAD_PRESS_DONE;
 }
 
-PadMoveResult PadMove(int nX, int nY, BOOL bRun) {
+// Whether a move there would go, by a way no longer than fMaxTiles unless that is 0. Searched as the move itself does, to the point and then to the
+// end of the way found; the character's own path is put back, since a search that fails empties it and the server would walk on alone.
+static BOOL sPadHasWay(D2UnitStrc* pPlayer, int nX, int nY, float fMaxTiles) {
+    D2DynamicPathStrc* pPath = pPlayer->pPath.pDynamicPath;
+    const D2DynamicPathStrc tBefore = *pPath;
+    D2Common::PATH::DynamicPath::SetSP1(pPath, nX, nY);
+    BOOL bFound = D2Common::PATH::DynamicPath::CalcPath(pPath, pPlayer, 0) != 0;
+    if (bFound) {
+      D2Common::PATH::DynamicPath::SetSP1(pPath, D2Common::PATH::DynamicPath::GetLastPathPointX(pPath), D2Common::PATH::DynamicPath::GetLastPathPointY(pPath));
+      bFound = D2Common::PATH::DynamicPath::CalcPath(pPath, pPlayer, 0) != 0;
+    }
+    if (bFound && fMaxTiles > 0.0f) {
+      float fTiles = 0.0f;
+      float fX = (float)D2Common::Units::GetXPosFromDynamicPathUnit(pPlayer);
+      float fY = (float)D2Common::Units::GetYPosFromDynamicPathUnit(pPlayer);
+      for (int i = pPath->nPathPointIndex; i < pPath->dwPathPoints; i++) {
+        fTiles += hypotf(pPath->PathPoints[i].nX - fX, pPath->PathPoints[i].nY - fY);
+        fX = pPath->PathPoints[i].nX;
+        fY = pPath->PathPoints[i].nY;
+      }
+      bFound = fTiles <= fMaxTiles;
+    }
+    *pPath = tBefore;
+    return bFound;
+}
+
+PadMoveResult PadMove(int nX, int nY, BOOL bRun, float fMaxTiles) {
     D2UnitStrc* pPlayer = sPadGetPlayer();
     if (!pPlayer || !sPadCanAct(pPlayer, D2Common::Units::GetLeftSkill(pPlayer))) {
       return PAD_MOVE_BUSY;
     }
-
-    // ExecuteSkillAction drops moves while an interaction is queued.
-    PLAYER_ClearQueuedSkill(pPlayer);
-    if (!sMovePlayerToPosition(sPadCanRun(pPlayer, bRun) ? UNITMODEACTION_INTERACT_ALT : UNITMODEACTION_INTERACT, pPlayer, nX, nY)) {
+    if (!sPadHasWay(pPlayer, nX, nY, fMaxTiles)) {
       return PAD_MOVE_NO_PATH;
     }
 
-    // It reports the first path search only; the character stands when the second one, to that path's end, fails.
-    switch (UnitGetMode(pPlayer)) {
-      case eD2PlayerAnimMode_ns::Walk:
-      case eD2PlayerAnimMode_ns::Run:
-      case eD2PlayerAnimMode_ns::TownWalk:
-        return PAD_MOVE_SENT;
-      default:
-        return PAD_MOVE_NO_PATH;
-    }
+    // ExecuteSkillAction drops moves while an interaction is queued.
+    PLAYER_ClearQueuedSkill(pPlayer);
+    return sMovePlayerToPosition(sPadCanRun(pPlayer, bRun) ? UNITMODEACTION_INTERACT_ALT : UNITMODEACTION_INTERACT, pPlayer, nX, nY) ? PAD_MOVE_SENT : PAD_MOVE_NO_PATH;
 }
 
 PadPressResult PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun, BOOL bStandStill) {

@@ -94,8 +94,7 @@ struct Walk {
     Direction2 tDir = {};
     Direction2 tWay = {};  // where the character was really sent: along a wall it is not tDir
     uint32_t nTick = 0;
-    bool bStopTried = false;  // no stop was possible at nStopTick
-    uint32_t nStopTick = 0;
+    uint32_t nStopTick = 0;  // the last tick that tried to stop
     float fSide = 1.0f;  // the side that last led along a wall
 };
 
@@ -494,36 +493,9 @@ void BeginPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eC
 
 // ---- walking ----
 
-void SendWalk(D2UnitStrc* pPlayer, Direction2 tDir, uint32_t nTick) {
-    const BOOL bRun = GAME::Game::GetGlobalAlwaysRun();
-    const int nTiles = bRun ? kRunTiles : kWalkTiles;
-    const float afTurns[] = {0.0f, 30.0f * s_tWalk.fSide, -30.0f * s_tWalk.fSide, 60.0f * s_tWalk.fSide, -60.0f * s_tWalk.fSide};
-    PadMoveResult eResult = PAD_MOVE_NO_PATH;
-    for (const float fTurn : afTurns) {
-        const Direction2 tWay = TurnDirection(tDir, fTurn);
-        eResult = PadMove(PlayerX(pPlayer) + static_cast<int>(lroundf(tWay.fX * nTiles)), PlayerY(pPlayer) + static_cast<int>(lroundf(tWay.fY * nTiles)), bRun);
-        if (eResult == PAD_MOVE_BUSY) {
-            return;
-        }
-        if (eResult == PAD_MOVE_SENT) {
-            s_tWalk.tWay = tWay;
-            s_tWalk.tGoal = WalkGoal(pPlayer);
-            s_tWalk.fSide = fTurn == 0.0f ? s_tWalk.fSide : fTurn > 0.0f ? 1.0f : -1.0f;
-            break;
-        }
-    }
-    s_tWalk.bActive = true;
-    s_tWalk.bSent = eResult == PAD_MOVE_SENT;
-    s_tWalk.bRun = bRun != 0;
-    s_tWalk.tDir = tDir;
-    s_tWalk.nTick = nTick;
-    s_tWalk.bStopTried = false;
-}
-
 struct WayPoint {
     int nX;
     int nY;
-    float fTiles;  // how far it is on the path
 };
 
 // The point fTiles ahead on the character's path, or the path's end when that is nearer.
@@ -541,37 +513,62 @@ WayPoint PathAhead(D2UnitStrc* pPlayer, float fTiles) {
         fY += fDY * fPart;
         fDone += fLength * fPart;
     }
-    return {static_cast<int>(lroundf(fX)), static_cast<int>(lroundf(fY)), fDone};
+    return {static_cast<int>(lroundf(fX)), static_cast<int>(lroundf(fY))};
 }
 
 // A move to a point close ahead, on the path first, takes the place of the long one, but never of what a click has begun.
+// While there is no way to any of them, the character walks on and the stop is still owed.
 void StopWalk(D2UnitStrc* pPlayer, bool bWalking, uint32_t nTick) {
     if (!bWalking || IsActionQueued(pPlayer) || !SameGoal(WalkGoal(pPlayer), s_tWalk.tGoal)) {
         s_tWalk.bActive = false;
         return;
     }
-    if (s_tWalk.bStopTried && nTick - s_tWalk.nStopTick < kMoveTicks) {
+    if (s_tWalk.nStopTick == nTick) {
         return;
     }
+    s_tWalk.nStopTick = nTick;
     const WayPoint tStraight = {PlayerX(pPlayer) + static_cast<int>(lroundf(s_tWalk.tWay.fX * kStopTiles)),
-                                PlayerY(pPlayer) + static_cast<int>(lroundf(s_tWalk.tWay.fY * kStopTiles)), kStopTiles};
-    // All taken before the first PadMove: one that finds no way empties the path.
-    const WayPoint aPoints[] = {PathAhead(pPlayer, kStopTiles), PathAhead(pPlayer, kStopTiles / 2), tStraight};
+                                PlayerY(pPlayer) + static_cast<int>(lroundf(s_tWalk.tWay.fY * kStopTiles))};
+    const WayPoint aPoints[] = {PathAhead(pPlayer, kStopTiles), PathAhead(pPlayer, kStopTiles / 2), tStraight, PathAhead(pPlayer, kMaxStopTiles)};
     for (const WayPoint& tPoint : aPoints) {
-        const PadMoveResult eResult = PadMove(tPoint.nX, tPoint.nY, GAME::Game::GetGlobalAlwaysRun());
+        const PadMoveResult eResult = PadMove(tPoint.nX, tPoint.nY, GAME::Game::GetGlobalAlwaysRun(), kMaxStopTiles);
         if (eResult == PAD_MOVE_BUSY) {
             return;
         }
-        if (eResult == PAD_MOVE_SENT && PathAhead(pPlayer, kRunTiles).fTiles <= kMaxStopTiles) {
+        if (eResult == PAD_MOVE_SENT) {
             s_tWalk.bActive = false;
             return;
         }
+    }
+}
+
+void SendWalk(D2UnitStrc* pPlayer, Direction2 tDir, bool bWalking, uint32_t nTick) {
+    const BOOL bRun = GAME::Game::GetGlobalAlwaysRun();
+    const int nTiles = bRun ? kRunTiles : kWalkTiles;
+    const float afTurns[] = {0.0f, 30.0f * s_tWalk.fSide, -30.0f * s_tWalk.fSide, 60.0f * s_tWalk.fSide, -60.0f * s_tWalk.fSide};
+    PadMoveResult eResult = PAD_MOVE_NO_PATH;
+    for (const float fTurn : afTurns) {
+        const Direction2 tWay = TurnDirection(tDir, fTurn);
+        eResult = PadMove(PlayerX(pPlayer) + static_cast<int>(lroundf(tWay.fX * nTiles)), PlayerY(pPlayer) + static_cast<int>(lroundf(tWay.fY * nTiles)), bRun);
+        if (eResult == PAD_MOVE_BUSY) {
+            return;
+        }
         if (eResult == PAD_MOVE_SENT) {
+            s_tWalk.tWay = tWay;
             s_tWalk.tGoal = WalkGoal(pPlayer);
+            s_tWalk.fSide = fTurn == 0.0f ? s_tWalk.fSide : fTurn > 0.0f ? 1.0f : -1.0f;
+            break;
         }
     }
-    s_tWalk.bStopTried = true;
-    s_tWalk.nStopTick = nTick;
+    // No way there: the walk still under way led somewhere else.
+    if (eResult == PAD_MOVE_NO_PATH && s_tWalk.bActive) {
+        StopWalk(pPlayer, bWalking, nTick);
+    }
+    s_tWalk.bActive = true;
+    s_tWalk.bSent = eResult == PAD_MOVE_SENT;
+    s_tWalk.bRun = bRun != 0;
+    s_tWalk.tDir = tDir;
+    s_tWalk.nTick = nTick;
 }
 
 // bWalking: when the tick began. A refused press can stop the client's character alone, until the next tick.
@@ -600,7 +597,7 @@ void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, bool bWalking, ui
     const bool bChanged = DegreesBetween(s_tWalk.tDir, tDir) > kTurnDegrees || s_tWalk.bRun != (GAME::Game::GetGlobalAlwaysRun() != 0) ||
                           (s_tWalk.bSent && !bWalking);
     if (!s_tWalk.bActive || nSince >= kMoveTicks || (bChanged && nSince >= kMinMoveTicks)) {
-        SendWalk(pPlayer, tDir, nTick);
+        SendWalk(pPlayer, tDir, bWalking, nTick);
     }
 }
 
@@ -736,11 +733,16 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
         ReleaseActions();
         return;
     }
+    const bool bWalking = IsWalking(pPlayer);
     if (!bNewTick) {
+        // The stick can be let go in any frame of a tick; a stop that waits for the next one costs a tile at a run.
+        // A character that stands now may be one that a refused press stopped: only the next tick can tell.
+        if (tIntent.eContext == Pad::kContextGame && bWalking && IsZero(ScreenToWorld(tIntent.fMoveX, tIntent.fMoveY))) {
+            StepWalk(pPlayer, tIntent, bWalking, nTick);
+        }
         return;
     }
 
-    const bool bWalking = IsWalking(pPlayer);
     StepAuraReturn(pPlayer, nTick);  // before a waiting press opens
     StepPress(pPlayer, tIntent, nTick);
     StepWalk(pPlayer, tIntent, bWalking, nTick);

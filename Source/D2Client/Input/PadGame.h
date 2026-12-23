@@ -41,7 +41,8 @@ enum PadPressResult {
 };
 
 // Clears a pending interaction and walks or runs to a world point; bRun counts only with stamina left. No repeat timer in here.
-PadMoveResult PadMove(int nX, int nY, BOOL bRun);
+// fMaxTiles: a longer way there is none; 0 takes any. Unless it is PAD_MOVE_SENT, nothing was sent and the character goes on as before.
+PadMoveResult PadMove(int nX, int nY, BOOL bRun, float fMaxTiles = 0.0f);
 // Uses a hand's selected skill.
 PadPressResult PadSkill(BOOL bLeftHand,      // on it PAD_DOWN drops an item held on the cursor, as a left click does
                         PadPhase ePhase,
