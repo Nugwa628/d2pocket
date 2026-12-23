@@ -6,6 +6,7 @@ import android.system.ErrnoException;
 import android.system.Os;
 import android.util.Log;
 import android.view.View;
+import android.view.ViewGroup;
 import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
@@ -39,11 +40,31 @@ public class D2PocketActivity extends SDLActivity {
         // constructors can resolve InstallDir/HomeDir before SDL.setupJNI() initializes mActivityClass.
         exportStoragePaths();
         super.onCreate(savedInstanceState);
+        disableFocusHighlight();
         Window window = getWindow();
         if (window != null) {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         }
         applyImmersiveFullscreen();
+    }
+
+    // Once a hardware key leaves touch mode, Android outlines whichever view gains the focus.
+    private void disableFocusHighlight() {
+        if (mSurface == null) {
+            return;
+        }
+        mSurface.setDefaultFocusHighlightEnabled(false);
+        // SDL adds its text edit later, and focuses it only after adding it.
+        mLayout.setOnHierarchyChangeListener(new ViewGroup.OnHierarchyChangeListener() {
+            @Override
+            public void onChildViewAdded(View parent, View child) {
+                child.setDefaultFocusHighlightEnabled(false);
+            }
+
+            @Override
+            public void onChildViewRemoved(View parent, View child) {
+            }
+        });
     }
 
     private void exportStoragePaths() {
