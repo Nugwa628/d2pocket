@@ -13,6 +13,10 @@ void AddPages(PanelList*) {
 void StepPages(Pad::Intent*, const PanelList&, bool, Pad::MenuView*, uint64_t) {
 }
 
+uint64_t PageKey() {
+    return 0;
+}
+
 void LeavePages() {
 }
 
