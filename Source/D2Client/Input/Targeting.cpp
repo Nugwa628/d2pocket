@@ -10,6 +10,7 @@
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Game/Roster.h"
+#include "Source/D2Client/Game/RosterPets.h"
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/Game/View.h"
 #include "Source/D2Client/UI/Inv.h"
@@ -102,6 +103,13 @@ bool IsUsableCorpse(int nSelectProc, D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
             return SkillSelectProcCanReviveMonster(pPlayer, pUnit);
     }
     return false;
+}
+
+// Unsummon refuses the mercenary, ravens, traps and hydras, as CltStFuncCheckTargetIsPetWithFlag tests it.
+bool CanBeUnsummoned(D2UnitStrc* pPet) {
+    const auto* pTables = D2Common::ITEMS::Items::sgptDataTable;
+    const int nPetType = GAME::RosterPets::GetSkillId(UnitGetId(pPet));
+    return nPetType >= 0 && nPetType < pTables->nTxtPetTypeSize && pTables->pTxtPetType[nPetType].aFlagBytes[0] & Fog::BitBuffer::gadwBitMasks[3];
 }
 
 bool IsFriend(uint32_t nTargets, D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
@@ -299,7 +307,9 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
             return true;
         }
         pCandidate->eRank = kRankOther;
-        return IsUsableCorpse(nSelectProc, pPlayer, pUnit) || IsFriend(tSkill.nTargets, pPlayer, pUnit) || (tSkill.nTargets & kTargetItem && IsUsableItem(tSkill.nSkillId, pUnit));
+        return IsUsableCorpse(nSelectProc, pPlayer, pUnit) ||
+               (IsFriend(tSkill.nTargets, pPlayer, pUnit) && (tSkill.nSkillId != SKILL_Unsummon || CanBeUnsummoned(pUnit))) ||
+               (tSkill.nTargets & kTargetItem && IsUsableItem(tSkill.nSkillId, pUnit));
     });
 
     tInput.nCurrent = static_cast<int>(std::find(tList.apUnits, tList.apUnits + tList.nCount, pCurrent) - tList.apUnits);
