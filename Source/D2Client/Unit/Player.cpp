@@ -210,6 +210,10 @@ typedef void (__fastcall *fpStatListExChangeCb)(::SGAMEDATA * pGame, D2UnitStrc 
 
 static BOOL gbPlayerInTown = 0; D2_STATIC_GUARD(gbPlayerInTown, "gbPlayerInTown");
 static BOOL bRecursionClick = 0; D2_STATIC_GUARD(bRecursionClick, "bRecursionClick");
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// D2UnderMouseStrc::flags, set only by PadSkill and PadInteract: the click came from the pad, so the cursor's place means nothing.
+constexpr uint32_t kUnderMousePad = 0x200;
+#endif
 
 namespace D2Client::UNIT::Player {
 
@@ -778,6 +782,9 @@ BOOL __fastcall PlayerMessage(int32_t nMessageType, D2UnitStrc * pUnit, D2Server
 
 // Dispatches a buffered skill command (pSkillCmd) to the appropriate ExecuteSkillAction overload based on click type and modifier flags. Ignores input if the mouse is below the bottom UI panel. For unit-targeted commands (nActionContext==1) resolves target GUID and unit type from pSkillCmd[2], then picks left/right x normal/shift/run variants (UNITMODEACTION_LEFTSKILL_UNIT 1-4, RIGHTSKILL_UNIT 1-4). For ground-targeted commands uses LEFTSKILL_COORD/RIGHTSKILL_COORD variants with pSkillCmd[3]/[4] as X/Y.
 static void __stdcall sExecuteModeBasedAction(int32_t nActionContext, D2UnderMouseStrc * pUnderMouse) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!(pUnderMouse->flags & kUnderMousePad))
+#endif
     if (Cursor::GetMouseY() > UI::ui::DrawGetBottomPanelY()) {
       return;
     }
@@ -1920,16 +1927,142 @@ int __fastcall ClickMap(int32_t clickType, int32_t nX, int32_t nY, uint16_t mous
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 // The pad's entries beside ClickMap (D2Client/Input/PadGame.h).
+
+// The player, when a click on the world would count now: a game is loaded and the Esc menu is closed.
+static D2UnitStrc* sPadGetPlayer() {
+    if (!GAME::Game::ServerLoadingComplete || UI::ui::GetUIFlag(UI_ESCMENU)) {
+      return nullptr;
+    }
+    D2UnitStrc* pPlayer = GetPlayerUnitUI();
+    return pPlayer && UnitGetType(pPlayer) == UNIT_PLAYER ? pPlayer : nullptr;
+}
+
+static BOOL sPadCanRun(D2UnitStrc* pPlayer, BOOL bRun) {
+    return bRun && D2Common::Stats::StatsEx::StatsGetCurrentStat(pPlayer, UNITSTAT_stamina, 0) != 0;
+}
+
+// Both tests a click has to pass: the handlers' own, and the one ExecuteSkillAction drops the action on without a word.
+static BOOL sPadCanAct(D2UnitStrc* pPlayer, D2SkillStrc* pSkill) {
+    return CUnit::PlayerCanBeInterrupted(pPlayer, pSkill) && UnitMode::UNITMODE_CanInterruptSkill_Extern(pPlayer);
+}
+
+// Fills the struct as ClickMap does and takes the frame's one click. FALSE when there is none to take.
+static BOOL sPadBeginClick(D2UnderMouseStrc* pMouse, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun) {
+    D2UnitStrc* pPlayer = sPadGetPlayer();
+    if (!pPlayer || bRecursionClick) {
+      return FALSE;
+    }
+
+    bRecursionClick = 1;
+    memset(pMouse, 0, sizeof(*pMouse));
+    pMouse->flags = kUnderMousePad | (ePhase == PAD_DOWN ? 4 : 8) | (sPadCanRun(pPlayer, bRun) ? 0x40 : 0);
+    pMouse->pPlayer = pPlayer;
+    pMouse->pTarget = pTarget;
+    pMouse->nX = pTarget ? D2Common::Units::GetXPosFromDynamicPathUnit(pTarget) : nX;
+    pMouse->nY = pTarget ? D2Common::Units::GetYPosFromDynamicPathUnit(pTarget) : nY;
+    return TRUE;
+}
+
+// Not through the mouse's button-up handlers: they walk on to the cursor and need a player.
+static BOOL sPadEndPress() {
+    D2UnderMouseStrc mouse;
+    memset(&mouse, 0, sizeof(mouse));
+    mouse.flags = 0x10;
+    IsUnitNotMoving(&mouse);
+    // The handlers leave the selection locked, which would keep the mouse from picking a unit.
+    GAME::Select::ClearSelectedUnit();
+    return TRUE;
+}
+
 PadMoveResult PadMove(int nX, int nY, BOOL bRun) {
-    return PAD_MOVE_BUSY;
+    D2UnitStrc* pPlayer = sPadGetPlayer();
+    if (!pPlayer || !sPadCanAct(pPlayer, D2Common::Units::GetLeftSkill(pPlayer))) {
+      return PAD_MOVE_BUSY;
+    }
+
+    // ExecuteSkillAction drops moves while an interaction is queued.
+    PLAYER_ClearQueuedSkill(pPlayer);
+    if (!sMovePlayerToPosition(sPadCanRun(pPlayer, bRun) ? UNITMODEACTION_INTERACT_ALT : UNITMODEACTION_INTERACT, pPlayer, nX, nY)) {
+      return PAD_MOVE_NO_PATH;
+    }
+
+    // It reports the first path search only; the character stands when the second one, to that path's end, fails.
+    switch (UnitGetMode(pPlayer)) {
+      case eD2PlayerAnimMode_ns::Walk:
+      case eD2PlayerAnimMode_ns::Run:
+      case eD2PlayerAnimMode_ns::TownWalk:
+        return PAD_MOVE_SENT;
+      default:
+        return PAD_MOVE_NO_PATH;
+    }
 }
 
 BOOL PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun, BOOL bStandStill) {
-    return ePhase == PAD_UP;
+    if (ePhase == PAD_UP) {
+      return sPadEndPress();
+    }
+
+    D2UnderMouseStrc mouse;
+    if (!sPadBeginClick(&mouse, ePhase, pTarget, nX, nY, bRun)) {
+      return FALSE;
+    }
+
+    mouse.flags |= (bLeftHand ? 1 : 2) | (bStandStill ? 0x20 : 0);
+    if (bLeftHand && ePhase == PAD_DOWN && D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(mouse.pPlayer->pInventory)) {
+      sInputHandleLeftClickRepeat(&mouse);
+      // The drop was the whole press: holding on must not turn into an attack.
+      return sPadEndPress();
+    }
+
+    D2SkillStrc* pSkill = bLeftHand ? D2Common::Units::GetLeftSkill(mouse.pPlayer) : D2Common::Units::GetRightSkill(mouse.pPlayer);
+    if (!pSkill) {
+      return TRUE;
+    }
+    if (!sPadCanAct(mouse.pPlayer, pSkill)) {
+      // The press is open all the same, so holding acts as soon as the character can.
+      IsUnitNotMoving(&mouse);
+      return FALSE;
+    }
+
+    if (ePhase == PAD_DOWN) {
+      if (bLeftHand) {
+        sInputHandleLeftClickRepeat(&mouse);
+      } else {
+        sClickMapRightSkill(&mouse);
+      }
+    } else if (bLeftHand) {
+      sWalkToCoordOrUnit(&mouse);
+    } else {
+      sInputHandleRightClickRepeat(&mouse);
+    }
+    return TRUE;
 }
 
+// Straight to the interaction, not through the left click: the left skill's own target search could make it an attack.
 BOOL PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun) {
-    return ePhase == PAD_UP;
+    if (ePhase == PAD_UP) {
+      return sPadEndPress();
+    }
+
+    D2UnderMouseStrc mouse;
+    if (!sPadBeginClick(&mouse, ePhase, pTarget, 0, 0, bRun)) {
+      return FALSE;
+    }
+
+    mouse.flags |= 1;
+    const BOOL bPressed = IsUnitNotMoving(&mouse);
+    if (!sPadCanAct(mouse.pPlayer, D2Common::Units::GetLeftSkill(mouse.pPlayer))) {
+      return FALSE;
+    }
+    // As for a click, talking to an NPC takes a fresh press too.
+    if (!pTarget || !bPressed || (ePhase == PAD_HOLD && UnitGetType(pTarget) == UNIT_MONSTER)) {
+      return TRUE;
+    }
+
+    // Without a skill it only chooses walking or running and clears what was queued.
+    sInputCheckSkillAction(&mouse);
+    sInteractWithUnitByType(UnitGetType(pTarget), UnitGetId(pTarget), &mouse);
+    return TRUE;
 }
 #endif
 
