@@ -18,6 +18,9 @@ constexpr uint32_t kAxisButtonsMask =
     ButtonBit(kPadRightStickLeft) | ButtonBit(kPadRightStickRight);
 constexpr uint32_t kDigitalButtonsMask = kAllButtonsMask & ~kAxisButtonsMask;
 constexpr Command kMenuDirections[4] = {kCmdMenuUp, kCmdMenuDown, kCmdMenuLeft, kCmdMenuRight};
+constexpr float kReleaseShare = 0.8f;     // of the press point: a held stick or trigger lets go only below this
+constexpr float kHeldAxisWeight = 1.25f;  // of the held direction's axis, so that a wobble at 45 degrees does not turn it
+constexpr float kLengthSlack = 1e-4f;     // a full diagonal's length can round to just under 1
 
 struct RepeatState {
     bool bHeld = false;
@@ -67,20 +70,25 @@ void NormalizeStick(float fRawX, float fRawY, float fDeadZone, float* pfOutX, fl
     *pfOutY = (fY == 0.0f) ? 0.0f : fY;
 }
 
-uint32_t StickButton(float fX, float fY, float fPress, PadButton eUp, PadButton eDown,
+// Whether a tilt or pull counts as down. Rest never does, however low the press point.
+bool IsPast(float fValue, float fPress, bool bWas) {
+    return fValue > 0.0f && fValue >= (bWas ? fPress * kReleaseShare : fPress);
+}
+
+uint32_t StickButton(float fX, float fY, float fPress, uint32_t nWas, PadButton eUp, PadButton eDown,
                      PadButton eLeft, PadButton eRight) {
-    const float fAbsX = std::fabs(fX);
-    const float fAbsY = std::fabs(fY);
-    if (fAbsX >= fAbsY) {
-        if (fAbsX > 0.0f && fAbsX >= fPress) {
-            return ButtonBit(fX > 0.0f ? eRight : eLeft);
-        }
-    } else {
-        if (fAbsY > 0.0f && fAbsY >= fPress) {
-            return ButtonBit(fY > 0.0f ? eDown : eUp);
-        }
+    const bool bWasAcross = (nWas & (ButtonBit(eLeft) | ButtonBit(eRight))) != 0u;
+    const bool bWasAlong = (nWas & (ButtonBit(eUp) | ButtonBit(eDown))) != 0u;
+    const float fLength = std::hypot(fX, fY);
+    if (fLength <= 0.0f || !IsPast(fLength + kLengthSlack, fPress, bWasAcross || bWasAlong)) {
+        return 0u;
     }
-    return 0u;
+    const float fAcross = std::fabs(fX) * (bWasAcross ? kHeldAxisWeight : 1.0f);
+    const float fAlong = std::fabs(fY) * (bWasAlong ? kHeldAxisWeight : 1.0f);
+    if (fAcross >= fAlong) {
+        return ButtonBit(fX > 0.0f ? eRight : eLeft);
+    }
+    return ButtonBit(fY > 0.0f ? eDown : eUp);
 }
 
 Command FindContextBinding(const Settings& tSettings, Context eContext, Binding tBinding) {
@@ -269,7 +277,7 @@ void DestroyPadLogic(PadLogic* pLogic) {
     delete pLogic;
 }
 
-void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pState) {
+void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pState, uint32_t nWas) {
     if (!pState) {
         return;
     }
@@ -291,15 +299,15 @@ void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pStat
     pState->fRightTrigger = ClampFinite(tRaw.afAxes[kAxisRightTrigger], 0.0f, 1.0f, 0.0f);
 
     uint32_t nButtons = tRaw.nButtons & kDigitalButtonsMask;
-    if (pState->fLeftTrigger > 0.0f && pState->fLeftTrigger >= fTriggerPoint) {
+    if (IsPast(pState->fLeftTrigger, fTriggerPoint, (nWas & ButtonBit(kPadLT)) != 0u)) {
         nButtons |= ButtonBit(kPadLT);
     }
-    if (pState->fRightTrigger > 0.0f && pState->fRightTrigger >= fTriggerPoint) {
+    if (IsPast(pState->fRightTrigger, fTriggerPoint, (nWas & ButtonBit(kPadRT)) != 0u)) {
         nButtons |= ButtonBit(kPadRT);
     }
-    nButtons |= StickButton(pState->fLeftX, pState->fLeftY, fStickPress, kPadLeftStickUp, kPadLeftStickDown,
+    nButtons |= StickButton(pState->fLeftX, pState->fLeftY, fStickPress, nWas, kPadLeftStickUp, kPadLeftStickDown,
                             kPadLeftStickLeft, kPadLeftStickRight);
-    nButtons |= StickButton(pState->fRightX, pState->fRightY, fStickPress, kPadRightStickUp, kPadRightStickDown,
+    nButtons |= StickButton(pState->fRightX, pState->fRightY, fStickPress, nWas, kPadRightStickUp, kPadRightStickDown,
                             kPadRightStickLeft, kPadRightStickRight);
     pState->nButtons = nButtons;
 }

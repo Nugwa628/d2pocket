@@ -752,6 +752,81 @@ static void CheckRepress() {
     Step(&t);
 }
 
+// A held stick or trigger lets go lower than it presses, and a reset forgets that it was held.
+static void CheckThresholds() {
+    const Pad::Settings tSaved = Pad::GetSettings();
+    Pad::Settings tSettings = tSaved;
+    Pad::SetBinding(&tSettings, Pad::kCmdMenuRight, 1, {Pad::kPadLeftStickRight, Pad::kLayerBase});
+    Pad::SaveSettings(tSettings);
+    Pad::Intent t;
+    TestPad tPad = AttachPad();
+    // SDL takes an axis's first report as its rest: a move of another axis reports these at rest.
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHTY, 0.01f);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Step(&t);
+    Step(&t);
+    // A trigger's pull of 0 to 1 is the joystick's -1 to 1.
+    const auto Pull = [&](float fPull) { PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 2.0f * fPull - 1.0f); };
+    const auto Tilt = [&](float fTilt) { PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, fTilt > 0.0f ? 0.2f + 0.8f * fTilt : 0.0f); };
+
+    Begin("a trigger trembling at its point is pressed once");
+    const Pad::Command eRT = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {Pad::kPadRT, Pad::kLayerBase});
+    Pull(0.55f);
+    Check(Step(&t) && Pad::IsPressed(t, eRT), "pressed");
+    const float afPulls[] = {0.47f, 0.53f, 0.45f, 0.51f, 0.42f};
+    for (const float fPull : afPulls) {
+        Pull(fPull);
+        Step(&t);
+        Check(Pad::IsDown(t, eRT) && !t.nPressed && !t.nReleased, "still the one press");
+    }
+    Pull(0.3f);
+    Check(Step(&t) && Pad::IsReleased(t, eRT), "let go");
+    Pull(0.47f);
+    Check(!Step(&t), "and short of the point it is not down again");
+    Pull(0.55f);
+    Step(&t);
+    Pull(0.0f);
+    Pull(0.47f);
+    Step(&t);
+    Check(Pad::IsReleased(t, eRT) && !t.nDown && !t.nPressed, "let go between two steps, then short of the point");
+    Check(!Step(&t), "is no press");
+    Pull(0.0f);
+
+    Begin("a stick trembling at its point is pressed once");
+    Step(&t, Pad::kContextMenu);
+    Tilt(0.55f);
+    Check(Step(&t, Pad::kContextMenu) && Pad::IsPressed(t, Pad::kCmdMenuRight), "pressed");
+    const float afTilts[] = {0.47f, 0.53f, 0.45f, 0.42f};
+    for (const float fTilt : afTilts) {
+        Tilt(fTilt);
+        Step(&t, Pad::kContextMenu);
+        Check(Pad::IsDown(t, Pad::kCmdMenuRight) && !t.nReleased, "still down");
+    }
+    Tilt(0.3f);
+    Step(&t, Pad::kContextMenu);
+    Check(Pad::IsReleased(t, Pad::kCmdMenuRight), "let go");
+    Tilt(0.0f);
+    Step(&t);
+
+    Begin("a reset forgets what was held");
+    Pull(0.9f);
+    Step(&t);
+    Pad::ResetPad();
+    Step(&t);
+    Pull(0.47f);
+    MoveMouse();
+    Check(Pad::ActiveDevice() == Pad::kDeviceMouse, "a trigger short of its point does not hold");
+    Step(&t);
+    Pull(0.55f);
+    Check(Step(&t) && Pad::IsPressed(t, eRT), "and the point is a press");
+    Pull(0.0f);
+    DetachPad(tPad);
+    Step(&t);
+    Step(&t);
+    Pad::SaveSettings(tSaved);
+}
+
 // A button or the right trigger, in SDL only: the event stays queued until the next pump.
 static void PadHold(const TestPad& tPad, bool bTrigger, bool bDown) {
     if (bTrigger) {
@@ -1264,6 +1339,7 @@ static int RunTests() {
     CheckPadState();
     CheckReset();
     CheckRepress();
+    CheckThresholds();
 
     Begin("clipboard");
     if (OpenClipboard(hWnd)) {

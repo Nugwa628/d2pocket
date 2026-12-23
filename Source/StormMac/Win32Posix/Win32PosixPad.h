@@ -33,7 +33,7 @@ enum PadButton : uint8_t {
     kPadPaddle2,  // upper left
     kPadPaddle3,  // lower right
     kPadPaddle4,  // lower left
-    kPadLeftStickUp,  // the stick on the left of the pad, also under Settings::bSwapSticks; down past fStickPress, its stronger axis only
+    kPadLeftStickUp,  // the pad's left stick, also under bSwapSticks; down when the tilt is as long as fStickPress, towards its stronger axis
     kPadLeftStickDown,
     kPadLeftStickLeft,
     kPadLeftStickRight,
@@ -255,7 +255,8 @@ struct PadLogic;
 PadLogic* CreatePadLogic();  // at rest; never NULL
 void DestroyPadLogic(PadLogic* pLogic);
 // Dead zones, and the trigger and stick directions as buttons. Sticks are not swapped here. NaN and a disconnected pad give rest.
-void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pState);
+// nWas: what was down before. Such a stick or trigger lets go below 0.8 of its press point (never at rest) and resists a small turn.
+void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pState, uint32_t nWas = 0);
 // One step. A button down when the context changes must be released first; a command stays down until its button is up, whatever the layer.
 // bSwapSticks takes effect here, on fMove and fAim only.
 void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSettings, Context eContext, uint64_t nNowMs,

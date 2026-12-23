@@ -71,7 +71,8 @@ OpenedPad s_aPads[16];
 OpenedPad* s_pPad;  // the active one
 uint32_t s_nTapped;  // buttons pressed since the last step, so a tap that is over before the step still counts
 uint32_t s_nBlocked;                                 // down at a ResetPad: no commands until seen up again
-uint32_t s_nSeen;                                    // down in the last step
+uint32_t s_nWas;                                     // the active pad's buttons at the last step: they let go lower than they press
+uint32_t s_nSeen;                                    // of those the ones the step gave: the blocked and the pressed again left out
 uint32_t s_nLifted;                                  // of those and the blocked ones: let go since that step
 
 Pad::CaptureResult s_eCapture = Pad::kCaptureOff;  // kCaptureCancelled: not yet reported
@@ -115,9 +116,12 @@ uint32_t StaleButtons(const OpenedPad* pPad) {
     return nButtons;
 }
 
-Pad::PadState Normalize(const Pad::PadRaw& tRaw) {
+// Every reader of a pad's buttons comes through here, so that they agree on what is still held.
+Pad::PadState Normalize(const OpenedPad* pPad) {
+    Pad::PadRaw tRaw;
+    ReadRaw(pPad, &tRaw);
     Pad::PadState tState = {};
-    Pad::NormalizePad(tRaw, Pad::GetSettings(), &tState);
+    Pad::NormalizePad(tRaw, Pad::GetSettings(), &tState, pPad == s_pPad ? s_nWas : 0u);
     return tState;
 }
 
@@ -127,9 +131,7 @@ bool IsHeld(const Pad::PadState& t) {
 }
 
 bool IsPadHeld() {
-    Pad::PadRaw tRaw;
-    ReadRaw(s_pPad, &tRaw);
-    return s_pPad && IsHeld(Normalize(tRaw));
+    return s_pPad && IsHeld(Normalize(s_pPad));
 }
 
 bool IsTouchHeld() {
@@ -145,6 +147,7 @@ bool IsTouchHeld() {
 
 // Buttons let go. The first time since a step, the taps noted until now are older than that: the step had those down.
 void NoteLift(uint32_t nButtons) {
+    s_nWas &= ~nButtons;
     nButtons &= s_nSeen | s_nBlocked;
     s_nTapped &= ~(nButtons & ~s_nLifted);
     s_nLifted |= nButtons;
@@ -152,9 +155,8 @@ void NoteLift(uint32_t nButtons) {
 
 // The active pad's state for one step: the taps included, what was down at a ResetPad left out.
 Pad::PadState TakeState() {
-    Pad::PadRaw tRaw;
-    ReadRaw(s_pPad, &tRaw);
-    Pad::PadState tState = Normalize(tRaw);
+    Pad::PadState tState = Normalize(s_pPad);
+    s_nWas = tState.nButtons | s_nTapped;
     // Let go and down again: up in this step and down in the next, so that neither edge is lost.
     const uint32_t nAgain = s_nLifted & (tState.nButtons | s_nTapped);
     s_nBlocked &= (tState.nButtons | s_nTapped | StaleButtons(s_pPad)) & ~s_nLifted;
@@ -196,6 +198,7 @@ void ClosePad(SDL_JoystickID nId) {
         s_pPad = nullptr;
         s_nTapped = 0;
         s_nBlocked = 0;
+        s_nWas = 0;
         s_nSeen = 0;
         s_nLifted = 0;
         Pad::ResetPadLogic(Logic());
@@ -266,9 +269,7 @@ void OnAxisMotion(const SDL_GamepadAxisEvent& tAxis) {
     if (s_pPad && pPad != s_pPad) {
         return;
     }
-    Pad::PadRaw tRaw;
-    ReadRaw(pPad, &tRaw);
-    Pad::PadState tState = Normalize(tRaw);
+    Pad::PadState tState = Normalize(pPad);
     // Triggers only, here and for the taps: between a stick's two axes it points elsewhere.
     constexpr uint32_t kTriggers = Pad::ButtonBit(Pad::kPadLT) | Pad::ButtonBit(Pad::kPadRT);
     if (pPad == s_pPad) {
@@ -385,9 +386,8 @@ bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
 void ResetPad() {
     s_nTapped = 0;
     // The logic blocks only what a step has shown it, and a capture shows it nothing.
-    PadRaw tRaw;
-    ReadRaw(s_pPad, &tRaw);
-    s_nBlocked = Normalize(tRaw).nButtons | (s_nBlocked & StaleButtons(s_pPad));
+    s_nBlocked = Normalize(s_pPad).nButtons | (s_nBlocked & StaleButtons(s_pPad));
+    s_nWas = 0;
     s_nLifted &= ~s_nBlocked;  // down now: an earlier release does not free it
     // No input may follow for a while, and a stick let go in that time would keep its tilt.
     for (OpenedPad& t : s_aPads) {

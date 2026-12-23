@@ -741,9 +741,108 @@ void TestStepCapture() {
     PAD_CHECK(SameBinding(tOut, {kPadA, kLayerSecond}));
 }
 
+// A push counts by its length, so a diagonal presses at any point the ini allows.
+void TestStickPressByLength() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.fStickPress = 1.0f;
+    PadRaw tRaw = ConnectedRaw();
+    PadState tState = {};
+    tRaw.afAxes[kAxisLeftX] = 1.0f;
+    tRaw.afAxes[kAxisLeftY] = 1.0f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.nButtons == ButtonBit(kPadLeftStickRight));
+    tRaw.afAxes[kAxisLeftX] = -0.7f;
+    tRaw.afAxes[kAxisLeftY] = -0.75f;
+    NormalizePad(tRaw, tSettings, &tState);
+    PAD_CHECK(tState.nButtons == ButtonBit(kPadLeftStickUp));
+    int nMissed = 0;
+    for (int nDegrees = 0; nDegrees < 360; ++nDegrees) {
+        const float fAngle = nDegrees * 3.14159265f / 180.0f;
+        tRaw.afAxes[kAxisLeftX] = std::cos(fAngle);
+        tRaw.afAxes[kAxisLeftY] = std::sin(fAngle);
+        NormalizePad(tRaw, tSettings, &tState);
+        nMissed += tState.nButtons == 0u;
+    }
+    PAD_CHECK(nMissed == 0);
+}
+
+// The buttons of tRaw after those of the call before.
+uint32_t Again(const PadRaw& tRaw, const Settings& tSettings, PadState* pState) {
+    NormalizePad(tRaw, tSettings, pState, pState->nButtons);
+    return pState->nButtons;
+}
+
+void TestThresholdHysteresis() {
+    const Settings tSettings = MakeTestSettings();  // presses at 0.5, so lets go below 0.4
+    PadState tStick = {}, tTrigger = {};
+    PadRaw tRaw = ConnectedRaw();
+    const auto Pull = [&](float fValue) {
+        tRaw = ConnectedRaw();
+        tRaw.afAxes[kAxisRightTrigger] = fValue;
+        return Again(tRaw, tSettings, &tTrigger) == ButtonBit(kPadRT);
+    };
+    const auto Tilt = [&](float fValue) {  // fValue past the dead zone
+        tRaw = ConnectedRaw();
+        tRaw.afAxes[kAxisLeftX] = 0.2f + 0.8f * fValue;
+        return Again(tRaw, tSettings, &tStick) == ButtonBit(kPadLeftStickRight);
+    };
+    for (int i = 0; i < 2; ++i) {
+        const bool bStick = i != 0;
+        const auto Is = [&](float fValue) { return bStick ? Tilt(fValue) : Pull(fValue); };
+        PAD_CHECK(!Is(0.48f));
+        PAD_CHECK(Is(0.52f));
+        PAD_CHECK(Is(0.48f) && Is(0.52f) && Is(0.45f) && Is(0.51f));  // trembling
+        PAD_CHECK(Is(0.47f) && Is(0.44f) && Is(0.41f));               // let go slowly
+        PAD_CHECK(!Is(0.39f));
+        PAD_CHECK(!Is(0.41f) && !Is(0.48f));  // and once up, the press point counts again
+        PAD_CHECK(Is(0.52f));
+        PAD_CHECK(!Is(0.0f));
+    }
+}
+
+void TestHeldDirectionResistsWobble() {
+    const Settings tSettings = MakeTestSettings();
+    PadRaw tRaw = ConnectedRaw();
+    PadState tState = {};
+    const auto At = [&](float fDegrees) {  // from right, down positive
+        const float fAngle = fDegrees * 3.14159265f / 180.0f;
+        tRaw.afAxes[kAxisLeftX] = std::cos(fAngle);
+        tRaw.afAxes[kAxisLeftY] = std::sin(fAngle);
+        return Again(tRaw, tSettings, &tState);
+    };
+    const uint32_t nDown = ButtonBit(kPadLeftStickDown), nRight = ButtonBit(kPadLeftStickRight);
+    PAD_CHECK(At(90.0f) == nDown);
+    PAD_CHECK(At(47.0f) == nDown && At(43.0f) == nDown && At(46.0f) == nDown && At(42.0f) == nDown);
+    PAD_CHECK(At(25.0f) == nRight);  // a clear turn
+    PAD_CHECK(At(43.0f) == nRight && At(47.0f) == nRight && At(44.0f) == nRight && At(48.0f) == nRight);
+    PAD_CHECK(At(65.0f) == nDown);
+    PAD_CHECK(At(270.0f) == ButtonBit(kPadLeftStickUp));
+}
+
+void TestLowestPointsAtRest() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.fStickPress = 0.01f;
+    tSettings.fTriggerPoint = 0.01f;
+    PadRaw tRaw = ConnectedRaw();
+    const float afDeadZones[] = {0.0f, 0.9f};
+    for (const float fDeadZone : afDeadZones) {
+        tSettings.fLeftDeadZone = fDeadZone;
+        tSettings.fRightDeadZone = fDeadZone;
+        tRaw.afAxes[kAxisLeftX] = fDeadZone;  // at the edge of the dead zone
+        tRaw.afAxes[kAxisRightY] = -fDeadZone;
+        PadState tState = {};
+        tState.nButtons = ~0u;  // as if all had been down
+        PAD_CHECK(Again(tRaw, tSettings, &tState) == 0u);
+    }
+}
+
 }  // namespace
 
 void TestPadLogic() {
+    TestStickPressByLength();
+    TestThresholdHysteresis();
+    TestHeldDirectionResistsWobble();
+    TestLowestPointsAtRest();
     TestButtonBitsMask();
     TestStickDeadzoneAndRescale();
     TestTriggersAndStickDirections();
