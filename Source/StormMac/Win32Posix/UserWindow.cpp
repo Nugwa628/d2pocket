@@ -258,6 +258,24 @@ static SDL_Rect BoxInWindow(const Wnd* pWnd, const Pad::PadRect& tBox) {
             (int)((float)(tBox.nRight - tBox.nLeft) * fScale + 0.5f),
             (int)((float)(tBox.nBottom - tBox.nTop) * fScale + 0.5f)};
 }
+
+// Whether the left button went down since the last call. Each press writes 1; the 2 left here still reads as pressed to GetAsyncKeyState.
+static bool SeeLeftPress() {
+    BYTE& nPressed = G().abAsyncPressed[kVkLButton];
+    if (nPressed != 1) {
+        return false;
+    }
+    nPressed = 2;
+    return true;
+}
+
+static bool CursorInBox(const Wnd* pWnd, const Pad::PadRect& tBox) {
+    POINT ptOrigin;
+    ClientOrigin(pWnd, &ptOrigin);
+    int nX = G().ptCursor.x - ptOrigin.x;
+    int nY = G().ptCursor.y - ptOrigin.y;
+    return nX >= tBox.nLeft && nX < tBox.nRight && nY >= tBox.nTop && nY < tBox.nBottom;
+}
 #endif
 
 void Pad::SetTextEntry(bool bOn, const PadRect* pBox) {
@@ -266,6 +284,7 @@ void Pad::SetTextEntry(bool bOn, const PadRect* pBox) {
     static bool s_bShowAgain;  // turned on while a hide was still under way, so SDL did not ask for the keyboard
     bool bChanged = bOn != s_bTextEntry;
     s_bTextEntry = bOn;
+    bool bPressed = SeeLeftPress();  // on every call, so the tap that gave the box its focus is used up with it
     HWND hWnd = MainWindow();
     Wnd* pWnd = hWnd ? WndFromHandle(hWnd) : nullptr;
     SDL_Window* pWindow = pWnd ? pWnd->pSdlWindow : nullptr;
@@ -285,7 +304,7 @@ void Pad::SetTextEntry(bool bOn, const PadRect* pBox) {
         if (bChanged || bShown) {  // a keyboard asked for just before turning off comes up only now
             RestartTextInput(pWindow, false);
         }
-    } else if (bChanged || bMoved) {
+    } else if (bChanged || bMoved || (bPressed && !bShown && pBox && CursorInBox(pWnd, *pBox))) {
         s_bShowAgain = bShown;
         RestartTextInput(pWindow, true);
     } else if (!SDL_TextInputActive(pWindow)) {
