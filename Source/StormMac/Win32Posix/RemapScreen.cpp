@@ -807,13 +807,20 @@ void DrawRemapScreen(SDL_Renderer* pRenderer) {
 
 namespace Pad {
 
+// Lets go of all that is held on both sides of the screen: a menu's button or key while it opens, a control while it closes.
+static void LetGo() {
+    ResetPad();
+    ResetTouch();
+    ReleasePointer();
+}
+
 void OpenRemapScreen() {
     if (s_tScreen.bCapture) {
         EndCapture();
     }
     s_tScreen = {};
     s_tScreen.bOpen = true;
-    ResetPad();
+    LetGo();
 }
 
 void CloseRemapScreen() {
@@ -824,7 +831,7 @@ void CloseRemapScreen() {
         EndCapture();
     }
     s_tScreen.bOpen = false;
-    ResetPad();
+    LetGo();
 }
 
 bool IsRemapScreenOpen() {
