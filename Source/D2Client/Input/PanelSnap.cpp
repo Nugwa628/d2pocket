@@ -61,7 +61,7 @@ uint64_t OpenScreens() {
 
 }  // namespace
 
-uint64_t ScreenKey() {
+uint64_t ScreenKey(bool bTabs) {
     uint64_t nKey = OpenScreens();
     const void* pPage;
     UI::EscMenu::PadGetEscMenuItem(&pPage);
@@ -70,7 +70,7 @@ uint64_t ScreenKey() {
     const uint64_t anMore[] = {(uint64_t)(uintptr_t)pDialog, (uint64_t)UI::Dialog::GetDialogCounter(), pDialog ? (uint64_t)(uint32_t)pDialog->nTickcount : 0,
                                pDialog ? (uint64_t)(uint32_t)pDialog->nSubCounter : 0,
                                pDialog ? (uint64_t)(uintptr_t)pDialog->aStringData[0].fpOnClick : 0,
-                               (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, PageKey()};
+                               (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, bTabs ? PageKey() : 0};
     for (const uint64_t nMore : anMore) {
         nKey = (nKey ^ nMore) * 1099511628211u;
     }
