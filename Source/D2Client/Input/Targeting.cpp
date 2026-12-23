@@ -17,6 +17,7 @@
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
+#include "Source/D2Client/Unit/Monster.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Common/D2SkillStrc.h"
 #include "Source/D2Common/D2SkillsTxt.h"
@@ -81,6 +82,11 @@ bool IsEnemy(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
         return false;
     }
     return UnitGetType(pUnit) == UNIT_PLAYER || !IsTownNpc(pUnit);
+}
+
+// Attract refuses bosses and monsters that are attracted already, as the server's CheckCorpseTarget tests it.
+bool CanBeAttracted(D2UnitStrc* pMonster) {
+    return UNIT::Monster::CanBeConverted(pMonster) && !D2Common::Stats::StatsEx::StatsGetAlignment(pMonster) && !D2Common::DATATBLS::ItemStats::StatsGetState(pMonster, STATE_uninterruptable);
 }
 
 // The record's SelectProc, which HitTestScreen asks too, but there of both hands' skills.
@@ -298,7 +304,7 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
     const int nSelectProc = tSkill.nTargets & kTargetCorpse && pRecord ? pRecord->SelectProc : 0;
     CandidateList tList;
     ListCandidates(pPlayer, tSkill.nRangeTiles, &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) {
-        if (bEnemies && IsEnemy(pPlayer, pUnit)) {
+        if (bEnemies && IsEnemy(pPlayer, pUnit) && (tSkill.nSkillId != SKILL_Attract || CanBeAttracted(pUnit))) {
             pCandidate->eRank = kRankEnemy;
             return true;
         }
