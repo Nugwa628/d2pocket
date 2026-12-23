@@ -9,6 +9,7 @@
 #include "Source/D2Client/ClientModeInGame.h"
 #include "Source/D2Client/Core/Archive.h"
 #include "Source/D2Client/Engine/Cursor.h"
+#include "Source/D2Client/Input/HidePointer.h"
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/D2ClientStrc.h"
 #include "Source/D2Client/D2DialogStrc.h"
@@ -6394,7 +6395,13 @@ void __fastcall DrawUI(D2GameViewStrc * pGameView) {
     if (GFX_bShowUIFlag.AltShowItems) {
       eBorderType = Path::DrawGetTypeOfBorder();
       if (eBorderType != 3) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        Input::BeginLabelDraw();
+#endif
         ShowItems::DrawAltItems();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        Input::EndLabelDraw();
+#endif
         eGameType = GAME::Game::GetD2GSGameType();
         if (eGameType != GAMETYPE_SINGLEPLAYER) {
           UNIT::CUnit::IterateServerUnitsWithCallback((fnUnitIterCallback)ui::DrawPlayerNameOverhead);

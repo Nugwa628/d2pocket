@@ -13,6 +13,10 @@ void BeginPointerDraw();
 // Puts the position back. Whether to draw the pointer: always one that holds an item.
 bool EndPointerDraw();
 
+// Around DrawAltItems, which clears the selection and the tooltip: with the labels always shown they come back when no label is under the pointer.
+void BeginLabelDraw();
+void EndLabelDraw();
+
 }  // namespace D2Client::Input
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX

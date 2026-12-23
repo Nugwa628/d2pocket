@@ -3,7 +3,11 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/D2ClientRoot.h"
+#include "Source/D2Client/Input/LabelFlip.h"
+#include "Source/D2Client/UI/CmdTbl.data.h"
+#include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitMode.h"
@@ -22,12 +26,8 @@ namespace D2Client::Input {
 
 namespace {
 
-constexpr uint64_t kLabelsBit = Pad::CommandBit(Pad::kCmdItemLabels);
-constexpr uint64_t kBeltMask =
-    Pad::CommandBit(Pad::kCmdBelt1) | Pad::CommandBit(Pad::kCmdBelt2) |
-    Pad::CommandBit(Pad::kCmdBelt3) | Pad::CommandBit(Pad::kCmdBelt4) |
-    Pad::CommandBit(Pad::kCmdMercBelt1) | Pad::CommandBit(Pad::kCmdMercBelt2) |
-    Pad::CommandBit(Pad::kCmdMercBelt3) | Pad::CommandBit(Pad::kCmdMercBelt4);
+// Not the game's 1, which counts as an open panel: Esc would only hide the labels.
+constexpr BOOL kShownAlways = 2;
 
 constexpr int kAutoGoldDistance = 4;
 constexpr uint32_t kPickupIntervalTicks = 5;
@@ -41,8 +41,9 @@ struct SkippedPile {
     bool bUsed = false;
 };
 
-bool s_bHoldingLabels = false;
-bool s_bBeltDuringHold = false;
+LabelButton s_tLabelButton;
+LabelKey s_tLabelKey;
+bool s_bWasHoldMode = false;
 
 bool s_bHasPicked = false;
 uint32_t s_nLastPickupTick = 0;
@@ -131,43 +132,72 @@ void RememberSkippedPile(const UnitRef& tRef, uint32_t nTick) {
     pSlot->bUsed = true;
 }
 
-}  // namespace
+void __stdcall OnLabelKeyDown() {
+    if (AreLabelsAlways()) {
+        s_tLabelKey.Down();
+    } else {
+        CmdSetHoldAlt();
+    }
+}
 
-void StepLabels(const Pad::Intent& tIntent) {
-    const bool bToggle = Pad::GetSettings().bLabelToggle;
-    const bool bDown = Pad::IsDown(tIntent, Pad::kCmdItemLabels);
-    const bool bReleased = Pad::IsReleased(tIntent, Pad::kCmdItemLabels);
-    const bool bCancelled = (tIntent.nCancelled & kLabelsBit) != 0;
+void __stdcall OnLabelKeyUp() {
+    if (AreLabelsAlways()) {
+        s_tLabelKey.Up();
+    } else {
+        CmdReleaseHoldAltAndClearSelection();
+    }
+}
 
-    // Handle release before press: a device change can carry both in one step.
-    if (bReleased) {
-        const bool bBelt = s_bBeltDuringHold || (s_bHoldingLabels && (tIntent.nPressed & kBeltMask) != 0);
-        s_bHoldingLabels = false;
-        s_bBeltDuringHold = false;
-        if (!bToggle) {
-            if (!bDown) {
-                CmdReleaseHoldAltAndClearSelection();
-            }
-        } else if (!bCancelled && tIntent.eContext != Pad::kContextMenu && !bBelt) {
-            if (AreLabelsShown()) {
-                CmdReleaseHoldAltAndClearSelection();
-            } else {
-                CmdSetHoldAlt();
-            }
+// Takes the key's two handlers in the game's command table, which know when a key counts.
+void HookLabelKey() {
+    static bool s_bHooked;
+    for (D2CmdBindingStrc& tCommand : gaCmdBindings) {
+        if (!s_bHooked && tCommand.pfnHandler == &CmdSetHoldAlt) {
+            tCommand.pfnHandler = &OnLabelKeyDown;
+            tCommand.pfnAltHandler = &OnLabelKeyUp;
+            s_bHooked = true;
         }
     }
+}
 
-    if (bDown) {
-        if (!s_bHoldingLabels) {
-            s_bHoldingLabels = true;
-            s_bBeltDuringHold = false;
+}  // namespace
+
+bool AreLabelsAlways() {
+    return Pad::GetSettings().bLabelToggle;
+}
+
+void StepLabels(const Pad::Intent& tIntent, bool bPlaying) {
+    HookLabelKey();
+    BOOL& bFlag = UI::Draw::GFX_bShowUIFlag.AltShowItems;
+    bool bFlip = s_tLabelButton.Step(tIntent);
+    if (!AreLabelsAlways()) {
+        s_bWasHoldMode = true;
+        const bool bDown = Pad::IsDown(tIntent, Pad::kCmdItemLabels);
+        if (bFlag == kShownAlways || (Pad::IsReleased(tIntent, Pad::kCmdItemLabels) && !bDown)) {
+            CmdReleaseHoldAltAndClearSelection();
         }
-        if ((tIntent.nPressed & kBeltMask) != 0) {
-            s_bBeltDuringHold = true;
-        }
-        if (!bToggle && !AreLabelsShown()) {
+        if (bDown && !AreLabelsShown()) {
             CmdSetHoldAlt();
         }
+        return;
+    }
+
+    bFlip = s_tLabelKey.Step(GetFocus() != nullptr) != bFlip;
+    Pad::Settings tSettings = Pad::GetSettings();
+    if (bFlip || (s_bWasHoldMode && !tSettings.bLabelsShown)) {  // chosen in the options again, the names come back
+        tSettings.bLabelsShown = !tSettings.bLabelsShown;
+        Pad::SaveSettings(tSettings);
+    }
+    s_bWasHoldMode = false;
+
+    const bool bShow = bPlaying && tSettings.bLabelsShown && !IsOverlayOpen() && UI::Path::DrawGetTypeOfBorder() != 3;
+    if (!bShow) {
+        if (AreLabelsShown()) {
+            CmdReleaseHoldAltAndClearSelection();
+        }
+    } else if (bFlag != kShownAlways) {
+        CmdSetHoldAlt();
+        bFlag = bFlag ? kShownAlways : 0;  // the game refuses it to the dead
     }
 }
 

@@ -60,7 +60,7 @@ buttons are skills, belt, map, inventory and the rest. They hide while a control
 |Right stick, pressed|Aim, swap weapons|
 |A|Talk, open or pick up what is near, else skill 1|
 |X, B, Y, RB, RT|Skills 2 to 6; with LT held, 7 to 12|
-|LB held|Show item names|
+|LB|Item names on the ground on or off|
 |D-pad left, up, right, down|Belt 1 to 4; with LB held, for the mercenary|
 |LT + D-pad up, left, right, down|Inventory, character, skills, quests|
 |LT + View|Skill list|
@@ -69,8 +69,8 @@ buttons are skills, belt, map, inventory and the rest. They hide while a control
 In menus and panels the D-pad jumps from place to place, A clicks, X is the right click and B goes back.
 
 The gear button in the game menu opens the screen where every button can be changed, and where the button
-hints, the touch controls with their size and opacity, automatic gold pickup and the item name toggle are
-switched. A mouse and a keyboard work as in the original.
+hints, the touch controls with their size and opacity, automatic gold pickup and the item names (always, or only
+while the button is held) are switched. A mouse and a keyboard work as in the original.
 
 The rest of this file is Redivivus's own README.
 

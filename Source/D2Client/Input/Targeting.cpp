@@ -330,7 +330,7 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
     return tSkill.nTargets & kTargetSelf ? pPlayer : nullptr;
 }
 
-D2UnitStrc* FindInteractable(const Aim& tAim, bool bLabelsShown) {
+D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst) {
     D2UnitStrc* pPlayer = GetPlayer();
     if (!pPlayer) {
         return nullptr;
@@ -343,7 +343,7 @@ D2UnitStrc* FindInteractable(const Aim& tAim, bool bLabelsShown) {
     tInput.nCurrent = -1;
     tInput.fRangeTiles = static_cast<float>(kInteractTiles);
     tInput.fTieTiles = kTieTiles;
-    tInput.bItemsFirst = bLabelsShown;
+    tInput.bItemsFirst = bItemsFirst;
     const int nPick = PickInteractable(tList.aCandidates, tList.nCount, tInput);
     return nPick < 0 ? nullptr : tList.apUnits[nPick];
 }
@@ -407,18 +407,37 @@ void ClearTarget() {
 }
 
 void SelectForClick() {
-    if (!s_bShown) {
+    const bool bAlways = AreLabelsShown() && AreLabelsAlways();
+    if (!s_bShown && !bAlways) {
         return;
     }
+    const bool bShown = s_bShown;
     s_bShown = false;
-    // Another unit was selected since then, as the item label under the pointer is while it is drawn.
-    const UnitRef tNow = RefUnit(GAME::Select::GetSelectedUnit());
-    if (tNow.nType != -1 && (tNow.nType != s_tShown.nType || tNow.nGUID != s_tShown.nGUID)) {
+    D2UnitStrc* pNow = GAME::Select::GetSelectedUnit();
+    const UnitRef tNow = RefUnit(pNow);
+    // While labels are shown UpdateSelectedUnit passes over items, so it would not find the one whose label was clicked.
+    const bool bItem = pNow && UnitGetType(pNow) == UNIT_ITEM;
+    const bool bNamed = bItem && AreLabelsShown() && UI::ShowItems::IsPointerOnLabel(pNow);
+    if (bAlways) {
+        if (bShown) {
+            ClearTarget();
+        } else if (bItem) {
+            GAME::Select::ClearSelectedUnit();
+        }
+        // The labels were not asked for: an item's picture can be clicked as without them, and an enemy goes before a label over it.
+        BOOL& bFlag = UI::Draw::GFX_bShowUIFlag.AltShowItems;
+        const BOOL bWas = bFlag;
+        bFlag = 0;
+        GAME::Select::UpdateSelectedUnit();
+        bFlag = bWas;
+        D2UnitStrc* pUnder = GAME::Select::GetSelectedUnit();
+        if (bNamed && !(pUnder && IsEnemy(GetPlayer(), pUnder))) {
+            GAME::Select::UpdateUnitSelection(pNow);
+        }
         return;
     }
-    // Its label was clicked. UpdateSelectedUnit would not find it: while labels are shown it passes over items.
-    D2UnitStrc* pNow = FindUnit(tNow);
-    if (pNow && UnitGetType(pNow) == UNIT_ITEM && AreLabelsShown() && UI::ShowItems::IsPointerOnLabel(pNow)) {
+    // Another unit was selected since then, as the item label under the pointer is while it is drawn.
+    if (bNamed || (tNow.nType != -1 && (tNow.nType != s_tShown.nType || tNow.nGUID != s_tShown.nGUID))) {
         return;
     }
     ClearTarget();

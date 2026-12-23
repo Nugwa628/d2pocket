@@ -2534,13 +2534,13 @@ Result StepEscMenu(Run&) {
     Pad::Intent tHeld = {};
     tHeld.eContext = Pad::kContextGame;
     tHeld.nDown = tHeld.nPressed = Pad::CommandBit(Pad::kCmdItemLabels);
-    StepLabels(tHeld);
+    StepLabels(tHeld, true);
     StepActions(tHeld, nTick, false);
     const bool bLabels = AreLabelsShown();
 
     tHeld.nPressed = Pad::CommandBit(Pad::kCmdEscape);
     tHeld.nDown |= tHeld.nPressed;
-    StepLabels(tHeld);
+    StepLabels(tHeld, true);
     StepActions(tHeld, nTick, false);
     const bool bOpen = UI::ui::GetUIFlag(UI_ESCMENU) != 0;
     if (bOpen) {
@@ -2550,7 +2550,7 @@ Result StepEscMenu(Run&) {
     Pad::Intent tReleased = {};
     tReleased.eContext = Pad::kContextGame;
     tReleased.nReleased = tHeld.nDown;
-    StepLabels(tReleased);
+    StepLabels(tReleased, true);
     StepActions(tReleased, nTick, false);
     Log("labels %s before the press, menu %s after it", bLabels ? "shown" : "hidden", bOpen ? "open" : "closed");
     if (!bLabels) {

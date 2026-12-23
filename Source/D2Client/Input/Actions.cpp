@@ -488,7 +488,7 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
 
 // What the interact button would interact with now, NULL when it is skill 1.
 D2UnitStrc* FindInteractFirst(const Aim& tAim) {
-    D2UnitStrc* pThing = FindInteractable(tAim, AreLabelsShown());
+    D2UnitStrc* pThing = FindInteractable(tAim, AreLabelsShown() && !AreLabelsAlways());
     // Attack does nothing in a town, so there a thing goes before skill 1 from as far as it can be reached.
     const bool bInTown = pThing && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(D2Common::Units::UnitGetRoom(GetPlayerUnitUI()));
     const bool bNear = pThing && (bInTown || TilesToPlayer(pThing) <= kInteractFirstTiles);

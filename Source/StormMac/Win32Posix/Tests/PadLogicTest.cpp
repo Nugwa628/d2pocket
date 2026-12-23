@@ -1,4 +1,5 @@
 // Tests of PadLogic.cpp.
+#include "Source/D2Client/Input/LabelFlip.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
@@ -836,9 +837,80 @@ void TestLowestPointsAtRest() {
     }
 }
 
+Intent LabelIntent(uint64_t nPressed, uint64_t nDown, uint64_t nReleased, Context eContext = kContextGame) {
+    Intent tIntent = {};
+    tIntent.eContext = eContext;
+    tIntent.nPressed = nPressed;
+    tIntent.nDown = nDown;
+    tIntent.nReleased = nReleased;
+    return tIntent;
+}
+
+void TestLabelButtonFlips() {
+    constexpr uint64_t kLabels = CommandBit(kCmdItemLabels), kMerc = CommandBit(kCmdMercBelt1);
+    D2Client::Input::LabelButton tButton;
+    const auto Press = [&] { PAD_CHECK(!tButton.Step(LabelIntent(kLabels, kLabels, 0))); };
+    Press();
+    PAD_CHECK(!tButton.Step(LabelIntent(0, kLabels, 0)));
+    PAD_CHECK(tButton.Step(LabelIntent(0, 0, kLabels)));
+    PAD_CHECK(!tButton.Step(LabelIntent(0, 0, 0)));
+
+    // With a belt button: the mercenary's potion, no flip. The next press flips again.
+    Press();
+    PAD_CHECK(!tButton.Step(LabelIntent(kMerc, kLabels | kMerc, 0)));
+    PAD_CHECK(!tButton.Step(LabelIntent(0, 0, kLabels | kMerc)));
+    Press();
+    PAD_CHECK(!tButton.Step(LabelIntent(kMerc, kMerc, kLabels)));
+    Press();
+    PAD_CHECK(tButton.Step(LabelIntent(0, 0, kLabels)));
+
+    // Taken away by a panel, or cancelled.
+    Press();
+    PAD_CHECK(!tButton.Step(LabelIntent(0, 0, kLabels, kContextMenu)));
+    Press();
+    Intent tCancelled = LabelIntent(0, 0, kLabels);
+    tCancelled.nCancelled = kLabels;
+    PAD_CHECK(!tButton.Step(tCancelled));
+
+    // Let go and pressed again within one step: one flip, and another on the next release.
+    Press();
+    PAD_CHECK(tButton.Step(LabelIntent(kLabels, kLabels, kLabels)));
+    PAD_CHECK(tButton.Step(LabelIntent(0, 0, kLabels)));
+}
+
+void TestLabelKeyFlips() {
+    D2Client::Input::LabelKey tKey;
+    PAD_CHECK(!tKey.Step(true));
+    tKey.Down();
+    PAD_CHECK(!tKey.Step(true));
+    tKey.Up();
+    PAD_CHECK(tKey.Step(true));
+    PAD_CHECK(!tKey.Step(true));
+
+    // Down and up between two frames.
+    tKey.Down();
+    tKey.Up();
+    PAD_CHECK(tKey.Step(true));
+
+    // Alt+Tab: the release comes with the loss of the focus.
+    tKey.Down();
+    PAD_CHECK(!tKey.Step(true));
+    tKey.Up();
+    PAD_CHECK(!tKey.Step(false));
+    PAD_CHECK(!tKey.Step(true));
+
+    // Let go while another window has the focus.
+    tKey.Down();
+    PAD_CHECK(!tKey.Step(false));
+    tKey.Up();
+    PAD_CHECK(!tKey.Step(true));
+}
+
 }  // namespace
 
 void TestPadLogic() {
+    TestLabelButtonFlips();
+    TestLabelKeyFlips();
     TestStickPressByLength();
     TestThresholdHysteresis();
     TestHeldDirectionResistsWobble();

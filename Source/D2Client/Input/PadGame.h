@@ -103,8 +103,8 @@ bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo);
 D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill,  // open-ground, self and aura kinds: NULL; kTargetSelf with no ally near: the player
                             const Aim& tAim,
                             const UnitRef& tCurrent);  // the target held so far, kept while it is valid
-// The object, item, exit, town NPC or own corpse in reach, NULL for none. bLabelsShown puts items first.
-D2UnitStrc* FindInteractable(const Aim& tAim, bool bLabelsShown);
+// The object, item, exit, town NPC or own corpse in reach, NULL for none. bItemsFirst: before anything else.
+D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst);
 // Whether a living enemy is on screen within nTiles of the player.
 bool IsEnemyWithin(int nTiles);
 // The distance between a unit and the player, tiles.
@@ -126,6 +126,8 @@ void SelectForClick();
 void Frame();
 // Game or menu, from the panels, dialogs and flags open now (section 6 of the spec).
 Pad::Context GetContext();
+// Whether something other than a side panel lies over the world: a menu, a list, a box or a text.
+bool IsOverlayOpen();
 // Whether an edit box has the keyboard: chat, or a gold amount.
 bool IsTextEntryActive();
 
@@ -164,9 +166,10 @@ void StepHints(bool bPlaying);
 
 // ---- Assist.cpp (W14) ----
 
-// Item labels while kCmdItemLabels is held, or flipped on its release under bLabelToggle unless a belt button was used with it. Frame calls it
-// after every ReadIntent, in both contexts: a release in the menu context was taken away by the change, so it ends the hold and flips nothing.
-void StepLabels(const Pad::Intent& tIntent);
+// The item labels, after every ReadIntent: always shown and flipped by the label button or Alt (AreLabelsAlways), else shown while it is held.
+void StepLabels(const Pad::Intent& tIntent, bool bPlaying);
+// Settings::bLabelToggle.
+bool AreLabelsAlways();
 // Whether the labels are on: the game's own flag (UI_HOLDALT), never a copy.
 bool AreLabelsShown();
 // Picks up gold near the player under bAutoGold: once a tick in the game context, never while a skill or interaction is held.

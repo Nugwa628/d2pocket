@@ -73,7 +73,7 @@ void Frame() {
     PublishTouch(bPlaying);
     Pad::Intent tIntent;
     Pad::ReadIntent(eContext, nNowMs, &tIntent);
-    StepLabels(tIntent);
+    StepLabels(tIntent, bPlaying);
 
     const Scene tScene = {bPlaying, bPlaying && IsDying(pPlayer), bPlaying ? static_cast<int>(pPlayer->nAct) : -1, eContext, tIntent.eDevice};
     if (!bPlaying || tScene.bPlaying != s_tScene.bPlaying || tScene.bDead != s_tScene.bDead || tScene.nAct != s_tScene.nAct ||
@@ -129,18 +129,21 @@ void Frame() {
     StepPanels(tIntent, nNowMs);
 }
 
-Pad::Context GetContext() {
+bool IsOverlayOpen() {
     if (Pad::IsRemapScreenOpen()) {
-        return Pad::kContextMenu;
+        return true;
     }
     static const eD2UIvars kMenus[] = {UI_ESCMENU, UI_CONFIG, UI_SKILLSELECT, UI_CHATBOX, UI_MSGLOG, UI_HELPSCREEN, UI_QUESTSCROLL, UI_NPCMENU, UI_MPTRADE};
     for (const eD2UIvars eFlag : kMenus) {
         if (UI::ui::GetUIFlag(eFlag)) {
-            return Pad::kContextMenu;
+            return true;
         }
     }
-    const bool bMenu = UI::Path::DrawGetTypeOfBorder() != 0 || UI::npcmenu::IsAnyNpcDialogOpen() || UI::Text::IsScrollingTextActive() || UI::Dialog::GetDialogCounter() != 0;
-    return bMenu ? Pad::kContextMenu : Pad::kContextGame;
+    return UI::npcmenu::IsAnyNpcDialogOpen() || UI::Text::IsScrollingTextActive() || UI::Dialog::GetDialogCounter() != 0;
+}
+
+Pad::Context GetContext() {
+    return IsOverlayOpen() || UI::Path::DrawGetTypeOfBorder() != 0 ? Pad::kContextMenu : Pad::kContextGame;
 }
 
 bool IsTextEntryActive() {
