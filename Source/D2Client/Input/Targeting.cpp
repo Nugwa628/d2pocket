@@ -20,6 +20,7 @@
 #include "Source/D2Common/D2SkillStrc.h"
 #include "Source/D2Common/D2SkillsTxt.h"
 #include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/DataTbls/ItemStats.h"
 #include "Source/D2Common/DataTbls/MonsterTbls.h"
 #include "Source/D2Common/DataTbls/ObjectTbls.h"
 #include "Source/D2Common/Dungeon/Dungeon.h"
@@ -157,6 +158,14 @@ bool ClassifyInteractable(D2UnitStrc* pPlayer, D2UnitStrc* pUnit, InteractClass*
     return false;
 }
 
+// What UpdateSelectedUnit passes over besides what HitTestScreen refuses: a rider, for the beast under it, and items under /nopickup without labels.
+bool IsPassedOver(D2UnitStrc* pUnit) {
+    if (UnitGetType(pUnit) == UNIT_ITEM) {
+        return GAME::Select::gbSuppressItemSelection && !AreLabelsShown();
+    }
+    return UnitGetType(pUnit) == UNIT_MONSTER && D2Common::DATATBLS::ItemStats::StatsGetState(pUnit, STATE_attached);
+}
+
 // Lists the units around the player that pfnAccept takes, that the game would let a click select, and that are on screen in range.
 template <typename Accept>
 void ListCandidates(D2UnitStrc* pPlayer, int nRangeTiles, CandidateList* pList, Accept bAccept) {
@@ -165,7 +174,7 @@ void ListCandidates(D2UnitStrc* pPlayer, int nRangeTiles, CandidateList* pList, 
     D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(D2Common::Units::UnitGetRoom(pPlayer), &ppRooms, &nRooms);
     for (int nRoom = 0; nRoom < nRooms; nRoom++) {
         for (D2UnitStrc* pUnit = ppRooms[nRoom]->pUnitList; pUnit; pUnit = pUnit->pRoomNext) {
-            if (pUnit == pPlayer || UnitGetType(pUnit) == UNIT_MISSILE || pList->nCount == kMaxCandidates) {
+            if (pUnit == pPlayer || UnitGetType(pUnit) == UNIT_MISSILE || IsPassedOver(pUnit) || pList->nCount == kMaxCandidates) {
                 continue;
             }
             Candidate tCandidate = {};
