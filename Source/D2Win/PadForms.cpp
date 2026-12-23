@@ -461,18 +461,23 @@ void StepCharList(const Pad::Intent& tIntent, Pad::MenuView* pView) {
 void Frame() {
     const uint64_t nNowMs = Pad::NowMs();
     Pad::Intent tIntent;
-    Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
+    const bool bInput = Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
     if (Pad::IsRemapScreenOpen()) {
         gTap.pFrame = nullptr;
         Pad::StepRemapScreen(tIntent, nNowMs);
         return;
     }
-    ReadForms();
-    Pad::MenuView tView = {"front end", Pad::kDpadSnap, false, gForms.aItems, gForms.nItems, -1};
-    if (HasCharList()) {
-        StepCharList(tIntent, &tView);
-    } else {
-        gTap.pFrame = nullptr;
+    Pad::MenuView tView = {"front end", Pad::kDpadSnap, false, nullptr, 0, -1};
+    // This runs on every idle loop turn: at rest StepMenu sends nothing and needs no items, so the forms are not read.
+    if (bInput || gTap.pFrame) {
+        ReadForms();
+        tView.pItems = gForms.aItems;
+        tView.nItems = gForms.nItems;
+        if (HasCharList()) {
+            StepCharList(tIntent, &tView);
+        } else {
+            gTap.pFrame = nullptr;
+        }
     }
     Pad::StepMenu(tIntent, tView, nNowMs);
 }
