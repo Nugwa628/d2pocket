@@ -319,6 +319,10 @@ async function sendPin() {
                 right = true;
                 break;
             }
+            if (answer.error === "locked") {
+                put("pin-note", "Too many wrong PINs. Close the setup on your phone and open it again.");
+                break;
+            }
             const wrong = "That PIN is not right. Check the phone for a new PIN.";
             const ms = Math.max(Number(answer.wait) || 0, 250);
             const until = ms > 2000 ? " You can try again in " + Math.ceil(ms / 1000) + " seconds." : "";

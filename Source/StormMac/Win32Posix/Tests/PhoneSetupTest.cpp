@@ -17,6 +17,9 @@
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -37,6 +40,24 @@ int PhoneSetupSavesTests();
 #endif
 
 using namespace PhoneSetup;
+
+#if defined(__linux__)
+// These stand in for the system's own in this program: a slow disk, and how much of the last large file is on it.
+static std::atomic<int> g_nSyncMs;
+static std::atomic<int64_t> g_nSyncedSize;
+static int SlowSync(long nCall, int nFd) {
+    struct stat tStat;
+    if (g_nSyncMs) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(g_nSyncMs));
+    }
+    if (fstat(nFd, &tStat) == 0 && S_ISREG(tStat.st_mode) && tStat.st_size > 100) {
+        g_nSyncedSize = tStat.st_size;
+    }
+    return static_cast<int>(syscall(nCall, nFd));
+}
+extern "C" int fsync(int nFd) { return SlowSync(SYS_fsync, nFd); }
+extern "C" int fdatasync(int nFd) { return SlowSync(SYS_fdatasync, nFd); }
+#endif
 
 namespace {
 
@@ -181,6 +202,11 @@ std::string MakeArchive(size_t nSize, unsigned nSeed, uint32_t nBlockIndex = 0xF
         nMix = nPlain + nMix + (nMix << 5) + 3;
     }
     return s;
+}
+
+// What the server notes beside a part file.
+std::string Info(int64_t nSize, int nModified, int64_t nSynced) {
+    return std::to_string(nSize) + " " + std::to_string(nModified) + " " + std::to_string(nSynced) + "\n";
 }
 
 // ---- a client ----
@@ -502,15 +528,61 @@ void TestPinManyAddresses() {
         printf("PinManyAddresses: skipped, this machine has only one address for itself\n");
         return;
     }
-    // More than the table holds: those that no longer fit wait together.
+    const auto Wrong = [&](int c, int d) { return Field(t.TryPin(t.WrongPin(), Address(127, 0, c, d)).sBody, "wait"); };
     for (int i = 1; i <= 16; i++) {
-        CHECK_IS(Field(t.TryPin(t.WrongPin(), Address(127, 0, 1, i)).sBody, "wait"), 1000);
+        CHECK_IS(Wrong(1, i), 1000);
     }
-    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, Address(127, 0, 2, 1)).nCode, 429);
-    t.nNow += 1000;
-    CHECK_IS(Field(t.TryPin(t.WrongPin(), Address(127, 0, 2, 1)).sBody, "wait"), 2000);
+    // More than the table holds: those that no longer fit wait together, but not for the last one in the table.
+    CHECK_IS(Wrong(2, 1), 1000);
     CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, Address(127, 0, 2, 2)).nCode, 429);
+    t.nNow += 1000;
+    CHECK_IS(Wrong(2, 2), 2000);
+    CHECK_IS(Wrong(1, 16), 2000);
+    // Nor for long: whoever keeps guessing must not keep the player out.
+    for (int i = 3; i < 9; i++) {
+        t.nNow += 4000;
+        CHECK_IS(Wrong(2, i), 4000);
+    }
+    t.nNow += 4000;
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, Address(127, 0, 2, 9)).nCode, 200);
     CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, Address(127, 0, 1, 1)).nCode, 200);
+}
+
+// Wrong PINs from someone else while the PC sends: they close the way in, not the copy.
+void TestPinLockInUse() {
+    Phone t;
+    t.Enter();
+    const std::string sFile = MakeArchive(300000, 1);
+    const int nPort = t.Port();
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sFile)).nCode, 200);
+    for (int i = 0; i < 50; i++) {
+        CHECK_IS(t.Get("/api/status").nCode, 200);
+        CHECK_IS(t.TryPin(t.WrongPin()).nCode, 403);
+        t.nNow += i < 49 ? 64000 : 0;
+    }
+    CHECK(t.tServer.GetStatus().eState == State::Copying);
+    for (const std::string& sPin : {t.tServer.GetStatus().sPin, t.WrongPin()}) {
+        const Reply r = t.TryPin(sPin);
+        CHECK_IS(r.nCode, 429);
+        CHECK_IS(r.sBody, "{\"error\":\"locked\"}");
+    }
+    CHECK_IS(t.Chunk("d2data", 0, sFile.substr(0, 100000)).nCode, 200);
+    // One slow piece, without another request for longer than a session lasts.
+    Client tClient(nPort);
+    const std::string sRaw = t.Post("/api/chunk?f=d2data&o=100000", sFile.substr(100000));
+    tClient.Send(sRaw.substr(0, sRaw.size() - 100000));
+    for (int i = 0; i < 5; i++) {
+        CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 200000 + i * 20000; }));
+        t.nNow += 15000;
+        tClient.Send(sRaw.substr(sRaw.size() - 100000 + static_cast<size_t>(i) * 20000, 20000));
+    }
+    CHECK_IS(tClient.Read().sBody, "{\"offset\":300000,\"done\":true}");
+    t.nNow += 59000;
+    CHECK_IS(t.Get("/api/status").nCode, 200);
+    CHECK(t.tServer.GetStatus().eState != State::Locked);
+    t.nNow += 60000;
+    CHECK(t.Is(State::Locked));
+    CHECK(!Client(nPort).Connected());
 }
 
 void TestToken() {
@@ -911,24 +983,149 @@ void TestParts() {
     CHECK(!HasAllFiles(t.tConfig.sDataDir));
     CHECK(CheckFile(t.tConfig.sDataDir, 5) == FileState::Missing);
     CHECK(t.tServer.Start(t.tConfig));
-    CHECK(!Exists(t.Data("d2exp.mpq.part")) && !Exists(t.Data("d2exp.mpq")));
+    CHECK(Soon([&] { return !Exists(t.Data("d2exp.mpq.part")); }));
+    CHECK(!Exists(t.Data("d2exp.mpq")));
+    t.tServer.Stop();
     WriteFile(t.Data("d2exp.mpq.part"), sFile);
-    WriteFile(t.Data("d2exp.mpq.part.info"), "3000 7\n");
+    WriteFile(t.Data("d2exp.mpq.part.info"), Info(3000, 7, 3000));
     WriteFile(t.Data("d2video.mpq.part"), "abc");
-    WriteFile(t.Data("d2video.mpq.part.info"), "2 7\n");
+    WriteFile(t.Data("d2video.mpq.part.info"), Info(2, 7, 2));
     WriteFile(t.Data("d2xvideo.mpq.part"), sFile.substr(0, 2000));
-    WriteFile(t.Data("d2xvideo.mpq.part.info"), "3000 7\n");
+    WriteFile(t.Data("d2xvideo.mpq.part.info"), Info(3000, 7, 2000));
+    WriteFile(t.Data("d2xvideo.mpq.part.info.new"), "30");
     CHECK(t.tServer.Start(t.tConfig));
+    CHECK(Soon([&] { return t.tServer.GetStatus().bHaveAll; }));
     CHECK(ReadFile(t.Data("d2exp.mpq")) == sFile);
     CHECK(!Exists(t.Data("d2exp.mpq.part.info")));
     CHECK(!Exists(t.Data("d2video.mpq.part")) && !Exists(t.Data("d2video.mpq.part.info")));
-    CHECK(Exists(t.Data("d2xvideo.mpq.part")));
+    CHECK_IS(ReadFile(t.Data("d2xvideo.mpq.part")).size(), 2000u);
+    t.tServer.Stop();
     // A part nobody came back for in a week.
     timespec aOld[2] = {};
     aOld[0].tv_sec = aOld[1].tv_sec = time(nullptr) - 8 * 24 * 3600;
     utimensat(AT_FDCWD, t.Data("d2xvideo.mpq.part").c_str(), aOld, 0);
     CHECK(t.tServer.Start(t.tConfig));
-    CHECK(!Exists(t.Data("d2xvideo.mpq.part")) && !Exists(t.Data("d2xvideo.mpq.part.info")));
+    CHECK(Soon([&] { return !Exists(t.Data("d2xvideo.mpq.part")) && !Exists(t.Data("d2xvideo.mpq.part.info")); }));
+    CHECK(Soon([&] { return Names(t.tConfig.sDataDir).size() == 9; }));
+}
+
+// What a power loss leaves: the part has its length, but what was not synced is a hole, except for the end.
+void TestPowerLoss() {
+    Phone t;
+    t.Enter();
+    const std::string sFile = MakeArchive(300000, 5), sBegin = t.Line("d2data", sFile);
+    const std::string sPart = t.Data("d2data.mpq.part"), sInfo = t.Data("d2data.mpq.part.info");
+    const auto Part = [&](size_t nFrom, size_t nLeftOut) {
+        const std::string sRaw = t.Post("/api/chunk?f=d2data&o=" + std::to_string(nFrom), sFile.substr(nFrom));
+        auto pClient = std::make_unique<Client>(t.Port());
+        pClient->Send(sRaw.substr(0, sRaw.size() - nLeftOut));
+        CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == static_cast<int64_t>(300000 - nLeftOut); }));
+        return pClient;
+    };
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    CHECK_IS(t.Chunk("d2data", 0, sFile.substr(0, 100000)).nCode, 200);
+#if defined(__linux__)
+    CHECK_IS(g_nSyncedSize.load(), 100000);
+#endif
+    std::unique_ptr<Client> pClient = Part(100000, 50000);
+    const std::string sNoted = ReadFile(sInfo);
+    for (size_t nLength : {size_t(250000), size_t(300000)}) {
+        Phone u(false);
+        std::string sHole = sFile.substr(0, nLength);
+        std::fill(sHole.begin() + 100000, sHole.end() - 70000, '\0');
+        WriteFile(u.Data("d2data.mpq.part"), sHole);
+        WriteFile(u.Data("d2data.mpq.part.info"), sNoted);
+        CHECK(u.tServer.Start(u.tConfig));
+        u.Enter();
+        CHECK(!Exists(u.Data("d2data.mpq")));
+        const Reply r = u.Send("/api/begin", sBegin);
+        const size_t nOffset = Has(r.sBody, "\"offset\":100000,") ? 100000 : 250000;
+        CHECK_IS(nOffset, 100000u);
+        u.Chunk("d2data", nOffset, sFile.substr(nOffset));
+        CHECK(ReadFile(u.Data("d2data.mpq")) == sFile);
+    }
+    // A piece that breaks off counts once it is on the disk; so do Cancel and Stop.
+    pClient->Close();
+    CHECK(Soon([&] { return ReadFile(sInfo) == Info(300000, 7, 250000); }));
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    pClient = Part(250000, 40000);
+    t.tServer.Cancel();
+    CHECK(Soon([&] { return ReadFile(sInfo) == Info(300000, 7, 260000); }));
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    pClient = Part(260000, 30000);
+    t.tServer.Stop();
+    CHECK_IS(ReadFile(sInfo), Info(300000, 7, 270000));
+    CHECK(ReadFile(sPart) == sFile.substr(0, 270000));
+#if defined(__linux__)
+    CHECK_IS(g_nSyncedSize.load(), 270000);
+#endif
+}
+
+// Start and Stop are called where the screen is drawn: neither waits for more than one file's sync.
+void TestSlowDisk() {
+#if defined(__linux__)
+    Phone t(false);
+    const std::string sFile = MakeArchive(3000, 1);
+    for (const FileInfo& tFile : kFiles) {
+        WriteFile(t.Data(tFile.szFile) + ".part", sFile);
+        WriteFile(t.Data(tFile.szFile) + ".part.info", Info(3000, 7, 3000));
+    }
+    const auto Took = [](const std::function<void()>& pfnDo) {
+        const auto tStart = std::chrono::steady_clock::now();
+        pfnDo();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+    };
+    g_nSyncMs = 200;
+    CHECK(Took([&] { t.tServer.Start(t.tConfig); }) < 0.2);
+    CHECK(Took([&] { t.tServer.Stop(); }) < 1.5);
+    CHECK(!t.tServer.GetStatus().bHaveAll);
+    g_nSyncMs = 0;
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(Soon([&] { return t.tServer.GetStatus().bHaveAll; }));
+    // With a piece on its way to the disk.
+    const std::string sLarge = MakeArchive(300000, 2);
+    t.Enter();
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sLarge)).nCode, 200);
+    g_nSyncMs = 200;
+    Client tClient(t.Port());
+    tClient.Send(t.Post("/api/chunk?f=d2data&o=0", sLarge.substr(0, 200000)));
+    CHECK(Took([&] { t.tServer.Stop(); }) < 2);
+    g_nSyncMs = 0;
+#endif
+}
+
+void TestNotMoved() {
+    Phone t;
+    t.Enter();
+    const std::string sFile = MakeArchive(3000, 1), sOld = MakeArchive(2000, 2), sBegin = t.Line("d2data", sFile);
+    // A folder in its place: the file can't be moved there. Neither the new one nor the old one is lost by that.
+    WriteFile(t.Data("D2DATA.MPQ"), sOld);
+    if (Exists(t.Data("d2data.mpq"))) {
+        printf("NotMoved: skipped, this storage ignores case\n");
+        return;
+    }
+    mkdir(t.Data("d2data.mpq").c_str(), 0755);
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    CHECK_IS(t.Chunk("d2data", 0, sFile).sBody, "{\"error\":\"write\"}");
+    CHECK(t.Is(State::BadFile));
+    CHECK_IS(t.tServer.GetStatus().sTitle, "One file was not saved");
+    CHECK(ReadFile(t.Data("D2DATA.MPQ")) == sOld);
+    CHECK(ReadFile(t.Data("d2data.mpq.part")) == sFile);
+    CHECK_IS(t.Send("/api/begin", sBegin).sBody, "{\"files\":[{\"name\":\"d2data\",\"skip\":true}]}");
+    CHECK(ReadFile(t.Data("d2data.mpq.part")) == sFile);
+    CHECK(Has(t.Get("/api/status").sBody, "\"bad\":[\"d2data\"]"));
+    // With the way free it goes there without being sent again, and only then the old one goes.
+    rmdir(t.Data("d2data.mpq").c_str());
+    CHECK_IS(t.Send("/api/begin", sBegin).sBody, "{\"files\":[{\"name\":\"d2data\",\"skip\":true}]}");
+    CHECK(ReadFile(t.Data("d2data.mpq")) == sFile);
+    CHECK_IS(Names(t.tConfig.sDataDir).size(), 1u);
+
+    // A second name of the new file itself, as storage that ignores case shows it, stays.
+    CHECK_IS(t.Send("/api/begin", t.Line("d2sfx", sFile)).nCode, 200);
+    CHECK_IS(t.Chunk("d2sfx", 0, sFile.substr(0, 1000)).nCode, 200);
+    CHECK(link(t.Data("d2sfx.mpq.part").c_str(), t.Data("D2SFX.MPQ").c_str()) == 0);
+    CHECK_IS(t.Chunk("d2sfx", 1000, sFile.substr(1000)).nCode, 200);
+    CHECK(ReadFile(t.Data("d2sfx.mpq")) == sFile && ReadFile(t.Data("D2SFX.MPQ")) == sFile);
 }
 
 void TestArchives() {
@@ -1572,6 +1769,7 @@ struct {
     {"PinRenewed", TestPinRenewed},
     {"PinLock", TestPinLock},
     {"PinManyAddresses", TestPinManyAddresses},
+    {"PinLockInUse", TestPinLockInUse},
     {"Token", TestToken},
     {"HostAndOrigin", TestHostAndOrigin},
     {"Headers", TestHeaders},
@@ -1580,6 +1778,9 @@ struct {
     {"Copy", TestCopy},
     {"Resume", TestResume},
     {"Parts", TestParts},
+    {"PowerLoss", TestPowerLoss},
+    {"SlowDisk", TestSlowDisk},
+    {"NotMoved", TestNotMoved},
     {"Archives", TestArchives},
     {"Damaged", TestDamaged},
     {"Words", TestWords},

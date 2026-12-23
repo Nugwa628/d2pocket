@@ -9,11 +9,13 @@ namespace PhoneSetup {
 
 // ---- part files (PhoneSetupFiles.cpp) ----
 // "d2data.mpq.part" is as much of the file as came in; "d2data.mpq.part.info" beside it holds the size and the
-// modification time the file has on the PC, so that only the same file is gone on with.
+// modification time the file has on the PC, so that only the same file is gone on with, and how much of the part is
+// known to be on the disk: after a power loss, what comes behind that can be anything.
 
 struct Part {
     int64_t nSize = 0;
     int64_t nModifiedMs = 0;
+    int64_t nSynced = 0;
     int64_t nHave = 0;
 };
 // False when there is none to go on with.
@@ -24,11 +26,13 @@ constexpr int kMaxTail = 65536;
 bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTail, uint32_t* pnCrc);
 uint32_t Crc32(uint32_t nCrc, const void* pData, size_t nSize);
 
-enum class PartResult { Ok, Damaged, Full, Failed };
-// Checks a part that is complete and puts it in place of the file. A damaged one is removed.
+// NotMoved: the part is whole and on the disk, but could not take the file's place. It is kept.
+enum class PartResult { Ok, Damaged, Full, Failed, NotMoved };
+// Checks a part that is complete and puts it in place of the file. One that is damaged or can't be synced is removed.
 PartResult FinishPart(const std::string& sDataDir, int nFile);
-// At the start: finishes what is complete, and removes what nobody will go on with.
-void TidyParts(const std::string& sDataDir);
+// Once before anything goes on with it: cuts the part back to what was synced, finishes one that is complete, and
+// removes one that nobody will go on with.
+void TidyPart(const std::string& sDataDir, int nFile);
 
 class PartWriter {
 public:
@@ -39,11 +43,17 @@ public:
     // Opens the part file to go on at nOffset; what it has after that is dropped.
     PartResult Open(const std::string& sDataDir, int nFile, int64_t nSize, int64_t nModifiedMs, int64_t nOffset);
     PartResult Write(const char* pData, size_t nSize);
+    // Puts what was written on the disk and notes how far that is. Where the disk refuses, the part is cut back.
+    PartResult Sync();
     void Close();
+    bool IsOpen() const { return m_nFd >= 0; }
     int64_t Offset() const { return m_nOffset; }
 
 private:
     int m_nFd = -1;
+    std::string m_sDataDir;
+    int m_nFile = -1;
+    Part m_tPart;
     int64_t m_nOffset = 0;
 };
 

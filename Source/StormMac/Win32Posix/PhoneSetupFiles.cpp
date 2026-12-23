@@ -40,6 +40,7 @@ const char* const kPartSuffix = ".part";
 namespace {
 
 const char* const kInfoSuffix = ".part.info";
+const char* const kNewSuffix = ".new";
 constexpr int64_t kStalePartSeconds = 7 * 24 * 3600;
 
 struct Fd {
@@ -177,18 +178,51 @@ bool HashTableStartsWell(int nFd, int64_t nOffset, uint32_t nHashes, uint32_t nB
     return true;
 }
 
-bool WriteInfo(const std::string& sPath, int64_t nSize, int64_t nModifiedMs, PartResult* peResult) {
-    char szLine[64];
-    const int nLine = snprintf(szLine, sizeof(szLine), "%lld %lld\n", static_cast<long long>(nSize),
-                               static_cast<long long>(nModifiedMs));
-    const Fd tFd(OpenFile(sPath, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW));
-    if (tFd.n < 0) {
-        *peResult = WriteError(errno);
-        return false;
+int SyncFile(int nFd) {
+    int nResult;
+    do {
+#if defined(__APPLE__)
+        nResult = fcntl(nFd, F_FULLFSYNC);
+#else
+        nResult = fdatasync(nFd);
+#endif
+    } while (nResult != 0 && errno == EINTR);
+    return nResult;
+}
+
+// Not every file system syncs a folder; one that does not has no better way either.
+void SyncFolder(const std::string& sDir) {
+    const Fd tDir(OpenFile(sDir, O_RDONLY | O_DIRECTORY));
+    if (tDir.n >= 0) {
+        fsync(tDir.n);
     }
-    int64_t nWritten = 0;
-    *peResult = WriteAll(tFd.n, szLine, static_cast<size_t>(nLine), &nWritten);
-    return *peResult == PartResult::Ok;
+}
+
+// By way of a second file, so that a break leaves the old note or the new one.
+PartResult WriteInfo(const std::string& sDataDir, int nFile, const Part& tPart) {
+    char szLine[80];
+    const int nLine = snprintf(szLine, sizeof(szLine), "%lld %lld %lld\n", static_cast<long long>(tPart.nSize),
+                               static_cast<long long>(tPart.nModifiedMs), static_cast<long long>(tPart.nSynced));
+    const std::string sNew = InfoPath(sDataDir, nFile) + kNewSuffix;
+    PartResult eResult = PartResult::Ok;
+    {
+        const Fd tFd(OpenFile(sNew, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW));
+        int64_t nWritten = 0;
+        if (tFd.n < 0) {
+            return WriteError(errno);
+        }
+        eResult = WriteAll(tFd.n, szLine, static_cast<size_t>(nLine), &nWritten);
+        if (eResult == PartResult::Ok && SyncFile(tFd.n) != 0) {
+            eResult = WriteError(errno);
+        }
+    }
+    if (eResult == PartResult::Ok && rename(sNew.c_str(), InfoPath(sDataDir, nFile).c_str()) != 0) {
+        eResult = WriteError(errno);
+    }
+    if (eResult != PartResult::Ok) {
+        unlink(sNew.c_str());
+    }
+    return eResult;
 }
 
 }  // namespace
@@ -269,16 +303,17 @@ uint32_t Crc32(uint32_t nCrc, const void* pData, size_t nSize) {
 }
 
 bool FindPart(const std::string& sDataDir, int nFile, Part* ptPart) {
-    char szLine[64] = {};
+    char szLine[80] = {};
     {
         const Fd tFd(OpenFile(InfoPath(sDataDir, nFile), O_RDONLY | O_NONBLOCK | O_NOFOLLOW));
         if (tFd.n < 0 || read(tFd.n, szLine, sizeof(szLine) - 1) <= 0) {
             return false;
         }
     }
-    long long nSize, nModifiedMs;
+    long long nSize, nModifiedMs, nSynced;
     char cEnd;
-    if (sscanf(szLine, "%18lld %19lld%c", &nSize, &nModifiedMs, &cEnd) != 3 || cEnd != '\n') {
+    if (sscanf(szLine, "%18lld %19lld %18lld%c", &nSize, &nModifiedMs, &nSynced, &cEnd) != 4 || cEnd != '\n' ||
+        nSynced < 0) {
         return false;
     }
     struct stat tStat;
@@ -287,6 +322,7 @@ bool FindPart(const std::string& sDataDir, int nFile, Part* ptPart) {
     }
     ptPart->nSize = nSize;
     ptPart->nModifiedMs = nModifiedMs;
+    ptPart->nSynced = nSynced;
     ptPart->nHave = tStat.st_size;
     return true;
 }
@@ -294,6 +330,7 @@ bool FindPart(const std::string& sDataDir, int nFile, Part* ptPart) {
 void DropPart(const std::string& sDataDir, int nFile) {
     unlink(PartPath(sDataDir, nFile).c_str());
     unlink(InfoPath(sDataDir, nFile).c_str());
+    unlink((InfoPath(sDataDir, nFile) + kNewSuffix).c_str());
 }
 
 bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTail, uint32_t* pnCrc) {
@@ -309,48 +346,50 @@ bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTa
 }
 
 PartResult FinishPart(const std::string& sDataDir, int nFile) {
-    const std::string sPart = PartPath(sDataDir, nFile);
+    const std::string sPart = PartPath(sDataDir, nFile), sWhole = FilePath(sDataDir, nFile);
     if (CheckArchive(sPart) != FileState::Whole) {
         DropPart(sDataDir, nFile);
         return PartResult::Damaged;
     }
     {
         const Fd tFd(OpenFile(sPart, O_RDWR | O_NOFOLLOW));
-        if (tFd.n < 0 || fsync(tFd.n) != 0) {
-            return WriteError(errno);
+        if (tFd.n < 0 || SyncFile(tFd.n) != 0) {
+            DropPart(sDataDir, nFile);
+            return PartResult::Failed;
         }
     }
-    // Other spellings go before the rename: where the storage ignores case, one of them is the new file after it.
-    const std::string sExact = kFiles[nFile].szFile;
+    if (rename(sPart.c_str(), sWhole.c_str()) != 0) {
+        return PartResult::NotMoved;
+    }
+    // Other spellings go only now that the new file is there. Where the storage ignores case, one can be the new file.
+    struct stat tWhole, tOther;
+    const bool bKnown = stat(sWhole.c_str(), &tWhole) == 0;
     for (const std::string& sName : ListFolder(sDataDir)) {
-        if (sName != sExact && strcasecmp(sName.c_str(), sExact.c_str()) == 0) {
-            unlink((sDataDir + "/" + sName).c_str());
+        const std::string sOther = sDataDir + "/" + sName;
+        if (bKnown && sName != kFiles[nFile].szFile && strcasecmp(sName.c_str(), kFiles[nFile].szFile) == 0 &&
+            stat(sOther.c_str(), &tOther) == 0 && (tOther.st_dev != tWhole.st_dev || tOther.st_ino != tWhole.st_ino)) {
+            unlink(sOther.c_str());
         }
     }
-    if (rename(sPart.c_str(), FilePath(sDataDir, nFile).c_str()) != 0) {
-        return WriteError(errno);
-    }
-    {
-        // Not every file system syncs a folder; the rename holds there all the same.
-        const Fd tDir(OpenFile(sDataDir, O_RDONLY | O_DIRECTORY));
-        if (tDir.n >= 0) {
-            fsync(tDir.n);
-        }
-    }
-    unlink(InfoPath(sDataDir, nFile).c_str());
+    SyncFolder(sDataDir);
+    DropPart(sDataDir, nFile);
     return PartResult::Ok;
 }
 
-void TidyParts(const std::string& sDataDir) {
-    for (int i = 0; i < kFileCount; i++) {
-        Part tPart;
-        struct stat tStat;
-        if (!FindPart(sDataDir, i, &tPart) || lstat(PartPath(sDataDir, i).c_str(), &tStat) != 0 ||
-            time(nullptr) - tStat.st_mtime > kStalePartSeconds) {
-            DropPart(sDataDir, i);
-        } else if (tPart.nHave == tPart.nSize) {
-            FinishPart(sDataDir, i);
+void TidyPart(const std::string& sDataDir, int nFile) {
+    Part tPart;
+    struct stat tStat;
+    if (!FindPart(sDataDir, nFile, &tPart) || lstat(PartPath(sDataDir, nFile).c_str(), &tStat) != 0 ||
+        time(nullptr) - tStat.st_mtime > kStalePartSeconds) {
+        return DropPart(sDataDir, nFile);
+    }
+    if (tPart.nHave > tPart.nSynced) {
+        const Fd tFd(OpenFile(PartPath(sDataDir, nFile), O_WRONLY | O_NOFOLLOW));
+        if (tFd.n < 0 || ftruncate(tFd.n, static_cast<off_t>(tPart.nSynced)) != 0) {
+            DropPart(sDataDir, nFile);
         }
+    } else if (tPart.nHave == tPart.nSize) {
+        FinishPart(sDataDir, nFile);
     }
 }
 
@@ -363,31 +402,52 @@ void PartWriter::Close() {
 
 PartResult PartWriter::Open(const std::string& sDataDir, int nFile, int64_t nSize, int64_t nModifiedMs,
                             int64_t nOffset) {
-    PartResult eResult;
     Close();
+    m_sDataDir = sDataDir;
+    m_nFile = nFile;
+    m_nOffset = nOffset;
     if (nOffset == 0) {
+        // The old part has to be gone from the disk too: a power loss must not bring it back beside the new note.
         DropPart(sDataDir, nFile);
-        if (!WriteInfo(InfoPath(sDataDir, nFile), nSize, nModifiedMs, &eResult)) {
-            DropPart(sDataDir, nFile);
+        SyncFolder(sDataDir);
+        m_tPart = Part();
+        m_tPart.nSize = nSize;
+        m_tPart.nModifiedMs = nModifiedMs;
+        const PartResult eResult = WriteInfo(sDataDir, nFile, m_tPart);
+        if (eResult != PartResult::Ok) {
             return eResult;
         }
-    }
-    m_nFd = OpenFile(PartPath(sDataDir, nFile), O_WRONLY | O_CREAT | O_NOFOLLOW);
-    struct stat tStat;
-    if (m_nFd < 0 || fstat(m_nFd, &tStat) != 0) {
-        return WriteError(errno);
-    }
-    if (tStat.st_size < nOffset) {
+    } else if (!FindPart(sDataDir, nFile, &m_tPart) || m_tPart.nHave < nOffset) {
         return PartResult::Failed;
     }
-    if (ftruncate(m_nFd, static_cast<off_t>(nOffset)) != 0 || lseek(m_nFd, static_cast<off_t>(nOffset), SEEK_SET) < 0) {
+    m_nFd = OpenFile(PartPath(sDataDir, nFile), O_WRONLY | O_CREAT | O_NOFOLLOW);
+    if (m_nFd < 0 || ftruncate(m_nFd, static_cast<off_t>(nOffset)) != 0 ||
+        lseek(m_nFd, static_cast<off_t>(nOffset), SEEK_SET) < 0) {
         return WriteError(errno);
     }
-    m_nOffset = nOffset;
     return PartResult::Ok;
 }
 
 PartResult PartWriter::Write(const char* pData, size_t nSize) { return WriteAll(m_nFd, pData, nSize, &m_nOffset); }
+
+PartResult PartWriter::Sync() {
+    if (m_nOffset == m_tPart.nSynced) {
+        return PartResult::Ok;
+    }
+    if (SyncFile(m_nFd) != 0) {
+        // What the disk refused once is lost, though later syncs may say otherwise.
+        const PartResult eResult = WriteError(errno);
+        m_nOffset = std::min(m_nOffset, m_tPart.nSynced);
+        return ftruncate(m_nFd, static_cast<off_t>(m_nOffset)) == 0 ? eResult : PartResult::Failed;
+    }
+    Part tNew = m_tPart;
+    tNew.nSynced = m_nOffset;
+    const PartResult eResult = WriteInfo(m_sDataDir, m_nFile, tNew);
+    if (eResult == PartResult::Ok) {
+        m_tPart = tNew;
+    }
+    return eResult;
+}
 
 }  // namespace PhoneSetup
 

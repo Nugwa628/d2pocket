@@ -44,6 +44,7 @@ constexpr int64_t kIdleMs = 20000;     // without a byte moving
 constexpr int64_t kLookMs = 2000;      // between looks at the network
 constexpr int64_t kQuietMs = 10000;    // no file is coming in any more
 constexpr int64_t kBackgroundMs = 60000;
+constexpr int64_t kSessionMs = 60000;  // after so long without a request or a byte, a session is not in use
 constexpr int kTickMs = 250;
 
 constexpr int kPorts = 10;
@@ -275,9 +276,14 @@ public:
         return NewPin();
     }
     const std::string& Pin() const { return m_sPin; }
+    // Too many wrong ones since the start: no more are looked at.
+    bool Locked() const { return m_bLocked; }
 
     // A try that comes too early is neither looked at nor counted. *pnWaitMs: until the next one from there.
     Result Try(uint32_t nPeer, const std::string& sPin, int64_t nNow, int64_t* pnWaitMs) {
+        if (m_bLocked) {
+            return Result::Locked;
+        }
         Trier* ptTrier = Find(nPeer);
         *pnWaitMs = ptTrier ? std::max<int64_t>(ptTrier->nNextMs - nNow, 0) : 0;
         if (*pnWaitMs > 0) {
@@ -293,15 +299,11 @@ public:
             m_aTriers.push_back({nPeer, 0, 0});
             ptTrier = &m_aTriers.back();
         }
-        *pnWaitMs = 1000LL << std::min(ptTrier->nWrong, 6);
+        // Many strangers can share the last entry, so its wait stays one that the player can sit out.
+        *pnWaitMs = 1000LL << std::min(ptTrier->nWrong, ptTrier == &m_tOthers ? 2 : 6);
         ptTrier->nWrong++;
         ptTrier->nNextMs = nNow + *pnWaitMs;
-        if (++m_nWrongInAll >= kTriesPerStart) {
-            return Result::Locked;
-        }
-        if (++m_nWrong >= kTriesPerPin && !NewPin()) {
-            return Result::Locked;
-        }
+        m_bLocked = ++m_nWrongInAll >= kTriesPerStart || (++m_nWrong >= kTriesPerPin && !NewPin());
         return Result::Wrong;
     }
 
@@ -312,14 +314,14 @@ private:
         int64_t nNextMs;
     };
 
-    // The addresses that no longer fit in the table share its last entry.
+    // The addresses that no longer fit in the table share an entry of their own.
     Trier* Find(uint32_t nPeer) {
         for (Trier& tTrier : m_aTriers) {
             if (tTrier.nPeer == nPeer) {
                 return &tTrier;
             }
         }
-        return m_aTriers.size() >= kMaxTriers ? &m_aTriers.back() : nullptr;
+        return m_aTriers.size() >= kMaxTriers ? &m_tOthers : nullptr;
     }
 
     bool NewPin() {
@@ -331,7 +333,9 @@ private:
     std::string m_sPin;
     int m_nWrong = 0;
     int m_nWrongInAll = 0;
+    bool m_bLocked = false;
     std::vector<Trier> m_aTriers;
+    Trier m_tOthers = {0, 0, 0};
 };
 
 // ---- the network ----
@@ -682,6 +686,7 @@ struct Server::Impl {
     PinGate tPin;
     std::string sToken;
     int64_t nSession = 0;
+    int64_t nLastSessionMs = 0;  // the session's last request or byte
     bool bLocked = false;
 
     int nListener = -1;
@@ -863,8 +868,10 @@ struct Server::Impl {
             tPart.nHave = 0;
         } else if (tPart.nHave == tPart.nSize) {
             // Complete, but the phone went off before it was in place.
-            if (FinishPart(tConfig.sDataDir, nFile) == PartResult::Ok) {
-                tJob.bDone = true;
+            const PartResult eResult = FinishPart(tConfig.sDataDir, nFile);
+            if (eResult == PartResult::Ok || eResult == PartResult::NotMoved) {
+                tJob.bDone = eResult == PartResult::Ok;
+                tJob.bBad = tJob.bUnsaved = !tJob.bDone;
                 tJob.nGot = tJob.nSize;
                 return sSkip;
             }
@@ -990,21 +997,36 @@ struct Server::Impl {
                     "frame-ancestors 'none'\r\n"};
     }
 
+    // Wrong PINs from others must not end a copy: while a session is in use they only close /api/pin.
+    void LockIfDue() {
+        const bool bInUse = nSession != 0 && nNow - nLastSessionMs < kSessionMs;
+        if (tPin.Locked() && !bInUse) {
+            bLocked = true;
+            CloseFd(&nListener);
+        }
+    }
+
+    void NoteSession(const Connection& tConn) {
+        if (tConn.nSession != 0 && tConn.nSession == nSession) {
+            nLastSessionMs = nNow;
+        }
+    }
+
     Answer TryPin(uint32_t nPeer, const std::string& sBody) {
         if (sBody.size() != 6 || !IsDigits(sBody)) {
             return {400, JsonError("request")};
         }
         int64_t nWait;
         const PinGate::Result eResult = tPin.Try(nPeer, sBody, nNow, &nWait);
+        if (eResult == PinGate::Result::Locked) {
+            return {429, JsonError("locked")};
+        }
         const std::string sWait = ",\"wait\":" + std::to_string(nWait) + "}";
         if (eResult == PinGate::Result::Early) {
             return {429, "{\"error\":\"wait\"" + sWait};
         }
         if (eResult != PinGate::Result::Right) {
-            if (eResult == PinGate::Result::Locked) {
-                bLocked = true;
-                CloseFd(&nListener);
-            }
+            LockIfDue();
             return {403, "{\"error\":\"pin\"" + sWait};
         }
         const std::string sNew = RandomHex();
@@ -1013,6 +1035,7 @@ struct Server::Impl {
         }
         sToken = sNew;
         nSession++;
+        nLastSessionMs = nNow;
         CancelUploads({401, JsonError("token")});
         return {200, "{\"token\":" + Json(sToken) + "}"};
     }
@@ -1115,7 +1138,19 @@ struct Server::Impl {
 
     // ---- connections ----
 
-    void Close(Connection& tConn) { CloseFd(&tConn.nFd); }
+    // Notes how far an upload came that ends here, so that a Wi-Fi too weak for a whole piece gets on all the same.
+    void LeavePart(Connection& tConn) {
+        if (tConn.tPart.IsOpen()) {
+            tConn.tPart.Sync();
+            aJobs[tConn.nFile].nGot = tConn.tPart.Offset();
+            tConn.tPart.Close();
+        }
+    }
+
+    void Close(Connection& tConn) {
+        LeavePart(tConn);
+        CloseFd(&tConn.nFd);
+    }
 
     void Reply(Connection& tConn, const Answer& tAnswer, bool bClose = false) {
         // The phone shows it before the PC hears of it: a new PIN above all.
@@ -1136,7 +1171,7 @@ struct Server::Impl {
 
     // The browser reads an answer only after it has sent its whole body, so the rest of that is taken first.
     void ReplyAfterBody(Connection& tConn, const Answer& tAnswer) {
-        tConn.tPart.Close();
+        LeavePart(tConn);
         tConn.tLater = tAnswer;
         tConn.ePhase = Phase::Discard;
         tConn.nDeadlineMs = nNow + kIdleMs;
@@ -1195,6 +1230,7 @@ struct Server::Impl {
                 return Refuse(tConn, 401, "token");
             }
             tConn.nSession = nSession;
+            NoteSession(tConn);
         }
         tConn.ptRoute = ptRoute;
         tConn.nBodyLeft = tRequest.nLength;
@@ -1263,16 +1299,19 @@ struct Server::Impl {
     // A write or the check at the end that went wrong.
     void EndUpload(Connection& tConn, PartResult eResult) {
         if (eResult == PartResult::Full) {
+            LeavePart(tConn);
             return FillUp(tConn, Free());
         }
+        tConn.tPart.Close();
         if (eResult == PartResult::Failed) {
             DropPart(tConfig.sDataDir, tConn.nFile);
         }
-        ReplyAfterBody(tConn, BadChunk(tConn.nFile, eResult == PartResult::Failed));
+        ReplyAfterBody(tConn, BadChunk(tConn.nFile, eResult != PartResult::Damaged));
     }
 
     void TakeBody(Connection& tConn, const char* pData, size_t nSize) {
         tConn.nBodyLeft -= static_cast<int64_t>(nSize);
+        NoteSession(tConn);
         if (tConn.ePhase == Phase::Body) {
             tConn.sBody.append(pData, nSize);
             if (tConn.ptRoute->eRoute == Route::Character) {
@@ -1294,6 +1333,11 @@ struct Server::Impl {
     void EndChunk(Connection& tConn) {
         Job& tJob = aJobs[tConn.nFile];
         const bool bDone = tJob.nGot == tJob.nSize;
+        const PartResult eSynced = tConn.tPart.Sync();
+        tJob.nGot = tConn.tPart.Offset();
+        if (eSynced != PartResult::Ok) {
+            return EndUpload(tConn, eSynced);
+        }
         tConn.tPart.Close();
         if (bDone) {
             const PartResult eResult = FinishPart(tConfig.sDataDir, tConn.nFile);
@@ -1370,6 +1414,7 @@ struct Server::Impl {
                 return false;
             }
             tConn.nOut += static_cast<size_t>(nPut);
+            NoteSession(tConn);
             tConn.nDeadlineMs = nNow + kIdleMs;
         }
         std::string().swap(tConn.sOut);
@@ -1480,6 +1525,9 @@ struct Server::Impl {
     // ---- the network ----
 
     void StopListening() {
+        for (auto& pConn : aConnections) {
+            Close(*pConn);
+        }
         aConnections.clear();
         CloseFd(&nListener);
         nAddress = 0;
@@ -1640,7 +1688,18 @@ struct Server::Impl {
         return true;
     }
 
+    bool StopAsked() {
+        const std::lock_guard<std::mutex> tGuard(tLock);
+        return bStop;
+    }
+
     void Serve() {
+        // Here and not in Start, whose caller draws the screen and can't wait for the disk.
+        for (int i = 0; i < kFileCount && !StopAsked(); i++) {
+            TidyPart(tConfig.sDataDir, i);
+        }
+        LookAtFiles();
+        Publish(MakeStatus());
         std::vector<pollfd> aPoll;
         while (!bLocked) {
             const size_t nPolled = aConnections.size();
@@ -1666,7 +1725,8 @@ struct Server::Impl {
             if (!Obey()) {
                 break;
             }
-            for (size_t i = 0; i < nPolled && !bLocked; i++) {
+            LockIfDue();
+            for (size_t i = 0; i < nPolled && !bLocked && !StopAsked(); i++) {
                 Connection& tConn = *aConnections[i];
                 if (tConn.nFd < 0 || !aPoll[i + 2].revents) {
                     continue;
@@ -1715,7 +1775,6 @@ bool Server::Start(const Config& tConfig) {
         return false;
     }
     mkdir(tConfig.sDataDir.c_str(), 0755);
-    TidyParts(tConfig.sDataDir);
     t.nNow = t.Now();
     t.LookAtFiles();
     t.LookAtNetwork();

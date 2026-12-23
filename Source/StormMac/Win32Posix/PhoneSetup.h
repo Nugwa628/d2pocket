@@ -18,6 +18,7 @@
 // GET  /            the page
 // POST /api/pin     body: the six digits. 200 {"token":"..."}; 403 {"error":"pin","wait":<ms until the next
 //                   try>}; 429 {"error":"wait","wait":<ms>} for a try that came too early and was not looked at.
+//                   429 {"error":"locked"}: too many wrong ones; no PIN is taken any more, only the session goes on.
 //                   A right PIN ends the session before it, whose requests then get 401.
 // (any)             401 {"error":"token"}: ask for the PIN again.
 // GET  /api/status  200 {"state":"waiting|copying|missing|ready|nospace|badfile",
