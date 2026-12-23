@@ -172,7 +172,22 @@ void __stdcall LoadPanelImages() {
     Storm::Source::SReg::SRegLoadValue("Diablo II", "Show MP Text", 0, &bShowmpText);
 }
 
+#if D2_BACKEND_POSIX
+// Plain stone, 320x432 and framed in gold: "Panel\\blank" of the game's own art. Ours: the original never loads it.
+static DC6 * gpBarStone = 0;
+
+static void sFreeBarStone() {
+    if (gpBarStone) {
+      Core::Archive::DC6FreeAndDelete(gpBarStone);
+      gpBarStone = 0;
+    }
+}
+#endif
+
 void __stdcall FreePanelImages() {
+#if D2_BACKEND_POSIX
+    sFreeBarStone();
+#endif
     if (btn) {
       Core::Archive::DC6FreeAndDelete(btn);
       btn = 0;
@@ -1254,25 +1269,40 @@ void __stdcall DrawLife() {
     }
 }
 
-// Fills nWidth columns from nLeft with plain stone of the middle bar, whose frames are drawn at the screen's bottom.
-static void sDrawBarFiller(DC6 * pBarImage, int nLeft, int nWidth) {
-    // Columns without gold edge, socket or scrollwork.
-    static const struct { int nFrame; int nColumn; int nWidth; } aStone[] = { { 1, 25, 12 }, { 1, 73, 14 }, { 4, 0, 9 }, { 4, 47, 15 } };
+#if D2_BACKEND_POSIX
+// Draws the part of a frame that falls on columns nLeft to nRight - 1 and rows nTop to nBottom, given where the
+// frame's column 0 and its last row go.
+static void sDrawBarPart(DC6 * pImage, int nFrame, int nX, int nY, int nLeft, int nRight, int nTop, int nBottom) {
     D2GfxDataStrc sGfxData;
     memset(&sGfxData, 0, sizeof(sGfxData));
-    sGfxData.pDC6 = pBarImage;
+    sGfxData.pDC6 = pImage;
+    sGfxData.nFrameNumber = nFrame;
     D2GfxTileRectStrc sClipRect;
-    sClipRect.nY0 = 0;
-    sClipRect.nY1 = Inv::ScreenSizeY;
-    const int nRight = nLeft + nWidth;
-    for (int nX = nLeft, nPatch = 0; nX < nRight; nPatch = (nPatch + 1) % (int)_countof(aStone)) {
-      sClipRect.nX0 = nX;
-      sClipRect.nX1 = nX + aStone[nPatch].nWidth < nRight ? nX + aStone[nPatch].nWidth : nRight;
-      sGfxData.nFrameNumber = aStone[nPatch].nFrame;
-      D2gfx::D2GFX::DrawSprite6(&sGfxData, nX - aStone[nPatch].nColumn, Inv::ScreenSizeY, &sClipRect, DRAW_SOLID);
-      nX = sClipRect.nX1;
+    sClipRect.nX0 = nLeft;
+    sClipRect.nX1 = nRight;
+    sClipRect.nY0 = nTop;
+    // The renderer draws the row below the rectangle's bottom as well.
+    sClipRect.nY1 = nBottom - 1;
+    D2gfx::D2GFX::DrawSprite6(&sGfxData, nX, nY, &sClipRect, DRAW_SOLID);
+}
+
+// Fills one gap of the wide view's bar, at most 134 columns from nLeft: a piece of stone in one, so that no pattern
+// repeats, between the gold edges of the middle bar. nStoneX and nStoneY place the stone's frame as in sDrawBarPart.
+static void sDrawBarFiller(int nLeft, int nRight, int nStoneFrame, int nStoneX, int nStoneY) {
+    const int nBottom = Inv::ScreenSizeY - 1;
+    const int nTop = Inv::ScreenSizeY - 0x2f;
+    sDrawBarPart(gpBarStone, nStoneFrame, nStoneX, nStoneY, nLeft, nRight, nTop, nBottom);
+    // Frames 1 and 2 join. Their edges are free of other art from column 3 on: four rows at the top, one at the bottom.
+    const int nEdgeX = nLeft - 3;
+    for (int i = 0; i < 2; i++) {
+      const int nX = nEdgeX + i * 0x80;
+      const int nFrom = i ? nX : nLeft;
+      const int nTo = i ? nRight : nX + 0x80;
+      sDrawBarPart(_00CtrlPnl7, 1 + i, nX, Inv::ScreenSizeY, nFrom, nTo < nRight ? nTo : nRight, nTop, nTop + 3);
+      sDrawBarPart(_00CtrlPnl7, 1 + i, nX, Inv::ScreenSizeY, nFrom, nTo < nRight ? nTo : nRight, nBottom, nBottom + 1);
     }
 }
+#endif
 
 static void sDrawCharacterInfo(int32_t nPanelOffsetY) {
     D2GfxDataStrc sGfxData;
@@ -1289,11 +1319,19 @@ static void sDrawCharacterInfo(int32_t nPanelOffsetY) {
             _00CtrlPnl7 = ui::ArchiveLoadOverlayImageUsedInGame("Panel\\800CtrlPnl7");
           }
 
+#if D2_BACKEND_POSIX
           const int nGapWidth = WideArtOffsetX();
           if (nGapWidth > 0) {
-            sDrawBarFiller(_00CtrlPnl7, 0xa5, nGapWidth);
-            sDrawBarFiller(_00CtrlPnl7, ui::ScreenSizeX - 0xa5 - nGapWidth, nGapWidth);
+            if (!gpBarStone) {
+              gpBarStone = ui::ArchiveLoadOverlayImageUsedInGame("Panel\\blank");
+            }
+
+            const int nGapLeft = 0xa5;
+            const int nGapRight = ui::ScreenSizeX - 0xa5;
+            sDrawBarFiller(nGapLeft, nGapLeft + nGapWidth, 2, nGapLeft - 52, Inv::ScreenSizeY + 24);
+            sDrawBarFiller(nGapRight - nGapWidth, nGapRight, 0, nGapRight - nGapWidth - 100, Inv::ScreenSizeY + 94);
           }
+#endif
 
           sGfxData.pDC6 = _00CtrlPnl7;
           sGfxData.nDirection = 0;
@@ -1316,6 +1354,9 @@ static void sDrawCharacterInfo(int32_t nPanelOffsetY) {
           if (!CtrlPnl7) {
             CtrlPnl7 = ui::ArchiveLoadOverlayImageUsedInGame("Panel\\CtrlPnl7");
           }
+#if D2_BACKEND_POSIX
+          sFreeBarStone();
+#endif
           if (_00CtrlPnl7) {
             Core::Archive::DC6FreeAndDelete(_00CtrlPnl7);
             _00CtrlPnl7 = 0;
