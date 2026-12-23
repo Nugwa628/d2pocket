@@ -1772,6 +1772,80 @@ static void CheckMenuFingers() {
     Check(nToGame == 0 && CountButtons() == 0, "the game gets none of them");
 }
 
+// nTurns turns of a game that says each time what is open and draws each time. The buttons' messages that came.
+static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool bCarrying) {
+    Pad::Intent t;
+    int nButtons = 0;
+    for (int i = 0; i < nTurns; i++) {
+        Turn(&t, eContext);
+        nButtons += CountButtons();
+        Pad::TouchView tView = {};
+        tView.nArmSlot = -1;
+        tView.bCarrying = bCarrying;
+        Pad::SetTouchView(tView);
+        Pad::SetTouchScreen(nScreen);
+        Pad::NoteFrameDrawn();
+    }
+    return nButtons;
+}
+
+static void CheckNewScreen() {
+    const Pad::Context kMenu = Pad::kContextMenu, kGame = Pad::kContextGame;
+    Pad::Intent t;
+
+    Begin("finger: a tap for the screen before");
+    SettleFingers(kMenu);
+    FingerTap(330, 240);
+    Turn(&t, kMenu);
+    Pad::SetTouchScreen(7);
+    Check(PlayTurns(5, kMenu, 7, false) == 2, "the first screen said is no new one");
+    FingerTap(330, 240);
+    Check(PlayTurns(6, kMenu, 8, false) == 0, "no click once another is open");
+    s_nAheadMs += 490;
+    FingerTap(330, 240);
+    Check(PlayTurns(5, kMenu, 8, false) == 0, "none in its first half second");
+    s_nAheadMs += 20;
+    FingerTap(330, 240);
+    Check(PlayTurns(5, kMenu, 8, false) == 2, "then again");
+
+    Begin("finger: two taps, and the first opens a screen");
+    FingerTap(330, 240);
+    FingerTap(330, 240);
+    int nButtons = 0;
+    for (int i = 0; i < 8; i++) {
+        nButtons += PlayTurns(1, kMenu, nButtons ? 9 : 8, false);
+    }
+    Check(nButtons == 2, "only the first is a click");
+
+    Begin("finger: a tap in the world as a panel closes");
+    PlayTurns(3, kGame, 10, false);
+    s_nAheadMs += 1;
+    FingerTap(330, 240);
+    Check(PlayTurns(6, kGame, 10, false) == 2, "at once it counts");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    s_nAheadMs += 1;
+    nButtons = PlayTurns(1, kGame, 11, false) + PlayTurns(4, kGame, 11, false);
+    Check(nButtons == 0 && !Pad::IsTouchPointerDown(), "one from before it does not");
+    Finger(SDL_EVENT_FINGER_UP, 1, 330, 240);
+    Check(PlayTurns(4, kGame, 11, false) == 0, "nor its release");
+
+    Begin("finger: a tap in the world with an item in the hand");
+    PlayTurns(2, kGame, 12, true);
+    s_nAheadMs += 400;
+    FingerTap(330, 240);
+    Check(PlayTurns(6, kGame, 12, true) == 0, "none in the first half second");
+    s_nAheadMs += 101;
+    FingerTap(330, 240);
+    Check(PlayTurns(6, kGame, 12, true) == 2, "then it drops the item");
+    PlayTurns(2, kGame, 12, false);
+    FingerTap(330, 240);
+    s_nAheadMs += 1;
+    Check(PlayTurns(1, kGame, 12, true) + PlayTurns(5, kGame, 12, true) == 0, "not when the finger was there before the item");
+    s_nAheadMs += 1000;
+    PlayTurns(4, kGame, 12, false);
+    SettleFingers(kMenu);
+}
+
 static void CheckFingerControls() {
     Pad::Intent t;
     Pad::TouchControl tControl;
@@ -1893,6 +1967,7 @@ static void CheckFingers() {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     CheckGameFingers();
     CheckMenuFingers();
+    CheckNewScreen();
     CheckFingerControls();
     CheckLatch();
 }

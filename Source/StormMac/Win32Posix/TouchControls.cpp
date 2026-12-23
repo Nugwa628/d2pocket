@@ -19,6 +19,7 @@ enum PointerAct : uint8_t {
 struct PointerStep {
     PointerAct eAct;
     float fX, fY;  // game pixels
+    uint64_t nDownMs;  // when its finger came down
 };
 
 struct Touch {
@@ -46,7 +47,11 @@ struct Touch {
     bool bSlots;
 
     uint64_t nScreen;     // SetTouchScreen
+    bool bScreen;         // it was called
     uint64_t nScreenMs;   // when it last changed, 0 for never
+    uint64_t nStepMs;     // the time of the last step
+    bool bCarrying;       // TouchView::bCarrying, as of this step
+    uint64_t nCarryMs;    // when an item last came into the hand
     uint32_t nFrames;     // NoteFrameDrawn
 };
 
@@ -60,14 +65,14 @@ Touch& T() {
 
 // The game reads what is under the cursor once a frame, after this step and after the window messages of the one before: a click in the step
 // after its move is the first that finds it. A press in the world waits for a drawn frame too (IsPressDue).
-void Queue(PointerAct eAct, float fX, float fY) {
+void Queue(PointerAct eAct, float fX, float fY, uint64_t nDownMs = 0) {
     Touch& t = T();
     // The last place is kept for the release of a press.
     if (t.nSteps + (eAct == kActRelease ? 0 : 1) >= (int)SDL_arraysize(t.aSteps)) {
         return;
     }
     t.bOpen = eAct == kActPress || (t.bOpen && eAct != kActRelease);
-    t.aSteps[t.nSteps++] = {eAct, fX, fY};
+    t.aSteps[t.nSteps++] = {eAct, fX, fY, nDownMs};
 }
 
 void TakeStep() {
@@ -125,12 +130,39 @@ bool TakePointer(const TouchPointer& tPointer) {
     }
     if (tPointer.bPressed) {
         t.bLost = false;
-        Queue(kActPress, t.fX, t.fY);
+        Queue(kActPress, t.fX, t.fY, tPointer.nDownMs);
     }
     if (tPointer.bClick || tPointer.bRightClick) {
-        Queue(tPointer.bClick ? kActClick : kActRightClick, t.fX, t.fY);
+        Queue(tPointer.bClick ? kActClick : kActRightClick, t.fX, t.fY, tPointer.nDownMs);
     }
     return !t.bLost;
+}
+
+// A click for a screen that is gone: its finger came down before the screen changed, or too soon after for a tap meant for the new one. In the
+// world only an item in the hand, which a click drops, needs that time; the item has to have been there as the finger came down.
+bool IsStale(const PointerStep& tStep) {
+    const Touch& t = T();
+    if (tStep.eAct == kActRelease) {
+        return false;
+    }
+    const uint64_t nWaitMs = t.eContext == kContextMenu || t.bCarrying ? kNewScreenMs : 0;
+    return (t.nScreenMs && tStep.nDownMs < t.nScreenMs + nWaitMs) || (t.bCarrying && t.eContext == kContextGame && tStep.nDownMs < t.nCarryMs);
+}
+
+// Drops the first acts of the queue as long as they are stale, a press with its release.
+void DropStale() {
+    Touch& t = T();
+    while (t.nSteps > 0 && IsStale(t.aSteps[0])) {
+        if (t.aSteps[0].eAct == kActPress) {
+            if (t.nSteps > 1 && t.aSteps[1].eAct == kActRelease) {
+                TakeStep();
+            } else {
+                t.bOpen = false;
+                t.bLost = true;
+            }
+        }
+        TakeStep();
+    }
 }
 
 // Whether a frame was drawn since the game had the move: item labels are found only while they are drawn, and steps come faster than frames.
@@ -145,7 +177,9 @@ bool IsPressDue(uint64_t nNowMs) {
 
 void StepPointerFinger(const TouchPointer& tPointer, uint64_t nNowMs) {
     Touch& t = T();
-    const bool bFinger = TakePointer(tPointer);
+    const bool bTaken = TakePointer(tPointer);
+    DropStale();
+    const bool bFinger = bTaken && !t.bLost;
     const bool bActed =
         t.nSteps > 0 && (t.aSteps[0].eAct == kActRelease || (t.bMoved && (t.aSteps[0].eAct != kActPress || IsPressDue(nNowMs))));
     if (bActed) {
@@ -153,7 +187,8 @@ void StepPointerFinger(const TouchPointer& tPointer, uint64_t nNowMs) {
         TakeStep();
         Act(tStep);
     }
-    if (t.nSteps > 0 && t.aSteps[0].eAct != kActRelease && !t.bMoved) {
+    // Not in the step of another act: what that opens is known only after the next one.
+    if (!bActed && t.nSteps > 0 && t.aSteps[0].eAct != kActRelease && !t.bMoved) {
         SetPointer(t.aSteps[0].fX, t.aSteps[0].fY);
         t.bMoved = true;
         t.nMovedMs = nNowMs;
@@ -263,9 +298,15 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     t.eContext = eContext;
     t.eDevice = ActiveDevice();
     t.bTap = false;
+    t.nStepMs = nNowMs;
 
     const bool bView = t.bView;
     t.bView = false;
+    const bool bCarried = t.bCarrying;
+    t.bCarrying = bView && t.tView.bCarrying;
+    if (t.bCarrying && !bCarried) {
+        t.nCarryMs = nNowMs;
+    }
     const bool bHadSlots = t.bSlots;
     t.bSlots = bView && t.tView.bSkillList;
     TouchLayout tLayout;
@@ -326,10 +367,11 @@ void SetTouchView(const TouchView& tView) {
 
 void SetTouchScreen(uint64_t nScreen) {
     Touch& t = T();
-    if (nScreen != t.nScreen) {
-        t.nScreen = nScreen;
-        t.nScreenMs = NowMs();
+    if (t.bScreen && nScreen != t.nScreen) {
+        t.nScreenMs = t.nStepMs;
     }
+    t.bScreen = true;
+    t.nScreen = nScreen;
 }
 
 void NoteFrameDrawn() {
