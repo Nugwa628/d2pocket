@@ -162,7 +162,7 @@ void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
         }
         Pad::SetTouchView(tView);
         // The remapping screen lies over the Esc menu, so the game itself does not know of it.
-        Pad::SetTouchScreen(ScreenKey() ^ (Pad::IsRemapScreenOpen() ? 1 : 0));
+        Pad::SetTouchScreen(ScreenKey(false) ^ (Pad::IsRemapScreenOpen() ? 1 : 0));
         ForgetNewPoints(*pIntent);
     }
     s_nPressedEmpty = bPlaying && !bListOpen ? PressedEmptySlot(*pIntent) : -1;
