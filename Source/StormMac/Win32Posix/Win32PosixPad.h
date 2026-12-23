@@ -580,8 +580,8 @@ void TapRemapScreen(float fX, float fY);
 
 // ---- text entry (UserWindow.cpp) ----
 
-// Whether an edit box has the focus: on Android it shows or hides the screen keyboard. May be called every frame.
-void SetTextEntry(bool bOn);
+// Android's screen keyboard while an edit box has the focus; call every frame. The view moves to keep pBox (game pixels, unused when off) above it.
+void SetTextEntry(bool bOn, const PadRect* pBox = nullptr);
 
 }  // namespace Win32Posix::Pad
 

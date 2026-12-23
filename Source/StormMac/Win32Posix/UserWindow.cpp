@@ -29,6 +29,10 @@ static void LogSdlError(const char* szWhat) {
     fprintf(stderr, "Win32Posix: %s: %s\n", szWhat, SDL_GetError());
 }
 
+#ifdef __ANDROID__
+static bool s_bTextEntry;  // what Pad::SetTextEntry last asked for
+#endif
+
 // SDL is brought up on first use, on the thread that uses it first: that thread owns the
 // windows and pumps the events, as the thread that creates a window owns its queue on Windows.
 bool EnsureSdl() {
@@ -43,8 +47,8 @@ bool EnsureSdl() {
     // switched away from (WM_ACTIVATEAPP) and answers by minimising.
     SDL_SetHint(SDL_HINT_VIDEO_MAC_FULLSCREEN_SPACES, "0");
 #ifdef __ANDROID__
-    // Suppress the soft keyboard while keeping SDL_StartTextInput active for physical keyboards, lock landscape, and trap Back.
-    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+    // The soft keyboard shows only for text entry, while SDL_StartTextInput stays on for physical keyboards; lock landscape, trap Back.
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, s_bTextEntry ? "1" : "0");
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
     SDL_SetHint(SDL_HINT_ANDROID_TRAP_BACK_BUTTON, "1");
 #endif
@@ -66,10 +70,6 @@ bool EnsureSdl() {
         g.hCursor = LoadCursorA(nullptr, MAKEINTRESOURCEA(32512));  // IDC_ARROW
     }
     return true;
-}
-
-void Pad::SetTextEntry(bool bOn) {
-    (void)bOn;
 }
 
 static void EnsureDesktop() {
@@ -239,6 +239,69 @@ void ClientToSdl(const Wnd* pWnd, int nX, int nY, float* pfX, float* pfY) {
     ClientFit(pWnd, &fScale, &fOffX, &fOffY);
     *pfX = fOffX + ((float)nX + 0.5f) * fScale;
     *pfY = fOffY + ((float)nY + 0.5f) * fScale;
+}
+
+#ifdef __ANDROID__
+// SDL reads the hint when text input stops as well as when it starts: only under "1" does the stop hide a keyboard.
+static void RestartTextInput(SDL_Window* pWindow, bool bKeyboard) {
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "1");
+    SDL_StopTextInput(pWindow);
+    SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, bKeyboard ? "1" : "0");
+    SDL_StartTextInput(pWindow);
+}
+
+// A box of game pixels in SDL's window coordinates, where the picture is now.
+static SDL_Rect BoxInWindow(const Wnd* pWnd, const Pad::PadRect& tBox) {
+    float fScale, fOffX, fOffY;
+    ClientFit(pWnd, &fScale, &fOffX, &fOffY);
+    return {(int)(fOffX + (float)tBox.nLeft * fScale), (int)(fOffY + (float)tBox.nTop * fScale),
+            (int)((float)(tBox.nRight - tBox.nLeft) * fScale + 0.5f),
+            (int)((float)(tBox.nBottom - tBox.nTop) * fScale + 0.5f)};
+}
+#endif
+
+void Pad::SetTextEntry(bool bOn, const PadRect* pBox) {
+#ifdef __ANDROID__
+    static SDL_Rect s_tArea;  // what SDL_SetTextInputArea last had
+    static bool s_bShowAgain;  // turned on while a hide was still under way, so SDL did not ask for the keyboard
+    bool bChanged = bOn != s_bTextEntry;
+    s_bTextEntry = bOn;
+    HWND hWnd = MainWindow();
+    Wnd* pWnd = hWnd ? WndFromHandle(hWnd) : nullptr;
+    SDL_Window* pWindow = pWnd ? pWnd->pSdlWindow : nullptr;
+    if (!pWindow) {
+        SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, bOn ? "1" : "0");  // ShowWindow starts text input under it
+        return;
+    }
+    SDL_Rect tArea = bOn && pBox ? BoxInWindow(pWnd, *pBox) : SDL_Rect{};
+    bool bMoved = !SDL_RectsEqual(&tArea, &s_tArea);
+    if (bMoved) {
+        s_tArea = tArea;
+        SDL_SetTextInputArea(pWindow, &tArea, 0);  // Android pans the view to it when the keyboard is next asked for
+    }
+    bool bShown = SDL_ScreenKeyboardShown(pWindow);
+    if (!bOn) {
+        s_bShowAgain = false;
+        if (bChanged || bShown) {  // a keyboard asked for just before turning off comes up only now
+            RestartTextInput(pWindow, false);
+        }
+    } else if (bChanged || bMoved) {
+        s_bShowAgain = bShown;
+        RestartTextInput(pWindow, true);
+    } else if (!SDL_TextInputActive(pWindow)) {
+        // Back closed the keyboard and SDL stopped text input: physical keys need it, the player keeps the keyboard shut.
+        s_bShowAgain = false;
+        SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0");
+        SDL_StartTextInput(pWindow);
+        SDL_SetHint(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "1");  // still wanted: a later focus gain may bring it back
+    } else if (s_bShowAgain && !bShown) {
+        s_bShowAgain = false;
+        SDL_StartTextInput(pWindow);
+    }
+#else
+    (void)bOn;
+    (void)pBox;
+#endif
 }
 
 // The screen position of the client's top-left corner. A fullscreen window is the whole
