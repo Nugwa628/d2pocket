@@ -231,7 +231,7 @@ struct Intent {
     uint64_t nDown;      // CommandBit masks: held now
     uint64_t nPressed;   // went down in this step; for the menu directions, their repeats too
     uint64_t nReleased;  // went up in this step, or was taken away by a context change, a reset or a disconnect
-    uint64_t nPressedOther;  // commands of the other context whose button went down: the skill list assigns by these
+    uint64_t nPressedOther;  // commands of the other context whose button went down, by that context's own layers: the skill list assigns by these
 };
 
 constexpr bool IsDown(const Intent& tIntent, Command eCommand) {
@@ -477,7 +477,8 @@ struct TouchLayout {
     PadRect rcSafe;     // what the display cutout leaves, window pixels
     PadRect rcPicture;  // where the game's picture is, window pixels
     float fPixelsPerMm;
-    float fScale;  // Settings::fTouchScale
+    float fScale;    // Settings::fTouchScale
+    bool bControls;  // false: no controls, so every finger is free for the pointer (a pad is connected, or they are switched off)
 };
 
 // What the first finger off the controls does as the mouse, in this step.
@@ -496,7 +497,7 @@ struct TouchLogic;
 
 TouchLogic* CreateTouchLogic();  // no fingers, no layout; never NULL
 void DestroyTouchLogic(TouchLogic* pLogic);
-// Lays the controls out; cheap when nothing changed. Fingers on controls stay with them.
+// Lays the controls out; cheap when nothing changed. Fingers on controls stay with them; when bControls goes false they are lifted.
 void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout);
 // A finger's event, in the order they come. True when a control owns the finger.
 bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent);
@@ -509,9 +510,11 @@ int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMa
 
 // ---- touch (TouchControls.cpp) ----
 
-// One step of the touch controls, called by ReadIntent. Pointer fingers are turned into synthetic mouse input in here.
+// One step of the touch controls, called by every ReadIntent, also while the pad is active: taps still work then. Pointer fingers are
+// turned into synthetic mouse input in here.
 void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
-// The controls to draw now, for Overlay: none while a pad is connected or they are switched off.
+// The controls to draw now, for Overlay: none while a pad is connected or they are switched off, and none on a desktop before a
+// finger has touched. A forced view does not change it: Overlay lays that one out with a TouchLogic of its own.
 int GetTouchControls(TouchControl* pControls, int nMax);
 // Whether a finger off the controls is the mouse now: the game's own selection and clicks then apply, as with a mouse.
 bool IsTouchPointerDown();
@@ -537,6 +540,9 @@ void DrawOverlay();
 // Between game and window pixels, through Win32Posix_GetViewport; false without a main window.
 bool GameToWindow(float fX, float fY, float* pfX, float* pfY);
 bool WindowToGame(float fX, float fY, float* pfX, float* pfY);
+
+// The main window's layout for SetTouchLayout, with bControls true (the caller clears it); false without a main window.
+bool GetTouchLayout(TouchLayout* pLayout);
 
 // Draws one view whatever the devices are, for screenshots without a pad or a touch screen.
 enum OverlayView : uint8_t {

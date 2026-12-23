@@ -30,6 +30,11 @@ bool WindowToGame(float fX, float fY, float* pfX, float* pfY) {
     return false;
 }
 
+bool GetTouchLayout(TouchLayout* pLayout) {
+    *pLayout = {};
+    return false;
+}
+
 void ForceOverlay(OverlayView eView) {
     s_eForced = eView;
 }
