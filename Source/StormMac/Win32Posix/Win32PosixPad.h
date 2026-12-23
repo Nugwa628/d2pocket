@@ -521,6 +521,7 @@ struct TouchPointer {
     bool bReleased;  // release it now: the finger lifted, was taken away, or the context changed under it (it is then ignored until it lifts)
     bool bClick;       // menu: a tap, on its release
     bool bRightClick;  // menu: held 0.4 s
+    uint64_t nDownMs;  // with bPressed, bClick and bRightClick: when the finger they belong to came down
 };
 
 // The fingers, latches and layout of one screen; defined in TouchLogic.cpp.
