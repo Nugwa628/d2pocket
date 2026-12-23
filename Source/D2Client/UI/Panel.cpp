@@ -18,6 +18,7 @@
 #include "Source/D2Client/UI/SkillDesc.h"
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -762,6 +763,28 @@ void __stdcall DrawMenuButton() {
     D2gfx::D2GFX::DrawImage(&sGfxData, ui::ScreenSizeX / 2 - 8, Inv::ScreenSizeY - 0x10, -1, DRAW_SOLID, nullptr);
 }
 
+// The worn belt's record, with its boxes where they are on the screen.
+static inline void sGetBeltsLine(D2BeltsTxt * pBeltsTxt) {
+    D2Common::DATATBLS::BeltsTbls::GetBeltsLine(gnBeltPanelState, Inv::nScreenMode, pBeltsTxt);
+    const int nOffsetX = WideArtOffsetX();
+    if (nOffsetX) {
+      for (D2BeltsEntryStrc& sBox : pBeltsTxt->beltBoxes) {
+        sBox.nLeft += nOffsetX;
+        sBox.nRight += nOffsetX;
+      }
+    }
+}
+
+// The screen rectangle {left, right, top, bottom} of one box of the worn belt.
+static inline void sGetBeltBoxRect(int32_t * pRect, int32_t nBoxId) {
+    D2Common::DATATBLS::BeltsTbls::GetInvRectFromBeltsTxt(gnBeltPanelState, Inv::nScreenMode, pRect, nBoxId);
+    const int nOffsetX = WideArtOffsetX();
+    if (nOffsetX) {
+      pRect[0] += nOffsetX;
+      pRect[1] += nOffsetX;
+    }
+}
+
 // 1.14d mac: 000d2f5d
 static void __stdcall sHighlightBeltSlot(int32_t nBeltSlot, int32_t nHighlightColor) {
     int nRect[4];
@@ -770,7 +793,7 @@ static void __stdcall sHighlightBeltSlot(int32_t nBeltSlot, int32_t nHighlightCo
       return;
     }
 
-    D2Common::DATATBLS::BeltsTbls::GetInvRectFromBeltsTxt(gnBeltPanelState, Inv::nScreenMode, nRect, nBeltSlot);
+    sGetBeltBoxRect(nRect, nBeltSlot);
     Engine::Gfx::DrawSolidRectExBySize(nRect[0], nRect[2], 0x1d, 0x1d, (uint32_t)gaPanelBeltColors[nHighlightColor], DRAW_VERYTRANSPARENT);
 }
 
@@ -782,7 +805,7 @@ static void sHandleBeltSlotClick(D2InventoryStrc * pInventory) {
       return;
     }
 
-    D2Common::DATATBLS::BeltsTbls::GetBeltsLine(gnBeltPanelState, Inv::nScreenMode, &sBeltsTxt);
+    sGetBeltsLine(&sBeltsTxt);
     if (!(gnBeltSlotUnderCursor >= 0 && gnBeltSlotUnderCursor < (int)(uint32_t)(uint8_t)sBeltsTxt.nBoxes)) {
       return;
     }
@@ -1231,6 +1254,26 @@ void __stdcall DrawLife() {
     }
 }
 
+// Fills nWidth columns from nLeft with plain stone of the middle bar, whose frames are drawn at the screen's bottom.
+static void sDrawBarFiller(DC6 * pBarImage, int nLeft, int nWidth) {
+    // Columns without gold edge, socket or scrollwork.
+    static const struct { int nFrame; int nColumn; int nWidth; } aStone[] = { { 1, 25, 12 }, { 1, 73, 14 }, { 4, 0, 9 }, { 4, 47, 15 } };
+    D2GfxDataStrc sGfxData;
+    memset(&sGfxData, 0, sizeof(sGfxData));
+    sGfxData.pDC6 = pBarImage;
+    D2GfxTileRectStrc sClipRect;
+    sClipRect.nY0 = 0;
+    sClipRect.nY1 = Inv::ScreenSizeY;
+    const int nRight = nLeft + nWidth;
+    for (int nX = nLeft, nPatch = 0; nX < nRight; nPatch = (nPatch + 1) % (int)_countof(aStone)) {
+      sClipRect.nX0 = nX;
+      sClipRect.nX1 = nX + aStone[nPatch].nWidth < nRight ? nX + aStone[nPatch].nWidth : nRight;
+      sGfxData.nFrameNumber = aStone[nPatch].nFrame;
+      D2gfx::D2GFX::DrawSprite6(&sGfxData, nX - aStone[nPatch].nColumn, Inv::ScreenSizeY, &sClipRect, DRAW_SOLID);
+      nX = sClipRect.nX1;
+    }
+}
+
 static void sDrawCharacterInfo(int32_t nPanelOffsetY) {
     D2GfxDataStrc sGfxData;
     memset(&sGfxData, 0, sizeof(sGfxData));
@@ -1244,6 +1287,12 @@ static void sDrawCharacterInfo(int32_t nPanelOffsetY) {
           }
           if (!_00CtrlPnl7) {
             _00CtrlPnl7 = ui::ArchiveLoadOverlayImageUsedInGame("Panel\\800CtrlPnl7");
+          }
+
+          const int nGapWidth = WideArtOffsetX();
+          if (nGapWidth > 0) {
+            sDrawBarFiller(_00CtrlPnl7, 0xa5, nGapWidth);
+            sDrawBarFiller(_00CtrlPnl7, ui::ScreenSizeX - 0xa5 - nGapWidth, nGapWidth);
           }
 
           sGfxData.pDC6 = _00CtrlPnl7;
@@ -1340,10 +1389,10 @@ void __stdcall DrawBorderRight() {
 static int32_t __stdcall sGetBeltBoxAtPoint(int32_t nMouseY, int32_t nMouseX) {
     D2BeltsTxt sBeltsTxt;
     int nResult = -1;
-    D2Common::DATATBLS::BeltsTbls::GetBeltsLine(gnBeltPanelState, Inv::nScreenMode, &sBeltsTxt);
+    sGetBeltsLine(&sBeltsTxt);
     for (int nBoxId = 0; nBoxId < (uint8_t)sBeltsTxt.nBoxes; nBoxId++) {
       D2BeltsEntryStrc sInvRect;
-      D2Common::DATATBLS::BeltsTbls::GetInvRectFromBeltsTxt(gnBeltPanelState, Inv::nScreenMode, &sInvRect.nLeft, nBoxId);
+      sGetBeltBoxRect(&sInvRect.nLeft, nBoxId);
       if (nMouseX >= sInvRect.nLeft && nMouseX <= sInvRect.nRight && nMouseY >= sInvRect.nTop && nMouseY <= sInvRect.nBottom) {
         nResult = nBoxId;
         break;
@@ -1421,7 +1470,7 @@ static void sHandleBeltMouseDown(D2InventoryStrc * pInventory, int32_t nMouseX, 
       gpPanelBeltSlot = 1;
       if (pItem != gpPanelBeltLastHoverItem) {
         nItemXPos = D2Common::Units::GetXPosFromDynamicPathUnit(pItem);
-        D2Common::DATATBLS::BeltsTbls::GetInvRectFromBeltsTxt(gnBeltPanelState, Inv::nScreenMode, aInvRect, nItemXPos);
+        sGetBeltBoxRect(aInvRect, nItemXPos);
         gpPanelBeltHoverItem = pItem;
         gpPanelBeltLastHoverItem = pItem;
         gnBeltTooltipX = aInvRect[0] + 0xe;
@@ -1606,7 +1655,7 @@ BOOL __fastcall CalcBeltSlotIndex(D2UIMouseMsgStrc * pMsg) {
     D2BeltsTxt sBeltsTxt;
     int32_t nMouseX = (int32_t)pMsg->uLParam.sMousePos.nMouseX;
     int32_t nMouseY = (int32_t)pMsg->uLParam.sMousePos.nMouseY;
-    D2Common::DATATBLS::BeltsTbls::GetBeltsLine(gnBeltPanelState, Inv::nScreenMode, &sBeltsTxt);
+    sGetBeltsLine(&sBeltsTxt);
     if (gnPanelBeltRowsExpanded) {
       D2BeltsEntryStrc* pBox = &sBeltsTxt.beltBoxes[(uint8_t)sBeltsTxt.nBoxes - 4];
       if (nMouseX >= pBox->nLeft && nMouseX <= sBeltsTxt.beltBoxes[3].nRight && nMouseY >= pBox->nTop && nMouseY <= sBeltsTxt.beltBoxes[3].nBottom) {
@@ -1773,7 +1822,7 @@ void __stdcall DrawBottomPanel() {
       }
     }
 
-    D2Common::DATATBLS::BeltsTbls::GetBeltsLine(gnBeltPanelState, Inv::nScreenMode, &sBeltsTxt);
+    sGetBeltsLine(&sBeltsTxt);
     uint32_t nSlotIndex = 0;
     if ((uint8_t)sBeltsTxt.nBoxes > 0) {
       uint16_t nKeyCode;
@@ -1797,7 +1846,7 @@ void __stdcall DrawBottomPanel() {
           if (!bUiFlag && (nRectXorLen = D2Common::ITEMS::Items::IsUseable(pItem) , nRectXorLen != 0) && (bUiFlag = UNIT::PlayerIsUnInterruptable(pItem) , !bUiFlag)) {
             if (pItem == gpPanelBeltHoverItem && gpPanelBeltSlot) {
               InitBeltColors();
-              D2Common::DATATBLS::BeltsTbls::GetInvRectFromBeltsTxt(gnBeltPanelState, Inv::nScreenMode, aRectGreen, nBeltState);
+              sGetBeltBoxRect(aRectGreen, nBeltState);
               nDrawY = aRectGreen[0];
               nRectYorW = aRectGreen[2];
               byRectColor = gaPanelBeltColors[1];
@@ -1810,14 +1859,14 @@ void __stdcall DrawBottomPanel() {
             gaPanelBeltColors[1] = D2Win::Src::D2WinPalette::GetColorFromCurrentPallete(0, 0x80, 0);
             gaPanelBeltColors[2] = D2Win::Src::D2WinPalette::GetColorFromCurrentPallete(0, 0, 0x80);
             gaPanelBeltColors[3] = D2Win::Src::D2WinPalette::GetColorFromCurrentPallete(0x80, 0x80, 0);
-            D2Common::DATATBLS::BeltsTbls::GetInvRectFromBeltsTxt(gnBeltPanelState, Inv::nScreenMode, aRectRed, nBeltState);
+            sGetBeltBoxRect(aRectRed, nBeltState);
             nDrawY = aRectRed[0];
             nRectYorW = aRectRed[2];
             byRectColor = gaPanelBeltColors[0];
             Engine::Gfx::DrawSolidRectExBySize(nDrawY, nRectYorW, 0x1d, 0x1d, (uint32_t)byRectColor, DRAW_VERYTRANSPARENT);
           }
 
-          D2Common::DATATBLS::BeltsTbls::GetInvRectFromBeltsTxt(gnBeltPanelState, Inv::nScreenMode, aRectItem, nBeltState);
+          sGetBeltBoxRect(aRectItem, nBeltState);
           Engine::Gfx::DrawItemGfx(pItem, aRectItem[0], aRectItem[2]);
           if (nSlotIndex < 4) {
             nRectXorLen = D2Common::ITEMS::Items::IsUseable(pItem);
