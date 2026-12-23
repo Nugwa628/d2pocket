@@ -101,7 +101,7 @@ constexpr int64_t kMaxCharacterBody = 1LL << 20;
 
 enum class ImportResult { Saved, SavedAndKept, Exists, BadSave, NoSpace, Failed };
 
-// Letters, and at most one - or _, 2 to 15 long, as the game's own names are: safe in a path.
+// Letters, digits, - and _, at most 15, a letter or digit first: every name the game makes, and safe in a path.
 bool IsCharacterName(const std::string& sName);
 std::vector<Character> ListCharacters(const std::string& sSaveDir);
 // All the characters' files as one zip. False when they can't be read or come to more than nMaxBytes.
