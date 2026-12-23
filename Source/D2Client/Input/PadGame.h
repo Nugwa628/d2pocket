@@ -145,7 +145,7 @@ void ReleaseActions();
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs);
 // Whenever GuardPanels is not called: the next panel is a new one.
 void LeavePanels();
-// Another number for each state of what is open: panels, box, text, the Esc menu's page, and with bTabs a panel's open tab.
+// Another number for each state of what is open: panels, box, text, the Esc menu's page and a panel's page. Without bTabs an open tab does not count.
 uint64_t ScreenKey(bool bTabs = true);
 // One frame of the menu context in a game: picks the open panel's view and runs Pad::StepMenu, or the remapping screen.
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs);

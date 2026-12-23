@@ -77,7 +77,7 @@ uint64_t ScreenKey(bool bTabs) {
     const uint64_t anMore[] = {(uint64_t)(uintptr_t)pDialog, (uint64_t)UI::Dialog::GetDialogCounter(), pDialog ? (uint64_t)(uint32_t)pDialog->nTickcount : 0,
                                pDialog ? (uint64_t)(uint32_t)pDialog->nSubCounter : 0,
                                pDialog ? (uint64_t)(uintptr_t)pDialog->aStringData[0].fpOnClick : 0,
-                               (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, bTabs ? PageKey() : 0};
+                               (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, PageKey(bTabs)};
     for (const uint64_t nMore : anMore) {
         nKey = (nKey ^ nMore) * 1099511628211u;
     }
