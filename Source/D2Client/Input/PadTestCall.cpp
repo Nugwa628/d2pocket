@@ -10,10 +10,13 @@
 #include "Source/D2Client/Game/Msg.h"
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/UI/EscMenu.h"
+#include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/npcmenu.data.h"
+#include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -32,9 +35,11 @@
 #include "Source/D2Common/Inventory/Inventory.h"
 #include "Source/D2Common/Items/Items.h"
 #include "Source/D2Common/Path/DynamicPath.h"
+#include "Source/D2Common/QuestRecord/QuestRecord.h"
 #include "Source/D2Common/Skills/Skills.h"
 #include "Source/D2Common/Stats/StatsEx.h"
 #include "Source/D2Common/Units/Units.h"
+#include "Source/D2Common/Waypoints.h"
 #include "Source/D2Game/D2Game.h"
 #include "Source/D2Game/D2GameRoot.h"
 #include "Source/D2Game/Game/Level.h"
@@ -47,8 +52,10 @@
 #include "Source/D2Game/Monster/Monsters.h"
 #include "Source/D2Game/Monsters/Spawn.h"
 #include "Source/D2Game/Player/Player.h"
+#include "Source/D2Game/Player/PlayerPets.h"
 #include "Source/D2Game/Player/PlayerMsg.data.h"
 #include "Source/D2Game/Player/PlayerMsg.h"
+#include "Source/D2Game/Quests/QUESTS.h"
 #include "Source/D2Game/Skills/SkillsServer.h"
 #include "Source/D2Game/Unit/SUNITNPC.h"
 #include "Source/D2Game/Unit/SUnit.h"
@@ -56,12 +63,16 @@
 #include "Source/D2Headers/D2PacketIds.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 
+#include <algorithm>
 #include <initializer_list>
 #include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <string>
+#include <utility>
+#include <vector>
 
 namespace D2Client::Input {
 
@@ -420,12 +431,11 @@ Result StepWall(Run& r) {
     return eResult == PAD_MOVE_NO_PATH ? kPassed : ++r.nTries > 60 ? kFailed : kRunning;
 }
 
-// goto X Y: to a world point, in stretches the path search can take, around what is in the way.
-Result StepGoto(Run& r) {
+// To within nNear of a world point, in stretches the path search can take, around what is in the way.
+Result GoTowards(Run& r, Point tGoal, int nNear) {
     const Point tAt = PlaceOf(Player());
-    const Point tGoal = {r.nArg[0], r.nArg[1]};
     const int nLeft = Distance(tAt, tGoal);
-    if (nLeft <= 2) {
+    if (nLeft <= nNear) {
         return kPassed;
     }
     if (IsMoving(Player()) && PhaseTicks() < 20) {
@@ -445,6 +455,11 @@ Result StepGoto(Run& r) {
         }
     }
     return ++r.nTries > 80 ? kFailed : kRunning;
+}
+
+// goto X Y: to that world point.
+Result StepGoto(Run& r) {
+    return GoTowards(r, {r.nArg[0], r.nArg[1]}, 2);
 }
 
 // ---- skills ----
@@ -1708,6 +1723,264 @@ Result StepClear(Run& r) {
     return nLeft ? kFailed : kPassed;
 }
 
+// ---- a character with things to lose ----
+
+constexpr struct {
+    const char* szName;
+    eInventoryPage ePage;
+} kPages[] = {{"inv", INVPAGE_INVENTORY}, {"trade", INVPAGE_TRADEGRID1}, {"trade2", INVPAGE_TRADEGRID2}, {"cube", INVPAGE_CUBE}, {"stash", INVPAGE_STASH}};
+
+// An item's code without the spaces that pad it to four.
+void CodeOf(D2UnitStrc* pItem, char* szCode) {
+    const D2ItemsTxt* pLine = D2Common::DATATBLS::ItemTbls::ItemsGetLine(UnitGetClass(pItem));
+    memcpy(szCode, pLine ? (const char*)&pLine->dwCode : "?   ", 4);
+    szCode[4] = 0;
+    szCode[strcspn(szCode, " ")] = 0;
+}
+
+void SetServerStat(const ServerPlayer& tServer, eD2UnitStat eStat, int nValue) {
+    D2Common::Stats::StatsEx::SetUnitStat(tServer.pUnit, eStat, nValue, 0);
+    D2Game::PLAYER::PlayerMsg::SendAttributeUpdate(tServer.pUnit, eStat, nValue, tServer.pUnit);
+}
+
+int StatOf(D2UnitStrc* pUnit, eD2UnitStat eStat) {
+    return D2Common::Stats::StatsEx::GetUnitStat(pUnit, eStat, 0);
+}
+
+// gold N [stash]: N gold carried, or in the stash.
+Result StepGold(Run& r) {
+    const eD2UnitStat eStat = strstr(r.szStep, "stash") ? UNITSTAT_goldbank : UNITSTAT_gold;
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        SetServerStat(tServer, eStat, r.nArg[0]);
+        NextPhase();
+        return kRunning;
+    }
+    return StatOf(Player(), eStat) == r.nArg[0] ? kPassed : r.nTicks > 50 ? kFailed : kRunning;
+}
+
+// points STAT SKILL: that many stat and skill points to spend.
+Result StepPoints(Run& r) {
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        SetServerStat(tServer, UNITSTAT_statpts, r.nArg[0]);
+        SetServerStat(tServer, UNITSTAT_newskills, r.nArg[1]);
+        NextPhase();
+        return kRunning;
+    }
+    return StatOf(Player(), UNITSTAT_statpts) == r.nArg[0] && StatOf(Player(), UNITSTAT_newskills) == r.nArg[1] ? kPassed
+           : r.nTicks > 50                                                                                      ? kFailed
+                                                                                                                : kRunning;
+}
+
+// life N: N life left, for a hit that kills.
+Result StepLife(Run& r) {
+    ServerPlayer tServer;
+    SetServerStat(tServer, UNITSTAT_hitpoints, r.nArg[0] << 8);
+    return kPassed;
+}
+
+enum Placed { kPlaced, kNoRoom, kNoSuchItem };
+
+// A new normal item of that code, into a page of the server's inventory or into the belt.
+Placed Give(const ServerPlayer& tServer, const char* szCode, const char* szWhere) {
+    uint32_t nCode = 0x20202020;  // four spaces: a code is padded with them
+    memcpy(&nCode, szCode, strnlen(szCode, 4));
+    int nClass = -1;
+    D2Common::DATATBLS::ItemTbls::ConvertItemCodeToClassIdAndGetItemsTxtLine(nCode, &nClass);
+    int nPage = -1;
+    for (const auto& t : kPages) {
+        if (!strcmp(t.szName, szWhere)) {
+            nPage = t.ePage;
+        }
+    }
+    const bool bBelt = !strcmp(szWhere, "belt");
+    if (nClass < 0 || (nPage < 0 && !bBelt)) {
+        return kNoSuchItem;
+    }
+    const int nLevel = D2Game::ITEMS::Items::Drop::GetLevel(tServer.pUnit, LEVEL_None);
+    D2UnitStrc* pItem = D2Game::ITEMS::Items::Drop::CreateFromTemplate(tServer.pUnit, nClass, tServer.pGame, eD2ItemAnimMode_ns::Cursor,
+                                                                      QUALITY_NORMAL, 1, 1, nLevel, 0, 0, 0);
+    if (!pItem) {
+        return kNoSuchItem;
+    }
+    if (D2Common::ITEMS::Items::IsStackable(pItem)) {
+        D2Common::Stats::StatsEx::SetUnitStat(pItem, UNITSTAT_quantity, D2Common::ITEMS::Items::GetMaxStack(pItem), 0);
+    }
+    D2Common::ITEMS::Items::SetItemDataPage(pItem, bBelt ? INVPAGE_INVENTORY : (eInventoryPage)nPage);
+    bool bPlaced;
+    if (bBelt) {
+        BOOL bBad = FALSE;
+        bPlaced = D2Common::ITEMS::Items::GetTxtItemTypesBeltable(pItem) &&
+                  D2Game::ITEMS::ItemMode::TryPlaceInBelt(tServer.pGame, tServer.pUnit, UnitGetId(pItem), 0, 1, &bBad);
+    } else {
+        bPlaced = D2Game::ITEMS::ItemMode::ItemToInventory((char*)"PadTestCall.cpp", __LINE__, tServer.pGame, tServer.pUnit, UnitGetId(pItem), 0, 0, 1,
+                                                           1, nullptr) != 0;
+    }
+    if (!bPlaced) {
+        D2Game::UNIT::SUnit::FreeServerUnit(tServer.pGame, pItem);
+        return kNoRoom;
+    }
+    return kPlaced;
+}
+
+// give CODE [inv|stash|cube|belt] [COUNT]: new items of that code there. fill CODE [inv|stash|cube]: as many as there is room for.
+Result StepGive(Run& r) {
+    if (r.nPhase == 0) {
+        char szCode[8] = "", szWhere[8] = "inv";
+        int nCount = 1;
+        sscanf(r.szStep, "%*s %4s %7s %d", szCode, szWhere, &nCount);
+        const bool bFill = !strcmp(r.szVerb, "fill");
+        // Placing an item clears the server's cursor, so what is held there would be lost.
+        if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(Player()->pInventory)) {
+            Log("an item is on the cursor: give and fill come before cursor");
+            return kFailed;
+        }
+        r.nLife = CountItems();
+        ServerPlayer tServer;
+        int nPlaced = 0;
+        Placed ePlaced = kPlaced;
+        while (nPlaced < (bFill ? 200 : nCount) && (ePlaced = Give(tServer, szCode, szWhere)) == kPlaced) {
+            nPlaced++;
+        }
+        Log("%d \"%s\" put in %s", nPlaced, szCode, szWhere);
+        if (ePlaced == kNoSuchItem || (bFill ? ePlaced != kNoRoom : nPlaced != nCount)) {
+            return kFailed;
+        }
+        r.nMode = r.nLife + nPlaced;
+        NextPhase();
+        return kRunning;
+    }
+    if (CountItems() == r.nMode) {
+        return kPassed;
+    }
+    if (r.nTicks <= 100) {
+        return kRunning;
+    }
+    Log("the client has %d items, not %d", CountItems(), r.nMode);
+    return kFailed;
+}
+
+// cursor CODE: picks that item out of the inventory onto the cursor, by the packet a click sends.
+Result StepCursor(Run& r) {
+    D2UnitStrc* pHeld = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(Player()->pInventory);
+    if (r.nPhase == 0) {
+        char szWant[8] = "", szCode[8];
+        sscanf(r.szStep, "%*s %4s", szWant);
+        for (D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetFirstItem(Player()->pInventory); pItem;
+             pItem = D2Common::INVENTORY::Inventory::GetNextItem(pItem)) {
+            CodeOf(pItem, szCode);
+            if (UnitGetMode(pItem) == eD2ItemAnimMode_ns::Container && !strcmp(szCode, szWant) &&
+                D2Common::ITEMS::Items::GetContainingInventoryPage(pItem) == INVPAGE_INVENTORY) {
+                GAME::Msg::D2GSSendInt(0x19, UnitGetId(pItem));
+                NextPhase();
+                return kRunning;
+            }
+        }
+        Log("no \"%s\" in the inventory", szWant);
+        return kFailed;
+    }
+    return pHeld ? kPassed : r.nTicks > 100 ? kFailed : kRunning;
+}
+
+// waypoints: all of act 1's and Lut Gholein's, so that the panel has a second tab.
+Result StepWaypoints(Run& r) {
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        D2WaypointStrc* pWaypoint = D2Game::PLAYER::PlayerMsg::GetWaypointsForCurrentDifficulty(tServer.pGame, tServer.pUnit);
+        for (int i = 0; i <= 9; i++) {
+            D2Common::Waypoints::EnableWaypoint(pWaypoint, (uint16_t)i);
+        }
+        D2Common::QuestRecord::SetQuestState(D2Game::Quests::QUESTS::GetQuestBitBuffer(tServer.pGame, tServer.pUnit), QUEST_AbleGoToAct2,
+                                             QUESTSTATE_Completed);
+        D2Game::Quests::QUESTS::SendQuestInfoToUnit(tServer.pGame, tServer.pUnit);
+        NextPhase();
+        return kRunning;
+    }
+    return PhaseTicks() > 10 ? kPassed : kRunning;
+}
+
+constexpr struct {
+    const char* szName;
+    eD2UnitType eType;
+    int nClass;
+} kPlaces[] = {{"stash", UNIT_OBJECT, 267}, {"waypoint", UNIT_OBJECT, 119}, {"akara", UNIT_MONSTER, 148},  {"charsi", UNIT_MONSTER, 154},
+               {"gheed", UNIT_MONSTER, 147}, {"kashya", UNIT_MONSTER, 150}, {"warriv", UNIT_MONSTER, 155}};
+
+// near WHAT: walks up to the stash, the waypoint or that NPC of act 1's town.
+Result StepNear(Run& r) {
+    char szWhat[12] = "";
+    sscanf(r.szStep, "%*s %11s", szWhat);
+    Point tGoal = {};
+    bool bFound = false;
+    for (const auto& t : kPlaces) {
+        if (strcmp(t.szName, szWhat)) {
+            continue;
+        }
+        ServerPlayer tServer;
+        for (int i = 0; i < 128 && !bFound; i++) {
+            for (D2UnitStrc* pUnit = tServer.pGame->pUnitList[t.eType][i]; pUnit && !bFound; pUnit = pUnit->pListNext) {
+                if ((int)UnitGetClass(pUnit) == t.nClass) {
+                    tGoal = PlaceOf(pUnit);
+                    bFound = true;
+                }
+            }
+        }
+    }
+    if (!bFound) {
+        Log("no \"%s\" in this game", szWhat);
+        return kFailed;
+    }
+    const Result eResult = GoTowards(r, tGoal, 4);
+    if (eResult != kRunning) {
+        Log("\"%s\" at %d,%d, %d tiles away", szWhat, tGoal.nX, tGoal.nY, Distance(PlaceOf(Player()), tGoal));
+    }
+    return eResult;
+}
+
+// ---- later: done while the pad script runs ----
+
+struct Later {
+    int nTicks;  // after the steps end
+    char szWhat[48];
+} g_aLater[8];
+int g_nLater;
+int g_nSinceEnd = -1;
+
+// later TICKS walk DX DY | moor | spawn DX DY | life N
+Result StepLater(Run& r) {
+    if (g_nLater == 8) {
+        return kFailed;
+    }
+    Later& t = g_aLater[g_nLater++];
+    return sscanf(r.szStep, "%*s %d %47[^\n]", &t.nTicks, t.szWhat) == 2 ? kPassed : kFailed;
+}
+
+void RunLater() {
+    g_nSinceEnd++;
+    for (int i = 0; i < g_nLater; i++) {
+        if (g_aLater[i].nTicks != g_nSinceEnd) {
+            continue;
+        }
+        char szVerb[16] = "";
+        int nX = 0, nY = 0;
+        sscanf(g_aLater[i].szWhat, "%15s %d %d", szVerb, &nX, &nY);
+        Log("later: %s", g_aLater[i].szWhat);
+        if (!strcmp(szVerb, "walk")) {
+            const Point tAt = PlaceOf(Player());
+            Move({tAt.nX + nX, tAt.nY + nY}, FALSE);
+        } else if (!strcmp(szVerb, "moor")) {
+            ServerPlayer tServer;
+            D2Game::GAME::Level::InitLevel(tServer.pGame, tServer.pUnit, LEVEL_BloodMoor, 0);
+        } else if (!strcmp(szVerb, "spawn")) {
+            Spawn(nX, nY);
+        } else if (!strcmp(szVerb, "life")) {
+            ServerPlayer tServer;
+            SetServerStat(tServer, UNITSTAT_hitpoints, nX << 8);
+        }
+    }
+}
+
 // ---- trace: one line for each change, from the `trace` step on, also after the steps have ended ----
 
 bool g_bTrace;
@@ -1979,6 +2252,205 @@ Result StepTrace(Run&) {
     return kPassed;
 }
 
+// ---- owns: everything that could be lost, from the server, one line whenever it changes ----
+
+bool g_bOwns;
+std::string g_sOwns;
+int g_nPtrX = -1, g_nPtrY = -1;
+
+void Add(std::string& s, const char* szFormat, ...) {
+    char szText[96];
+    va_list tArgs;
+    va_start(tArgs, szFormat);
+    vsnprintf(szText, sizeof(szText), szFormat, tArgs);
+    va_end(tArgs);
+    s += szText;
+}
+
+// id:code:where, then :q= quantity, :d= durability, :unid, :s= items in its sockets.
+std::string ItemText(D2UnitStrc* pItem, const char* szCarrier) {
+    char szCode[8];
+    CodeOf(pItem, szCode);
+    std::string s;
+    Add(s, "%d:%s:", (int)UnitGetId(pItem), szCode);
+    const int nMode = UnitGetMode(pItem);
+    const int nX = D2Common::Units::GetXPosFromDynamicPathUnit(pItem);
+    const int nY = D2Common::Units::GetYPosFromDynamicPathUnit(pItem);
+    if (*szCarrier) {
+        Add(s, "%s@%d", szCarrier, (int)D2Common::ITEMS::Items::GetBodyLocation(pItem));
+    } else if (nMode == eD2ItemAnimMode_ns::Container) {
+        const int nPage = D2Common::ITEMS::Items::GetContainingInventoryPage(pItem);
+        const char* szPage = "page";
+        for (const auto& t : kPages) {
+            szPage = t.ePage == nPage ? t.szName : szPage;
+        }
+        Add(s, "%s@%d,%d", szPage, nX, nY);
+    } else if (nMode == eD2ItemAnimMode_ns::Equipment) {
+        Add(s, "body@%d", (int)D2Common::ITEMS::Items::GetBodyLocation(pItem));
+    } else if (nMode == eD2ItemAnimMode_ns::Belt) {
+        Add(s, "belt@%d", nX);
+    } else if (nMode == eD2ItemAnimMode_ns::Cursor) {
+        s += "cursor";
+    } else if (nMode == eD2ItemAnimMode_ns::Ground || nMode == eD2ItemAnimMode_ns::Dropped) {
+        s += "ground";
+    } else {
+        Add(s, "mode%d", nMode);
+    }
+    if (StatOf(pItem, UNITSTAT_quantity) > 0) {
+        Add(s, ":q=%d", StatOf(pItem, UNITSTAT_quantity));
+    }
+    if (StatOf(pItem, UNITSTAT_gold) > 0) {
+        Add(s, ":q=%d", StatOf(pItem, UNITSTAT_gold));
+    }
+    if (StatOf(pItem, UNITSTAT_durability) > 0) {
+        Add(s, ":d=%d", StatOf(pItem, UNITSTAT_durability));
+    }
+    if (!D2Common::ITEMS::Items::CheckItemFlag(pItem, ITEMFLAG_IDENTIFIED, 0, (char*)"PadTestCall.cpp")) {
+        s += ":unid";
+    }
+    if (pItem->pInventory) {
+        int nIn = 0;
+        for (D2UnitStrc* pIn = D2Common::INVENTORY::Inventory::GetFirstItem(pItem->pInventory); pIn;
+             pIn = D2Common::INVENTORY::Inventory::GetNextItem(pIn)) {
+            nIn++;
+        }
+        if (nIn) {
+            Add(s, ":s=%d", nIn);
+        }
+    }
+    return s;
+}
+
+// The items one unit carries, by id.
+void ListCarried(D2UnitStrc* pUnit, const char* szCarrier, std::vector<std::pair<int, std::string>>* pList) {
+    if (!pUnit || !pUnit->pInventory) {
+        return;
+    }
+    D2UnitStrc* pHeld = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pUnit->pInventory);
+    for (D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetFirstItem(pUnit->pInventory); pItem;
+         pItem = D2Common::INVENTORY::Inventory::GetNextItem(pItem)) {
+        if (pItem != pHeld) {
+            pList->push_back({(int)UnitGetId(pItem), ItemText(pItem, szCarrier)});
+        }
+    }
+    if (pHeld) {
+        pList->push_back({(int)UnitGetId(pHeld), ItemText(pHeld, "")});
+    }
+}
+
+void AppendSorted(std::string& s, const char* szName, std::vector<std::pair<int, std::string>>& tList) {
+    std::sort(tList.begin(), tList.end());
+    Add(s, " %s[%d:", szName, (int)tList.size());
+    for (const auto& t : tList) {
+        s += " " + t.second;
+    }
+    s += "]";
+}
+
+std::string Panels() {
+    static const struct {
+        eD2UIvars eFlag;
+        const char* szName;
+    } kFlags[] = {{UI_INVENTORY, "inv"},      {UI_STATSCREEN, "char"},  {UI_SKILLSELECT, "skilllist"}, {UI_SKILLTREE, "tree"},
+                  {UI_CHATBOX, "chat"},       {UI_NPCMENU, "npcmenu"},  {UI_ESCMENU, "esc"},           {UI_NPCSHOP, "shop"},
+                  {UI_ANVIL, "anvil"},        {UI_QUESTSCROLL, "scroll"}, {UI_QUESTLOG, "quests"},     {UI_HIREABLES, "hire"},
+                  {UI_WAYPOINT, "waypoint"},  {UI_PARTYSCREEN, "party"}, {UI_STASH, "stash"},          {UI_CUBE, "cube"},
+                  {UI_HELPSCREEN, "help"},    {UI_MERCINV, "merc"},     {UI_HOLDALT, "labels"}};
+    std::string s;
+    for (const auto& t : kFlags) {
+        if (UI::ui::GetUIFlag(t.eFlag)) {
+            Add(s, "%s%s", s.empty() ? "" : ",", t.szName);
+        }
+    }
+    if (UI::npcmenu::IsAnyNpcDialogOpen()) {
+        Add(s, "%snpcdialog", s.empty() ? "" : ",");
+    }
+    if (UI::Text::IsScrollingTextActive()) {
+        Add(s, "%sspeech", s.empty() ? "" : ",");
+    }
+    if (UI::npcmenu::gNpcMenuState.eNpcUiState != NPCUI_NONE) {
+        Add(s, "%snpcui=%d", s.empty() ? "" : ",", (int)UI::npcmenu::gNpcMenuState.eNpcUiState);
+    }
+    if (UI::Dialog::GetDialogCounter() != 0) {
+        Add(s, "%sdialog", s.empty() ? "" : ",");
+        if (UI::ui::gpDialogDefaultActionCallback) {
+            Add(s, ",goldbox=%d", UI::ui::gnGoldDialogTransactionType);
+        }
+    }
+    return s.empty() ? "-" : s;
+}
+
+void OwnsTick() {
+    std::string s;
+    {
+        ServerPlayer tServer;
+        D2UnitStrc* pUnit = tServer.pUnit;
+        if (!tServer.pGame || !pUnit) {
+            return;
+        }
+        Add(s, "gold=%d stashgold=%d statpts=%d skillpts=%d", StatOf(pUnit, UNITSTAT_gold), StatOf(pUnit, UNITSTAT_goldbank),
+            StatOf(pUnit, UNITSTAT_statpts), StatOf(pUnit, UNITSTAT_newskills));
+        // Without what items add, so that only a spent point changes these.
+        for (const auto& t : {std::pair<const char*, eD2UnitStat>{"str", UNITSTAT_strength}, {"dex", UNITSTAT_dexterity},
+                              {"vit", UNITSTAT_vitality}, {"ene", UNITSTAT_energy}}) {
+            Add(s, " %s=%d", t.first, StatOf(pUnit, t.second) - D2Common::Stats::StatsEx::GetStatBonusFromLists(pUnit, t.second, 0));
+        }
+        s += " skills=";
+        std::vector<std::pair<int, int>> tSkills;
+        for (D2SkillStrc* pSkill = pUnit->pSkillsList ? pUnit->pSkillsList->pFirstSkill : nullptr; pSkill; pSkill = pSkill->pNext) {
+            if (pSkill->nOwnerGUID == -1 && pSkill->nLevel > 0) {
+                tSkills.push_back({SkillIdOf(pSkill), pSkill->nLevel});
+            }
+        }
+        std::sort(tSkills.begin(), tSkills.end());
+        for (const auto& t : tSkills) {
+            Add(s, "%d:%d,", t.first, t.second);
+        }
+        D2UnitStrc* pMerc = D2Game::PLAYER::PlayerPets::GetUnitPetByTypeId(tServer.pGame, pUnit, PETTYPE_hireable, 1);
+        Add(s, " mercid=%d", pMerc ? (int)UnitGetId(pMerc) : 0);
+
+        std::vector<std::pair<int, std::string>> tItems;
+        ListCarried(pUnit, "", &tItems);
+        ListCarried(pMerc, "merc", &tItems);
+        AppendSorted(s, "items", tItems);
+
+        std::vector<std::pair<int, std::string>> tGround;
+        D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(pUnit);
+        if (pRoom) {
+            D2RoomStrc** ppRooms;
+            int nRooms;
+            D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(pRoom, &ppRooms, &nRooms);
+            for (int i = 0; i < nRooms; i++) {
+                for (D2UnitStrc* pNear = ppRooms[i]->pUnitList; pNear; pNear = pNear->pRoomNext) {
+                    if (UnitGetType(pNear) == UNIT_ITEM) {
+                        tGround.push_back({(int)UnitGetId(pNear), ItemText(pNear, "")});
+                    }
+                }
+            }
+        }
+        AppendSorted(s, "ground", tGround);
+    }
+    D2UnitStrc* pHeld = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(Player()->pInventory);
+    Add(s, " hand=%d", pHeld ? (int)UnitGetId(pHeld) : 0);
+    s += " panel=" + Panels();
+
+    if (s != g_sOwns) {
+        g_sOwns = s;
+        fprintf(stderr, "PadTrace t=%d owns %s\n", GAME::Game::GetEntryIndex(), s.c_str());
+    }
+    if (Cursor::GetMouseX() != g_nPtrX || Cursor::GetMouseY() != g_nPtrY) {
+        g_nPtrX = Cursor::GetMouseX();
+        g_nPtrY = Cursor::GetMouseY();
+        fprintf(stderr, "PadTrace t=%d ptr %d,%d\n", GAME::Game::GetEntryIndex(), g_nPtrX, g_nPtrY);
+    }
+}
+
+// owns: turns that line on; it goes on through a save, a leave and the next game.
+Result StepOwns(Run&) {
+    g_bOwns = true;
+    return kPassed;
+}
+
 // escmenu: one press opens the Esc menu while the label button is held and the labels are shown. All in one tick: the open menu stops the game.
 Result StepEscMenu(Run&) {
     const uint32_t nTick = GAME::Game::GetEntryIndex();
@@ -2016,6 +2488,8 @@ struct StepEntry {
 };
 
 constexpr StepEntry kSteps[] = {
+    {"gold", StepGold}, {"points", StepPoints}, {"life", StepLife},     {"give", StepGive},     {"fill", StepGive},
+    {"cursor", StepCursor}, {"waypoints", StepWaypoints}, {"near", StepNear}, {"later", StepLater}, {"owns", StepOwns},
     {"walk", StepWalk}, {"run", StepRun},       {"replace", StepReplace}, {"wall", StepWall},     {"goto", StepGoto},
     {"left", StepLeft}, {"right", StepRight},   {"swing", StepSwing},     {"drop", StepDrop},     {"pickup", StepPickup},
     {"npc", StepNpc},   {"object", StepObject}, {"cancel", StepCancel},   {"press", StepPress},   {"wait", StepWait},
@@ -2075,6 +2549,7 @@ void PadTestCall() {
     static const StepEntry* s_pStep;
     static int s_nLastTick;
     static bool s_bTriedWithoutPlayer;
+    static int s_nGame = 1;
     if (!Player() && !s_bTriedWithoutPlayer) {
         s_bTriedWithoutPlayer = true;
         const PadPressResult eUp = PadSkill(TRUE, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
@@ -2086,6 +2561,12 @@ void PadTestCall() {
     }
     if (!GAME::Game::ServerLoadingComplete || !Player() || GAME::Game::GetEntryIndex() == s_nLastTick) {
         return;
+    }
+    if (GAME::Game::GetEntryIndex() < s_nLastTick) {  // another game, after a leave
+        s_nGame++;
+        g_sOwns.clear();
+        g_nPtrX = -1;
+        fprintf(stderr, "PadTrace t=%d game %d\n", GAME::Game::GetEntryIndex(), s_nGame);
     }
     s_nLastTick = GAME::Game::GetEntryIndex();
     if (!s_bStarted) {
@@ -2114,8 +2595,14 @@ void PadTestCall() {
             }
         }
     }
+    if (!s_pStep && s_nGame == 1) {
+        RunLater();
+    }
     if (g_bTrace) {
         TraceTick();
+    }
+    if (g_bOwns) {
+        OwnsTick();
     }
 }
 
