@@ -20,6 +20,9 @@ void Frame();
 // After a message loop, before its last draw, which a loading screen keeps up: no hint of the menu stays on it.
 void Leave();
 
+// Changes when another form, or a box over it, comes up, and not while a screen stays up. Each frame's goes to Pad::SetTouchScreen.
+uint64_t ScreenNumber();
+
 // The button hints of the screen as it stands, along its bottom edge: Select, and Back where B does something. Returns their number.
 int ListHints(Win32Posix::Pad::Hint (&aHints)[kMaxHints]);
 

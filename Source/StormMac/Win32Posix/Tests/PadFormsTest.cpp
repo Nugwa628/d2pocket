@@ -798,6 +798,33 @@ static void TestHints() {
     CheckHints(false, "a box B cannot answer: Select alone");
 }
 
+// What a finger's click is held to: one number for as long as a screen is up, another for each screen and box.
+static void TestScreenNumber() {
+    using D2Win::PadForms::ScreenNumber;
+    MainMenu();
+    const uint64_t nMain = ScreenNumber();
+    ListScreen();
+    const uint64_t nList = ScreenNumber();
+    CHECK(nList != nMain, "the character list has its own screen number");
+    ::D2WinImage* pFrame = (::D2WinImage*)AddBoxImage();
+    pFrame->sControl.fpPush = nullptr;
+    pFrame->sControl.dwPosX += 100;
+    Turn();
+    Nudge();
+    CHECK(ScreenNumber() == nList, "it stays while the screen does, whatever a plain picture does on it");
+    OpenYesNo();
+    const uint64_t nDelete = ScreenNumber();
+    CHECK(nDelete != nList, "the delete box has another");
+    Turn();
+    CHECK(ScreenNumber() == nDelete, "which stays while the box is up");
+    CloseBox();
+    CHECK(ScreenNumber() == nList, "the list's is back once the box is closed");
+    WinMain_::pFormImage = AddBoxImage();
+    Add(kOk, 351, 337, 0x0D, 2);
+    const uint64_t nError = ScreenNumber();
+    CHECK(nError != nList && nError != nDelete, "an error box has another");
+}
+
 // The hardcore box of the creation screen: Cancel and OK, no keys (UIMenuAreYouSureToCreateHardcoreCharacter); labels and order vary.
 static int s_nNoLabel, s_nYesLabel;
 static bool s_bYesFirst;
@@ -1173,6 +1200,7 @@ int RunFormsTests() {
     TestMouse();
     TestAndroidBack();
     TestHints();
+    TestScreenNumber();
     TestCancelPoints();
     TestHookCalls();
     char szIni[sizeof(szInstall) + 32];

@@ -507,17 +507,26 @@ bool TellsScreen(const D2ControlStrc* pControl) {
     return pControl->fpOnPress || pControl->neD2FormType == FORM_Button || pControl->neD2FormType == FORM_EditBox;
 }
 
-// Looks for a new screen, and starts or ends the time without clicks. True when a modal box has opened.
-bool StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs) {
-    uint64_t nForms = Mix(14695981039346656037u, Src::D2WinMain::pFormImage != nullptr);
-    uint64_t nPopup = 0;
+struct ScreenHash {
+    uint64_t nForms;
+    uint64_t nPopup;
+};
+
+ScreenHash HashScreen() {
+    ScreenHash tHash = {Mix(14695981039346656037u, Src::D2WinMain::pFormImage != nullptr), 0};
     for (const D2ControlStrc* pControl = ActiveForms(); pControl; pControl = pControl->pNext) {
         if (pControl->neD2FormType == FORM_Popup) {
-            nPopup = IsUsable(pControl) ? MixControl(nPopup, pControl) : nPopup;
+            tHash.nPopup = IsUsable(pControl) ? MixControl(tHash.nPopup, pControl) : tHash.nPopup;
         } else if (TellsScreen(pControl)) {
-            nForms = MixControl(nForms, pControl);
+            tHash.nForms = MixControl(tHash.nForms, pControl);
         }
     }
+    return tHash;
+}
+
+// Looks for a new screen, and starts or ends the time without clicks. True when a modal box has opened.
+bool StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs) {
+    const auto [nForms, nPopup] = HashScreen();
     const bool bNewForms = gScreen.bKnown && nForms != gScreen.nForms;
     if (bNewForms || (gScreen.bKnown && nPopup != gScreen.nPopup)) {
         gScreen.nHoldUntilMs = nNowMs + kNewScreenMs;
@@ -672,6 +681,11 @@ int ListHints(Pad::Hint (&aHints)[kMaxHints]) {
     return nHints;
 }
 
+uint64_t ScreenNumber() {
+    const ScreenHash tHash = HashScreen();
+    return Mix(tHash.nForms, tHash.nPopup);
+}
+
 void Frame() {
     const uint64_t nNowMs = Pad::NowMs();
     Pad::Intent tIntent;
@@ -681,6 +695,7 @@ void Frame() {
     Pad::SetBackQuits(!bRemap && EscapeQuits(EscapeButton()));  // while the remapping screen is open, Escape closes that
     Pad::Hint aHints[kMaxHints];
     Pad::SetHints(aHints, bRemap ? 0 : ListHints(aHints));
+    Pad::SetTouchScreen(ScreenNumber());
     if (bRemap) {
         gTap.pFrame = nullptr;
         Pad::StepRemapScreen(tIntent, nNowMs);
