@@ -820,10 +820,15 @@ static void CheckRemapDevices() {
     Pad::SetBackQuits(false);
     Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
     Check(Input() == 0, "is dropped, with its repeat and its release");
+    // A button's Escape hotkey acts on the release too: it must not reach the screen the press opened.
     Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true);
-    Pad::SetBackQuits(true);
+    Check(Find(kKeyDown) && !Find(kKeyUp), "one that gets through in the front end is a press alone");
+    Check(!(GetKeyState(0x1B) & 0x8000) && !(GetAsyncKeyState(0x1B) & 0x8000), "and the key is not held");
+    Pad::SetBackQuits(true);  // the next screen
+    s_nLog = 0;
+    PushKey(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, true, true);
     Key(SDL_SCANCODE_ESCAPE, SDLK_AC_BACK, false);
-    Check(Find(kKeyDown) && Find(kKeyUp), "a press that got through has its release");
+    Check(Input() == 0, "which gets neither a repeat nor the release");
     s_nLog = 0;
     Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true);
     Key(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, false);
@@ -876,6 +881,7 @@ static void CheckRemapDevices() {
         Drain();
     }
     Check(Back() && Back(), "a game never speaks, and gets every one");
+    Check(Find(kKeyDown) && Find(kKeyUp), "with its release");
 
     Begin("remap: a key held as it closes types nothing");
     TestPad tPad = AttachPad();

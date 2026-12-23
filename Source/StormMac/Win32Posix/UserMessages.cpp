@@ -214,6 +214,7 @@ constexpr int kBackQuitsTurns = 10;
 static bool s_bFrontEnd;  // it has said something, no longer ago than that
 static bool s_bBackQuits;
 static int s_nBackQuitsTurns;  // without a message, since it was said
+static bool s_bPressAlone;     // Back's press is queued and no release follows it
 
 namespace Pad {
 
@@ -241,17 +242,26 @@ static bool IsKeyOrButton(UINT uMsg) {
     return (uMsg >= kWmKeyDown && uMsg <= kWmSysKeyUp) || (uMsg >= kWmLButtonDown && uMsg <= kWmRButtonUp);
 }
 
-// Android's Back where Escape would quit. A release goes where its press went.
-static bool IsBackDropped(const SDL_Event& tEvent) {
-    static bool s_bDropped;
+// Android's Back. Where Escape would quit it is dropped. In the rest of the front end it is a press alone: a button's Escape
+// hotkey acts on the release too, and that would reach the screen the press opened. In a game a release goes where its press
+// went.
+static bool TakeBack(const SDL_Event& tEvent) {
+    static bool s_bTaken;  // the repeats and the release go no further
     if ((tEvent.type != SDL_EVENT_KEY_DOWN && tEvent.type != SDL_EVENT_KEY_UP) || tEvent.key.key != SDLK_AC_BACK) {
         return false;
     }
     if (tEvent.type == SDL_EVENT_KEY_DOWN && !tEvent.key.repeat) {
-        s_bDropped = s_bBackQuits;
+        const bool bDrop = s_bBackQuits;
+        const bool bAlone = !bDrop && s_bFrontEnd;
         DoubtBack();  // the next one can be pumped before this one has reached its screen
+        s_bTaken = bDrop || bAlone;
+        if (bAlone) {
+            OnSdlKey(tEvent.key);
+            SetAsyncKey(kVkEscape, false);
+            s_bPressAlone = true;
+        }
     }
-    return s_bDropped;
+    return s_bTaken;
 }
 
 void TranslateSdlEvent(const SDL_Event& tEvent) {
@@ -260,7 +270,7 @@ void TranslateSdlEvent(const SDL_Event& tEvent) {
         return;
     }
     NoteMouseOrKeyUse(tEvent);
-    if (RemapScreenTakes(tEvent) || IsBackDropped(tEvent)) {
+    if (RemapScreenTakes(tEvent) || TakeBack(tEvent)) {
         return;
     }
     switch (tEvent.type) {
@@ -523,6 +533,12 @@ static bool TakeMessage(MSG* pMsg, HWND hFilter, UINT nMin, UINT nMax, bool bRem
 taken:
     if (bRemove) {
         ApplyKeyMessage(*pMsg);
+        if (s_bPressAlone && pMsg->message == kWmKeyDown && pMsg->wParam == kVkEscape) {
+            s_bPressAlone = false;
+            MSG tUp = *pMsg;
+            tUp.message = kWmKeyUp;
+            ApplyKeyMessage(tUp);  // GetKeyState's table: the key is not held
+        }
         if (IsKeyOrButton(pMsg->message)) {
             DoubtBack();
         }
