@@ -79,7 +79,7 @@ int GetTouchControls(TouchControl* pControls, int nMax) {
 }
 
 bool IsTouchPointerDown() {
-    return false;
+    return ActiveDevice() == kDeviceTouch;  // no finger reaches the controls yet: each one is the mouse
 }
 
 void ResetTouch() {
