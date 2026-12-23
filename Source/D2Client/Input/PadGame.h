@@ -176,6 +176,9 @@ void StepAutoGold(uint32_t nTick, bool bBusy);
 
 // Frame calls these with a pad or without one: the text entry, the touch step and the remapping every frame, in that order.
 
+// Tells the touch controls what is open, in the hand and in the slots. Before ReadIntent, so that no tap acts on what was there a frame ago; also
+// while loading.
+void PublishTouch(bool bPlaying);
 // The touch step, after ReadIntent and the labels and before anything acts on the intent, which it may change. Also while loading (bPlaying false).
 void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs);
 // The remapping screen: opens it (kCmdMenuRemap in the Esc menu, or the gear) and runs it while it is open, also while loading. True while it is
@@ -201,6 +204,8 @@ void PadTestCall();
 namespace D2Client::UI::Inv {
 // The equipment slots of the open inventory (bMercenary: of the mercenary's); kSnapBody.
 int PadListBodySlots(::Win32Posix::Pad::SnapItem* pItems, int nMax, BOOL bMercenary);
+// Whether a click with pItem in the hand uses it up in a free socket of pInto.
+BOOL PadGoesIntoSocket(D2UnitStrc* pItem, D2UnitStrc* pInto);
 }  // namespace D2Client::UI::Inv
 
 namespace D2Client::UI::Hireables {

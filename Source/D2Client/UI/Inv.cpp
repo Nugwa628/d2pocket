@@ -9319,6 +9319,10 @@ int PadListBodySlots(::Win32Posix::Pad::SnapItem* pItems, int nMax, BOOL bMercen
     }
     return nCount;
 }
+
+BOOL PadGoesIntoSocket(D2UnitStrc* pItem, D2UnitStrc* pInto) {
+    return ItemCanTheseBeSocketed(pItem, pInto) != 0;
+}
 #endif
 
 } // namespace D2Client::UI::Inv

@@ -644,9 +644,13 @@ using D2Client::Input::kNewPanelMs;
 using D2Client::Input::ListGrid;
 using D2Client::Input::ListGridPlaces;
 using D2Client::Input::PanelGuard;
+using D2Client::Input::kSocketHoldMs;
+using D2Client::Input::kSocketStickMs;
+using D2Client::Input::SocketWait;
 using D2Client::Input::StepAmount;
 using D2Client::Input::StepAnswer;
 using D2Client::Input::StepGuard;
+using D2Client::Input::StepSocket;
 
 // The expansion's stash grid at 800x600, near enough.
 constexpr GridShape kStash = {150, 140, 29, 29, 6, 8};
@@ -755,6 +759,32 @@ void TestAnswerWait() {
     PAD_CHECK(!StepAnswer(&tWait, -1, 5010));  // the answer ends it at once
 }
 
+void TestStepSocket() {
+    // A swap leaves gem 7 in the hand over cap 3: nothing goes in for half a second, then A does it.
+    SocketWait t = {-1};
+    PAD_CHECK(StepSocket(&t, 3, -1, 10, 10, false, false, 1000));
+    PAD_CHECK(!StepSocket(&t, 7, 3, 10, 10, false, false, 2000));
+    PAD_CHECK(!StepSocket(&t, 7, 3, 10, 10, false, false, 2000 + kSocketHoldMs - 1));
+    PAD_CHECK(StepSocket(&t, 7, 3, 10, 10, false, false, 2000 + kSocketHoldMs));
+    // The cap that lands under the pointer a step later is no move; another cell of the same cap is none either, but away and back is one.
+    t = {-1};
+    PAD_CHECK(StepSocket(&t, 7, -1, 10, 10, false, false, 2000));
+    PAD_CHECK(!StepSocket(&t, 7, 3, 10, 10, false, false, 2020));
+    PAD_CHECK(!StepSocket(&t, 7, 3, 39, 10, false, true, 2040));
+    PAD_CHECK(StepSocket(&t, 7, -1, 68, 10, false, true, 2060));
+    PAD_CHECK(StepSocket(&t, 7, 3, 39, 10, false, true, 2080));
+    // Lifted elsewhere, the D-pad goes to the cap at once.
+    t = {-1};
+    PAD_CHECK(StepSocket(&t, 7, -1, 10, 10, false, false, 2000));
+    PAD_CHECK(StepSocket(&t, 7, 3, 10, 39, false, true, 2100));
+    // Not while the stick moves, nor just after; a D-pad step ends that wait.
+    PAD_CHECK(!StepSocket(&t, 7, 3, 12, 39, true, false, 5000));
+    PAD_CHECK(!StepSocket(&t, 7, 3, 12, 39, false, false, 5000 + kSocketStickMs - 1));
+    PAD_CHECK(StepSocket(&t, 7, 3, 12, 39, false, false, 5000 + kSocketStickMs));
+    PAD_CHECK(!StepSocket(&t, 7, 3, 14, 39, true, false, 6000));
+    PAD_CHECK(StepSocket(&t, 7, 3, 39, 39, false, true, 6020));
+}
+
 void TestStepAmount() {
     // Taps count ones from anywhere, and never leave 0 to the most.
     PAD_CHECK(StepAmount(0, 500, true, 0) == 1 && StepAmount(41, 500, true, 0) == 42 && StepAmount(42, 500, false, 0) == 41);
@@ -845,6 +875,7 @@ void TestPadSnap() {
     TestGridPlaces();
     TestFreePlace();
     TestStepAmount();
+    TestStepSocket();
     TestAnswerWait();
     TestPanelGuard();
 }

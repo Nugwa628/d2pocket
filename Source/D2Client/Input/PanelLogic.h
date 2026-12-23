@@ -105,6 +105,35 @@ inline bool StepAnswer(AnswerWait* pWait, int nItem, uint64_t nNowMs) {
     return nItem != -1 && nNowMs - pWait->nSinceMs < kAnswerMs;
 }
 
+// ---- a gem over a socket ----
+
+constexpr uint64_t kSocketHoldMs = 500;   // after the item came to the hand
+constexpr uint64_t kSocketStickMs = 150;  // after the stick stopped
+
+struct SocketWait {
+    int nHand;  // the item in the hand, -1 for none
+    uint64_t nSinceMs;
+    float fX, fY;  // the pointer then
+    int nInto;     // what was under it, -1 for nothing with a free socket
+    bool bMoved;   // it has been on something else since
+    uint64_t nStickUntilMs;
+};
+
+// Whether A may use up nHand in nInto, the item with a free socket under the pointer. Not where nHand has just come to the hand, unless the player has
+// been elsewhere in between, and not on the way of the stick; the D-pad steps are deliberate.
+inline bool StepSocket(SocketWait* pWait, int nHand, int nInto, float fX, float fY, bool bStick, bool bDpad, uint64_t nNowMs) {
+    SocketWait& t = *pWait;
+    if (nHand != t.nHand) {
+        t = {nHand, nNowMs, fX, fY, nInto, false, t.nStickUntilMs};
+    } else if (!t.bMoved && fX == t.fX && fY == t.fY) {
+        t.nInto = nInto;
+    } else if (nInto != t.nInto) {
+        t.bMoved = true;
+    }
+    t.nStickUntilMs = bStick ? nNowMs + kSocketStickMs : bDpad ? 0 : t.nStickUntilMs;
+    return nInto == -1 || (nNowMs >= t.nStickUntilMs && (t.bMoved || t.nInto == -1 || nNowMs - t.nSinceMs >= kSocketHoldMs));
+}
+
 // ---- gold amounts ----
 
 // The amount after one more step of a held D-pad, its nStep-th from 0 on: ones, then tens, hundreds, thousands and ten thousands, always round.

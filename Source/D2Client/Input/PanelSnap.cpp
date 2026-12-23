@@ -58,7 +58,9 @@ bool s_bInBox;       // a box was open at the last step
 int s_nAmountSteps;  // of the held D-pad in the gold box
 AnswerWait s_tAnswer = {-1, 0};
 int s_nSentPlace;                    // where the item that A has sent for lay
-int s_anListed[Pad::kMaxSnapItems];  // the item in each place of the last list, -1 for none
+// The item in each place of the last list, -1 for none. With an item in the hand: the one there that has a free socket for it.
+int s_anListed[Pad::kMaxSnapItems];
+SocketWait s_tSocket = {-1};
 bool s_bEscStart;           // the Esc menu's page has to start on its last row, once that is drawn
 uint64_t s_nFollowUntilMs;  // the pointer goes along with the D-pad's choice in the Esc menu
 
@@ -120,6 +122,20 @@ void ItemSize(D2UnitStrc* pItem, int* pnWidth, int* pnHeight) {
     *pnHeight = nHeight;
 }
 
+// The item a click with pHand at place nPlace of the grid would use it up in, -1 for none: it has to be the only one the hand's item lies on there.
+int ItemInto(const GridShape& tGrid, const GridItem* pItems, const int* pnUnits, int nItems, int nPlace, int nWidth, int nHeight, D2UnitStrc* pHand) {
+    const int nCol = nPlace % tGrid.nCols, nRow = nPlace / tGrid.nCols;
+    int iOnly = -1, nHit = 0;
+    for (int i = 0; i < nItems; i++) {
+        if (nCol < pItems[i].nCol + pItems[i].nWidth && pItems[i].nCol < nCol + nWidth && nRow < pItems[i].nRow + pItems[i].nHeight &&
+            pItems[i].nRow < nRow + nHeight) {
+            iOnly = i;
+            nHit++;
+        }
+    }
+    return nHit == 1 && UI::Inv::PadGoesIntoSocket(pHand, UNIT::CUnit::UnitGetFromId(pnUnits[iOnly], UNIT_ITEM)) ? pnUnits[iOnly] : -1;
+}
+
 // The page of pOwner's inventory that the grid shows: its items and free cells, or the places for an item in the hand.
 void AddGrid(PanelList* pList, const D2GridScreenCoordinates& tCoords, D2UnitStrc* pOwner, eInventoryPage ePage, D2UnitStrc* pHand) {
     if (!pOwner || !pOwner->pInventory || !tCoords.nCellWidth || !tCoords.nCellHeight) {
@@ -150,7 +166,9 @@ void AddGrid(PanelList* pList, const D2GridScreenCoordinates& tCoords, D2UnitStr
         int nWidth, nHeight;
         ItemSize(pHand, &nWidth, &nHeight);
         pList->nItems += ListGridPlaces(tGrid, nWidth, nHeight, pList->aItems + iStart, Pad::kMaxSnapItems - iStart);
-        std::fill(s_anListed + iStart, s_anListed + pList->nItems, -1);
+        for (int i = iStart; i < pList->nItems; i++) {
+            s_anListed[i] = ItemInto(tGrid, aItems, anUnits, nItems, pList->aItems[i].nId, nWidth, nHeight, pHand);
+        }
         const int nFree = FindFreePlace(tGrid, aItems, nItems, nWidth, nHeight);
         for (int i = iStart; i < pList->nItems && pList->iFirst < 0 && nFree >= 0; i++) {
             pList->iFirst = pList->aItems[i].nId == nFree ? i : -1;
@@ -181,6 +199,7 @@ bool IsExpansion() {
 
 // What lies in the body slots or belt boxes from iStart on.
 void NoteItems(const PanelList& tList, int iStart, const D2UnitStrc* pOwner) {
+    D2UnitStrc* pHand = HandItem();
     for (int i = iStart; i < tList.nItems; i++) {
         const Pad::SnapItem& t = tList.aItems[i];
         D2UnitStrc* pItem = nullptr;
@@ -188,7 +207,7 @@ void NoteItems(const PanelList& tList, int iStart, const D2UnitStrc* pOwner) {
             pItem = t.eGroup == Pad::kSnapBelt ? D2Common::INVENTORY::Inventory::GetItemInBeltSlot(pOwner->pInventory, t.nId)
                                                : D2Common::INVENTORY::Inventory::GetItemByGridOffset(pOwner->pInventory, t.nId);
         }
-        s_anListed[i] = pItem ? static_cast<int>(UnitGetId(pItem)) : -1;
+        s_anListed[i] = pItem && (!pHand || UI::Inv::PadGoesIntoSocket(pHand, pItem)) ? static_cast<int>(UnitGetId(pItem)) : -1;
     }
 }
 
@@ -411,6 +430,22 @@ void CheckClicks(Pad::Intent* pIntent, const PanelList& tList, bool bBusy) {
     pIntent->nPressed &= ~(bWorld ? kClicks : bBusy ? Pad::CommandBit(Pad::kCmdMenuSelect) : 0);
 }
 
+// A gem, rune or jewel in the hand is used up by a click on an item with a free socket: A has to be meant for it.
+void CheckSocket(Pad::Intent* pIntent, const Pad::Intent& tIntent, const PanelList& tList, uint64_t nNowMs) {
+    constexpr uint64_t kDirections = Pad::CommandBit(Pad::kCmdMenuUp) | Pad::CommandBit(Pad::kCmdMenuDown) |
+                                     Pad::CommandBit(Pad::kCmdMenuLeft) | Pad::CommandBit(Pad::kCmdMenuRight);
+    D2UnitStrc* pHand = HandItem();
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY);
+    const bool bMay = StepSocket(&s_tSocket, pHand ? static_cast<int>(UnitGetId(pHand)) : -1, pHand && iUnder >= 0 ? s_anListed[iUnder] : -1, fX, fY,
+                                 tIntent.fMoveX != 0.0f || tIntent.fMoveY != 0.0f, tIntent.nPressed & kDirections, nNowMs);
+    if (!bMay && Pad::IsPressed(*pIntent, Pad::kCmdMenuSelect) && !IsTextOnTop()) {
+        pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuSelect);
+        PlayCannot();
+    }
+}
+
 // On the mercenary's portrait: the item in the hand goes to the mercenary, if it is one to take. Without one A opens the inventory there, as X does; the
 // game's own right click wants the pointer to rest there first.
 void StepMercenary(Pad::Intent* pIntent, bool bBusy) {
@@ -550,6 +585,7 @@ void LeavePanels() {
     s_tGuard = {};
     s_tLift = {};
     s_tAnswer = {-1, 0};
+    s_tSocket = {-1};
     s_tPlace = {};
     s_bInBox = false;
     s_bEscStart = false;
@@ -615,6 +651,7 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     tPress.fMoveY = 0.0f;
     if (tIntent.eDevice != Pad::kDeviceMouse) {
         CheckClicks(&tPress, tList, bBusy);
+        CheckSocket(&tPress, tIntent, tList, nNowMs);
         StepMercenary(&tPress, bBusy);
     }
     if (tList.nItems && !IsTextOnTop()) {
