@@ -1821,6 +1821,84 @@ static void TestMainButton() {
     }
 }
 
+// A press or a click says when its own finger came down, also after another came down before it was reported.
+static void TestPointerDownTimes() {
+    const TouchLayout tL = MakePhoneWideLayout();
+    const float fX = 700.0f, fY = 1000.0f;    // in the stick's zone and in the picture
+    const float fPx = 1600.0f, fPy = 600.0f;  // a pointer finger elsewhere
+    {
+        Rig t(tL);
+        const uint64_t nFirst = t.nNow += 100;
+        t.Down(1, fPx, fPy);
+        t.nNow += 40;
+        t.Up(1, fPx, fPy);
+        const uint64_t nSecond = t.nNow += 40;
+        t.Down(2, fPx + 50.0f, fPy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bPressed && t.tPtr.nDownMs == nFirst);
+        t.Step();
+        PAD_CHECK(t.tPtr.bReleased);
+        t.Step();
+        PAD_CHECK(t.tPtr.bPressed && t.tPtr.nDownMs == nSecond);
+        t.Up(2, fPx, fPy);
+        t.Step();
+
+        // A tap in the stick's zone has the time it came down, not when it lifted or was reported.
+        const uint64_t nZone = t.nNow += 100;
+        t.Down(3, fX, fY);
+        t.nNow += 80;
+        t.Up(3, fX, fY);
+        const uint64_t nAfter = t.nNow += 20;
+        t.Down(4, fPx, fPy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bPressed && t.tPtr.nDownMs == nZone);
+        t.Step();
+        t.Step();
+        PAD_CHECK(t.tPtr.bPressed && t.tPtr.nDownMs == nAfter);
+        t.Cancel(4, fPx, fPy);
+        t.Step();
+    }
+    {
+        Rig t(tL, kContextMenu);
+        const uint64_t nClick = t.nNow += 100;
+        t.Down(1, fPx, fPy);
+        t.nNow += 50;
+        t.Up(1, fPx, fPy);
+        t.nNow += 50;
+        t.Down(2, fPx + 50.0f, fPy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bClick && t.tPtr.nDownMs == nClick);
+        t.Cancel(2, fPx + 50.0f, fPy);
+        t.Step();
+
+        // Held long enough, and lifted before any step: the same for the right click.
+        const uint64_t nHeld = t.nNow += 100;
+        t.Down(3, fPx, fPy);
+        t.nNow += 450;
+        t.Up(3, fPx, fPy);
+        t.nNow += 50;
+        t.Down(4, fPx + 50.0f, fPy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bRightClick && t.tPtr.nDownMs == nHeld);
+        t.Up(4, fPx + 50.0f, fPy);
+        t.Step();
+        t.Step();
+
+        // A long press still down, with a second finger on the glass: the time it started.
+        const uint64_t nStart = t.nNow += 100;
+        t.Down(5, fPx, fPy);
+        t.nNow += 200;
+        t.Down(6, fPx + 200.0f, fPy);
+        t.Step();
+        PAD_CHECK(!t.tPtr.bRightClick);
+        t.Step(300);
+        PAD_CHECK(t.tPtr.bRightClick && t.tPtr.nDownMs == nStart);
+        t.Cancel(5, fPx, fPy);
+        t.Cancel(6, fPx + 200.0f, fPy);
+        t.Step();
+    }
+}
+
 }  // namespace
 
 void TestPadTouch() {
@@ -1843,6 +1921,7 @@ void TestPadTouch() {
     TestGear();
     TestSkillSlots();
     TestMainButton();
+    TestPointerDownTimes();
 }
 
 #else
