@@ -864,3 +864,25 @@ void __stdcall DrawMiniPanel() {
 static void * keep_0047e770 = (0 ? (sDrawBackground(*(int32_t *)0), (void *)0) : (void *)0);
 
 } // namespace D2Client::UI::MiniPanel
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+
+namespace D2Client::UI::MiniPanel {
+
+// As InputMiniPanelMouseDown tests them: a button is a pixel smaller than its picture. gnMiniPanelMouseOverButton is 1 while it has no room.
+int PadListMiniPanel(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    if (!pItems || !ui::GetUIFlag(UI_MINIPANEL) || gnMiniPanelMouseOverButton) {
+      return 0;
+    }
+    const int nButtonCount = gbMiniPanelSinglePlayer ? 7 : 8;
+    int nCount = 0;
+    for (; nCount < nButtonCount && nCount < nMax; ++nCount) {
+      const int nLeft = gnMiniPanelButtonX[nCount] + 1;
+      pItems[nCount] = {{nLeft, Inv::ScreenSizeY - 0x44, nLeft + 0x13, Inv::ScreenSizeY - 0x2f}, ::Win32Posix::Pad::kSnapButton, (int)gnMiniPanelButtonFrame[nCount]};
+    }
+    return nCount;
+}
+
+} // namespace D2Client::UI::MiniPanel
+#endif

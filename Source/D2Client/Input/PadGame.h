@@ -147,6 +147,9 @@ void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs);
 void LeavePanels();
 // Another number for each state of what is open: panels, box, text, the Esc menu's page and a panel's page. Without bTabs an open tab does not count.
 uint64_t ScreenKey(bool bTabs = true);
+// Whether the pointer is on the mercenary's portrait beside an open panel. *pbGives: A gives the mercenary the item in the hand now; without one in the
+// hand A and X open the mercenary's inventory.
+bool IsOnMercenary(bool* pbGives);
 // One frame of the menu context in a game: picks the open panel's view and runs Pad::StepMenu, or the remapping screen.
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs);
 // The snap items of the panels open now, at most nMax; how many.
@@ -199,6 +202,16 @@ namespace D2Client::UI::Inv {
 // The equipment slots of the open inventory (bMercenary: of the mercenary's); kSnapBody.
 int PadListBodySlots(::Win32Posix::Pad::SnapItem* pItems, int nMax, BOOL bMercenary);
 }  // namespace D2Client::UI::Inv
+
+namespace D2Client::UI::Hireables {
+// The mercenary's portrait; FALSE while it is not on the screen.
+BOOL PadGetMercenaryIcon(::Win32Posix::Pad::PadRect* pRect);
+}  // namespace D2Client::UI::Hireables
+
+namespace D2Client::UI::MiniPanel {
+// The mini panel's buttons (kSnapButton, nId: what sHandleButtonClick calls it).
+int PadListMiniPanel(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+}  // namespace D2Client::UI::MiniPanel
 
 namespace D2Client::UI::Panel {
 // The belt boxes shown now, the upper rows only while the belt is open; kSnapBelt.

@@ -12,6 +12,7 @@
 #include "Source/D2Client/Input/PanelLogic.h"
 #include "Source/D2Client/Input/PanelPages.h"
 #include "Source/D2Client/UI/Dialog.h"
+#include "Source/D2Client/UI/Hireables.h"
 #include "Source/D2Client/UI/Inv.data.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Panel.h"
@@ -244,6 +245,19 @@ void AddMercenary(PanelList* pList, D2UnitStrc* pHand) {
     Add(pList, {nLeft + 0x110, nBottom - 0x5f, nLeft + 0x131, nBottom - 0x3e}, Pad::kSnapButton, 6);  // close (HandleMercInvLeftClick)
 }
 
+constexpr int kMercenaryIcon = 7;  // the nId among the buttons here
+
+// What can be clicked outside the panels: the mercenary's portrait and the mini panel, which does nothing for an item in the hand.
+void AddScreen(PanelList* pList, D2UnitStrc* pHand) {
+    Pad::PadRect rc;
+    if (UI::Hireables::PadGetMercenaryIcon(&rc)) {
+        Add(pList, rc, Pad::kSnapOther, kMercenaryIcon);
+    }
+    if (!pHand) {
+        pList->nItems += UI::MiniPanel::PadListMiniPanel(pList->aItems + pList->nItems, Pad::kMaxSnapItems - pList->nItems);
+    }
+}
+
 void ListPanels(PanelList* pList) {
     pList->nItems = 0;
     pList->iFirst = -1;
@@ -273,6 +287,9 @@ void ListPanels(PanelList* pList) {
     }
     const int iPages = pList->nItems;
     AddPages(pList);
+    if (pList->nItems && UI::Path::DrawGetTypeOfBorder()) {
+        AddScreen(pList, pHand);
+    }
     std::fill(s_anListed + iPages, s_anListed + pList->nItems, -1);
 }
 
@@ -373,14 +390,36 @@ void CheckClicks(Pad::Intent* pIntent, const PanelList& tList, bool bBusy) {
     constexpr uint64_t kClicks = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse);
     float fX, fY;
     Pad::GetPointer(&fX, &fY);
-    if (!(pIntent->nPressed & kClicks) || IsTextOnTop() || Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY) >= 0) {
-        return;
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY);
+    if (!(pIntent->nPressed & kClicks) || IsTextOnTop() || (iUnder >= 0 && !(bBusy && tList.aItems[iUnder].eGroup == Pad::kSnapButton))) {
+        return;  // a button closes or changes the panel, so it waits for an item on its way
     }
     const bool bWorld = !IsCovered(fX, fY) && (bBusy || UI::Path::DrawGetTypeOfBorder());
     if (bBusy && (bWorld || Pad::IsPressed(*pIntent, Pad::kCmdMenuSelect))) {
         PlayCannot();
     }
     pIntent->nPressed &= ~(bWorld ? kClicks : bBusy ? Pad::CommandBit(Pad::kCmdMenuSelect) : 0);
+}
+
+// On the mercenary's portrait: the item in the hand goes to the mercenary, if it is one to take. Without one A opens the inventory there, as X does; the
+// game's own right click wants the pointer to rest there first.
+void StepMercenary(Pad::Intent* pIntent, bool bBusy) {
+    constexpr uint64_t kSelect = Pad::CommandBit(Pad::kCmdMenuSelect), kUse = Pad::CommandBit(Pad::kCmdMenuUse);
+    bool bGives;
+    if (!(pIntent->nPressed & (kSelect | kUse)) || IsTextOnTop() || !IsOnMercenary(&bGives)) {
+        return;
+    }
+    const bool bSelect = pIntent->nPressed & kSelect;
+    if (bSelect && bGives) {
+        pIntent->nPressed &= ~kUse;
+        return;
+    }
+    pIntent->nPressed &= ~(kSelect | kUse);
+    if (bSelect && bBusy) {
+        PlayCannot();
+    } else {
+        UI::ui::SetUIFlag(UI_MERCINV, UI_SET, 0);
+    }
 }
 
 // Where an item in the hand has no place that is free: on the panel, but on nothing in it.
@@ -429,6 +468,15 @@ void StepEscMenu(Pad::Intent tIntent, uint64_t nNowMs) {
 
 }  // namespace
 
+bool IsOnMercenary(bool* pbGives) {
+    Pad::SnapItem tIcon = {};
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const bool bOn = UI::Path::DrawGetTypeOfBorder() && UI::Hireables::PadGetMercenaryIcon(&tIcon.rc) && Pad::SnapItemAt(&tIcon, 1, fX, fY) == 0;
+    *pbGives = bOn && UI::Hireables::CheckItemCanEquipToHireling(0);
+    return bOn;
+}
+
 void LeavePanels() {
     s_tGuard = {};
     s_tLift = {};
@@ -442,7 +490,6 @@ void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
         return;
     }
     s_tLift = {};
-    s_tAnswer = {-1, 0};
     s_nFollowUntilMs = 0;
     s_bEscStart = UI::ui::GetUIFlag(UI_ESCMENU);
     PanelList tList;
@@ -492,6 +539,7 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     tPress.fMoveY = 0.0f;
     if (tIntent.eDevice != Pad::kDeviceMouse) {
         CheckClicks(&tPress, tList, bBusy);
+        StepMercenary(&tPress, bBusy);
     }
     if (tList.nItems && !IsTextOnTop()) {
         StepLift(tPress, tList, HandItem() != nullptr, nNowMs);

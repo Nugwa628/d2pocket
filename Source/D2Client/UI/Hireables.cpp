@@ -890,3 +890,24 @@ namespace D2Client::UI::Hireables {
 D2HireablesListStrc * gpHireablesList = 0; D2_GLOBAL_GUARD(gpHireablesList, "D2Client::UI::Hireables::gpHireablesList");
 
 } // namespace D2Client::UI::Hireables
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+
+namespace D2Client::UI::Hireables {
+
+// While DrawHireableIcons draws it. The click code tests the edges too (IsMouseOverMercIcon), so it is a pixel larger than the picture.
+BOOL PadGetMercenaryIcon(::Win32Posix::Pad::PadRect* pRect) {
+    const uint32_t nBorderType = Path::DrawGetTypeOfBorder();
+    if (nBorderType == 3 || nBorderType == 2 || ui::GetUIFlag(UI_ESCMENU) || ui::GetUIFlag(UI_CONFIG) || !ui::GetUIFlag(UI_HIREICONS) || gnHireDisplayMode == 2 || !GAME::Game::CheckExpansion()) {
+      return FALSE;
+    }
+    if (GAME::RosterPets::GetRosterPetGUID(UNIT::Player::GetPlayerUnitUI(), 7, 0) == -1) {
+      return FALSE;
+    }
+    *pRect = {gnHireIconDrawX, 0x18, gnHireIconDrawX + 0x2f, 0x18 + 0x25};
+    return TRUE;
+}
+
+} // namespace D2Client::UI::Hireables
+#endif
