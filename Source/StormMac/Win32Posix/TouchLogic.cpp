@@ -19,6 +19,8 @@ constexpr float kStickRadiusMm = 9.0f;
 constexpr float kStickDeadZone = 0.15f;
 constexpr float kMenuMoveThresholdMm = 2.5f;
 constexpr uint64_t kMenuLongPressMs = 400;
+constexpr float kStickDragMm = 2.0f;  // a finger in the stick's zone that moves this far is the stick
+constexpr uint64_t kStickHoldMs = 250;  // as is one that stays this long; sooner it is a tap in the world
 constexpr float kStickZoneMaxXFrac = 0.40f;
 constexpr float kStickZoneMinYFrac = 0.40f;
 constexpr float kBarColumnMaxYFrac = 0.70f;  // how far down the left black bar a column may reach into the stick's zone
@@ -53,6 +55,7 @@ enum FingerOwner : uint8_t {
     kOwnerNone,
     kOwnerControl,
     kOwnerStick,
+    kOwnerPending,  // in the stick's zone: not yet the stick or a tap
     kOwnerPointer,
     kOwnerIgnored,
 };
@@ -71,6 +74,7 @@ struct FingerSlot {
     int nControlId;
     Command eBoundCmd;
     bool bCanAim;
+    bool bNoTap;  // another finger was the pointer when this one came down
     uint64_t nPressSeq;
     float fX;
     float fY;
@@ -101,7 +105,7 @@ static bool SameLayout(const TouchLayout& tA, const TouchLayout& tB) {
     return tA.nWindowWidth == tB.nWindowWidth && tA.nWindowHeight == tB.nWindowHeight &&
            SameRect(tA.rcSafe, tB.rcSafe) && SameRect(tA.rcPicture, tB.rcPicture) &&
            tA.fPixelsPerMm == tB.fPixelsPerMm && tA.fScale == tB.fScale && tA.bControls == tB.bControls &&
-           tA.bMenuKeys == tB.bMenuKeys;
+           tA.bMenuKeys == tB.bMenuKeys && tA.bGear == tB.bGear && tA.bSlots == tB.bSlots;
 }
 
 static RectF ClampRectToWindow(const PadRect& rc, int nW, int nH) {
@@ -842,13 +846,33 @@ static bool InStickZone(const TouchLogic* pLogic, float fX, float fY) {
     return true;
 }
 
+static bool DraggedPast(const TouchLogic* pLogic, const FingerSlot& tSlot, float fX, float fY) {
+    return hypotf(fX - tSlot.fDownX, fY - tSlot.fDownY) > kStickDragMm * pLogic->tLayout.fPixelsPerMm;
+}
+
+static void BecomeStick(TouchLogic* pLogic, FingerSlot* pSlot) {
+    pSlot->eOwner = kOwnerStick;
+    pLogic->bStickActive = true;
+    pLogic->fStickX = pSlot->fDownX;
+    pLogic->fStickY = pSlot->fDownY;
+    UpdateStickFromFinger(pLogic, pSlot->fX, pSlot->fY);
+}
+
+// A press and a release at one point, in two steps, for a finger that has already lifted.
+static void QueuePointerTap(TouchLogic* pLogic, float fX, float fY) {
+    pLogic->fPtrCurX = pLogic->fPtrDownX = pLogic->fPtrUpX = fX;
+    pLogic->fPtrCurY = pLogic->fPtrDownY = pLogic->fPtrUpY = fY;
+    SetPtrLive(pLogic, true);
+    SetPtrLive(pLogic, false);
+}
+
 static void LiftControlFingers(TouchLogic* pLogic) {
     for (int i = 0; i < kMaxFingers; ++i) {
         FingerSlot& tSlot = pLogic->aFingers[i];
         if (!tSlot.bUsed) {
             continue;
         }
-        if (tSlot.eOwner == kOwnerControl || tSlot.eOwner == kOwnerStick) {
+        if (tSlot.eOwner == kOwnerControl || tSlot.eOwner == kOwnerStick || tSlot.eOwner == kOwnerPending) {
             tSlot.eOwner = kOwnerIgnored;
             tSlot.nControlId = 0;
             tSlot.eBoundCmd = kNoCommand;
@@ -904,6 +928,15 @@ static FingerSlot* FindFinger(TouchLogic* pLogic, uint64_t nFinger) {
         }
     }
     return nullptr;
+}
+
+static bool HasPendingFinger(const TouchLogic* pLogic) {
+    for (int i = 0; i < kMaxFingers; ++i) {
+        if (pLogic->aFingers[i].bUsed && pLogic->aFingers[i].eOwner == kOwnerPending) {
+            return true;
+        }
+    }
+    return false;
 }
 
 static FingerSlot* AllocFinger(TouchLogic* pLogic) {
@@ -1020,21 +1053,22 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
     }
     pLogic->fMenuScale = SearchScale(tLayout, pLogic->rcBounds, pLogic->rcPic, pLogic->tForb, false,
                                      pLogic->aMenuControls, &pLogic->nMenuControls);
-    if (!tLayout.bControls) {
-        int nKept = 0;
-        for (int i = 0; i < pLogic->nMenuControls; ++i) {
-            if (pLogic->aMenuControls[i].nId != kIdMenuShift) {
-                pLogic->aMenuControls[nKept++] = pLogic->aMenuControls[i];
-            }
+    // Laid out with all three, then filtered, so that Esc and Shift stay put as the gear comes and goes.
+    int nKept = 0;
+    for (int i = 0; i < pLogic->nMenuControls; ++i) {
+        const int nId = pLogic->aMenuControls[i].nId;
+        if ((nId != kIdMenuShift || tLayout.bControls) && (nId != kIdMenuRemap || tLayout.bGear)) {
+            pLogic->aMenuControls[nKept++] = pLogic->aMenuControls[i];
         }
-        pLogic->nMenuControls = nKept;
     }
+    pLogic->nMenuControls = nKept;
 
     if (pLogic->nGameControls == 0 && pLogic->eContext == kContextGame) {
         LiftControlFingers(pLogic);
     } else if (pLogic->nMenuControls == 0 && pLogic->eContext == kContextMenu) {
         LiftControlFingers(pLogic);
     } else {
+        bool bLost = false;
         for (int i = 0; i < kMaxFingers; ++i) {
             FingerSlot& tSlot = pLogic->aFingers[i];
             if (tSlot.bUsed && tSlot.eOwner == kOwnerControl) {
@@ -1043,8 +1077,15 @@ void SetTouchLayout(TouchLogic* pLogic, const TouchLayout& tLayout) {
                     tSlot.fAnchorX = pCtrl->fX;
                     tSlot.fAnchorY = pCtrl->fY;
                     tSlot.fAnchorRadius = pCtrl->fHalfWidth;
+                } else {
+                    tSlot.eOwner = kOwnerIgnored;  // its control is gone: taken away, and nothing else is pressed
+                    tSlot.eBoundCmd = kNoCommand;
+                    bLost = true;
                 }
             }
+        }
+        if (bLost) {
+            RecomputeAfterCancel(pLogic);
         }
         if (pLogic->bStickActive) {
             for (int i = 0; i < kMaxFingers; ++i) {
@@ -1110,12 +1151,9 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
             }
         }
 
-        if (!pLogic->bStickActive && InStickZone(pLogic, tEvent.fX, tEvent.fY)) {
-            pSlot->eOwner = kOwnerStick;
-            pLogic->bStickActive = true;
-            pLogic->fStickX = tEvent.fX;
-            pLogic->fStickY = tEvent.fY;
-            UpdateStickFromFinger(pLogic, tEvent.fX, tEvent.fY);
+        if (!pLogic->bStickActive && !HasPendingFinger(pLogic) && InStickZone(pLogic, tEvent.fX, tEvent.fY)) {
+            pSlot->eOwner = kOwnerPending;
+            pSlot->bNoTap = pLogic->bPtrHeld;
             return true;
         }
 
@@ -1143,7 +1181,8 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
     if (!pSlot) {
         return false;
     }
-    const bool bOwnedByControl = pSlot->eOwner == kOwnerControl || pSlot->eOwner == kOwnerStick;
+    const bool bOwnedByControl =
+        pSlot->eOwner == kOwnerControl || pSlot->eOwner == kOwnerStick || pSlot->eOwner == kOwnerPending;
 
     if (tEvent.ePhase == kFingerMove) {
         if (!bCoordsOk) {
@@ -1151,6 +1190,10 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
         }
         pSlot->fX = tEvent.fX;
         pSlot->fY = tEvent.fY;
+        if (pSlot->eOwner == kOwnerPending && (DraggedPast(pLogic, *pSlot, tEvent.fX, tEvent.fY) ||
+                                               tEvent.nTimeMs >= pSlot->nDownTimeMs + kStickHoldMs)) {
+            BecomeStick(pLogic, pSlot);
+        }
         if (pSlot->eOwner == kOwnerStick) {
             UpdateStickFromFinger(pLogic, tEvent.fX, tEvent.fY);
         } else if (pSlot->eOwner == kOwnerPointer) {
@@ -1180,6 +1223,16 @@ bool FeedFinger(TouchLogic* pLogic, const FingerEvent& tEvent) {
         if (pSlot->eOwner == kOwnerStick) {
             *pSlot = {};
             ClearStick(pLogic);
+            return true;
+        }
+        if (pSlot->eOwner == kOwnerPending) {
+            const FingerSlot tWas = *pSlot;
+            *pSlot = {};
+            if (!bCancel && !tWas.bNoTap && !pLogic->bPtrHeld && !DraggedPast(pLogic, tWas, fEndX, fEndY) &&
+                tEvent.nTimeMs < tWas.nDownTimeMs + kStickHoldMs &&
+                PointInRect(tWas.fDownX, tWas.fDownY, pLogic->rcPic)) {
+                QueuePointerTap(pLogic, tWas.fDownX, tWas.fDownY);
+            }
             return true;
         }
         if (pSlot->eOwner == kOwnerPointer) {
@@ -1248,6 +1301,13 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
     if (eContext != pLogic->eContext) {
         ReleaseAllForContextOrReset(pLogic, false);
         pLogic->eContext = eContext;
+    }
+
+    for (int i = 0; i < kMaxFingers; ++i) {
+        FingerSlot& tSlot = pLogic->aFingers[i];
+        if (tSlot.bUsed && tSlot.eOwner == kOwnerPending && nNowMs >= tSlot.nDownTimeMs + kStickHoldMs) {
+            BecomeStick(pLogic, &tSlot);
+        }
     }
 
     // Consume at most R+P (from down) or P (from up) per command so nReleased precedes nPressed.

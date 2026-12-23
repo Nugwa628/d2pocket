@@ -27,6 +27,7 @@ static TouchLayout MakePhoneWideLayout(bool bControls = true) {
     tL.fPixelsPerMm = 20.2f;
     tL.fScale = 1.0f;
     tL.bControls = bControls;
+    tL.bGear = true;
     return tL;
 }
 
@@ -201,6 +202,7 @@ static void TestLayoutTable() {
             tL.fPixelsPerMm = kRows[r].fPxPerMm;
             tL.fScale = kScales[s];
             tL.bControls = true;
+            tL.bGear = true;
 
             char szTag[64];
             snprintf(szTag, sizeof(szTag), "%s_s%.1f", kRows[r].szName, kScales[s]);
@@ -218,6 +220,7 @@ static void TestLayoutTable() {
     tTiny.fPixelsPerMm = 12.0f;
     tTiny.fScale = 1.5f;
     tTiny.bControls = true;
+    tTiny.bGear = true;
     CheckLayoutInvariants(tTiny, kContextGame, "tiny_shrink", false);
     CheckLayoutInvariants(tTiny, kContextMenu, "tiny_shrink", false);
 }
@@ -319,7 +322,7 @@ static void TestBarColumnAndSlop() {
     if (pRun) {
         PAD_CHECK(FeedFinger(pLogic, {1, kFingerDown, pRun->fX, pRun->fY, 10}));
         PAD_CHECK(FeedFinger(pLogic, {2, kFingerDown, pRun->fX, 1300.0f, 10}));  // below it, still on the bar: the stick
-        StepTouchLogic(pLogic, kContextGame, 20, &tIntent, &tPtr);
+        StepTouchLogic(pLogic, kContextGame, 400, &tIntent, &tPtr);  // a hold: the stick
         PAD_CHECK(tIntent.nPressed == CommandBit(kCmdToggleRun));
         PAD_CHECK(ListTouchControls(pLogic, aCtrls, kMaxTouchControls) == nCtrls + 1);
         ResetTouchLogic(pLogic);
@@ -384,6 +387,7 @@ static void TestStickAndMultiFinger() {
     const float fSy = 1100.0f;
     const float fStickR = 9.0f * tL.fPixelsPerMm;
     PAD_CHECK(FeedFinger(pLogic, {10, kFingerDown, fSx, fSy, 10}));
+    StepTouchLogic(pLogic, kContextGame, 400, &tIntent, &tPtr);  // a hold: the stick
 
     TouchControl aWithStick[kMaxTouchControls];
     const int nWithStick = ListTouchControls(pLogic, aWithStick, kMaxTouchControls);
@@ -898,6 +902,7 @@ static void TestFingerAndLatch() {
     }
     StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
     FeedFinger(pLogic, {2, kFingerDown, 200.0f, 1000.0f, 0});
+    StepTouchLogic(pLogic, kContextGame, 400, &tIntent, &tPtr);
     const TouchControl* pStick = FindByShape(aCtrls, ListTouchControls(pLogic, aCtrls, kMaxTouchControls), kTouchStick);
     PAD_CHECK(pStick && pStick->bFinger);
     DestroyTouchLogic(pLogic);
@@ -1046,6 +1051,322 @@ static void TestBadInput() {
     DestroyTouchLogic(pLogic);
 }
 
+// One logic, its last step's output and the time: what the tap, gear and slot tests drive.
+struct Rig {
+    TouchLogic* pLogic = CreateTouchLogic();
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    TouchControl aCtrls[kMaxTouchControls] = {};
+    int nCtrls = 0;
+    uint64_t nNow = 1000;
+    Context eContext = kContextGame;
+
+    explicit Rig(const TouchLayout& tLayout, Context eStart = kContextGame) : eContext(eStart) {
+        SetTouchLayout(pLogic, tLayout);
+        Step();
+    }
+    ~Rig() {
+        DestroyTouchLogic(pLogic);
+    }
+    void Step(uint64_t nAfterMs = 16) {
+        nNow += nAfterMs;
+        StepTouchLogic(pLogic, eContext, nNow, &tIntent, &tPtr);
+        nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    }
+    bool Down(uint64_t nId, float fX, float fY) {
+        return FeedFinger(pLogic, {nId, kFingerDown, fX, fY, nNow});
+    }
+    void Move(uint64_t nId, float fX, float fY) {
+        FeedFinger(pLogic, {nId, kFingerMove, fX, fY, nNow});
+    }
+    void Up(uint64_t nId, float fX, float fY) {
+        FeedFinger(pLogic, {nId, kFingerUp, fX, fY, nNow});
+    }
+    void Cancel(uint64_t nId, float fX, float fY) {
+        FeedFinger(pLogic, {nId, kFingerCancel, fX, fY, nNow});
+    }
+    void Layout(const TouchLayout& tLayout) {
+        SetTouchLayout(pLogic, tLayout);
+        nCtrls = ListTouchControls(pLogic, aCtrls, kMaxTouchControls);
+    }
+    const TouchControl* Find(Command eCommand) const {
+        return FindByCmd(aCtrls, nCtrls, eCommand);
+    }
+    bool Stick() const {
+        return FindByShape(aCtrls, nCtrls, kTouchStick) != nullptr;
+    }
+    bool Still() const {
+        return tIntent.fMoveX == 0.0f && tIntent.fMoveY == 0.0f;
+    }
+    bool NoPointer() const {
+        return !tPtr.bActive && !tPtr.bPressed && !tPtr.bReleased && !tPtr.bClick && !tPtr.bRightClick;
+    }
+    // The next two steps are a press at the point and then its release, and then nothing.
+    bool Tapped(float fX, float fY) {
+        Step();
+        bool bOk = tPtr.bActive && tPtr.bPressed && !tPtr.bReleased && Near(tPtr.fX, fX) && Near(tPtr.fY, fY) && Still();
+        Step();
+        bOk = bOk && tPtr.bActive && !tPtr.bPressed && tPtr.bReleased && Near(tPtr.fX, fX) && Near(tPtr.fY, fY) && Still();
+        Step();
+        return bOk && NoPointer() && Still() && !Stick();
+    }
+    // Two steps with nothing from the pointer or the stick.
+    bool Silent() {
+        bool bOk = true;
+        for (int i = 0; i < 2; ++i) {
+            Step();
+            bOk = bOk && NoPointer() && Still() && !Stick();
+        }
+        return bOk;
+    }
+};
+
+// A finger in the stick's zone that lifts soon and in place is a tap in the world; only a drag or a hold makes the stick.
+static void TestStickZoneTap() {
+    const TouchLayout tL = MakePhoneWideLayout();
+    const float fMm = tL.fPixelsPerMm;
+    const float fX = 700.0f, fY = 1000.0f;    // in the zone and in the picture
+    const float fPx = 1600.0f, fPy = 600.0f;  // a pointer finger elsewhere
+
+    {
+        Rig t(tL);
+        PAD_CHECK(t.Down(1, fX, fY));
+        PAD_CHECK(t.Silent());  // undecided: nothing yet, and no ring
+        t.Up(1, fX, fY);
+        PAD_CHECK(t.Tapped(fX, fY));
+        // Down and up before any step, and with a finger that trembles: at the landing point.
+        t.Down(2, fX, fY);
+        t.Move(2, fX + 1.5f * fMm, fY);
+        t.Up(2, fX + 1.0f * fMm, fY);
+        PAD_CHECK(t.Tapped(fX, fY));
+        // Just short of a hold.
+        t.Down(3, fX, fY);
+        t.Step(249);
+        PAD_CHECK(!t.Stick() && t.NoPointer());
+        t.nNow -= 1;
+        t.Up(3, fX, fY);
+        PAD_CHECK(t.Tapped(fX, fY));
+    }
+    {
+        // A drag is the stick at once, anchored where the finger landed, and never a tap.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Move(1, fX + 3.0f * fMm, fY);
+        t.Step(1);
+        PAD_CHECK(t.Stick() && t.tIntent.fMoveX > 0.0f && t.NoPointer());
+        const TouchControl* pStick = FindByShape(t.aCtrls, t.nCtrls, kTouchStick);
+        PAD_CHECK(pStick && Near(pStick->fX, fX) && Near(pStick->fY, fY) && pStick->bFinger);
+        t.Move(1, fX, fY);  // back to where it began: still the stick
+        t.Up(1, fX, fY);
+        PAD_CHECK(t.Silent());
+    }
+    {
+        // A hold is the stick at rest.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Step(250);
+        PAD_CHECK(t.Stick() && t.Still() && t.NoPointer());
+        t.Up(1, fX, fY);
+        PAD_CHECK(t.Silent());
+        // Held but lifted before any step saw it, and swiped away without a move event: neither taps.
+        t.Down(2, fX, fY);
+        t.nNow += 300;
+        t.Up(2, fX, fY);
+        PAD_CHECK(t.Silent());
+        t.Down(3, fX, fY);
+        t.Up(3, fX + 10.0f * fMm, fY);
+        PAD_CHECK(t.Silent());
+    }
+    {
+        // A cancelled finger never taps.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        t.Cancel(1, fX, fY);
+        PAD_CHECK(t.Silent());
+        t.Down(1, fX, fY);
+        t.Step();
+        t.Cancel(1, fX, fY);
+        PAD_CHECK(t.Silent());
+        // Nor one whose up was lost; the new touch is a tap of its own.
+        t.Down(1, fX, fY);
+        t.Down(1, fX + 100.0f, fY);
+        PAD_CHECK(t.Silent());
+        t.Up(1, fX + 100.0f, fY);
+        PAD_CHECK(t.Tapped(fX + 100.0f, fY));
+    }
+    {
+        // Another finger is the pointer: the tap is dropped, also when that one lifts first.
+        Rig t(tL);
+        t.Down(1, fPx, fPy);
+        t.Step();
+        t.Down(2, fX, fY);
+        t.Up(2, fX, fY);
+        t.Step();
+        PAD_CHECK(t.tPtr.bActive && !t.tPtr.bPressed && !t.tPtr.bReleased && Near(t.tPtr.fX, fPx));
+        t.Down(3, fX, fY);
+        t.Up(1, fPx, fPy);
+        t.Step();
+        PAD_CHECK(t.tPtr.bReleased && !t.tPtr.bPressed);
+        t.Up(3, fX, fY);
+        PAD_CHECK(t.Silent());
+    }
+    {
+        // A second finger while the first is undecided, in the zone too, is the pointer and drops the first one's tap.
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        PAD_CHECK(!t.Down(2, fX + 200.0f, fY));
+        t.Step();
+        PAD_CHECK(t.tPtr.bPressed && Near(t.tPtr.fX, fX + 200.0f));
+        t.Up(1, fX, fY);
+        t.Step();
+        PAD_CHECK(!t.tPtr.bPressed && !t.tPtr.bReleased && Near(t.tPtr.fX, fX + 200.0f));
+        t.Up(2, fX + 200.0f, fY);
+        t.Step();
+        PAD_CHECK(t.tPtr.bReleased);
+        PAD_CHECK(t.Silent());
+        // The second one taken away before it was reported: nothing of it is left, and the first still taps.
+        t.Down(1, fX, fY);
+        t.Down(2, fPx, fPy);
+        t.Cancel(2, fPx, fPy);
+        t.Up(1, fX, fY);
+        PAD_CHECK(t.Tapped(fX, fY));
+    }
+    {
+        // The second finger on a button does not: the tap goes through, and the button works.
+        Rig t(tL);
+        const TouchControl* pBelt = t.Find(kCmdBelt1);
+        PAD_CHECK(pBelt != nullptr);
+        if (pBelt) {
+            const float fBx = pBelt->fX, fBy = pBelt->fY;
+            t.Down(1, fX, fY);
+            t.Down(2, fBx, fBy);
+            t.Up(1, fX, fY);
+            t.Step();
+            PAD_CHECK(IsPressed(t.tIntent, kCmdBelt1) && t.tPtr.bPressed && Near(t.tPtr.fX, fX));
+            t.Up(2, fBx, fBy);
+            t.Step();
+            PAD_CHECK(IsReleased(t.tIntent, kCmdBelt1) && t.tPtr.bReleased);
+        }
+    }
+    {
+        // A finger on the bar part of the zone has nothing in the world under it.
+        Rig t(tL);
+        PAD_CHECK(t.Down(1, 120.0f, 1100.0f));
+        t.Up(1, 120.0f, 1100.0f);
+        PAD_CHECK(t.Silent());
+    }
+    // Taken away while undecided: no tap and no stick, also later.
+    for (int nCase = 0; nCase < 3; ++nCase) {
+        Rig t(tL);
+        t.Down(1, fX, fY);
+        if (nCase == 0) {
+            ResetTouchLogic(t.pLogic);
+        } else if (nCase == 1) {
+            t.eContext = kContextMenu;
+        } else {
+            t.Layout(MakePhoneWideLayout(false));
+        }
+        t.Step(400);
+        PAD_CHECK(t.NoPointer() && t.Still() && !t.Stick());
+        t.eContext = kContextGame;
+        t.Layout(tL);
+        t.Up(1, fX, fY);
+        PAD_CHECK(t.Silent());
+    }
+}
+
+static TouchLayout MakeSmallLayout() {
+    TouchLayout tL = {};
+    tL.nWindowWidth = 800;
+    tL.nWindowHeight = 600;
+    tL.rcSafe = {0, 0, 800, 600};
+    tL.rcPicture = {0, 0, 800, 600};
+    tL.fPixelsPerMm = 3.78f;
+    tL.fScale = 1.0f;
+    tL.bControls = true;
+    tL.bGear = true;
+    return tL;
+}
+
+// The gear is there only with bGear, and Esc and Shift do not move for it.
+static void TestGear() {
+    TouchLayout tL = MakePhoneWideLayout();
+    Rig t(tL, kContextMenu);
+    const TouchControl* pGear = t.Find(kCmdMenuRemap);
+    const TouchControl* pEsc = t.Find(kCmdMenuBack);
+    PAD_CHECK(t.nCtrls == 3 && pGear && pEsc && pGear->eShape == kTouchGear);
+    if (!pGear || !pEsc) {
+        return;
+    }
+    const float fGx = pGear->fX, fGy = pGear->fY, fEx = pEsc->fX, fEy = pEsc->fY;
+
+    tL.bGear = false;
+    t.Layout(tL);
+    PAD_CHECK(t.nCtrls == 2 && !t.Find(kCmdMenuRemap) && t.Find(kCmdMenuShift));
+    PAD_CHECK(t.Find(kCmdMenuBack) && t.Find(kCmdMenuBack)->fX == fEx && t.Find(kCmdMenuBack)->fY == fEy);
+    PAD_CHECK(!t.Down(1, fGx, fGy));
+    t.Step();
+    PAD_CHECK(t.tIntent.nPressed == 0);
+    t.Up(1, fGx, fGy);
+    t.Step();
+
+    // Controls off: Esc alone, with the gear again only with bGear.
+    tL.bControls = false;
+    tL.bMenuKeys = true;
+    t.Layout(tL);
+    PAD_CHECK(t.nCtrls == 1 && t.Find(kCmdMenuBack));
+    tL.bGear = true;
+    t.Layout(tL);
+    PAD_CHECK(t.nCtrls == 2 && t.Find(kCmdMenuBack) && t.Find(kCmdMenuRemap));
+
+    // The gear goes while a finger is on it: taken away, Esc under the other finger stays down.
+    tL.bControls = true;
+    tL.bMenuKeys = false;
+    t.Layout(tL);
+    t.Down(2, fGx, fGy);
+    t.Down(3, fEx, fEy);
+    t.Step();
+    PAD_CHECK(t.tIntent.nPressed == (CommandBit(kCmdMenuRemap) | CommandBit(kCmdMenuBack)));
+    tL.bGear = false;
+    t.Layout(tL);
+    t.Step();
+    PAD_CHECK(t.tIntent.nReleased == CommandBit(kCmdMenuRemap) && t.tIntent.nCancelled == t.tIntent.nReleased);
+    PAD_CHECK(t.tIntent.nDown == CommandBit(kCmdMenuBack) && t.NoPointer());
+    tL.bGear = true;
+    t.Layout(tL);
+    t.Step();
+    PAD_CHECK(t.tIntent.nPressed == 0 && t.tIntent.nDown == CommandBit(kCmdMenuBack));  // the old finger presses nothing
+    t.Up(2, fGx, fGy);
+    t.Cancel(3, fEx, fEy);
+    t.Step();
+    PAD_CHECK(t.tIntent.nReleased == CommandBit(kCmdMenuBack) && t.tIntent.nCancelled == t.tIntent.nReleased);
+    t.Down(4, fGx, fGy);
+    t.Cancel(4, fGx, fGy);
+    t.Step();
+    t.Step();
+    PAD_CHECK(t.tIntent.nDown == 0);
+
+    // The gear comes under a pointer finger: it stays the pointer. The small window has the gear over the picture.
+    TouchLayout tSmall = MakeSmallLayout();
+    Rig s(tSmall, kContextMenu);
+    const TouchControl* pOver = s.Find(kCmdMenuRemap);
+    PAD_CHECK(pOver != nullptr);
+    if (!pOver) {
+        return;
+    }
+    const float fSx = pOver->fX, fSy = pOver->fY;
+    tSmall.bGear = false;
+    s.Layout(tSmall);
+    s.Down(1, fSx, fSy);
+    tSmall.bGear = true;
+    s.Layout(tSmall);
+    s.Step();
+    PAD_CHECK(s.tIntent.nPressed == 0 && s.tPtr.bActive);
+    s.Up(1, fSx, fSy);
+    s.Step();
+    PAD_CHECK(s.tIntent.nPressed == 0 && s.tPtr.bClick);
+}
+
 }  // namespace
 
 void TestPadTouch() {
@@ -1062,6 +1383,8 @@ void TestPadTouch() {
     TestFingerAndLatch();
     TestMenuPointerAndBlackBars();
     TestBadInput();
+    TestStickZoneTap();
+    TestGear();
 }
 
 #else
