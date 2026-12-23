@@ -4,6 +4,7 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/D2DialogStrc.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Input/PanelLogic.h"
@@ -69,7 +70,11 @@ uint64_t ScreenKey() {
     uint64_t nKey = OpenScreens();
     const void* pPage;
     UI::EscMenu::PadGetEscMenuItem(&pPage);
-    const uint64_t anMore[] = {(uint64_t)(uintptr_t)UI::Dialog::GetActualDialog(), (uint64_t)UI::Dialog::GetDialogCounter(),
+    const D2DialogStrc* pDialog = UI::Dialog::GetActualDialog();
+    // An NPC's next page is made at the address of the one just freed; its time and its lines tell them apart.
+    const uint64_t anMore[] = {(uint64_t)(uintptr_t)pDialog, (uint64_t)UI::Dialog::GetDialogCounter(), pDialog ? (uint64_t)(uint32_t)pDialog->nTickcount : 0,
+                               pDialog ? (uint64_t)(uint32_t)pDialog->nSubCounter : 0,
+                               pDialog ? (uint64_t)(uintptr_t)pDialog->aStringData[0].fpOnClick : 0,
                                (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage};
     for (const uint64_t nMore : anMore) {
         nKey = (nKey ^ nMore) * 1099511628211u;
