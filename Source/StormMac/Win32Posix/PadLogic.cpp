@@ -148,12 +148,14 @@ PadButton FirstButtonInMask(uint32_t nMask) {
 }
 
 // Resolves newly pressed buttons under the active layer while keeping held buttons on their latched command.
-uint64_t UpdateButtonBindings(const Settings& tSettings, Context eContext, uint32_t nActiveNow,
-                              uint32_t nActivePrev, Command aeButtonCmd[kPadButtonCount]) {
+// nHeldLayers: buttons that give no command but still count as layer buttons.
+uint64_t UpdateButtonBindings(const Settings& tSettings, Context eContext, uint32_t nActiveNow, uint32_t nActivePrev,
+                              uint32_t nHeldLayers, Command aeButtonCmd[kPadButtonCount]) {
     const uint32_t nNewlyDown = nActiveNow & ~nActivePrev;
+    const Layer eHeldLayer = LayerFromMask(tSettings, eContext, nHeldLayers);
     uint32_t nAssigned = 0u;
-    bool bSecond = false;
-    bool bLabels = false;
+    bool bSecond = eHeldLayer == kLayerSecond;
+    bool bLabels = eHeldLayer == kLayerLabels;
 
     for (int i = 0; i < kPadButtonCount; ++i) {
         const uint32_t nBit = 1u << i;
@@ -173,6 +175,11 @@ uint64_t UpdateButtonBindings(const Settings& tSettings, Context eContext, uint3
         for (int i = 0; i < kPadButtonCount; ++i) {
             const uint32_t nBit = 1u << i;
             if ((nNewlyDown & nBit) == 0u) {
+                continue;
+            }
+            // The labels were held first and this button has a command of its own there.
+            if (bLabels && !bSecond &&
+                FindContextBinding(tSettings, kContextGame, {static_cast<PadButton>(i), kLayerLabels}) != kNoCommand) {
                 continue;
             }
             if (FindContextBinding(tSettings, kContextGame, {static_cast<PadButton>(i), kLayerBase}) == kCmdSecondBar) {
@@ -342,11 +349,12 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     const uint32_t nActiveNow = nButtons & ~pLogic->nBlockedButtons;
     const uint32_t nActivePrev = pLogic->nActiveButtons;
 
-    UpdateButtonBindings(tSettings, eContext, nActiveNow, nActivePrev, pLogic->aeButtonCmd);
+    UpdateButtonBindings(tSettings, eContext, nActiveNow, nActivePrev, 0u, pLogic->aeButtonCmd);
 
     const Context eOther = (eContext == kContextGame) ? kContextMenu : kContextGame;
-    const uint64_t nPressedOther =
-        UpdateButtonBindings(tSettings, eOther, nActiveNow, nActivePrev, pLogic->aeOtherButtonCmd);
+    // LT+View opens the skill list; with LT still down since then, a skill button must assign the second bar's slot.
+    const uint64_t nPressedOther = UpdateButtonBindings(tSettings, eOther, nActiveNow, nActivePrev, pLogic->nBlockedButtons,
+                                                        pLogic->aeOtherButtonCmd);
 
     uint64_t nDown = 0u;
     for (int i = 0; i < kPadButtonCount; ++i) {

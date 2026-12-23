@@ -543,6 +543,56 @@ void TestPressedOtherUsesOtherContextLayers() {
     DestroyPadLogic(pLogic);
 }
 
+void TestLayerHeldAcrossContextChange() {
+    const Settings tSettings = MakeTestSettings();
+    PadLogic* pLogic = CreatePadLogic();
+
+    // LT opens a menu and stays down: it gives no command there, but the game's layers still count it.
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 32);
+    PAD_CHECK(tIntent.nReleased == CommandBit(kCmdSecondBar) && tIntent.nPressedOther == 0u);
+    tRaw.nButtons = ButtonBit(kPadX);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 48);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdMenuUse));
+    PAD_CHECK(tIntent.nPressedOther == CommandBit(kCmdSkill8));
+
+    // Once it is up the base layer counts again.
+    tRaw = ConnectedRaw();
+    StepRaw(pLogic, tRaw, tSettings, kContextMenu, 64);
+    tRaw.nButtons = ButtonBit(kPadX);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 80);
+    PAD_CHECK(tIntent.nPressedOther == CommandBit(kCmdSkill2));
+
+    DestroyPadLogic(pLogic);
+}
+
+void TestLayerButtonBoundOnOtherLayer() {
+    Settings tSettings = MakeTestSettings();
+    tSettings.aaBindings[kCmdSkill13][0] = {kPadLT, kLayerLabels};
+    tSettings.aaBindings[kCmdSkill14][0] = {kPadLB, kLayerSecond};
+    PadLogic* pLogic = CreatePadLogic();
+
+    PadRaw tRaw = ConnectedRaw();
+    tRaw.nButtons = ButtonBit(kPadLB);
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 16);
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    Intent tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 32);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdSkill13));
+
+    tRaw = ConnectedRaw();
+    StepRaw(pLogic, tRaw, tSettings, kContextGame, 48);
+    tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 64);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdSecondBar));
+    tRaw.nButtons = ButtonBit(kPadLB);
+    tIntent = StepRaw(pLogic, tRaw, tSettings, kContextGame, 80);
+    PAD_CHECK(tIntent.nPressed == CommandBit(kCmdSkill14));
+
+    DestroyPadLogic(pLogic);
+}
+
 void TestSwapSticksMoveAndAimOnly() {
     Settings tSettings = MakeTestSettings();
     tSettings.bSwapSticks = true;
@@ -679,6 +729,8 @@ void TestPadLogic() {
     TestCommandStaysDownAcrossLayerChanges();
     TestTwoButtonsOneCommand();
     TestPressedOtherUsesOtherContextLayers();
+    TestLayerHeldAcrossContextChange();
+    TestLayerButtonBoundOnOtherLayer();
     TestSwapSticksMoveAndAimOnly();
     TestResetPadLogic();
     TestStepCapture();
