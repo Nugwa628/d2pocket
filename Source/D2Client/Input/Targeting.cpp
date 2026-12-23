@@ -15,6 +15,7 @@
 #include "Source/D2Client/Game/View.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/ShowItems.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Monster.h"
@@ -413,6 +414,11 @@ void SelectForClick() {
     // Another unit was selected since then, as the item label under the pointer is while it is drawn.
     const UnitRef tNow = RefUnit(GAME::Select::GetSelectedUnit());
     if (tNow.nType != -1 && (tNow.nType != s_tShown.nType || tNow.nGUID != s_tShown.nGUID)) {
+        return;
+    }
+    // Its label was clicked. UpdateSelectedUnit would not find it: while labels are shown it passes over items.
+    D2UnitStrc* pNow = FindUnit(tNow);
+    if (pNow && UnitGetType(pNow) == UNIT_ITEM && AreLabelsShown() && UI::ShowItems::IsPointerOnLabel(pNow)) {
         return;
     }
     ClearTarget();

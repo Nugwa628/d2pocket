@@ -41,6 +41,10 @@ namespace D2Client::UI::ShowItems {
 BOOL __fastcall DrawGroundItemTooltip(int * pnX, int * pnY, int * pnRight, int * pnBottom, int32_t nPlacementMode, int32_t nMaxX, int32_t nMinX);
 // @sourcefile .\UI\showitems.cpp
 void __stdcall DrawAltItems();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Whether the mouse pointer is on the item's label as last drawn. Only while labels are shown.
+bool IsPointerOnLabel(const D2UnitStrc* pItem);
+#endif
 struct D2GroundItemLabelStrc * __fastcall ClearLabelName(struct D2GroundItemLabelStrc * pLabel);
 void StaticInitGaGroundItemLabels();
 void StaticInitUnknown1();

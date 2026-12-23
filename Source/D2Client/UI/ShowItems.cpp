@@ -408,4 +408,19 @@ void StaticFiniUnknown1() {
 
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// The area DrawAltItems selects by.
+bool IsPointerOnLabel(const D2UnitStrc* pItem) {
+    const int nMouseX = Cursor::GetMouseX();
+    const int nMouseY = Cursor::GetMouseY();
+    for (int i = 0; i < gItemDrawFlags; i++) {
+      const D2GroundItemLabelStrc& tLabel = gaGroundItemLabels[i];
+      if (tLabel.pItem == pItem && nMouseX >= tLabel.nLeft && nMouseX <= tLabel.nRight && nMouseY >= tLabel.nTop && nMouseY <= tLabel.nBottom + 4) {
+        return true;
+      }
+    }
+    return false;
+}
+#endif
+
 } // namespace D2Client::UI::ShowItems
