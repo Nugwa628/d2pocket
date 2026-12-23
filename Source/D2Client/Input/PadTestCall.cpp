@@ -2385,6 +2385,9 @@ std::string Panels() {
     if (UI::Text::IsScrollingTextActive()) {
         Add(s, "%sspeech", s.empty() ? "" : ",");
     }
+    if (UI::npcmenu::gNpcMenuState.pMercListDialog) {  // the list of mercenaries for hire sets no flag
+        Add(s, "%smerclist", s.empty() ? "" : ",");
+    }
     if (UI::npcmenu::gNpcMenuState.eNpcUiState != NPCUI_NONE) {
         Add(s, "%snpcui=%d", s.empty() ? "" : ",", (int)UI::npcmenu::gNpcMenuState.eNpcUiState);
     }
