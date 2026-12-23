@@ -31,6 +31,9 @@ struct Touch {
     PointerStep aSteps[32];
     int nSteps;
     bool bMoved;      // the pointer is where aSteps[0] acts, since the step before
+    uint64_t nMovedMs;
+    bool bSeen;       // the game has the move
+    uint32_t nSeenFrames;  // the frames drawn before it had
     bool bOpen;       // the last press taken from the logic has had no release yet
     bool bDown;       // the game has the press
     bool bLost;       // the press was ended for the finger, which counts for nothing until it lifts
@@ -47,13 +50,16 @@ struct Touch {
     uint32_t nFrames;     // NoteFrameDrawn
 };
 
+// How long a press waits for a drawn frame.
+constexpr uint64_t kFrameWaitMs = 250;
+
 Touch& T() {
     static Touch t = {CreateTouchLogic()};
     return t;
 }
 
-// The game reads what is under the cursor once a frame, after this step and after the window messages of the one before: a press in the step
-// after its move is the first that finds it.
+// The game reads what is under the cursor once a frame, after this step and after the window messages of the one before: a click in the step
+// after its move is the first that finds it. A press in the world waits for a drawn frame too (IsPressDue).
 void Queue(PointerAct eAct, float fX, float fY) {
     Touch& t = T();
     // The last place is kept for the release of a press.
@@ -127,18 +133,31 @@ bool TakePointer(const TouchPointer& tPointer) {
     return !t.bLost;
 }
 
-void StepPointerFinger(const TouchPointer& tPointer) {
+// Whether a frame was drawn since the game had the move: item labels are found only while they are drawn, and steps come faster than frames.
+bool IsPressDue(uint64_t nNowMs) {
+    Touch& t = T();
+    if (!t.bSeen) {
+        t.bSeen = true;
+        t.nSeenFrames = t.nFrames;
+    }
+    return !t.nFrames || t.nFrames != t.nSeenFrames || nNowMs - t.nMovedMs >= kFrameWaitMs;
+}
+
+void StepPointerFinger(const TouchPointer& tPointer, uint64_t nNowMs) {
     Touch& t = T();
     const bool bFinger = TakePointer(tPointer);
-    const bool bActed = t.nSteps > 0 && (t.bMoved || t.aSteps[0].eAct == kActRelease);
+    const bool bActed =
+        t.nSteps > 0 && (t.aSteps[0].eAct == kActRelease || (t.bMoved && (t.aSteps[0].eAct != kActPress || IsPressDue(nNowMs))));
     if (bActed) {
         const PointerStep tStep = t.aSteps[0];
         TakeStep();
         Act(tStep);
     }
-    if (t.nSteps > 0 && t.aSteps[0].eAct != kActRelease) {
+    if (t.nSteps > 0 && t.aSteps[0].eAct != kActRelease && !t.bMoved) {
         SetPointer(t.aSteps[0].fX, t.aSteps[0].fY);
         t.bMoved = true;
+        t.nMovedMs = nNowMs;
+        t.bSeen = false;
         t.bTap = t.aSteps[0].eAct == kActClick;
     } else if (t.nSteps == 0 && bFinger && !tPointer.bReleased) {
         SetPointer(t.fX, t.fY);
@@ -274,7 +293,7 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
         }
         return;
     }
-    StepPointerFinger(tPointer);
+    StepPointerFinger(tPointer, nNowMs);
 }
 
 int GetTouchControls(TouchControl* pControls, int nMax) {

@@ -1634,6 +1634,53 @@ static void CheckGameFingers() {
             SettleFingers(Pad::kContextGame);
         }
     }
+
+    Begin("finger: a press taken away is marked");
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 330, 240);
+    for (int i = 0; i < 3; i++) {
+        Turn(&t);
+    }
+    Turn(&t, Pad::kContextMenu);
+    Turn(&t, Pad::kContextMenu);
+    const Logged* pUp = Find(kLUp);
+    Check(IsAt(kLUp, 321, 0) && pUp && (pUp->wParam & Pad::kOwnCancelFlag), "and let go at the top, off everything");
+    Finger(SDL_EVENT_FINGER_UP, 1, 330, 240);
+    SettleFingers(Pad::kContextGame);
+    FingerTap(330, 240);
+    int nMarked = 0;
+    for (int i = 0; i < 5; i++) {
+        Turn(&t);
+        pUp = Find(kLUp);
+        nMarked += pUp ? 1 + 10 * ((pUp->wParam & Pad::kOwnCancelFlag) != 0) : 0;
+    }
+    Check(nMarked == 1, "a finger that lifts is not");
+
+    // Last: from the first drawn frame on, every press waits for one.
+    Begin("finger: a press waits for a drawn frame");
+    Pad::NoteFrameDrawn();
+    FingerTap(330, 240);
+    Turn(&t);
+    Pad::NoteFrameDrawn();  // under way before the game had the move
+    for (int i = 0; i < 5; i++) {
+        Turn(&t);
+        Check(CountButtons() == 0 && Pad::IsTouchPointerDown(), "none yet, and the pointer stays though the finger has lifted");
+    }
+    Pad::NoteFrameDrawn();
+    Turn(&t);
+    Turn(&t);
+    Check(IsAt(kLDown, 330, 240), "then the press");
+    Turn(&t);
+    Check(IsAt(kLUp, 330, 240) && !Pad::IsTouchPointerDown(), "and the release");
+    FingerTap(400, 200);
+    Turn(&t);
+    Turn(&t);
+    Turn(&t);
+    Check(CountButtons() == 0, "the next one waits again");
+    s_nAheadMs += 250;
+    Turn(&t);
+    Turn(&t);
+    Check(IsAt(kLDown, 400, 200), "250 ms at most");
+    SettleFingers(Pad::kContextGame);
 }
 
 static void CheckMenuFingers() {
