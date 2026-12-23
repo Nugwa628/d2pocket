@@ -36,6 +36,10 @@ namespace {
 namespace Pad = Win32Posix::Pad;
 
 constexpr int kMaxFrames = 4;
+// The hints' row, below every control of the menus, and their places either side of the middle.
+constexpr int kHintAboveBottom = 11;
+constexpr int kSelectHintLeft = 60;
+constexpr int kBackHintRight = 40;
 constexpr int kVkEscape = 0x1B;
 constexpr uint16_t kExitGameString = 0x13F5;  // "Exit Diablo II", on the main menu's button alone
 constexpr uint16_t kCancelString = 0x13EF;
@@ -602,6 +606,22 @@ bool EscapeQuits(const D2ControlStrc* pEscape) {
     return pEscape && HasLabel(pEscape, kExitGameString);
 }
 
+// Whether B does something here, as StepBack has it: an Escape that does not quit, or without one a box's only No or Cancel, or only button.
+bool BackActs() {
+    if (const D2ControlStrc* pEscape = EscapeButton()) {
+        return !EscapeQuits(pEscape);
+    }
+    int nButtons = 0;
+    int nRefusals = 0;
+    for (const D2ControlStrc* pControl = Src::D2WinMain::pFormImage; pControl; pControl = pControl->pNext) {
+        if (pControl->neD2FormType == FORM_Button && IsUsable(pControl)) {
+            nButtons++;
+            nRefusals += IsRefusal(pControl);
+        }
+    }
+    return nButtons == 1 || nRefusals == 1;
+}
+
 // B is Escape, but it never quits the game, and in a box without a key for it it clicks the only No or Cancel, or the only button.
 void StepBack(Pad::Intent* pIntent) {
     if (!(pIntent->nPressed & kBacks)) {
@@ -639,6 +659,19 @@ void StepTextEntry() {
 
 }  // namespace
 
+int ListHints(Pad::Hint (&aHints)[kMaxHints]) {
+    int nWidth = 0;
+    int nHeight = 0;
+    D2gfx::D2GFX::GetScreenSize(&nWidth, &nHeight);
+    const int nY = nHeight - kHintAboveBottom;
+    int nHints = 0;
+    aHints[nHints++] = {Pad::kCmdMenuSelect, nWidth / 2 - kSelectHintLeft, nY, "Select"};
+    if (BackActs()) {
+        aHints[nHints++] = {Pad::kCmdMenuBack, nWidth / 2 + kBackHintRight, nY, "Back"};
+    }
+    return nHints;
+}
+
 void Frame() {
     const uint64_t nNowMs = Pad::NowMs();
     Pad::Intent tIntent;
@@ -646,6 +679,8 @@ void Frame() {
     StepTextEntry();
     const bool bRemap = Pad::IsRemapScreenOpen();
     Pad::SetBackQuits(!bRemap && EscapeQuits(EscapeButton()));  // while the remapping screen is open, Escape closes that
+    Pad::Hint aHints[kMaxHints];
+    Pad::SetHints(aHints, bRemap ? 0 : ListHints(aHints));
     if (bRemap) {
         gTap.pFrame = nullptr;
         Pad::StepRemapScreen(tIntent, nNowMs);

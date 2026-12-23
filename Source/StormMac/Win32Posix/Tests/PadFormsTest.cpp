@@ -750,6 +750,54 @@ static void TestAndroidBack() {
     CHECK(PressAndroidBack() == 1, "the frames of the remapping screen say it does not quit");
 }
 
+// The hints of the screen: Select, Back where B does something, in a row below every control.
+static void CheckHints(bool bBack, const char* szScreen) {
+    Pad::Hint aHints[D2Win::PadForms::kMaxHints];
+    const int nHints = D2Win::PadForms::ListHints(aHints);
+    bool bGood = nHints == (bBack ? 2 : 1) && aHints[0].eCommand == Pad::kCmdMenuSelect && !strcmp(aHints[0].szText, "Select");
+    if (bGood && bBack) {
+        bGood = aHints[1].eCommand == Pad::kCmdMenuBack && !strcmp(aHints[1].szText, "Back") && aHints[1].nX > aHints[0].nX;
+    }
+    for (int i = 0; bGood && i < nHints; i++) {
+        bGood = aHints[i].nY + 11 == kHeight && aHints[i].nX > 0 && aHints[i].nX < kWidth;
+        for (const D2ControlStrc* pControl = WinMain_::pFormsList; pControl; pControl = pControl->pNext) {
+            bGood = bGood && pControl->dwPosY <= aHints[i].nY - 11;
+        }
+    }
+    CHECK(bGood, szScreen);
+}
+
+static void TestHints() {
+    ClearForms();
+    CheckHints(false, "no controls, as on the title screen: Select alone");
+
+    MainMenu();
+    CheckHints(false, "the main menu, where B does nothing: Select alone");
+
+    ListScreen();
+    CheckHints(true, "the character list: Select and Back");
+
+    OpenYesNo();
+    CheckHints(true, "a box with a key for No: Back");
+
+    ClearForms();
+    WinMain_::pFormImage = AddBoxImage();
+    Add(kNo, 280, 337, 0, 0, 0x13EF);
+    Add(kYes, 420, 337, 0, 0, 0x13EE);
+    CheckHints(true, "a box without a key but with a Cancel: Back");
+
+    ClearForms();
+    WinMain_::pFormImage = AddBoxImage();
+    Add(kOk, 351, 337);
+    CheckHints(true, "a box with one button: Back");
+
+    ClearForms();
+    WinMain_::pFormImage = AddBoxImage();
+    Add(kNo, 280, 337);
+    Add(kYes, 420, 337);
+    CheckHints(false, "a box B cannot answer: Select alone");
+}
+
 // The hardcore box of the creation screen: Cancel and OK, no keys (UIMenuAreYouSureToCreateHardcoreCharacter); labels and order vary.
 static int s_nNoLabel, s_nYesLabel;
 static bool s_bYesFirst;
@@ -1109,6 +1157,7 @@ int RunFormsTests() {
     AttachPad();
     TestMouse();
     TestAndroidBack();
+    TestHints();
     TestCancelPoints();
     TestHookCall();
     char szIni[sizeof(szInstall) + 32];
