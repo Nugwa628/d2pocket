@@ -68,16 +68,23 @@ void Frame() {
 
     const Pad::Context eContext = GetContext();
     const uint64_t nNowMs = Pad::NowMs();
+    const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    const bool bPlaying = pPlayer && GAME::Game::ServerLoadingComplete && !GAME::Game::GetExitFlag3();
+    PublishTouch(bPlaying);
     Pad::Intent tIntent;
     Pad::ReadIntent(eContext, nNowMs, &tIntent);
     StepLabels(tIntent);
 
-    const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
-    const bool bPlaying = pPlayer && GAME::Game::ServerLoadingComplete && !GAME::Game::GetExitFlag3();
     const Scene tScene = {bPlaying, bPlaying && IsDying(pPlayer), bPlaying ? static_cast<int>(pPlayer->nAct) : -1, eContext, tIntent.eDevice};
     if (!bPlaying || tScene.bPlaying != s_tScene.bPlaying || tScene.bDead != s_tScene.bDead || tScene.nAct != s_tScene.nAct ||
         tScene.eContext != s_tScene.eContext || tScene.eDevice != s_tScene.eDevice) {
         ReleaseActions();
+    }
+    if (!bPlaying && s_tScene.bPlaying) {
+        // Nothing held or waiting goes on in the front end. ReleasePointer first: it lets go where nothing takes the click, ResetTouch where the finger is.
+        Pad::ReleasePointer();
+        Pad::ResetTouch();
+        Pad::ResetPad();
     }
     if (eContext != s_tScene.eContext) {
         s_bPointerWaits = eContext == Pad::kContextMenu;
