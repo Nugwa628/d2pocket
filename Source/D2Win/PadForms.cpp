@@ -87,8 +87,9 @@ struct Screen {
     uint64_t nForms;
     uint64_t nPopup;
     uint64_t nHoldUntilMs;  // no clicks before this
-    bool bPushing;          // the stick or the D-pad was used in the last step
-    bool bOldPush;          // it has been since before the change, in a modal box since before clicks count: no answer to what the screen shows
+    // The stick and the D-pad each on its own: a worn stick that never rests must not take the D-pad with it.
+    bool bStick, bDpad;        // used in the last step
+    bool bOldStick, bOldDpad;  // since before the change, in a modal box since before clicks count: no answer to what the screen shows
 };
 
 Screen gScreen;
@@ -516,18 +517,20 @@ bool StepScreen(const Pad::Intent& tIntent, uint64_t nNowMs) {
     const bool bNewForms = gScreen.bKnown && nForms != gScreen.nForms;
     if (bNewForms || (gScreen.bKnown && nPopup != gScreen.nPopup)) {
         gScreen.nHoldUntilMs = nNowMs + kNewScreenMs;
-        gScreen.bOldPush = gScreen.bPushing;
+        gScreen.bOldStick = gScreen.bStick;
+        gScreen.bOldDpad = gScreen.bDpad;
         gTap.pFrame = nullptr;
     }
     gScreen.bKnown = true;
     gScreen.nForms = nForms;
     gScreen.nPopup = nPopup;
-    gScreen.bPushing = tIntent.fMoveX != 0 || tIntent.fMoveY != 0 || ((tIntent.nDown | tIntent.nPressed) & kDirections);
-    gScreen.bOldPush = gScreen.bOldPush && gScreen.bPushing;
-    if (Src::D2WinMain::pFormImage) {
-        // A slip here could go from No to Yes: a push neither ends the time nor counts when it began in it.
-        gScreen.bOldPush = gScreen.bPushing && (gScreen.bOldPush || nNowMs < gScreen.nHoldUntilMs);
-    } else if (gScreen.bPushing && !gScreen.bOldPush) {
+    // In a modal box a slip could go from No to Yes: a push neither ends the time nor counts when it began in it.
+    const bool bHeldBack = Src::D2WinMain::pFormImage && nNowMs < gScreen.nHoldUntilMs;
+    gScreen.bStick = tIntent.fMoveX != 0 || tIntent.fMoveY != 0;
+    gScreen.bDpad = ((tIntent.nDown | tIntent.nPressed) & kDirections) != 0;
+    gScreen.bOldStick = gScreen.bStick && (gScreen.bOldStick || bHeldBack);
+    gScreen.bOldDpad = gScreen.bDpad && (gScreen.bOldDpad || bHeldBack);
+    if (!Src::D2WinMain::pFormImage && ((gScreen.bStick && !gScreen.bOldStick) || (gScreen.bDpad && !gScreen.bOldDpad))) {
         gScreen.nHoldUntilMs = 0;
     }
     return bNewForms && Src::D2WinMain::pFormImage;
@@ -635,8 +638,10 @@ void Frame() {
         if (nNowMs < gScreen.nHoldUntilMs) {
             tIntent.nPressed &= ~kClicks;
         }
-        if (Src::D2WinMain::pFormImage && gScreen.bOldPush) {
+        if (Src::D2WinMain::pFormImage && gScreen.bOldDpad) {
             tIntent.nPressed &= ~kDirections;
+        }
+        if (Src::D2WinMain::pFormImage && gScreen.bOldStick) {
             tIntent.fMoveX = tIntent.fMoveY = 0;
         }
     } else {

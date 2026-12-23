@@ -829,6 +829,24 @@ static void TestSlip(void (*pfnOpen)()) {
     CHECK(Pressed(kYes) == 1 && !Pressed(kNo), "and A presses it");
 }
 
+// A worn stick that rests just past its dead zone hardly moves the pointer; it must not take the D-pad with it in a box.
+static void TestDrift(void (*pfnOpen)()) {
+    const int nNoX = pfnOpen == OpenYesNo ? 330 : 331;
+    OpenForSlip(pfnOpen);
+    Tilt(0.23f);
+    PointAt(480, 513);
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    Wait(120);
+    Tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    CHECK(WinMain_::pFormImage && PointerIsAt(nNoX, 322), "with a drifting stick an early Right does nothing");
+    Wait(520);
+    Tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    CHECK(PointerIsAt(nNoX + 140, 322), "and one after the time goes to Yes");
+    Tap(SDL_GAMEPAD_BUTTON_SOUTH);
+    CHECK(Pressed(kYes) == 1 && !Pressed(kNo), "which A presses");
+    Tilt(0);
+}
+
 // The pointer on kOther, a button that acts on the release.
 static void OtherScreen() {
     ListScreen();
@@ -1013,6 +1031,8 @@ int RunFormsTests() {
     TestRefusal();
     TestSlip(OpenYesNo);
     TestSlip(OpenKeyless);
+    TestDrift(OpenYesNo);
+    TestDrift(OpenKeyless);
     TestAfterHotkey();
     TestRelease(SDL_GAMEPAD_BUTTON_SOUTH);
     AttachPad();
