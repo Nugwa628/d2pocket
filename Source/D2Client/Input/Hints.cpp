@@ -11,6 +11,7 @@
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
+#include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Common/D2Common.globals.h"
 #include "Source/D2Common/Skills/Skills.h"
@@ -30,8 +31,10 @@ constexpr int kRowAbovePanel = 11;
 constexpr int kRowAboveBottom = 78;
 constexpr int kLabelWidth = 30;
 constexpr int kMenuLabelWidth = 54;  // a word in a frame
+constexpr int kBarLabelWidth = 36;   // LB and RB
 constexpr int kLetterWidth = 7;
 constexpr int kRowGap = 18;
+constexpr int kLongRowGap = 10;  // in a row with LB and RB, which is as wide as the strip
 
 // The hints under way.
 struct HintList {
@@ -105,7 +108,8 @@ struct RowHint {
 };
 
 int LabelRoom(const RowHint& tHint) {
-    return tHint.eCommand == Pad::kCmdMenuClose ? kMenuLabelWidth : kLabelWidth;
+    const bool bBar = tHint.eCommand == Pad::kCmdMenuPrevTab || tHint.eCommand == Pad::kCmdMenuNextTab;
+    return tHint.eCommand == Pad::kCmdMenuClose ? kMenuLabelWidth : bBar ? kBarLabelWidth : kLabelWidth;
 }
 
 int RowWidth(const RowHint& tHint) {
@@ -113,9 +117,10 @@ int RowWidth(const RowHint& tHint) {
 }
 
 void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
-    int nWidth = kRowGap * (nRow - 1);
+    const int nGap = pRow[nRow - 1].eCommand == Pad::kCmdMenuNextTab ? kLongRowGap : kRowGap;
+    int nWidth = 0;
     for (int i = 0; i < nRow; i++) {
-        nWidth += RowWidth(pRow[i]);
+        nWidth += RowWidth(pRow[i]) + (i + 1 == nRow ? 0 : *pRow[i].szText ? nGap : 0);
     }
     int nX = (UI::ui::ScreenSizeX - nWidth) / 2, nY = UI::Inv::ScreenSizeY - kRowAboveBottom;
     if (const uint32_t nBorder = UI::Path::DrawGetTypeOfBorder()) {  // 1: a panel on the right, 2: on the left, 3: on both
@@ -127,24 +132,30 @@ void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
         if (Pad::Hint* pHint = AddHint(pList, pRow[i].eCommand, nX + LabelRoom(pRow[i]) / 2, nY)) {
             SetText(pHint, pRow[i].szText);
         }
-        nX += RowWidth(pRow[i]) + kRowGap;
+        nX += RowWidth(pRow[i]) + (*pRow[i].szText ? nGap : 0);
     }
 }
 
-// Panels, boxes and the Esc menu.
+// Panels, boxes and the Esc menu. LB and RB come last: they walk the four panels of the ring and their tabs, and the waypoint's tabs.
 void ListMenuHints(HintList* pList) {
-    static constexpr RowHint kPlain[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuBack, "Back"}};
-    static constexpr RowHint kItems[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuUse, "Use"}, {Pad::kCmdMenuBack, "Close"}};
-    static constexpr RowHint kHeld[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuClose, "Close"}};  // B closes nothing now
-    const bool bItems = !UI::ui::GetUIFlag(UI_NPCSHOP) && !UI::ui::GetUIFlag(UI_ESCMENU) && !UI::Dialog::GetDialogCounter() &&
-                        (UI::ui::GetUIFlag(UI_INVENTORY) || UI::ui::GetUIFlag(UI_STASH) || UI::ui::GetUIFlag(UI_CUBE));
-    if (!bItems) {
-        ListRow(pList, kPlain, 2);
-    } else if (Cursor::GetCursorItem()) {
-        ListRow(pList, kHeld, 2);
-    } else {
-        ListRow(pList, kItems, 3);
+    static constexpr RowHint kPlain[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuBack, "Back"}, {Pad::kCmdMenuPrevTab, ""},
+                                         {Pad::kCmdMenuNextTab, "Page"}};
+    static constexpr RowHint kItems[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuUse, "Use"}, {Pad::kCmdMenuBack, "Close"},
+                                         {Pad::kCmdMenuPrevTab, ""}, {Pad::kCmdMenuNextTab, "Page"}};
+    static constexpr RowHint kHeld[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuClose, "Close"}};  // B, LB and RB do nothing now
+    const auto IsOpen = [](eD2UIvars eScreen) { return UI::ui::GetUIFlag(eScreen) != 0; };
+    const bool bAlone = !IsOpen(UI_NPCSHOP) && !IsOpen(UI_ESCMENU) && !UI::Dialog::GetDialogCounter() && !UI::Text::IsScrollingTextActive();
+    const bool bChest = IsOpen(UI_STASH) || IsOpen(UI_CUBE);
+    if (bAlone && (bChest || IsOpen(UI_INVENTORY))) {
+        if (Cursor::GetCursorItem()) {
+            ListRow(pList, kHeld, 2);
+        } else {
+            ListRow(pList, kItems, bChest ? 3 : 5);
+        }
+        return;
     }
+    const bool bPages = bAlone && (IsOpen(UI_STATSCREEN) || IsOpen(UI_SKILLTREE) || IsOpen(UI_QUESTSCREEN) || IsOpen(UI_WAYPOINT));
+    ListRow(pList, kPlain, bPages ? 4 : 2);
 }
 
 }  // namespace
