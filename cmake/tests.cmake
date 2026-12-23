@@ -64,9 +64,26 @@ endfunction()
 # cmake/linux-modern.cmake): every one of these that the platform defined, as a `unit` test.
 # d2_bink_test needs .bik movies (REDIVIVUS_TEST_BIK_DIR) and reports skipped without them.
 function(d2_add_layer_tests)
+    # d2_phone_setup_test  getting the game files from a PC (PhoneSetup.h), over sockets on this machine.
+    if(COMMAND d2_win32posix_setup AND NOT CMAKE_HOST_WIN32)
+        set(_setup_dir "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix")
+        find_package(Threads REQUIRED)
+        add_executable(d2_phone_setup_test EXCLUDE_FROM_ALL
+            "${_setup_dir}/Tests/PhoneSetupTest.cpp"
+            "${_setup_dir}/PhoneSetupServer.cpp"
+            "${_setup_dir}/PhoneSetupFiles.cpp"
+            "${_setup_dir}/PhoneSetupPage.cpp"
+            "${_setup_dir}/PhoneSetupSaves.cpp")
+        if(EXISTS "${_setup_dir}/Tests/PhoneSetupSavesTest.cpp")
+            target_sources(d2_phone_setup_test PRIVATE "${_setup_dir}/Tests/PhoneSetupSavesTest.cpp")
+            target_compile_definitions(d2_phone_setup_test PRIVATE D2_PHONE_SETUP_SAVES_TEST=1)
+        endif()
+        d2_win32posix_setup(d2_phone_setup_test)
+        target_link_libraries(d2_phone_setup_test PRIVATE Threads::Threads)
+    endif()
     foreach(_t d2_win32posix_test d2_win32posix_crt_test d2_mpqdir_test d2_smem_test d2_fogmem_test
                d2_scomp_test d2_unicode_format_test d2_sockets_test d2_directsound_test d2_uni_test
-               d2_user_test d2_pad_test)
+               d2_user_test d2_pad_test d2_phone_setup_test)
         if(TARGET ${_t})
             d2_add_test(${_t} ${_t})
         endif()

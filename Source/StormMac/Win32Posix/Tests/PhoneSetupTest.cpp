@@ -1,0 +1,1623 @@
+// The PC setup's server and files, over real sockets on this machine, with a clock and a free space of its own.
+// Arguments: the names of the tests to run; none runs all, and the characters' tests too.
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+
+#include <arpa/inet.h>
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/resource.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <set>
+#include <string>
+#include <thread>
+#include <type_traits>
+#include <vector>
+
+#if defined(D2_PHONE_SETUP_SAVES_TEST)
+int PhoneSetupSavesTests();
+#endif
+#if !defined(MSG_NOSIGNAL)
+#define MSG_NOSIGNAL 0
+#endif
+
+using namespace PhoneSetup;
+
+namespace {
+
+int g_nChecks;
+int g_nFailures;
+
+bool Check(bool bOk, int nLine, const std::string& sWhat) {
+    g_nChecks++;
+    if (!bOk) {
+        printf("FAIL %s:%d: %s\n", __FILE__, nLine, sWhat.c_str());
+        g_nFailures++;
+    }
+    return bOk;
+}
+#define CHECK(bCondition) Check((bCondition), __LINE__, #bCondition)
+
+template <class A, class B>
+std::string Text(const A& tGot, const B& tWant) {
+    if constexpr (std::is_arithmetic_v<A>) {
+        return std::to_string(tGot) + ", not " + std::to_string(tWant);
+    } else {
+        return std::string(tGot) + ", not " + std::string(tWant);
+    }
+}
+#define CHECK_IS(tGot, tWant)                                                            \
+    do {                                                                                 \
+        const auto tIs = (tGot);                                                         \
+        Check(tIs == (tWant), __LINE__, std::string(#tGot " is ") + Text(tIs, (tWant))); \
+    } while (0)
+
+// For what the server does by itself, at its next tick.
+bool Soon(const std::function<bool()>& pfnTrue) {
+    for (int i = 0; i < 1000; i++) {
+        if (pfnTrue()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+}
+
+bool Has(const std::string& s, const std::string& sPart) { return s.find(sPart) != std::string::npos; }
+
+std::string Address(int a, int b, int c, int d) {
+    return std::to_string(a) + "." + std::to_string(b) + "." + std::to_string(c) + "." + std::to_string(d);
+}
+uint32_t Number(int a, int b, int c, int d) {
+    return static_cast<uint32_t>(a) << 24 | static_cast<uint32_t>(b) << 16 | static_cast<uint32_t>(c) << 8 |
+           static_cast<uint32_t>(d);
+}
+std::string Here() { return Address(127, 0, 0, 1); }
+
+// ---- files ----
+
+void WriteFile(const std::string& sPath, const std::string& sData) {
+    FILE* pFile = fopen(sPath.c_str(), "wb");
+    if (!Check(pFile != nullptr, __LINE__, "can't write " + sPath)) {
+        return;
+    }
+    fwrite(sData.data(), 1, sData.size(), pFile);
+    fclose(pFile);
+}
+
+std::string ReadFile(const std::string& sPath) {
+    std::string sData;
+    if (FILE* pFile = fopen(sPath.c_str(), "rb")) {
+        char aPiece[65536];
+        for (size_t n; (n = fread(aPiece, 1, sizeof(aPiece), pFile)) > 0;) {
+            sData.append(aPiece, n);
+        }
+        fclose(pFile);
+    }
+    return sData;
+}
+
+bool Exists(const std::string& sPath) { return access(sPath.c_str(), F_OK) == 0; }
+
+std::set<std::string> Names(const std::string& sDir) {
+    std::set<std::string> aNames;
+    if (DIR* pDir = opendir(sDir.c_str())) {
+        while (const dirent* p = readdir(pDir)) {
+            if (strcmp(p->d_name, ".") != 0 && strcmp(p->d_name, "..") != 0) {
+                aNames.insert(p->d_name);
+            }
+        }
+        closedir(pDir);
+    }
+    return aNames;
+}
+
+void RemoveTree(const std::string& sDir) {
+    for (const std::string& sName : Names(sDir)) {
+        const std::string sPath = sDir + "/" + sName;
+        struct stat tStat;
+        if (lstat(sPath.c_str(), &tStat) == 0 && S_ISDIR(tStat.st_mode)) {
+            RemoveTree(sPath);
+        } else {
+            unlink(sPath.c_str());
+        }
+    }
+    rmdir(sDir.c_str());
+}
+
+void Put32(std::string* ps, size_t nAt, uint32_t n) {
+    for (int i = 0; i < 4; i++) {
+        (*ps)[nAt + static_cast<size_t>(i)] = static_cast<char>(n >> (8 * i));
+    }
+}
+
+// A made-up archive: the header, nSize - 32 - 512 bytes of nothing in particular, 16 hash entries, 16 blocks.
+std::string MakeArchive(size_t nSize, unsigned nSeed, uint32_t nBlockIndex = 0xFFFFFFFFu) {
+    std::string s(nSize, '\0');
+    unsigned nNext = nSeed;
+    for (char& c : s) {
+        nNext = nNext * 1103515245u + 12345u;
+        c = static_cast<char>(nNext >> 16);
+    }
+    const uint32_t nHashAt = static_cast<uint32_t>(nSize - 512);
+    memcpy(&s[0], "MPQ\x1a", 4);
+    Put32(&s, 4, 32);
+    Put32(&s, 8, static_cast<uint32_t>(nSize));
+    Put32(&s, 12, 3u << 16);
+    Put32(&s, 16, nHashAt);
+    Put32(&s, 20, nHashAt + 256);
+    Put32(&s, 24, 16);
+    Put32(&s, 28, 16);
+    uint32_t aCrypt[0x500], nState = 0x00100001;
+    for (int nColumn = 0; nColumn < 0x100; nColumn++) {
+        for (int nRow = 0; nRow < 5; nRow++) {
+            nState = (nState * 125 + 3) % 0x2AAAAB;
+            const uint32_t nHigh = (nState & 0xFFFF) << 16;
+            nState = (nState * 125 + 3) % 0x2AAAAB;
+            aCrypt[nRow * 0x100 + nColumn] = nHigh | (nState & 0xFFFF);
+        }
+    }
+    uint32_t nKey = 0xC3AF3770u, nMix = 0xEEEEEEEEu;
+    for (uint32_t i = 0; i < 64; i++) {
+        const uint32_t nPlain = i % 4 == 3 ? nBlockIndex : 0xFFFFFFFFu;
+        nMix += aCrypt[0x400 + (nKey & 0xFF)];
+        Put32(&s, nHashAt + i * 4, nPlain ^ (nKey + nMix));
+        nKey = ((~nKey << 21) + 0x11111111u) | (nKey >> 11);
+        nMix = nPlain + nMix + (nMix << 5) + 3;
+    }
+    return s;
+}
+
+// ---- a client ----
+
+struct Reply {
+    int nCode = 0;  // 0: closed without an answer
+    std::string sHead;
+    std::string sBody;
+    bool bClosed = false;  // the server closed the connection after it
+};
+
+class Client {
+public:
+    explicit Client(int nPort, const std::string& sFrom = "", const std::string& sTo = Here()) {
+        m_nFd = socket(AF_INET, SOCK_STREAM, 0);
+        fcntl(m_nFd, F_SETFD, FD_CLOEXEC);
+#if defined(SO_NOSIGPIPE)
+        const int nOn = 1;
+        setsockopt(m_nFd, SOL_SOCKET, SO_NOSIGPIPE, &nOn, sizeof(nOn));
+#endif
+        sockaddr_in tTo = {};
+        tTo.sin_family = AF_INET;
+        if (!sFrom.empty()) {
+            inet_pton(AF_INET, sFrom.c_str(), &tTo.sin_addr);
+            m_bBound = bind(m_nFd, reinterpret_cast<sockaddr*>(&tTo), sizeof(tTo)) == 0;
+        }
+        inet_pton(AF_INET, sTo.c_str(), &tTo.sin_addr);
+        tTo.sin_port = htons(static_cast<uint16_t>(nPort));
+        m_bConnected = m_bBound && connect(m_nFd, reinterpret_cast<sockaddr*>(&tTo), sizeof(tTo)) == 0;
+    }
+    Client(const Client&) = delete;
+    Client& operator=(const Client&) = delete;
+    ~Client() { Close(); }
+
+    bool Connected() const { return m_bConnected; }
+    bool Bound() const { return m_bBound; }
+    void Close() {
+        if (m_nFd >= 0) {
+            close(m_nFd);
+            m_nFd = -1;
+        }
+    }
+
+    bool Send(const std::string& s) {
+        size_t nAt = 0;
+        while (nAt < s.size()) {
+            const ssize_t n = send(m_nFd, s.data() + nAt, s.size() - nAt, MSG_NOSIGNAL);
+            if (n < 0 && errno == EINTR) {
+                continue;
+            }
+            if (n <= 0) {
+                return false;
+            }
+            nAt += static_cast<size_t>(n);
+        }
+        return true;
+    }
+
+    // Whether the server closes it, with or without bytes before that.
+    bool IsClosed(int nWaitMs = 3000) {
+        while (Fill(nWaitMs)) {
+        }
+        return m_bEnd;
+    }
+
+    Reply Read() {
+        Reply t;
+        size_t nHead;
+        do {
+            while ((nHead = m_sIn.find("\r\n\r\n")) == std::string::npos) {
+                if (!Fill(5000)) {
+                    t.bClosed = m_bEnd;
+                    return t;
+                }
+            }
+            t.sHead = m_sIn.substr(0, nHead + 2);
+            m_sIn.erase(0, nHead + 4);
+            t.nCode = atoi(t.sHead.c_str() + 9);
+        } while (t.nCode == 100);
+        const size_t nAt = t.sHead.find("Content-Length: ");
+        const size_t nLength = nAt == std::string::npos ? 0 : static_cast<size_t>(atoll(t.sHead.c_str() + nAt + 16));
+        while (m_sIn.size() < nLength && Fill(5000)) {
+        }
+        t.sBody = m_sIn.substr(0, nLength);
+        m_sIn.erase(0, nLength);
+        t.bClosed = Has(t.sHead, "Connection: close");
+        return t;
+    }
+
+private:
+    bool Fill(int nWaitMs) {
+        pollfd tPoll = {m_nFd, POLLIN, 0};
+        char aPiece[65536];
+        if (poll(&tPoll, 1, nWaitMs) <= 0) {
+            return false;
+        }
+        const ssize_t n = recv(m_nFd, aPiece, sizeof(aPiece), 0);
+        if (n <= 0) {
+            m_bEnd = true;
+            return false;
+        }
+        m_sIn.append(aPiece, static_cast<size_t>(n));
+        return true;
+    }
+
+    int m_nFd = -1;
+    bool m_bBound = true;
+    bool m_bConnected = false;
+    bool m_bEnd = false;
+    std::string m_sIn;
+};
+
+// ---- a phone ----
+
+struct Phone {
+    std::string sDir;
+    std::atomic<int64_t> nNow{1000000};
+    std::atomic<int64_t> nFree{100000000000};
+    Config tConfig;
+    Server tServer;
+    std::string sToken;
+
+    explicit Phone(bool bStart = true) {
+        const char* szTemp = getenv("TMPDIR");
+        std::string sMake = std::string(szTemp && *szTemp ? szTemp : "/tmp") + "/phonesetup.XXXXXX";
+        CHECK(mkdtemp(&sMake[0]) != nullptr);
+        sDir = sMake;
+        for (const char* sz : {"/data", "/save", "/backup"}) {
+            mkdir((sDir + sz).c_str(), 0755);
+        }
+        tConfig.sDataDir = sDir + "/data";
+        tConfig.sSaveDir = sDir + "/save";
+        tConfig.sBackupDir = sDir + "/backup";
+        tConfig.sAddress = Here();
+        tConfig.nPort = 0;
+        tConfig.pfnNowMs = [this] { return nNow.load(); };
+        tConfig.pfnFreeBytes = [this](const std::string&) { return nFree.load(); };
+        if (bStart) {
+            CHECK(tServer.Start(tConfig));
+        }
+    }
+    ~Phone() {
+        tServer.Stop();
+        RemoveTree(sDir);
+    }
+
+    std::string Data(const std::string& sName) const { return tConfig.sDataDir + "/" + sName; }
+    void PutAll() {
+        for (const FileInfo& tFile : kFiles) {
+            if (!tFile.bOptional) {
+                WriteFile(Data(tFile.szFile), MakeArchive(2000, 1));
+            }
+        }
+    }
+
+    std::string Authority() { return tServer.GetStatus().sAddress; }
+    int Port() {
+        const std::string s = Authority();
+        return atoi(s.c_str() + s.find(':') + 1);
+    }
+    bool Is(State eState) {
+        return Soon([&] { return tServer.GetStatus().eState == eState; });
+    }
+
+    std::string Head(const std::string& sLine, const std::string& sMore = "") {
+        const std::string sHost = Authority();
+        const bool bPost = sLine.compare(0, 4, "POST") == 0;
+        return sLine + " HTTP/1.1\r\nHost: " + sHost + "\r\n" + (bPost ? "Origin: http://" + sHost + "\r\n" : "") +
+               (sToken.empty() ? "" : "X-D2P-Token: " + sToken + "\r\n") + sMore;
+    }
+    std::string Post(const std::string& sTarget, const std::string& sBody) {
+        return Head("POST " + sTarget) + "Content-Length: " + std::to_string(sBody.size()) + "\r\n\r\n" + sBody;
+    }
+    Reply Ask(const std::string& sRaw) {
+        Client tClient(Port());
+        tClient.Send(sRaw);
+        return tClient.Read();
+    }
+    Reply Get(const std::string& sTarget) { return Ask(Head("GET " + sTarget) + "\r\n"); }
+    Reply Send(const std::string& sTarget, const std::string& sBody) { return Ask(Post(sTarget, sBody)); }
+    Reply Chunk(const std::string& sName, size_t nOffset, const std::string& sBody) {
+        return Send("/api/chunk?f=" + sName + "&o=" + std::to_string(nOffset), sBody);
+    }
+
+    std::string WrongPin() {
+        std::string s = tServer.GetStatus().sPin;
+        s[5] = s[5] == '9' ? '0' : static_cast<char>(s[5] + 1);
+        return s;
+    }
+    Reply TryPin(const std::string& sPin, const std::string& sFrom = "") {
+        Client tClient(Port(), sFrom);
+        tClient.Send(Post("/api/pin", sPin));
+        return tClient.Read();
+    }
+    bool Enter() {
+        const Reply t = TryPin(tServer.GetStatus().sPin);
+        const size_t nAt = t.sBody.find("\"token\":\"");
+        if (!Check(t.nCode == 200 && nAt != std::string::npos, __LINE__, "no token: " + t.sBody)) {
+            return false;
+        }
+        sToken = t.sBody.substr(nAt + 9, 32);
+        return true;
+    }
+    std::string Line(const std::string& sName, const std::string& sData, int nModified = 7) {
+        return sName + " " + std::to_string(sData.size()) + " " + std::to_string(nModified) + "\n";
+    }
+};
+
+int64_t Field(const std::string& sJson, const std::string& sName) {
+    const size_t nAt = sJson.find("\"" + sName + "\":");
+    return nAt == std::string::npos ? -1 : atoll(sJson.c_str() + nAt + sName.size() + 3);
+}
+
+// ---- the PIN and the token ----
+
+void TestPin() {
+    Phone t;
+    const Status tStatus = t.tServer.GetStatus();
+    CHECK(tStatus.eState == State::Waiting);
+    CHECK_IS(tStatus.sPin.size(), 6u);
+    CHECK_IS(tStatus.sPin.find_first_not_of("0123456789"), std::string::npos);
+
+    Reply r = t.TryPin(t.WrongPin());
+    CHECK_IS(r.nCode, 403);
+    CHECK_IS(r.sBody, "{\"error\":\"pin\",\"wait\":1000}");
+    // The right one, but too early: not looked at.
+    r = t.TryPin(tStatus.sPin);
+    CHECK_IS(r.nCode, 429);
+    CHECK_IS(r.sBody, "{\"error\":\"wait\",\"wait\":1000}");
+    t.nNow += 999;
+    CHECK_IS(t.TryPin(tStatus.sPin).sBody, "{\"error\":\"wait\",\"wait\":1}");
+    t.nNow += 1;
+    r = t.TryPin(tStatus.sPin);
+    CHECK_IS(r.nCode, 200);
+    CHECK_IS(r.sBody.size(), strlen("{\"token\":\"\"}") + 32);
+
+    for (const char* sz : {"", "12345", "1234567", "12345a", "12 456", " 12345", "-12345"}) {
+        CHECK_IS(t.TryPin(sz).nCode, 400);
+    }
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin).nCode, 200);
+
+    const std::string sBefore = t.tServer.GetStatus().sPin;
+    CHECK(t.tServer.Start(t.tConfig));
+    const std::string sSecond = t.tServer.GetStatus().sPin;
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(sBefore != sSecond || sSecond != t.tServer.GetStatus().sPin);
+}
+
+void TestPinDelay() {
+    Phone t;
+    const std::string sOther = Address(127, 0, 0, 2);
+    int64_t nWait = 1000;
+    for (int i = 0; i < 9; i++) {
+        const Reply r = t.TryPin(t.WrongPin());
+        CHECK_IS(r.nCode, 403);
+        CHECK_IS(Field(r.sBody, "wait"), nWait);
+        // Early tries change nothing, neither the wait nor the PIN.
+        const std::string sPin = t.tServer.GetStatus().sPin;
+        for (int n = 0; n < 6; n++) {
+            CHECK_IS(t.TryPin(t.WrongPin()).nCode, 429);
+        }
+        CHECK_IS(t.tServer.GetStatus().sPin, sPin);
+        t.nNow += nWait;
+        nWait = std::min<int64_t>(nWait * 2, 64000);
+    }
+    // Another address does not wait for this one's mistakes.
+    CHECK_IS(t.TryPin(t.WrongPin()).nCode, 403);
+    Client tOther(t.Port(), sOther);
+    if (tOther.Bound()) {
+        CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, sOther).nCode, 200);
+    }
+    // A right one starts the waits over.
+    t.nNow += 64000;
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin).nCode, 200);
+    CHECK_IS(Field(t.TryPin(t.WrongPin()).sBody, "wait"), 1000);
+}
+
+void TestPinRenewed() {
+    Phone t;
+    const std::string sFirst = t.tServer.GetStatus().sPin;
+    for (int i = 0; i < 5; i++) {
+        CHECK_IS(t.tServer.GetStatus().sPin, sFirst);
+        CHECK_IS(t.TryPin(t.WrongPin()).nCode, 403);
+        t.nNow += 100000;
+    }
+    CHECK(Soon([&] { return t.tServer.GetStatus().sPin != sFirst; }));
+    CHECK_IS(t.TryPin(sFirst).nCode, 403);
+    t.nNow += 100000;
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin).nCode, 200);
+}
+
+void TestPinLock() {
+    Phone t;
+    t.Enter();
+    const int nPort = t.Port();
+    Client tOpen(nPort);
+    for (int i = 0; i < 50; i++) {
+        CHECK(t.tServer.GetStatus().eState == State::Waiting);
+        // A right one in between does not start the count over.
+        if (i == 25) {
+            CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin).nCode, 200);
+        }
+        CHECK_IS(t.TryPin(t.WrongPin()).nCode, 403);
+        t.nNow += 100000;
+    }
+    CHECK(t.Is(State::Locked));
+    CHECK(tOpen.IsClosed());
+    CHECK(!Client(nPort).Connected());
+    CHECK(t.tServer.GetStatus().sPin.empty());
+    CHECK(!t.tServer.GetStatus().sTitle.empty());
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(t.Is(State::Waiting));
+    CHECK(t.Enter());
+}
+
+void TestPinManyAddresses() {
+    Phone t;
+    if (!Client(t.Port(), Address(127, 0, 0, 2)).Bound()) {
+        printf("PinManyAddresses: skipped, this machine has only one address for itself\n");
+        return;
+    }
+    // More than the table holds: those that no longer fit wait together.
+    for (int i = 1; i <= 16; i++) {
+        CHECK_IS(Field(t.TryPin(t.WrongPin(), Address(127, 0, 1, i)).sBody, "wait"), 1000);
+    }
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, Address(127, 0, 2, 1)).nCode, 429);
+    t.nNow += 1000;
+    CHECK_IS(Field(t.TryPin(t.WrongPin(), Address(127, 0, 2, 1)).sBody, "wait"), 2000);
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, Address(127, 0, 2, 2)).nCode, 429);
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin, Address(127, 0, 1, 1)).nCode, 200);
+}
+
+void TestToken() {
+    Phone t;
+    const std::string sFile = MakeArchive(3000, 1);
+    const auto Refused = [&](int nLine) {
+        const std::vector<std::string> aAll = {
+            t.Head("GET /api/status") + "\r\n",       t.Head("GET /api/characters") + "\r\n",
+            t.Head("GET /api/backup") + "\r\n",       t.Post("/api/begin", t.Line("d2data", sFile)),
+            t.Post("/api/chunk?f=d2data&o=0", sFile), t.Post("/api/character?n=Someone&r=1", "d2s 1\n\nx")};
+        for (const std::string& sRaw : aAll) {
+            const Reply r = t.Ask(sRaw);
+            Check(r.nCode == 401 && r.sBody == "{\"error\":\"token\"}", nLine, sRaw.substr(0, 30) + ": " + r.sBody);
+        }
+        Check(Names(t.tConfig.sDataDir).empty() && Names(t.tConfig.sSaveDir).empty(), nLine, "something was written");
+    };
+    Refused(__LINE__);
+    t.sToken = std::string(32, '0');
+    Refused(__LINE__);
+    CHECK(t.Enter());
+    const std::string sGood = t.sToken;
+    CHECK_IS(t.Get("/api/status").nCode, 200);
+    for (size_t i : {size_t(0), size_t(31)}) {
+        t.sToken = sGood;
+        t.sToken[i] = t.sToken[i] == '0' ? '1' : '0';
+        Refused(__LINE__);
+    }
+    t.sToken = sGood.substr(0, 31);
+    Refused(__LINE__);
+    t.sToken = sGood + "0";
+    Refused(__LINE__);
+    t.sToken = sGood;
+    CHECK_IS(t.Ask(t.Head("GET /api/status", "X-D2P-Token: " + sGood + "\r\n") + "\r\n").nCode, 400);
+
+    // A new session ends this one, also for what it has under way.
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sFile)).nCode, 200);
+    Client tUpload(t.Port()), tBegin(t.Port());
+    const std::string sChunk = t.Post("/api/chunk?f=d2data&o=0", sFile),
+                      sBegin = t.Post("/api/begin", t.Line("d2sfx", sFile));
+    tUpload.Send(sChunk.substr(0, sChunk.size() - 1000));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 2000; }));
+    tBegin.Send(sBegin.substr(0, sBegin.size() - 3));
+    CHECK_IS(t.Get("/api/status").nCode, 200);
+    CHECK(t.Enter());
+    CHECK(t.sToken != sGood);
+    tUpload.Send(sChunk.substr(sChunk.size() - 1000));
+    tBegin.Send(sBegin.substr(sBegin.size() - 3));
+    CHECK_IS(tUpload.Read().nCode, 401);
+    CHECK_IS(tBegin.Read().nCode, 401);
+    CHECK(!Exists(t.Data("d2data.mpq")));
+    CHECK_IS(t.Get("/api/status").nCode, 200);
+    t.sToken = sGood;
+    CHECK_IS(t.Get("/api/status").nCode, 401);
+}
+
+void TestHostAndOrigin() {
+    Phone t;
+    t.Enter();
+    const std::string sHost = t.Authority(), sPort = sHost.substr(sHost.find(':'));
+    const auto Code = [&](const std::string& sLine, const std::string& sHeaders, const std::string& sBody = "") {
+        return t
+            .Ask(sLine + " HTTP/1.1\r\n" + sHeaders + "X-D2P-Token: " + t.sToken + "\r\n" +
+                 (sLine[0] == 'P' ? "Content-Length: " + std::to_string(sBody.size()) + "\r\n\r\n" + sBody : "\r\n"))
+            .nCode;
+    };
+    const std::string sGood = "Host: " + sHost + "\r\n", sOrigin = "Origin: http://" + sHost + "\r\n";
+    CHECK_IS(Code("GET /", sGood), 200);
+    CHECK_IS(Code("GET /", sGood + sOrigin), 200);
+    for (const std::string& s :
+         {std::string("evil.example"), "evil.example" + sPort, Here(), Here() + ":1", "localhost" + sPort, sHost + ".",
+          sHost + "0", "x@" + sHost, "http://" + sHost, std::string()}) {
+        for (const char* szLine : {"GET /", "GET /api/status"}) {
+            Check(Code(szLine, "Host: " + s + "\r\n") == 403, __LINE__, "Host: " + s);
+        }
+        Check(Code("POST /api/begin", "Host: " + s + "\r\n" + sOrigin) == 403, __LINE__, "Host: " + s);
+        // Origin follows the same rule, on every request that has one.
+        Check(Code("GET /api/status", sGood + "Origin: http://" + s + "\r\n") == 403 || s == sHost, __LINE__,
+              "Origin: " + s);
+        Check(Code("POST /api/begin", sGood + "Origin: http://" + s + "\r\n") == 403, __LINE__, "Origin: " + s);
+    }
+    CHECK_IS(Code("GET /", ""), 400);
+    CHECK_IS(Code("GET /", sGood + sGood), 400);
+    CHECK_IS(Code("POST /api/begin", sGood + sOrigin + sOrigin), 400);
+    CHECK_IS(Code("POST /api/begin", sGood), 403);
+    for (const std::string& s :
+         {std::string("null"), "https://" + sHost, sHost, "http://" + sHost + "/", std::string()}) {
+        Check(Code("POST /api/begin", sGood + "Origin: " + s + "\r\n") == 403, __LINE__, "Origin: " + s);
+    }
+    CHECK_IS(Code("POST /api/begin", sGood + sOrigin), 200);
+    // The PIN too: a page elsewhere must not be able to guess, or to have the phone lock itself.
+    CHECK_IS(Code("POST /api/pin", sGood, t.WrongPin()), 403);
+    CHECK_IS(t.TryPin(t.tServer.GetStatus().sPin).nCode, 200);
+    t.Enter();
+    for (const char* sz : {"same-origin", "none"}) {
+        CHECK_IS(Code("GET /", sGood + "Sec-Fetch-Site: " + sz + "\r\n"), 200);
+    }
+    for (const char* sz : {"cross-site", "same-site", "", "Same-Origin"}) {
+        CHECK_IS(Code("GET /", sGood + "Sec-Fetch-Site: " + sz + "\r\n"), 403);
+        CHECK_IS(Code("POST /api/begin", sGood + sOrigin + "Sec-Fetch-Site: " + sz + "\r\n"), 403);
+    }
+    const Reply r = t.Ask("OPTIONS /api/chunk HTTP/1.1\r\n" + sGood +
+                          "Origin: http://evil.example\r\n"
+                          "Access-Control-Request-Method: POST\r\nAccess-Control-Request-Headers: x-d2p-token\r\n\r\n");
+    CHECK_IS(r.nCode, 405);
+    CHECK(!Has(r.sHead, "Access-Control"));
+}
+
+void TestHeaders() {
+    Phone t;
+    const auto Common = [&](const Reply& r, int nCode, int nLine) {
+        Check(r.nCode == nCode, nLine, "code " + std::to_string(r.nCode));
+        for (const char* sz : {"\r\nCache-Control: no-store\r\n", "\r\nX-Content-Type-Options: nosniff\r\n",
+                               "\r\nReferrer-Policy: no-referrer\r\n", "\r\nX-Frame-Options: DENY\r\n",
+                               "\r\nCross-Origin-Resource-Policy: same-origin\r\n"}) {
+            Check(Has(r.sHead, sz), nLine, std::string("no header ") + sz);
+        }
+        Check(!Has(r.sHead, "Access-Control"), nLine, "a CORS header");
+    };
+    std::set<std::string> aNonces;
+    for (int i = 0; i < 2; i++) {
+        const Reply r = t.Get("/");
+        Common(r, 200, __LINE__);
+        CHECK(Has(r.sHead, "Content-Type: text/html; charset=utf-8\r\n"));
+        const size_t nAt = r.sHead.find("script-src 'nonce-");
+        CHECK(nAt != std::string::npos);
+        const std::string sNonce = r.sHead.substr(nAt + 18, 32);
+        aNonces.insert(sNonce);
+        CHECK(Has(r.sHead, "Content-Security-Policy: default-src 'none'; script-src 'nonce-" + sNonce +
+                               "'; style-src 'nonce-" + sNonce +
+                               "'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; "
+                               "frame-ancestors 'none'\r\n"));
+        CHECK(!Has(r.sBody, "@NONCE@"));
+        CHECK(!Has(kPage, "@NONCE@") || Has(r.sBody, sNonce));
+        CHECK(!Has(r.sBody, t.tServer.GetStatus().sPin));
+    }
+    CHECK_IS(aNonces.size(), 2u);
+    Common(t.Get("/nothing"), 404, __LINE__);
+    Common(t.Get("/api/status"), 401, __LINE__);
+    Common(t.TryPin(t.WrongPin()), 403, __LINE__);
+    Common(t.Ask("x"), 400, __LINE__);
+    t.nNow += 1000;
+    t.Enter();
+    Common(t.Get("/api/status"), 200, __LINE__);
+}
+
+// ---- names ----
+
+void TestNames() {
+    for (int i = 0; i < kFileCount; i++) {
+        std::string sUpper = kFiles[i].szName;
+        for (char& c : sUpper) {
+            c = static_cast<char>(toupper(c));
+        }
+        CHECK_IS(FindFile(kFiles[i].szName), i);
+        CHECK_IS(FindFile(sUpper), i);
+    }
+    const std::vector<std::string> aBad = {"",
+                                           "d2",
+                                           "d2dat",
+                                           "d2data2",
+                                           "d2data.mpq",
+                                           "D2DATA.MPQ",
+                                           "../d2data",
+                                           "..",
+                                           ".",
+                                           "/etc/passwd",
+                                           "../../etc/passwd",
+                                           "d2data/",
+                                           "/d2data",
+                                           "..\\d2data",
+                                           "C:\\d2data",
+                                           "%2e%2e%2fd2data",
+                                           "%642data",
+                                           "d2data%00",
+                                           std::string("d2data\0", 7),
+                                           std::string("d2data\0x", 8),
+                                           "d2data.mpq.part",
+                                           "d2data.part",
+                                           "d2 data",
+                                           "d2data ",
+                                           "game",
+                                           "Game.exe",
+                                           "default.key",
+                                           "*"};
+    Phone t;
+    t.PutAll();
+    WriteFile(t.sDir + "/secret.mpq", "secret");
+    const std::set<std::string> aBefore = Names(t.tConfig.sDataDir);
+    t.Enter();
+    for (const std::string& s : aBad) {
+        CHECK_IS(FindFile(s), -1);
+        const std::string sFile = MakeArchive(1000, 1);
+        CHECK_IS(t.Send("/api/begin", s + " 1000 7\n").nCode, 400);
+        const Reply r = t.Ask(t.Post("/api/chunk?f=" + s + "&o=0", sFile));
+        Check(r.nCode == 400, __LINE__, "chunk " + s + ": " + std::to_string(r.nCode));
+    }
+    // Known names, though not ones the PC said it would send.
+    CHECK_IS(t.Send("/api/begin", "d2video 1000 7\n").nCode, 200);
+    CHECK_IS(t.Chunk("d2xvideo", 0, MakeArchive(1000, 1)).nCode, 400);
+    CHECK_IS(t.Chunk("d2xvideo", 5, "x").nCode, 400);
+    for (const char* sz :
+         {"/d2data.mpq", "/data/d2data.mpq", "/../secret.mpq", "/%2e%2e/secret.mpq", "/api/../d2data.mpq", "//",
+          "/api/status/", "/API/STATUS", "/index.html", "/favicon.ico", "/api/chunk", "/api"}) {
+        const Reply r = t.Get(sz);
+        Check(r.nCode == 404 || r.nCode == 405, __LINE__, std::string(sz) + ": " + std::to_string(r.nCode));
+        CHECK(!Has(r.sBody, "MPQ") && !Has(r.sBody, "secret"));
+    }
+    CHECK(Names(t.tConfig.sDataDir) == aBefore);
+    CHECK_IS(Names(t.sDir).size(), 4u);
+    CHECK_IS(t.Send("/api/begin", "D2Video 1000 7\n").nCode, 200);
+    CHECK_IS(t.Chunk("D2VIDEO", 0, MakeArchive(1000, 1)).nCode, 200);
+    CHECK(ReadFile(t.Data("d2video.mpq")) == MakeArchive(1000, 1));
+
+    for (const std::string& s : {std::string("../x"), std::string("a/b"), std::string("%2e%2e"), std::string("..")}) {
+        CHECK(!IsCharacterName(s));
+        CHECK_IS(t.Send("/api/character?n=" + s + "&r=0", "d2s 1\n\nx").nCode, 422);
+    }
+    CHECK(Names(t.tConfig.sSaveDir).empty() && Names(t.tConfig.sBackupDir).empty());
+}
+
+// ---- copying ----
+
+void TestBegin() {
+    Phone t;
+    t.Enter();
+    for (const char* sz :
+         {"d2data", "d2data 1000", "d2data 1000 ", "d2data 1000 7 8", "d2data x 7", "d2data -5 7", "d2data 1000 7\r\n",
+          "d2data  1000 7", " d2data 1000 7", "\n", "d2data 1000 7\nd2data 1000 7\n", "d2data 1000 7\n\n",
+          "d2data 99999999999999999999 7", "d2data 1000 --7", "d2data 1000 7\nnothing 5 5\n"}) {
+        Check(t.Send("/api/begin", sz).nCode == 400, __LINE__, sz);
+        CHECK(t.tServer.GetStatus().eState == State::Waiting);
+    }
+    CHECK_IS(t.Send("/api/begin", std::string(16385, 'x')).nCode, 413);
+    CHECK_IS(t.Send("/api/begin", std::string(16384, 'x')).nCode, 400);
+    CHECK_IS(t.Send("/api/begin", "d2data 1000 -7\nd2sfx 2000 0").sBody,
+             "{\"files\":[{\"name\":\"d2data\",\"skip\":false,\"offset\":0,\"tail\":0,\"crc\":0},"
+             "{\"name\":\"d2sfx\",\"skip\":false,\"offset\":0,\"tail\":0,\"crc\":0}]}");
+    CHECK(t.Is(State::Copying));
+    // No archive is this small or this large.
+    const Reply r = t.Send("/api/begin", "d2data 0 7\nd2sfx 1073741825 7\nd2char 1073741824 7\n");
+    CHECK_IS(r.sBody,
+             "{\"files\":[{\"name\":\"d2data\",\"skip\":true},{\"name\":\"d2char\",\"skip\":false,\"offset\":0,"
+             "\"tail\":0,\"crc\":0},{\"name\":\"d2sfx\",\"skip\":true}]}");
+    CHECK(Has(t.Get("/api/status").sBody, "\"bad\":[\"d2data\",\"d2sfx\"]"));
+}
+
+void TestCopy() {
+    Phone t;
+    t.Enter();
+    std::string sBegin;
+    std::vector<std::string> aData;
+    for (int i = 0; i < kFileCount; i++) {
+        aData.push_back(MakeArchive(5000 + static_cast<size_t>(i) * 1000, static_cast<unsigned>(i)));
+        if (!kFiles[i].bOptional) {
+            sBegin += t.Line(kFiles[i].szName, aData.back());
+        }
+    }
+    // Copied by hand before, in capitals: here already, whatever its spelling.
+    WriteFile(t.Data("D2SFX.MPQ"), aData[2]);
+    // Here in capitals too, but another file: replaced, and not left beside the new one.
+    WriteFile(t.Data("D2DATA.MPQ"), MakeArchive(4000, 99));
+    const Reply r = t.Send("/api/begin", sBegin);
+    CHECK_IS(r.nCode, 200);
+    CHECK(Has(r.sBody, "{\"name\":\"d2sfx\",\"skip\":true}"));
+    CHECK(Has(r.sBody, "{\"name\":\"d2data\",\"skip\":false,\"offset\":0"));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nDone == 1; }));
+    Status s = t.tServer.GetStatus();
+    CHECK(s.eState == State::Copying && !s.bHaveAll);
+    CHECK_IS(s.nCount, 9);
+    CHECK_IS(s.sTitle, "Copying from your PC");
+    CHECK_IS(s.sNote, "Keep this screen open until it is done.");
+    CHECK_IS(s.sCurrent, "Game data");
+    CHECK_IS(s.nBytes, 7000);
+    CHECK_IS(s.nTotalBytes, 9 * 5000 + 36 * 1000);
+
+    // All on one connection, in pieces of odd sizes.
+    Client tClient(t.Port());
+    for (int i = 0; i < kFileCount; i++) {
+        if (kFiles[i].bOptional || i == 2) {
+            continue;
+        }
+        for (size_t nAt = 0; nAt < aData[static_cast<size_t>(i)].size();) {
+            const std::string sPiece = aData[static_cast<size_t>(i)].substr(nAt, 3001);
+            tClient.Send(t.Post(std::string("/api/chunk?o=") + std::to_string(nAt) + "&f=" + kFiles[i].szName, sPiece));
+            nAt += sPiece.size();
+            const Reply a = tClient.Read();
+            const bool bDone = nAt == aData[static_cast<size_t>(i)].size();
+            CHECK_IS(a.sBody, "{\"offset\":" + std::to_string(nAt) + ",\"done\":" + (bDone ? "true}" : "false}"));
+            CHECK_IS(Exists(t.Data(kFiles[i].szFile)), bDone);
+        }
+    }
+    CHECK(t.Is(State::Ready));
+    s = t.tServer.GetStatus();
+    CHECK(s.bHaveAll && s.sTitle == "Ready");
+    CHECK_IS(s.nDone, 9);
+    CHECK_IS(s.nBytes, s.nTotalBytes);
+    CHECK(HasAllFiles(t.tConfig.sDataDir));
+    std::set<std::string> aWant = {"D2SFX.MPQ"};
+    for (int i = 0; i < kFileCount; i++) {
+        if (!kFiles[i].bOptional && i != 2) {
+            aWant.insert(kFiles[i].szFile);
+            CHECK(ReadFile(t.Data(kFiles[i].szFile)) == aData[static_cast<size_t>(i)]);
+        }
+    }
+    CHECK(Names(t.tConfig.sDataDir) == aWant);
+    const Reply tJson = t.Get("/api/status");
+    CHECK(Has(tJson.sBody,
+              "{\"state\":\"ready\",\"title\":\"Ready\",\"text\":\"\",\"note\":\"\",\"files\":[{\"name\":\"d2data\","
+              "\"label\":\"Game data\",\"optional\":false,\"have\":true,\"size\":5000},"));
+    CHECK(
+        Has(tJson.sBody,
+            "\"current\":\"\",\"done\":9,\"count\":9,\"bytes\":81000,\"totalBytes\":81000,\"missing\":[],\"bad\":[]}"));
+
+    // A file that is in place: the page that missed the answer is told so.
+    CHECK_IS(t.Chunk("d2data", 0, "x").sBody, "{\"error\":\"offset\",\"offset\":5000}");
+    // The videos alone, later.
+    t.tServer.SendAgain();
+    CHECK(t.Is(State::Waiting));
+    CHECK_IS(t.tServer.GetStatus().sTitle, "Files and characters");
+    CHECK_IS(t.Send("/api/begin", t.Line("d2video", aData[9])).nCode, 200);
+    CHECK(t.Is(State::Copying));
+    CHECK_IS(t.tServer.GetStatus().nCount, 1);
+    CHECK_IS(t.Chunk("d2video", 0, aData[9]).nCode, 200);
+    CHECK(t.Is(State::Ready));
+}
+
+void TestResume() {
+    Phone t;
+    t.Enter();
+    const std::string sFile = MakeArchive(200000, 3), sBegin = t.Line("d2data", sFile);
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    {
+        Client tClient(t.Port());
+        const std::string sRaw = t.Post("/api/chunk?f=d2data&o=0", sFile);
+        tClient.Send(sRaw.substr(0, sRaw.size() - 100000));
+        CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 100000; }));
+    }
+    CHECK(CheckFile(t.tConfig.sDataDir, 0) == FileState::Missing);
+    CHECK_IS(ReadFile(t.Data("d2data.mpq.part")).size(), 100000u);
+    const std::string sTail = sFile.substr(100000 - 65536, 65536);
+    const std::string sWant =
+        "{\"files\":[{\"name\":\"d2data\",\"skip\":false,\"offset\":100000,\"tail\":65536,\"crc\":" +
+        std::to_string(Crc32(0, sTail.data(), sTail.size())) + "}]}";
+    CHECK_IS(t.Send("/api/begin", sBegin).sBody, sWant);
+    // Wrong places to go on from.
+    for (size_t nOffset : {size_t(1), size_t(99999), size_t(100001), size_t(200000)}) {
+        CHECK_IS(t.Chunk("d2data", nOffset, "x").sBody, "{\"error\":\"offset\",\"offset\":100000}");
+    }
+    CHECK_IS(t.Chunk("d2data", 100000, std::string(100001, 'x')).nCode, 400);
+    CHECK_IS(ReadFile(t.Data("d2data.mpq.part")).size(), 100000u);
+
+    // Also after the app was closed.
+    t.tServer.Stop();
+    CHECK(!HasAllFiles(t.tConfig.sDataDir));
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK_IS(t.tServer.GetStatus().sNote, "Some files are here already. Your PC only sends the rest.");
+    t.Enter();
+    CHECK_IS(t.Chunk("d2data", 100000, "x").sBody, "{\"error\":\"cancelled\"}");
+    CHECK_IS(t.Send("/api/begin", sBegin).sBody, sWant);
+    CHECK_IS(t.Chunk("d2data", 100000, sFile.substr(100000)).sBody, "{\"offset\":200000,\"done\":true}");
+    CHECK(ReadFile(t.Data("d2data.mpq")) == sFile);
+    CHECK_IS(Names(t.tConfig.sDataDir).size(), 1u);
+
+    // Again from 0, over a part.
+    const std::string sOther = MakeArchive(3000, 4);
+    CHECK_IS(t.Send("/api/begin", t.Line("d2sfx", sOther)).nCode, 200);
+    CHECK_IS(t.Chunk("d2sfx", 0, std::string(2000, 'x')).nCode, 200);
+    CHECK_IS(t.Chunk("d2sfx", 0, sOther.substr(0, 1000)).sBody, "{\"offset\":1000,\"done\":false}");
+    CHECK_IS(ReadFile(t.Data("d2sfx.mpq.part")).size(), 1000u);
+    // Another size, or another time: another file, and the old part goes.
+    CHECK(Has(t.Send("/api/begin", t.Line("d2sfx", sOther, 8)).sBody, "\"offset\":0"));
+    CHECK(!Exists(t.Data("d2sfx.mpq.part")));
+    CHECK_IS(t.Chunk("d2sfx", 0, sOther.substr(0, 1000)).nCode, 200);
+    CHECK(Has(t.Send("/api/begin", "d2sfx 3001 8\n").sBody, "\"offset\":0"));
+    CHECK(!Exists(t.Data("d2sfx.mpq.part")) && !Exists(t.Data("d2sfx.mpq.part.info")));
+
+    // The connection that broke without a word is given up when the page comes back.
+    CHECK_IS(t.Send("/api/begin", t.Line("d2sfx", sOther)).nCode, 200);
+    Client tSilent(t.Port());
+    const std::string sRaw = t.Post("/api/chunk?f=d2sfx&o=0", sOther);
+    tSilent.Send(sRaw.substr(0, sRaw.size() - 1000));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 2000; }));
+    CHECK(Has(t.Send("/api/begin", t.Line("d2sfx", sOther)).sBody, "\"offset\":2000"));
+    CHECK(tSilent.IsClosed());
+    CHECK_IS(t.Chunk("d2sfx", 2000, sOther.substr(2000)).nCode, 200);
+    CHECK(ReadFile(t.Data("d2sfx.mpq")) == sOther);
+}
+
+void TestParts() {
+    Phone t(false);
+    const std::string sFile = MakeArchive(3000, 1);
+    t.PutAll();
+    CHECK(HasAllFiles(t.tConfig.sDataDir));
+    unlink(t.Data("d2exp.mpq").c_str());
+    CHECK(!HasAllFiles(t.tConfig.sDataDir));
+    // Whole, but not in place: never the file. The start puts it there if it is known to be complete.
+    WriteFile(t.Data("d2exp.mpq.part"), sFile);
+    CHECK(!HasAllFiles(t.tConfig.sDataDir));
+    CHECK(CheckFile(t.tConfig.sDataDir, 5) == FileState::Missing);
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(!Exists(t.Data("d2exp.mpq.part")) && !Exists(t.Data("d2exp.mpq")));
+    WriteFile(t.Data("d2exp.mpq.part"), sFile);
+    WriteFile(t.Data("d2exp.mpq.part.info"), "3000 7\n");
+    WriteFile(t.Data("d2video.mpq.part"), "abc");
+    WriteFile(t.Data("d2video.mpq.part.info"), "2 7\n");
+    WriteFile(t.Data("d2xvideo.mpq.part"), sFile.substr(0, 2000));
+    WriteFile(t.Data("d2xvideo.mpq.part.info"), "3000 7\n");
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(ReadFile(t.Data("d2exp.mpq")) == sFile);
+    CHECK(!Exists(t.Data("d2exp.mpq.part.info")));
+    CHECK(!Exists(t.Data("d2video.mpq.part")) && !Exists(t.Data("d2video.mpq.part.info")));
+    CHECK(Exists(t.Data("d2xvideo.mpq.part")));
+    // A part nobody came back for in a week.
+    timespec aOld[2] = {};
+    aOld[0].tv_sec = aOld[1].tv_sec = time(nullptr) - 8 * 24 * 3600;
+    utimensat(AT_FDCWD, t.Data("d2xvideo.mpq.part").c_str(), aOld, 0);
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(!Exists(t.Data("d2xvideo.mpq.part")) && !Exists(t.Data("d2xvideo.mpq.part.info")));
+}
+
+void TestArchives() {
+    Phone t(false);
+    const std::string sPath = t.Data("x.mpq"), sGood = MakeArchive(3000, 1);
+    const auto StateOf = [&](const std::string& s) {
+        WriteFile(sPath, s);
+        return CheckArchive(sPath);
+    };
+    int64_t nSize = 0;
+    CHECK(CheckArchive(sPath) == FileState::Missing);
+    CHECK(CheckArchive(t.tConfig.sDataDir) == FileState::Damaged);
+    CHECK(StateOf(sGood) == FileState::Whole);
+    CHECK(CheckArchive(sPath, &nSize) == FileState::Whole && nSize == 3000);
+    CHECK(StateOf(sGood + "more") == FileState::Whole);
+    CHECK(StateOf(MakeArchive(3000, 1, 15)) == FileState::Whole);
+    CHECK(StateOf(MakeArchive(3000, 1, 0xFFFFFFFEu)) == FileState::Whole);
+    CHECK(StateOf(MakeArchive(3000, 1, 16)) == FileState::Damaged);
+    CHECK(StateOf("") == FileState::Damaged);
+    CHECK(StateOf(sGood.substr(0, 31)) == FileState::Damaged);
+    CHECK(StateOf(sGood.substr(0, 2999)) == FileState::Damaged);
+    CHECK(StateOf(std::string(3000, '\0')) == FileState::Damaged);
+    const struct {
+        size_t nAt;
+        uint32_t nValue;
+    } aChanges[] = {{0, 0},
+                    {4, 0},
+                    {4, 44},
+                    {8, 3001},
+                    {8, 0xFFFFFFFFu},
+                    {8, 0},
+                    {12, 3u << 16 | 1},
+                    {12, 16u << 16},
+                    {16, 0},
+                    {16, 31},
+                    {16, 2745},
+                    {16, 0xFFFFFFF0u},
+                    {20, 0},
+                    {20, 2745},
+                    {20, 0xFFFFFFF0u},
+                    {24, 0},
+                    {24, 15},
+                    {24, 64},
+                    {24, 0x10000000},
+                    {24, 0x80000000u},
+                    {28, 0},
+                    {28, 17},
+                    {28, 0xFFFFFFFFu}};
+    for (const auto& tChange : aChanges) {
+        std::string s = sGood;
+        Put32(&s, tChange.nAt, tChange.nValue);
+        Check(StateOf(s) == FileState::Damaged, __LINE__,
+              std::to_string(tChange.nAt) + " set to " + std::to_string(tChange.nValue));
+    }
+    CHECK_IS(Crc32(0, "123456789", 9), 0xCBF43926u);
+    CHECK_IS(Crc32(Crc32(0, "1234", 4), "56789", 5), 0xCBF43926u);
+}
+
+void TestDamaged() {
+    Phone t;
+    t.PutAll();
+    unlink(t.Data("d2exp.mpq").c_str());
+    unlink(t.Data("d2music.mpq").c_str());
+    t.Enter();
+    const std::string sGood = MakeArchive(3000, 1), sCut = MakeArchive(3000, 1).substr(0, 2500);
+    std::string sBroken = sGood;
+    sBroken[0] = 'X';
+    CHECK_IS(t.Send("/api/begin", t.Line("d2music", sBroken) + t.Line("d2exp", sGood)).nCode, 200);
+    Reply r = t.Chunk("d2music", 0, sBroken);
+    CHECK_IS(r.nCode, 422);
+    CHECK_IS(r.sBody, "{\"error\":\"bad\"}");
+    CHECK(!Exists(t.Data("d2music.mpq.part")) && !Exists(t.Data("d2music.mpq.part.info")) &&
+          !Exists(t.Data("d2music.mpq")));
+    CHECK(t.Is(State::Copying));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nDone == 1; }));
+    CHECK_IS(t.tServer.GetStatus().nBytes, 3000);
+    CHECK_IS(t.Chunk("d2music", 0, sBroken).nCode, 422);
+
+    // The page comes back after a break and leaves the bad one out: it stays bad and counted, and is not missing too.
+    CHECK_IS(t.Send("/api/begin", t.Line("d2exp", sGood)).nCode, 200);
+    r = t.Get("/api/status");
+    CHECK(Has(r.sBody, "\"state\":\"copying\""));
+    CHECK(Has(r.sBody,
+              "\"done\":1,\"count\":2,\"bytes\":3000,\"totalBytes\":6000,\"missing\":[],\"bad\":[\"d2music\"]}"));
+    CHECK_IS(t.Chunk("d2exp", 0, sGood).nCode, 200);
+    CHECK(t.Is(State::BadFile));
+    r = t.Get("/api/status");
+    CHECK(Has(r.sBody, "\"state\":\"badfile\"") && Has(r.sBody, "\"missing\":[],\"bad\":[\"d2music\"]}"));
+    Status s = t.tServer.GetStatus();
+    CHECK_IS(s.sTitle, "One file is damaged");
+    CHECK_IS(s.sText,
+             "d2music.mpq is damaged or not a whole Diablo II file. Send it again. If it happens again, repair or "
+             "reinstall Diablo II on your PC.");
+    CHECK_IS(s.sNote, "The other files are saved.");
+    // Declared again: no longer bad. Cut short this time.
+    CHECK_IS(t.Send("/api/begin", t.Line("d2music", sCut)).nCode, 200);
+    CHECK(Has(t.Get("/api/status").sBody, "\"bad\":[]"));
+    CHECK_IS(t.Chunk("d2music", 0, sCut).nCode, 422);
+    CHECK(t.Is(State::BadFile));
+    t.tServer.SendAgain();
+    CHECK(t.Is(State::Waiting));
+    CHECK(Has(t.Get("/api/status").sBody, "\"bad\":[]"));
+    CHECK_IS(t.Send("/api/begin", t.Line("d2music", sGood)).nCode, 200);
+    CHECK_IS(t.Chunk("d2music", 0, sGood).nCode, 200);
+    CHECK(t.Is(State::Ready));
+    CHECK(t.tServer.GetStatus().bHaveAll);
+    // A bad video leaves the game playable.
+    CHECK_IS(t.Send("/api/begin", t.Line("d2video", sBroken)).nCode, 200);
+    CHECK_IS(t.Chunk("d2video", 0, sBroken).nCode, 422);
+    CHECK(t.Is(State::BadFile));
+    CHECK(t.tServer.GetStatus().bHaveAll);
+}
+
+void TestWords() {
+    Phone t;
+    Status s = t.tServer.GetStatus();
+    CHECK_IS(s.sTitle, "Add your Diablo II files");
+    CHECK_IS(s.aSteps[0], "Use a PC on the same Wi-Fi as this phone.");
+    CHECK_IS(s.aSteps[1], "Open this address in its web browser.");
+    CHECK_IS(s.aSteps[2], "Type the PIN, then drag in your Diablo II folder.");
+    CHECK_IS(s.sNote, "Waiting for your PC…");
+    t.Enter();
+    CHECK_IS(t.Send("/api/begin", "").sBody, "{\"files\":[]}");
+    CHECK(t.Is(State::Missing));
+    s = t.tServer.GetStatus();
+    CHECK_IS(s.sTitle, "No Diablo II files found");
+    CHECK(Has(s.sText, "wrong"));
+    CHECK_IS(s.sNote, "");
+
+    t.PutAll();
+    const std::string sWhole = MakeArchive(2000, 1);
+    unlink(t.Data("d2exp.mpq").c_str());
+    CHECK(Has(t.Send("/api/begin", t.Line("d2data", sWhole)).sBody, "\"skip\":true"));
+    CHECK(Soon([&] { return t.tServer.GetStatus().sTitle == "One file is missing"; }));
+    s = t.tServer.GetStatus();
+    CHECK(s.eState == State::Missing);
+    CHECK_IS(
+        s.sText,
+        "Your folder has no d2exp.mpq. That file comes with Lord of Destruction, so the expansion may not be installed "
+        "on your PC.");
+    CHECK_IS(s.sNote, "The other files are saved. You only need to send this one.");
+    CHECK(Has(t.Get("/api/status").sBody, "\"missing\":[\"d2exp\"]"));
+
+    unlink(t.Data("d2xmusic.mpq").c_str());
+    unlink(t.Data("d2xtalk.mpq").c_str());
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sWhole)).nCode, 200);
+    CHECK(Soon([&] { return t.tServer.GetStatus().sTitle == "3 files are missing"; }));
+    CHECK_IS(t.tServer.GetStatus().sText,
+             "Your folder has no d2exp.mpq, d2xmusic.mpq and d2xtalk.mpq. Those files come with Lord of "
+             "Destruction, so the expansion may not be installed on your PC.");
+    unlink(t.Data("d2sfx.mpq").c_str());
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sWhole)).nCode, 200);
+    CHECK(Soon([&] { return Has(t.tServer.GetStatus().sText, "Some of them come with Lord of Destruction"); }));
+    t.PutAll();
+    unlink(t.Data("d2sfx.mpq").c_str());
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sWhole)).nCode, 200);
+    CHECK(Soon([&] { return !Has(t.tServer.GetStatus().sText, "Lord of Destruction"); }));
+
+    // Sizes as the player sees them; the server only believes what it is told here.
+    CHECK_IS(t.Send("/api/begin", "d2music 900000000 7\nd2video 550000000 7\n").nCode, 200);
+    CHECK(Soon([&] { return t.tServer.GetStatus().sProgress == "0.0 of 1.5 GB"; }));
+    CHECK_IS(t.Send("/api/begin", "d2sfx 48927126 7\n").nCode, 200);
+    CHECK(Soon([&] { return t.tServer.GetStatus().sProgress == "0 of 49 MB"; }));
+    // Silence changes the note and nothing else.
+    t.nNow += 10000;
+    CHECK(Soon([&] { return t.tServer.GetStatus().sNote == "Waiting for your PC…"; }));
+    CHECK(t.tServer.GetStatus().eState == State::Copying);
+    CHECK_IS(t.Chunk("d2sfx", 0, "x").nCode, 200);
+    CHECK(Soon([&] { return t.tServer.GetStatus().sNote == "Keep this screen open until it is done."; }));
+    t.nNow += 3600000;
+    CHECK(Soon([&] { return t.tServer.GetStatus().sNote == "Waiting for your PC…"; }));
+    CHECK(t.tServer.GetStatus().eState == State::Copying);
+}
+
+void TestSpace() {
+    Phone t;
+    t.Enter();
+    const std::string sFile = MakeArchive(3000000, 1), sBegin = t.Line("d2data", sFile) + t.Line("d2sfx", sFile);
+    t.nFree = 206000000 - 1;
+    Reply r = t.Send("/api/begin", sBegin);
+    CHECK_IS(r.nCode, 507);
+    CHECK_IS(r.sBody, "{\"error\":\"space\",\"need\":206000000,\"free\":205999999}");
+    CHECK(t.Is(State::NoSpace));
+    Status s = t.tServer.GetStatus();
+    CHECK_IS(s.sTitle, "Not enough space");
+    CHECK_IS(
+        s.sText,
+        "The files need 206 MB and this phone has 205 MB free. Delete something you don't need, then send them again.");
+    CHECK(Has(t.Get("/api/status").sBody, "\"state\":\"nospace\""));
+    CHECK_IS(t.Chunk("d2data", 0, "x").nCode, 409);
+    t.nFree = 206000000;
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    // What is here already is not asked for twice.
+    CHECK_IS(t.Chunk("d2data", 0, sFile.substr(0, 1000000)).nCode, 200);
+    t.nFree = 205000000;
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    // Another app fills the phone while it copies.
+    t.nFree = 20000000;
+    r = t.Chunk("d2data", 1000000, sFile.substr(1000000));
+    CHECK_IS(r.nCode, 507);
+    CHECK_IS(Field(r.sBody, "need"), 205000000);
+    CHECK(t.Is(State::NoSpace));
+    CHECK_IS(ReadFile(t.Data("d2data.mpq.part")).size(), 1000000u);
+    CHECK_IS(t.tServer.GetStatus().sNote, "What came in already is saved.");
+    // A part of something else makes room.
+    t.nFree = 100000000000;
+    CHECK(Has(t.Send("/api/begin", sBegin).sBody, "\"offset\":1000000"));
+    t.nFree = 1;
+    CHECK_IS(t.Send("/api/begin", t.Line("d2char", sFile)).nCode, 507);
+    CHECK(!Exists(t.Data("d2data.mpq.part")));
+    t.nFree = 100000000000;
+
+    // A write that the system refuses for lack of room.
+    CHECK_IS(t.Send("/api/begin", sBegin).nCode, 200);
+    signal(SIGXFSZ, SIG_IGN);
+    rlimit tOld, tSmall;
+    getrlimit(RLIMIT_FSIZE, &tOld);
+    tSmall = tOld;
+    tSmall.rlim_cur = 1500000;
+    setrlimit(RLIMIT_FSIZE, &tSmall);
+    r = t.Chunk("d2data", 0, sFile);
+    setrlimit(RLIMIT_FSIZE, &tOld);
+    CHECK_IS(r.nCode, 507);
+    CHECK_IS(Field(r.sBody, "need"), 1500000 + 3000000 + 200000000);
+    CHECK(t.Is(State::NoSpace));
+    CHECK(Has(t.Send("/api/begin", sBegin).sBody, "\"offset\":1500000"));
+    CHECK_IS(t.Chunk("d2data", 1500000, sFile.substr(1500000)).nCode, 200);
+    CHECK(ReadFile(t.Data("d2data.mpq")) == sFile);
+
+    // One that it refuses for another reason.
+    CHECK(mkdir(t.Data("d2sfx.mpq.part").c_str(), 0755) == 0);
+    r = t.Chunk("d2sfx", 0, sFile);
+    CHECK_IS(r.sBody, "{\"error\":\"write\"}");
+    CHECK(t.Is(State::BadFile));
+    CHECK_IS(t.tServer.GetStatus().sTitle, "One file was not saved");
+    rmdir(t.Data("d2sfx.mpq.part").c_str());
+}
+
+void TestCancel() {
+    Phone t;
+    t.Enter();
+    const std::string sFile = MakeArchive(300000, 1);
+    t.tServer.Cancel();
+    t.tServer.SendAgain();
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sFile)).nCode, 200);
+    CHECK(t.Is(State::Copying));
+    t.tServer.SendAgain();
+    CHECK_IS(t.Chunk("d2data", 0, sFile.substr(0, 1000)).nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::Copying);
+    // In the middle of a piece.
+    Client tClient(t.Port());
+    const std::string sRaw = t.Post("/api/chunk?f=d2data&o=1000", sFile.substr(1000));
+    tClient.Send(sRaw.substr(0, sRaw.size() - 200000));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 100000; }));
+    t.tServer.Cancel();
+    CHECK(t.Is(State::Waiting));
+    CHECK_IS(t.tServer.GetStatus().sNote, "Some files are here already. Your PC only sends the rest.");
+    CHECK_IS(t.tServer.GetStatus().nCount, 0);
+    tClient.Send(sRaw.substr(sRaw.size() - 200000));
+    const Reply r = tClient.Read();
+    CHECK_IS(r.nCode, 409);
+    CHECK_IS(r.sBody, "{\"error\":\"cancelled\"}");
+    CHECK_IS(ReadFile(t.Data("d2data.mpq.part")).size(), 100000u);
+    CHECK(Has(t.Get("/api/status").sBody, "\"state\":\"waiting\""));
+    CHECK_IS(t.Chunk("d2data", 100000, "x").sBody, "{\"error\":\"cancelled\"}");
+    CHECK_IS(t.Chunk("d2data", 0, "x").sBody, "{\"error\":\"cancelled\"}");
+    CHECK(Has(t.Send("/api/begin", t.Line("d2data", sFile)).sBody, "\"offset\":100000"));
+    CHECK_IS(t.Chunk("d2data", 100000, sFile.substr(100000)).nCode, 200);
+    CHECK(ReadFile(t.Data("d2data.mpq")) == sFile);
+}
+
+// ---- the connections ----
+
+void TestConnections() {
+    Phone t;
+    // A hundred that say nothing, and one that never comes to an end.
+    std::vector<std::unique_ptr<Client>> aIdle;
+    for (int i = 0; i < 100; i++) {
+        aIdle.push_back(std::make_unique<Client>(t.Port()));
+    }
+    Client tSlow(t.Port());
+    tSlow.Send("GET / HTTP/1.1\r\nHo");
+    CHECK_IS(t.Get("/").nCode, 200);
+    CHECK(t.Enter());
+    int nClosed = 0;
+    for (auto& pIdle : aIdle) {
+        nClosed += pIdle->IsClosed(0);
+    }
+    CHECK(nClosed >= 92);
+
+    const std::string sFile = MakeArchive(300000, 1);
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sFile)).nCode, 200);
+    Client tUpload(t.Port());
+    const std::string sRaw = t.Post("/api/chunk?f=d2data&o=0", sFile);
+    tUpload.Send(sRaw.substr(0, sRaw.size() - 200000));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 100000; }));
+    // More of them, from many addresses where the machine has those: the upload is never the one to go.
+    aIdle.clear();
+    const bool bMany = Client(t.Port(), Address(127, 0, 0, 2)).Bound();
+    for (int i = 0; i < 100; i++) {
+        aIdle.push_back(std::make_unique<Client>(t.Port(), bMany ? Address(127, 0, 3, 1 + i % 20) : ""));
+    }
+    for (int i = 0; i < 5; i++) {
+        t.nNow += 9000;
+        tSlow.Send("s");
+        tUpload.Send(sRaw.substr(sRaw.size() - 200000 + static_cast<size_t>(i) * 40000, 40000));
+        CHECK(Soon([&] { return t.tServer.GetStatus().nBytes >= (i < 4 ? 140000 + i * 40000 : 0); }));
+        CHECK_IS(t.Get("/").nCode, 200);
+    }
+    CHECK_IS(tUpload.Read().sBody, "{\"offset\":300000,\"done\":true}");
+    CHECK(ReadFile(t.Data("d2data.mpq")) == sFile);
+    CHECK(tSlow.IsClosed());
+}
+
+void TestTimes() {
+    Phone t;
+    t.Enter();
+    const std::string sFile = MakeArchive(3000, 1), sStatus = t.Head("GET /api/status") + "\r\n";
+    CHECK_IS(t.Send("/api/begin", t.Line("d2data", sFile)).nCode, 200);
+    Client tNothing(t.Port()), tHead(t.Port()), tBody(t.Port()), tUpload(t.Port()), tKept(t.Port());
+    tHead.Send("GET / HT");
+    const std::string sPin = t.Post("/api/pin", "123456"), sRaw = t.Post("/api/chunk?f=d2data&o=0", sFile);
+    tBody.Send(sPin.substr(0, sPin.size() - 1));
+    tUpload.Send(sRaw.substr(0, sRaw.size() - 1000));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 2000; }));
+    tKept.Send(sStatus);
+    CHECK_IS(tKept.Read().nCode, 200);
+    t.nNow += 9000;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    // A byte now and then does not buy more time.
+    tHead.Send("T");
+    CHECK(!tNothing.IsClosed(20) && !tHead.IsClosed(20) && !tBody.IsClosed(20));
+    t.nNow += 1000;
+    CHECK(tNothing.IsClosed() && tHead.IsClosed() && tBody.IsClosed());
+    CHECK(!tUpload.IsClosed(20) && !tKept.IsClosed(20));
+    tKept.Send(sStatus.substr(0, 10));
+    t.nNow += 10000;
+    CHECK(tUpload.IsClosed());
+    // The clock may have moved before those ten bytes were read, and their time began then.
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    t.nNow += 10000;
+    CHECK(tKept.IsClosed());
+    CHECK_IS(t.tServer.GetStatus().nBytes, 2000);
+}
+
+void TestHttp() {
+    Phone t;
+    t.Enter();
+    const std::string sHost = "Host: " + t.Authority() + "\r\n", sOrigin = "Origin: http://" + t.Authority() + "\r\n";
+    const std::string sToken = "X-D2P-Token: " + t.sToken + "\r\n", sGet = "GET / HTTP/1.1\r\n" + sHost;
+    const std::string sPost = "POST /api/begin HTTP/1.1\r\n" + sHost + sOrigin + sToken;
+    const struct {
+        std::string sRaw;
+        int nCode;
+    } aCases[] = {
+        {sGet + "\r\n", 200},
+        {sGet + "Content-Length: 0\r\n\r\n", 200},
+        {"GET  / HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET /  HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET / HTTP/1.1 \r\n" + sHost + "\r\n", 505},
+        {"GET /\r\n" + sHost + "\r\n", 400},
+        {"GET\r\n\r\n", 400},
+        {"\r\n\r\n", 400},
+        {"\r\n" + sGet + "\r\n", 400},
+        {"get / HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET / HTTP/1.0\r\n" + sHost + "\r\n", 505},
+        {"GET / HTTP/2.0\r\n" + sHost + "\r\n", 505},
+        {"GET / FTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET http://" + t.Authority() + "/ HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET * HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET /\x01 HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET /\xC3\xA9 HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"GET /#x HTTP/1.1\r\n" + sHost + "\r\n", 400},
+        {"HEAD / HTTP/1.1\r\n" + sHost + "\r\n", 405},
+        {"PUT / HTTP/1.1\r\n" + sHost + "\r\n", 405},
+        {"DELETE / HTTP/1.1\r\n" + sHost + "\r\n", 405},
+        {"OPTIONS / HTTP/1.1\r\n" + sHost + "\r\n", 405},
+        {"TRACE / HTTP/1.1\r\n" + sHost + "\r\n", 405},
+        {"CONNECT / HTTP/1.1\r\n" + sHost + "\r\n", 405},
+        {"POST / HTTP/1.1\r\n" + sHost + sOrigin + "Content-Length: 0\r\n\r\n", 405},
+        {"GET /api/begin HTTP/1.1\r\n" + sHost + sToken + "\r\n", 405},
+        {"GET / HTTP/1.1\n" + sHost + "\r\n", 400},
+        {"GET / HTTP/1.1\r\nHost: " + t.Authority() + "\n\r\n", 400},
+        {sGet + "Bad\r\n\r\n", 400},
+        {sGet + ": x\r\n\r\n", 400},
+        {sGet + "A b: x\r\n\r\n", 400},
+        {sGet + "A : x\r\n\r\n", 400},
+        {sGet + "A: x\r\n folded\r\n\r\n", 400},
+        {sGet + "A: x\ry\r\n\r\n", 400},
+        {sGet + std::string("A: x\0y\r\n\r\n", 10), 400},
+        {sGet + std::string("A\0: x\r\n\r\n", 9), 400},
+        {sGet + "Content-Length: 5\r\n\r\nhello", 400},
+        {sGet + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 501},
+        {sPost + "\r\n", 411},
+        {sPost + "Transfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 501},
+        {sPost + "Content-Length: 0\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n", 501},
+        {sPost + "transfer-encoding: identity\r\nContent-Length: 0\r\n\r\n", 501},
+        {sPost + "Content-Length: 0\r\nContent-Length: 0\r\n\r\n", 400},
+        {sPost + "Content-Length: 0, 0\r\n\r\n", 400},
+        {sPost + "Content-Length: -1\r\n\r\n", 400},
+        {sPost + "Content-Length: +1\r\n\r\nx", 400},
+        {sPost + "Content-Length: 0x1\r\n\r\nx", 400},
+        {sPost + "Content-Length: \r\n\r\n", 400},
+        {sPost + "Content-Length: 1 1\r\n\r\n", 400},
+        {sPost + "Content-Length: 99999999999999999999\r\n\r\n", 400},
+        {sPost + "Content-Length: 16385\r\n\r\n", 413},
+        {sPost + "Content-Length: 0\r\nExpect: something\r\n\r\n", 417},
+        {"POST /api/chunk?f=d2data&o=0 HTTP/1.1\r\n" + sHost + sOrigin + sToken + "Content-Length: 8388609\r\n\r\n",
+         413},
+        {"POST /api/chunk?f=d2data&o=0 HTTP/1.1\r\n" + sHost + sOrigin + sToken + "Content-Length: 0\r\n\r\n", 400},
+        {"POST /api/character?n=Abc&r=0 HTTP/1.1\r\n" + sHost + sOrigin + sToken + "Content-Length: 1048577\r\n\r\n",
+         413},
+        {sGet + "A: " + std::string(9000, 'x') + "\r\n\r\n", 431},
+        {"GET /" + std::string(9000, 'x') + " HTTP/1.1\r\n\r\n", 431},
+        {std::string("\x16\x03\x01\x02\x00\x01\x00", 7), 400},
+        {std::string(1, '\0'), 400},
+    };
+    for (const auto& tCase : aCases) {
+        Client tClient(t.Port());
+        tClient.Send(tCase.sRaw);
+        const Reply r = tClient.Read();
+        Check(
+            r.nCode == tCase.nCode, __LINE__,
+            tCase.sRaw.substr(0, 120) + "\n  gave " + std::to_string(r.nCode) + ", not " + std::to_string(tCase.nCode));
+        if (tCase.nCode != 200) {
+            Check(r.bClosed && tClient.IsClosed(), __LINE__, "left open: " + tCase.sRaw.substr(0, 120));
+        }
+    }
+    for (const char* sz : {"", "f=d2data", "o=0", "f=d2data&o=", "f=&o=0", "f=d2data&o=0&x=1", "f=d2data&f=d2data",
+                           "o=0&o=0", "f=d2data&o=-1", "f=d2data&o=0x0", "f=d2data&o=1e3",
+                           "f=d2data&o=99999999999999999999", "F=d2data&O=0", "&&&&&&"}) {
+        Check(t.Send(std::string("/api/chunk?") + sz, "x").nCode == 400, __LINE__, sz);
+    }
+    // In single bytes; then two requests at once, the first with a body.
+    Client tSlow(t.Port());
+    for (char c : t.Post("/api/begin", "")) {
+        tSlow.Send(std::string(1, c));
+    }
+    CHECK_IS(tSlow.Read().nCode, 200);
+    tSlow.Send(t.Post("/api/begin", "d2data 1000 7\n") + t.Head("GET /api/status") + "\r\n" +
+               t.Head("GET /", "Connection: close\r\n") + "\r\n" + t.Head("GET /") + "\r\n");
+    CHECK(Has(tSlow.Read().sBody, "\"files\":[{\"name\":\"d2data\",\"skip\":false"));
+    CHECK(Has(tSlow.Read().sBody, "\"state\":\"copying\""));
+    const Reply tLast = tSlow.Read();
+    CHECK(tLast.nCode == 200 && tLast.bClosed);
+    CHECK(tSlow.IsClosed());
+    // A client that goes away before its answer is sent.
+    for (int i = 0; i < 20; i++) {
+        Client tGone(t.Port());
+        tGone.Send(sGet + "\r\n" + sGet + "\r\n" + sGet + "\r\n");
+    }
+    // curl's way with a large body.
+    Client tExpect(t.Port());
+    tExpect.Send(sPost + "Content-Length: 14\r\nExpect: 100-continue\r\n\r\n");
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    tExpect.Send("d2data 1000 7\n");
+    CHECK_IS(tExpect.Read().nCode, 200);
+}
+
+int Threads() {
+#if defined(__linux__)
+    return static_cast<int>(Names("/proc/self/task").size());
+#else
+    return 1;
+#endif
+}
+
+void TestStop() {
+    // The lowest of several counts: a thread that has been joined can still be listed for a moment.
+    std::thread([] {}).join();
+    int nBefore = Threads();
+    for (int i = 0; i < 20; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        nBefore = std::min(nBefore, Threads());
+    }
+    Phone t;
+    const int nPort = t.Port();
+    Client tOpen(nPort);
+    CHECK(tOpen.Connected());
+    CHECK_IS(t.Get("/").nCode, 200);
+    t.tServer.Stop();
+    CHECK(tOpen.IsClosed());
+    CHECK(!Client(nPort).Connected());
+    CHECK(Soon([&] { return Threads() == nBefore; }));
+    CHECK(t.tServer.GetStatus().eState == State::Stopped);
+    t.tServer.Stop();
+    t.tServer.Cancel();
+    t.tServer.SetForeground(false);
+    // The same port again at once; and when it is taken, the next one.
+    t.tConfig.nPort = nPort;
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK_IS(t.Port(), nPort);
+    Phone tSecond(false);
+    tSecond.tConfig.nPort = nPort;
+    CHECK(tSecond.tServer.Start(tSecond.tConfig));
+    CHECK(tSecond.Port() > nPort && tSecond.Port() < nPort + 10);
+    for (int i = 0; i < 20; i++) {
+        CHECK(t.tServer.Start(t.tConfig));
+    }
+    {
+        Server tNever;
+        CHECK(tNever.GetStatus().eState == State::Stopped);
+    }
+}
+
+void TestBackground() {
+    Phone t;
+    const std::string sFile = MakeArchive(300000, 1);
+    t.tServer.SetForeground(false);
+    CHECK(t.Is(State::Stopped));
+    CHECK(!t.tServer.GetStatus().sTitle.empty());
+
+    const auto Upload = [&] {
+        CHECK(t.tServer.Start(t.tConfig));
+        t.sToken.clear();
+        t.Enter();
+        CHECK_IS(t.Send("/api/begin", t.Line("d2data", sFile)).nCode, 200);
+        CHECK_IS(t.Chunk("d2data", 0, sFile.substr(0, 1000)).nCode, 200);
+    };
+    // A copy under way goes on for a minute.
+    Upload();
+    t.tServer.SetForeground(false);
+    size_t nAt = 1000;
+    for (int i = 0; i < 6; i++) {
+        t.nNow += 9900;
+        CHECK_IS(t.Chunk("d2data", nAt, sFile.substr(nAt, 1000)).nCode, 200);
+        nAt += 1000;
+    }
+    t.nNow += 600;
+    CHECK(t.Is(State::Stopped));
+    CHECK_IS(ReadFile(t.Data("d2data.mpq.part")).size(), nAt);
+    // Back in time, and it was nothing.
+    Upload();
+    t.tServer.SetForeground(false);
+    t.nNow += 9000;
+    CHECK_IS(t.Chunk("d2data", 1000, sFile.substr(1000, 1000)).nCode, 200);
+    t.tServer.SetForeground(true);
+    t.nNow += 600000;
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(t.tServer.GetStatus().eState == State::Copying);
+    // Nothing comes in for ten seconds.
+    t.tServer.SetForeground(false);
+    CHECK(t.Is(State::Stopped));
+    // Frozen meanwhile: what came in for the server is not served any more.
+    Upload();
+    Client tClient(t.Port());
+    t.tServer.SetForeground(false);
+    t.nNow += 60000;
+    tClient.Send(t.Head("GET /") + "\r\n");
+    CHECK_IS(tClient.Read().nCode, 0);
+    CHECK(t.Is(State::Stopped));
+}
+
+void TestNetwork() {
+    CHECK(InSubnet(Number(192, 168, 1, 77), Number(192, 168, 1, 23), 0xFFFFFF00));
+    CHECK(!InSubnet(Number(192, 168, 2, 77), Number(192, 168, 1, 23), 0xFFFFFF00));
+    CHECK(InSubnet(Number(192, 168, 2, 77), Number(192, 168, 1, 23), 0xFFFF0000));
+    CHECK(!InSubnet(Number(8, 8, 8, 8), Number(192, 168, 1, 23), 0xFFFFFF00));
+    CHECK(InSubnet(Number(10, 1, 2, 3), Number(10, 1, 2, 3), 0xFFFFFFFF));
+
+    const uint32_t nWifi = Number(192, 168, 1, 23), nOther = Number(10, 0, 0, 5);
+    const auto Picks = [](const std::string& sName, uint32_t nAddress, bool bUp = true) {
+        return PickInterface({{sName, nAddress, 0xFFFFFF00, bUp}}, 0) != nullptr;
+    };
+    for (const char* sz : {"wlan0", "wlan1", "swlan0", "ap0", "en0", "en1", "eth0", "bridge100", "softap0"}) {
+        Check(Picks(sz, nWifi) && !Picks(sz, nWifi, false), __LINE__, sz);
+    }
+    for (const char* sz : {"rmnet0", "rmnet_data1", "ccmni0", "pdp_ip0", "tun0", "ppp0", "utun3", "ipsec0", "lo",
+                           "apn0", "p2p0", "v4-rmnet0", "", "xwlan0", "tailscale0"}) {
+        Check(!Picks(sz, nWifi), __LINE__, sz);
+    }
+    CHECK(Picks("wlan0", Number(10, 0, 0, 1)) && Picks("wlan0", Number(172, 16, 0, 1)) &&
+          Picks("wlan0", Number(172, 31, 255, 1)));
+    for (uint32_t n :
+         {Number(8, 8, 8, 8), Number(172, 15, 0, 1), Number(172, 32, 0, 1), Number(192, 167, 0, 1),
+          Number(192, 169, 0, 1), Number(169, 254, 0, 1), Number(127, 0, 0, 1), Number(100, 64, 0, 1), 0u}) {
+        CHECK(!Picks("wlan0", n));
+    }
+    const std::vector<Interface> aAll = {{"rmnet0", nOther, 0xFF000000, true},
+                                         {"eth0", nOther, 0xFFFFFF00, true},
+                                         {"ap0", Number(192, 168, 43, 1), 0xFFFFFF00, true},
+                                         {"wlan0", nWifi, 0xFFFFFF00, true}};
+    const Interface* ptPicked = PickInterface(aAll, 0);
+    CHECK(ptPicked && ptPicked->sName == "wlan0");
+    // One that is in use stays in use.
+    ptPicked = PickInterface(aAll, Number(192, 168, 43, 1));
+    CHECK(ptPicked && ptPicked->sName == "ap0");
+    ptPicked = PickInterface(aAll, Number(192, 168, 43, 2));
+    CHECK(ptPicked && ptPicked->sName == "wlan0");
+
+    // An address this machine does not have: no network, and it goes on trying.
+    Phone t(false);
+    t.tConfig.sAddress = Address(203, 0, 113, 9);
+    CHECK(t.tServer.Start(t.tConfig));
+    const Status s = t.tServer.GetStatus();
+    CHECK(s.eState == State::NoNetwork && s.sAddress.empty() && s.sTitle == "No Wi-Fi");
+    t.tServer.SetForeground(false);
+    CHECK(t.Is(State::Stopped));
+
+    // A peer from outside the network of the address, on this machine's own one if it has one.
+    Phone tLocal(false);
+    tLocal.tConfig.sAddress.clear();
+    CHECK(tLocal.tServer.Start(tLocal.tConfig));
+    const std::string sAuthority = tLocal.Authority();
+    if (sAuthority.empty()) {
+        printf("Network: no local network here, the peer's own check is skipped\n");
+        return;
+    }
+    const std::string sAddress = sAuthority.substr(0, sAuthority.find(':'));
+    Client tNear(tLocal.Port(), sAddress, sAddress), tFar(tLocal.Port(), Here(), sAddress);
+    tNear.Send(tLocal.Head("GET /") + "\r\n");
+    CHECK_IS(tNear.Read().nCode, 200);
+    if (tFar.Connected()) {
+        tFar.Send(tLocal.Head("GET /") + "\r\n");
+        CHECK_IS(tFar.Read().nCode, 0);
+    }
+}
+
+void TestCharacterBodies() {
+    Phone t;
+    t.Enter();
+    CHECK_IS(t.Get("/api/characters").sBody, "{\"characters\":[]}");
+    for (const char* sz : {"", "d2s 5\n\nabcd", "d2s 3\n\nabcd", "d2s 4\nabcd", "d2x 4\n\nabcd", "d2s 2\nd2s 2\n\nabcd",
+                           "d2s -4\n\nabcd", "d2s4\n\nabcd", "../ 4\n\nabcd", "d2s 4 \n\nabcd",
+                           "d2s 999999999999999999\n\nabcd", "ma4 4\n\nabcd"}) {
+        Check(t.Send("/api/character?n=Someone&r=0", sz).nCode == 400, __LINE__, sz);
+    }
+    for (const char* sz : {"n=Someone", "n=Someone&r=2", "n=Someone&r=", "r=0", "n=Someone&r=0&r=1"}) {
+        Check(t.Send(std::string("/api/character?") + sz, "d2s 4\n\nabcd").nCode == 400, __LINE__, sz);
+    }
+    CHECK_IS(t.Send("/api/character?n=Someone&r=0", "d2s 4\n\nabcd").sBody, "{\"error\":\"badsave\"}");
+    CHECK(Names(t.tConfig.sSaveDir).empty());
+}
+
+struct {
+    const char* szName;
+    void (*pfnTest)();
+} const kTests[] = {
+    {"Pin", TestPin},
+    {"PinDelay", TestPinDelay},
+    {"PinRenewed", TestPinRenewed},
+    {"PinLock", TestPinLock},
+    {"PinManyAddresses", TestPinManyAddresses},
+    {"Token", TestToken},
+    {"HostAndOrigin", TestHostAndOrigin},
+    {"Headers", TestHeaders},
+    {"Names", TestNames},
+    {"Begin", TestBegin},
+    {"Copy", TestCopy},
+    {"Resume", TestResume},
+    {"Parts", TestParts},
+    {"Archives", TestArchives},
+    {"Damaged", TestDamaged},
+    {"Words", TestWords},
+    {"Space", TestSpace},
+    {"Cancel", TestCancel},
+    {"Connections", TestConnections},
+    {"Times", TestTimes},
+    {"Http", TestHttp},
+    {"Stop", TestStop},
+    {"Background", TestBackground},
+    {"Network", TestNetwork},
+    {"CharacterBodies", TestCharacterBodies},
+};
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    for (const auto& tTest : kTests) {
+        bool bRun = argc < 2;
+        for (int i = 1; i < argc; i++) {
+            bRun = bRun || strcmp(argv[i], tTest.szName) == 0;
+        }
+        if (bRun) {
+            const int nChecks = g_nChecks, nFailures = g_nFailures;
+            const auto tStart = std::chrono::steady_clock::now();
+            tTest.pfnTest();
+            const auto nMs =
+                std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - tStart);
+            printf("%s: %d checks, %d failures, %d ms\n", tTest.szName, g_nChecks - nChecks, g_nFailures - nFailures,
+                   static_cast<int>(nMs.count()));
+        }
+    }
+#if defined(D2_PHONE_SETUP_SAVES_TEST)
+    if (argc < 2) {
+        g_nFailures += PhoneSetupSavesTests();
+    }
+#endif
+    printf("%d failures\n", g_nFailures);
+    return g_nFailures ? 1 : 0;
+}
