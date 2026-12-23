@@ -550,7 +550,7 @@ bool HasItem(int nGUID) {
     return false;
 }
 
-// drop: takes an item out of the inventory by packet, then drops it with the left hand's press.
+// drop: takes an item out of the inventory by packet, then holds the left hand's press until that drops it.
 Result StepDrop(Run& r) {
     D2UnitStrc* pHeld = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(Player()->pInventory);
     if (r.nPhase == 0) {
@@ -571,9 +571,9 @@ Result StepDrop(Run& r) {
         Log("PadSkill DOWN: %s, HOLD: %s", PressName(eDown), PressName(eHold));
         NextPhase();
     } else if (r.nPhase == 2) {
-        // Held on: the press ended with the drop, so this must do nothing.
+        // Held on: the drop takes half a second of this and the item lands later still; after it the press must do nothing.
         PadSkill(TRUE, PAD_HOLD, nullptr, r.tStart.nX + 5, r.tStart.nY, FALSE, FALSE);
-        if (PhaseTicks() == 30) {
+        if (PhaseTicks() == 60) {
             PadSkill(TRUE, PAD_UP, nullptr, 0, 0, FALSE, FALSE);
             D2UnitStrc* pItem = UnitOf(r.tTarget);
             Log("cursor %s, item %s", pHeld ? "still holds it" : "empty", pItem && IsGroundItem(pItem) ? "on the ground" : "not on the ground");
@@ -1887,16 +1887,22 @@ Result StepCursor(Run& r) {
     return pHeld ? kPassed : r.nTicks > 100 ? kFailed : kRunning;
 }
 
-// waypoints: all of act 1's and Lut Gholein's, so that the panel has a second tab.
+// waypoints: all of act 1's and Lut Gholein's, so that the panel has a second tab. waypoints all: every act's, so that it has all of them.
 Result StepWaypoints(Run& r) {
     if (r.nPhase == 0) {
+        const bool bAll = strstr(r.szStep, " all") != nullptr;
         ServerPlayer tServer;
         D2WaypointStrc* pWaypoint = D2Game::PLAYER::PlayerMsg::GetWaypointsForCurrentDifficulty(tServer.pGame, tServer.pUnit);
-        for (int i = 0; i <= 9; i++) {
+        for (int i = 0; i <= (bAll ? 38 : 9); i++) {  // 38: the last of act 5's
             D2Common::Waypoints::EnableWaypoint(pWaypoint, (uint16_t)i);
         }
-        D2Common::QuestRecord::SetQuestState(D2Game::Quests::QUESTS::GetQuestBitBuffer(tServer.pGame, tServer.pUnit), QUEST_AbleGoToAct2,
-                                             QUESTSTATE_Completed);
+        for (const eD2Quests eAct : {QUEST_AbleGoToAct2, QUEST_AbleGoToAct3, QUEST_AbleGoToAct4, QUEST_AbleGoToAct5}) {
+            D2Common::QuestRecord::SetQuestState(D2Game::Quests::QUESTS::GetQuestBitBuffer(tServer.pGame, tServer.pUnit), eAct,
+                                                 QUESTSTATE_Completed);
+            if (!bAll) {
+                break;
+            }
+        }
         D2Game::Quests::QUESTS::SendQuestInfoToUnit(tServer.pGame, tServer.pUnit);
         NextPhase();
         return kRunning;
@@ -1964,7 +1970,7 @@ struct Later {
 int g_nLater;
 int g_nSinceEnd = -1;
 
-// later TICKS walk DX DY | moor | spawn DX DY | life N
+// later TICKS walk DX DY | moor | spawn DX DY | life N | points STAT SKILL
 Result StepLater(Run& r) {
     if (g_nLater == 8) {
         return kFailed;
@@ -1994,6 +2000,10 @@ void RunLater() {
         } else if (!strcmp(szVerb, "life")) {
             ServerPlayer tServer;
             SetServerStat(tServer, UNITSTAT_hitpoints, nX << 8);
+        } else if (!strcmp(szVerb, "points")) {
+            ServerPlayer tServer;
+            SetServerStat(tServer, UNITSTAT_statpts, nX);
+            SetServerStat(tServer, UNITSTAT_newskills, nY);
         }
     }
 }
@@ -2370,7 +2380,7 @@ std::string Panels() {
         const char* szName;
     } kFlags[] = {{UI_INVENTORY, "inv"},      {UI_STATSCREEN, "char"},  {UI_SKILLSELECT, "skilllist"}, {UI_SKILLTREE, "tree"},
                   {UI_CHATBOX, "chat"},       {UI_NPCMENU, "npcmenu"},  {UI_ESCMENU, "esc"},           {UI_NPCSHOP, "shop"},
-                  {UI_ANVIL, "anvil"},        {UI_QUESTSCROLL, "scroll"}, {UI_QUESTLOG, "quests"},     {UI_HIREABLES, "hire"},
+                  {UI_ANVIL, "anvil"},        {UI_QUESTSCROLL, "scroll"}, {UI_QUESTSCREEN, "quests"},  {UI_HIREABLES, "hire"},
                   {UI_WAYPOINT, "waypoint"},  {UI_PARTYSCREEN, "party"}, {UI_STASH, "stash"},          {UI_CUBE, "cube"},
                   {UI_HELPSCREEN, "help"},    {UI_MERCINV, "merc"},     {UI_HOLDALT, "labels"}};
     std::string s;
