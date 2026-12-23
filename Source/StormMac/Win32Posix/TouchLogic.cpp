@@ -1388,6 +1388,13 @@ void ResetTouchLogic(TouchLogic* pLogic) {
     ReleaseAllForContextOrReset(pLogic, true);
 }
 
+void ArmTouchSlot(TouchLogic* pLogic, int nSlot) {
+}
+
+int ArmedTouchSlot(const TouchLogic* pLogic) {
+    return -1;
+}
+
 int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMax) {
     if (!pLogic || !pControls || nMax <= 0) {
         return 0;

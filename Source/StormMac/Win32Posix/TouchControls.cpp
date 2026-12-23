@@ -85,6 +85,21 @@ bool IsTouchPointerDown() {
 void ResetTouch() {
 }
 
+void SetTouchView(const TouchView& tView) {
+}
+
+const char* TouchSlotName(int nSlot) {
+    return "";
+}
+
+int GetTouchSlot() {
+    return -1;
+}
+
+bool GetTouchTap(float* pfX, float* pfY, bool bTake) {
+    return false;
+}
+
 }  // namespace Pad
 
 }  // namespace Win32Posix

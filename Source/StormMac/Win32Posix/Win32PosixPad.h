@@ -467,6 +467,7 @@ enum TouchShape : uint8_t {
     kTouchBar,
     kTouchStick,  // a ring with a knob
     kTouchGear,   // opens the remapping screen
+    kTouchSlot,   // a skill slot above the open skill list; eCommand kCmdSkill1 + n, which it never gives as a command
 };
 
 // A control on the screen, as TouchLogic lays it out and Overlay draws it.
@@ -486,6 +487,7 @@ struct TouchControl {
 };
 
 constexpr int kMaxTouchControls = 32;
+constexpr int kTouchSlots = 12;  // the skills on the screen's buttons: 1 to 6, and 7 to 12 on the second bar
 
 // What the layout is made for; the same input gives the same layout.
 struct TouchLayout {
@@ -499,6 +501,8 @@ struct TouchLayout {
     // Without bControls: still Esc and the gear in menus, the way back to the setting. Whoever calls SetTouchLayout for the real fingers sets
     // it (ReadTouchIntent), while Settings::bTouchControls is off and touch is the active device; GetTouchLayout leaves it false.
     bool bMenuKeys;
+    bool bGear;   // menus: the gear is there, as in the Esc menu
+    bool bSlots;  // menus, with bControls: the skill slots are there, as while the skill list is open
 };
 
 // What the first finger off the controls does as the mouse, in this step. One that comes down outside rcPicture is ignored until it lifts.
@@ -527,6 +531,9 @@ void StepTouchLogic(TouchLogic* pLogic, Context eContext, uint64_t nNowMs, Inten
 void ResetTouchLogic(TouchLogic* pLogic);
 // Copies the controls of the last step's context, at most nMax; how many. The stick is there only while a thumb is on it.
 int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMax);
+// The slot the next skill tapped goes to: a tap on a slot arms it, one more disarms it. -1 for none, and always without bSlots.
+void ArmTouchSlot(TouchLogic* pLogic, int nSlot);
+int ArmedTouchSlot(const TouchLogic* pLogic);
 
 // ---- touch (TouchControls.cpp) ----
 
@@ -540,6 +547,20 @@ int GetTouchControls(TouchControl* pControls, int nMax);
 bool IsTouchPointerDown();
 // Lifts every finger: called on focus loss.
 void ResetTouch();
+
+// What the game shows that the controls follow.
+struct TouchView {
+    bool bEscMenu;
+    bool bSkillList;
+    int nArmSlot;  // the slot to arm when the list opens, -1 for none
+    char aszSlots[kTouchSlots][32];  // the name of the skill in each slot, UTF-8; empty for an empty slot
+};
+// Holds for the next ReadTouchIntent and no longer, so the game sets it every frame and the front end has none of it.
+void SetTouchView(const TouchView& tView);
+const char* TouchSlotName(int nSlot);  // of the last view; never NULL
+int GetTouchSlot();  // the armed slot, -1 for none
+// A menu tap in the step that moves the pointer to it (game pixels); its click comes in the next one. bTake: no click follows.
+bool GetTouchTap(float* pfX, float* pfY, bool bTake);
 
 // ---- overlay (Overlay.cpp) ----
 
