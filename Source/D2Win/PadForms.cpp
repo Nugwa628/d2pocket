@@ -737,6 +737,7 @@ uint64_t ScreenNumber() {
 void Frame() {
     const uint64_t nNowMs = Pad::NowMs();
     Pad::Intent tIntent;
+    Pad::SetTouchScreen(ScreenNumber());
     const bool bInput = Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
     const bool bAfterLoop = gbAfterLoop;
     gbAfterLoop = false;
@@ -750,7 +751,6 @@ void Frame() {
     Pad::SetBackQuits(!bRemap && EscapeQuits(EscapeButton()));  // while the remapping screen is open, Escape closes that
     Pad::Hint aHints[kMaxHints];
     Pad::SetHints(aHints, bRemap ? 0 : ListHints(aHints));
-    Pad::SetTouchScreen(ScreenNumber());
     if (bRemap) {
         gTap.pFrame = nullptr;
         Pad::StepRemapScreen(tIntent, nNowMs);
