@@ -48,6 +48,25 @@ bool s_bHasPicked = false;
 uint32_t s_nLastPickupTick = 0;
 SkippedPile s_aSkipped[kMaxSkippedPiles];
 
+struct Tile {
+    int nX = 0;
+    int nY = 0;
+};
+
+Tile s_tTile;        // where the character is
+Tile s_tTileBefore;  // where it was before it got there
+
+void NoteTile(D2UnitStrc* pPlayer) {
+    if (!pPlayer) {
+        return;
+    }
+    const Tile tNow = {D2Common::Units::GetXPosFromDynamicPathUnit(pPlayer), D2Common::Units::GetYPosFromDynamicPathUnit(pPlayer)};
+    if (tNow.nX != s_tTile.nX || tNow.nY != s_tTile.nY) {
+        s_tTileBefore = s_tTile;
+        s_tTile = tNow;
+    }
+}
+
 bool CanAutoPickMode(D2UnitStrc* pPlayer) {
     const eD2PlayerAnimMode eMode = UnitGetMode(pPlayer);
     return eMode == eD2PlayerAnimMode_ns::Neutral || eMode == eD2PlayerAnimMode_ns::Walk ||
@@ -157,7 +176,11 @@ bool AreLabelsShown() {
 }
 
 void StepAutoGold(uint32_t nTick, bool bBusy) {
-    if (!Pad::GetSettings().bAutoGold || bBusy) {
+    if (!Pad::GetSettings().bAutoGold) {
+        return;
+    }
+    NoteTile(UNIT::Player::GetPlayerUnitUI());
+    if (bBusy) {
         return;
     }
     if (s_bHasPicked && IsActiveCooldown(nTick, s_nLastPickupTick, kPickupIntervalTicks)) {
@@ -180,6 +203,8 @@ void StepAutoGold(uint32_t nTick, bool bBusy) {
 
     D2UnitStrc* pBest = nullptr;
     int nBestDistance = kAutoGoldDistance + 1;
+    const eD2PlayerAnimMode eMode = UnitGetMode(pPlayer);
+    const bool bStanding = eMode == eD2PlayerAnimMode_ns::Neutral || eMode == eD2PlayerAnimMode_ns::TownNeutral;
     D2RoomStrc** ppRooms = nullptr;
     int nRooms = 0;
     D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(pRoom, &ppRooms, &nRooms);
@@ -191,6 +216,10 @@ void StepAutoGold(uint32_t nTick, bool bBusy) {
             // Match InteractOrPick's distance check so the server picks up on the spot instead of walking.
             const int nDistance = D2Common::Collision::GetDistanceBetweenUnits(pPlayer, pUnit);
             if (nDistance > kAutoGoldDistance || nDistance >= nBestDistance) {
+                continue;
+            }
+            // The server may still have a walking character a tile back; a pile out of its reach there would turn the character round.
+            if (!bStanding && D2Common::Collision::GetDistanceToXY(pUnit, s_tTileBefore.nX, s_tTileBefore.nY) > kAutoGoldDistance) {
                 continue;
             }
             if (IsPileSkipped(RefUnit(pUnit), nTick)) {
