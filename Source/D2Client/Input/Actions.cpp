@@ -745,6 +745,10 @@ void ReleaseActions() {
     if (!IsPlaying()) {
         s_tWalk = {};
     }
+    // Death, a menu and another act only put the aura off. With the mouse in charge, the selected skill is the player's own choice.
+    if (!IsPlaying() || Pad::ActiveDevice() == Pad::kDeviceMouse) {
+        s_tAuraReturn = {};
+    }
 }
 
 }  // namespace D2Client::Input
