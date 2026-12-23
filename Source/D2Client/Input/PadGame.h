@@ -86,6 +86,7 @@ struct SkillInfo {
     int nRangeTiles;    // how far to look for a target; 0 when it takes none
     bool bLeftHand;     // cast from the left hand (its left-skill flag, and not from an item's charges)
     bool bInTown;       // allowed in town
+    bool bSummons;      // a summon that may be cast in town: it goes to the aim point with the right stick tilted, else to the character
 };
 
 // ---- Targeting.cpp (W6) ----

@@ -138,6 +138,10 @@ int SkillRangeTiles(const SkillFlags& tFlags) {
     }
 }
 
+bool IsTownSummon(const SkillFlags& tFlags) {
+    return tFlags.bSummons && tFlags.bInTown && ClassifySkill(tFlags) == kSkillSelf;
+}
+
 Direction2 ScreenToWorld(float fScreenX, float fScreenY) {
     const float fX = fScreenX + 2.0f * fScreenY;
     const float fY = 2.0f * fScreenY - fScreenX;

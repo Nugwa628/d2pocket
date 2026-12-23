@@ -75,6 +75,8 @@ SkillKind ClassifySkill(const SkillFlags& tFlags);
 // Its SkillInfo::nTargets and nRangeTiles; both 0 for a kind that takes no target.
 uint32_t SkillTargets(const SkillFlags& tFlags);
 int SkillRangeTiles(const SkillFlags& tFlags);
+// Its SkillInfo::bSummons. Iron Golem is none: it is made from the item it is cast on.
+bool IsTownSummon(const SkillFlags& tFlags);
 
 // ---- choosing ----
 

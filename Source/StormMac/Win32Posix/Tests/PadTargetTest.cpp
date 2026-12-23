@@ -239,6 +239,16 @@ void TestSkillKinds() {
     PAD_CHECK(IsSkill({.bTargetItem = true, .bInTown = true}, kSkillOnTarget, kTargetEnemy | kTargetObject | kTargetItem, kRangedTiles));                         // Telekinesis
 }
 
+void TestTownSummons() {
+    PAD_CHECK(IsTownSummon({.bInTown = true, .bNeedsSight = true, .bSummons = true}));   // Valkyrie
+    PAD_CHECK(IsTownSummon({.bInTown = true, .bSummons = true}));                        // Shadow Master
+    PAD_CHECK(!IsTownSummon({.bNeedsSight = true, .bSummons = true}));                   // Hydra: aimed at the ground
+    PAD_CHECK(!IsTownSummon({.bSearchEnemyNear = true, .bTargetItem = true, .bInTown = true, .bNeedsSight = true, .bSummons = true}));  // Iron Golem
+    PAD_CHECK(!IsTownSummon({.bTargetPet = true, .bTargetAlly = true, .bInTown = true}));  // Enchant
+    PAD_CHECK(!IsTownSummon({.bInTown = true}));                                         // Frozen Armor
+    PAD_CHECK(!IsTownSummon({.bClientEffect = true}));                                   // Battle Orders
+}
+
 }  // namespace
 
 void TestPadTarget() {
@@ -249,4 +259,5 @@ void TestPadTarget() {
     TestHeldEnemy();
     TestInteractables();
     TestSkillKinds();
+    TestTownSummons();
 }

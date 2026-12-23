@@ -253,6 +253,7 @@ bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo) {
     pInfo->nRangeTiles = SkillRangeTiles(tFlags);
     pInfo->bLeftHand = tFlags.bLeftSkill && D2Common::Skills::GetOwnerGUID(pSkill) == -1;
     pInfo->bInTown = tFlags.bInTown;
+    pInfo->bSummons = IsTownSummon(tFlags);
     return pInfo->eKind != kSkillNone;
 }
 
