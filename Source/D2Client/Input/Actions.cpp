@@ -16,6 +16,7 @@
 #include "Source/D2Client/Unit/UnitMode.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
 #include "Source/D2Common/Collision.h"
+#include "Source/D2Common/D2DynamicPathStrc.h"
 #include "Source/D2Common/D2RoomStrc.h"
 #include "Source/D2Common/D2SkillsTxt.h"
 #include "Source/D2Common/D2UnitStrc.h"
@@ -34,7 +35,8 @@ using namespace UNIT::Player;
 
 constexpr int kWalkTiles = 8;  // how far ahead of the character a held stick sends it
 constexpr int kRunTiles = 12;
-constexpr int kStopTiles = 2;
+constexpr float kStopTiles = 2.0f;
+constexpr float kMaxStopTiles = 3.0f;  // a stop that leads around something is longer: it is no stop
 constexpr uint32_t kMoveTicks = 7;  // the game's own interval for a held mouse button
 constexpr uint32_t kMinMoveTicks = 2;
 constexpr float kTurnDegrees = 11.0f;
@@ -78,7 +80,10 @@ struct Walk {
     bool bSent = false;  // the last PadMove found a way
     bool bRun = false;
     Direction2 tDir = {};
+    Direction2 tWay = {};  // where the character was really sent: along a wall it is not tDir
     uint32_t nTick = 0;
+    bool bStopTried = false;  // no stop was possible at nStopTick
+    uint32_t nStopTick = 0;
     float fSide = 1.0f;  // the side that last led along a wall
 };
 
@@ -442,6 +447,7 @@ void SendWalk(D2UnitStrc* pPlayer, Direction2 tDir, uint32_t nTick) {
             return;
         }
         if (eResult == PAD_MOVE_SENT) {
+            s_tWalk.tWay = tWay;
             s_tWalk.fSide = fTurn == 0.0f ? s_tWalk.fSide : fTurn > 0.0f ? 1.0f : -1.0f;
             break;
         }
@@ -451,18 +457,58 @@ void SendWalk(D2UnitStrc* pPlayer, Direction2 tDir, uint32_t nTick) {
     s_tWalk.bRun = bRun != 0;
     s_tWalk.tDir = tDir;
     s_tWalk.nTick = nTick;
+    s_tWalk.bStopTried = false;
 }
 
-// A move to a point close ahead takes the place of the long one.
-void StopWalk(D2UnitStrc* pPlayer) {
-    if (IsWalking(pPlayer) && !IsActionQueued(pPlayer) && !IsMouseButtonHeld()) {
-        const int nX = PlayerX(pPlayer) + static_cast<int>(lroundf(s_tWalk.tDir.fX * kStopTiles));
-        const int nY = PlayerY(pPlayer) + static_cast<int>(lroundf(s_tWalk.tDir.fY * kStopTiles));
-        if (PadMove(nX, nY, GAME::Game::GetGlobalAlwaysRun()) == PAD_MOVE_BUSY) {
+struct WayPoint {
+    int nX;
+    int nY;
+    float fTiles;  // how far it is on the path
+};
+
+// The point fTiles ahead on the character's path, or the path's end when that is nearer.
+WayPoint PathAhead(D2UnitStrc* pPlayer, float fTiles) {
+    const D2DynamicPathStrc* pPath = pPlayer->pPath.pDynamicPath;
+    float fX = static_cast<float>(PlayerX(pPlayer));
+    float fY = static_cast<float>(PlayerY(pPlayer));
+    float fDone = 0.0f;
+    for (int i = pPath->nPathPointIndex; i < pPath->dwPathPoints && fDone < fTiles; i++) {
+        const float fDX = pPath->PathPoints[i].nX - fX;
+        const float fDY = pPath->PathPoints[i].nY - fY;
+        const float fLength = sqrtf(fDX * fDX + fDY * fDY);
+        const float fPart = fLength > fTiles - fDone ? (fTiles - fDone) / fLength : 1.0f;
+        fX += fDX * fPart;
+        fY += fDY * fPart;
+        fDone += fLength * fPart;
+    }
+    return {static_cast<int>(lroundf(fX)), static_cast<int>(lroundf(fY)), fDone};
+}
+
+// A move to a point close ahead, on the path first (straight on there may be a wall), takes the place of the long one.
+void StopWalk(D2UnitStrc* pPlayer, uint32_t nTick) {
+    if (!IsWalking(pPlayer) || IsActionQueued(pPlayer) || IsMouseButtonHeld()) {
+        s_tWalk.bActive = false;
+        return;
+    }
+    if (s_tWalk.bStopTried && nTick - s_tWalk.nStopTick < kMoveTicks) {
+        return;
+    }
+    const WayPoint tStraight = {PlayerX(pPlayer) + static_cast<int>(lroundf(s_tWalk.tWay.fX * kStopTiles)),
+                                PlayerY(pPlayer) + static_cast<int>(lroundf(s_tWalk.tWay.fY * kStopTiles)), kStopTiles};
+    // All taken before the first PadMove: one that finds no way empties the path.
+    const WayPoint aPoints[] = {PathAhead(pPlayer, kStopTiles), PathAhead(pPlayer, kStopTiles / 2), tStraight};
+    for (const WayPoint& tPoint : aPoints) {
+        const PadMoveResult eResult = PadMove(tPoint.nX, tPoint.nY, GAME::Game::GetGlobalAlwaysRun());
+        if (eResult == PAD_MOVE_BUSY) {
+            return;
+        }
+        if (eResult == PAD_MOVE_SENT && PathAhead(pPlayer, kRunTiles).fTiles <= kMaxStopTiles) {
+            s_tWalk.bActive = false;
             return;
         }
     }
-    s_tWalk.bActive = false;
+    s_tWalk.bStopTried = true;
+    s_tWalk.nStopTick = nTick;
 }
 
 void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) {
@@ -473,7 +519,7 @@ void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) {
     if (IsZero(tDir)) {
         s_tApproach = {};
         if (s_tWalk.bActive) {
-            StopWalk(pPlayer);
+            StopWalk(pPlayer, nTick);
         }
         return;
     }
