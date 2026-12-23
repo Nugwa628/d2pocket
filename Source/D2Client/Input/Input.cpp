@@ -25,6 +25,7 @@ namespace {
 struct Scene {
     bool bPlaying;  // a game is loaded and not being left
     bool bDead;
+    int nAct;  // another act is loaded within one frame, with bPlaying true before and after
     Pad::Context eContext;
     Pad::InputDevice eDevice;
 };
@@ -73,9 +74,9 @@ void Frame() {
 
     const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
     const bool bPlaying = pPlayer && GAME::Game::ServerLoadingComplete && !GAME::Game::GetExitFlag3();
-    const Scene tScene = {bPlaying, bPlaying && IsDying(pPlayer), eContext, tIntent.eDevice};
-    if (!bPlaying || tScene.bPlaying != s_tScene.bPlaying || tScene.bDead != s_tScene.bDead || tScene.eContext != s_tScene.eContext ||
-        tScene.eDevice != s_tScene.eDevice) {
+    const Scene tScene = {bPlaying, bPlaying && IsDying(pPlayer), bPlaying ? static_cast<int>(pPlayer->nAct) : -1, eContext, tIntent.eDevice};
+    if (!bPlaying || tScene.bPlaying != s_tScene.bPlaying || tScene.bDead != s_tScene.bDead || tScene.nAct != s_tScene.nAct ||
+        tScene.eContext != s_tScene.eContext || tScene.eDevice != s_tScene.eDevice) {
         ReleaseActions();
     }
     if (eContext != s_tScene.eContext) {
