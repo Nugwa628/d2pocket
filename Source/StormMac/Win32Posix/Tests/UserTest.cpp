@@ -678,6 +678,80 @@ static void CheckReset() {
     Pad::SaveSettings(tSaved);
 }
 
+static void PadHold(const TestPad& tPad, bool bTrigger, bool bDown);
+
+// Let go and pressed again between two steps: the game gets the release, then the press.
+static void CheckRepress() {
+    Pad::Intent t;
+    TestPad tPad = AttachPad();
+    // SDL takes an axis's first report as its rest: a move of another axis reports these at rest.
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHTY, 0.01f);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    PadSet(tPad, SDL_GAMEPAD_BUTTON_SOUTH, false);
+    Step(&t);
+    Step(&t);
+    for (int i = 0; i < 2; i++) {
+        const bool bTrigger = i != 0;
+        const Pad::PadButton eButton = bTrigger ? Pad::kPadRT : Pad::kPadA;
+        const Pad::Command eCommand = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {eButton, Pad::kLayerBase});
+        const uint64_t nBit = Pad::CommandBit(eCommand);
+
+        Begin(bTrigger ? "a trigger let go and pulled again between two steps"
+                       : "a button let go and pressed again between two steps");
+        PadHold(tPad, bTrigger, true);
+        Drain();
+        Check(Step(&t) && t.nPressed == nBit, "held");
+        PadHold(tPad, bTrigger, false);
+        PadHold(tPad, bTrigger, true);
+        Drain();
+        Step(&t);
+        Check(t.nReleased == nBit && !t.nCancelled && !t.nDown && !t.nPressed, "first the release, let go");
+        Step(&t);
+        Check(t.nPressed == nBit && t.nDown == nBit && !t.nReleased, "then the press");
+        Step(&t);
+        Check(!t.nPressed && !t.nReleased && t.nDown == nBit, "and it stays held");
+
+        PadHold(tPad, bTrigger, false);
+        PadHold(tPad, bTrigger, true);
+        PadHold(tPad, bTrigger, false);
+        Drain();
+        Step(&t);
+        Check(t.nReleased == nBit && !t.nDown, "with a tap after it: the release");
+        Step(&t);
+        Check(t.nPressed == nBit, "the tap's press");
+        Step(&t);
+        Check(t.nReleased == nBit && !t.nDown, "and its release");
+        Check(!Step(&t), "then at rest");
+
+        PadHold(tPad, bTrigger, true);
+        Drain();
+        Step(&t);
+        Pad::ResetPad();
+        PadHold(tPad, bTrigger, false);
+        PadHold(tPad, bTrigger, true);
+        Drain();
+        Step(&t);
+        Check(t.nReleased == nBit && t.nCancelled == nBit && !t.nDown, "held through a reset: cancelled");
+        Step(&t);
+        Check(t.nPressed == nBit, "and the press after it counts");
+        PadHold(tPad, bTrigger, false);
+        Drain();
+        Step(&t);
+        Step(&t);
+    }
+
+    Begin("a trigger that trembles and is let go is pressed once");
+    const Pad::Command eRT = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {Pad::kPadRT, Pad::kLayerBase});
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0f);
+    Check(Step(&t) && Pad::IsPressed(t, eRT), "pulled");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 0.8f);
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, -1.0f);
+    Check(Step(&t) && Pad::IsReleased(t, eRT) && !t.nPressed, "let go");
+    Check(!Step(&t), "and then at rest");
+    DetachPad(tPad);
+    Step(&t);
+}
+
 // A button or the right trigger, in SDL only: the event stays queued until the next pump.
 static void PadHold(const TestPad& tPad, bool bTrigger, bool bDown) {
     if (bTrigger) {
@@ -1189,6 +1263,7 @@ static int RunTests() {
     CheckPads();
     CheckPadState();
     CheckReset();
+    CheckRepress();
 
     Begin("clipboard");
     if (OpenClipboard(hWnd)) {

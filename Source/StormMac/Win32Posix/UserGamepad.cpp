@@ -71,6 +71,8 @@ OpenedPad s_aPads[16];
 OpenedPad* s_pPad;  // the active one
 uint32_t s_nTapped;  // buttons pressed since the last step, so a tap that is over before the step still counts
 uint32_t s_nBlocked;                                 // down at a ResetPad: no commands until seen up again
+uint32_t s_nSeen;                                    // down in the last step
+uint32_t s_nLifted;                                  // of those and the blocked ones: let go since that step
 
 Pad::CaptureResult s_eCapture = Pad::kCaptureOff;  // kCaptureCancelled: not yet reported
 Pad::CaptureState s_tCapture;
@@ -141,15 +143,25 @@ bool IsTouchHeld() {
     return false;
 }
 
+// Buttons let go. The first time since a step, the taps noted until now are older than that: the step had those down.
+void NoteLift(uint32_t nButtons) {
+    nButtons &= s_nSeen | s_nBlocked;
+    s_nTapped &= ~(nButtons & ~s_nLifted);
+    s_nLifted |= nButtons;
+}
+
 // The active pad's state for one step: the taps included, what was down at a ResetPad left out.
 Pad::PadState TakeState() {
     Pad::PadRaw tRaw;
     ReadRaw(s_pPad, &tRaw);
     Pad::PadState tState = Normalize(tRaw);
-    tState.nButtons |= s_nTapped;
-    s_nTapped = 0;
-    s_nBlocked &= tState.nButtons | StaleButtons(s_pPad);
-    tState.nButtons &= ~s_nBlocked;
+    // Let go and down again: up in this step and down in the next, so that neither edge is lost.
+    const uint32_t nAgain = s_nLifted & (tState.nButtons | s_nTapped);
+    s_nBlocked &= (tState.nButtons | s_nTapped | StaleButtons(s_pPad)) & ~s_nLifted;
+    tState.nButtons = (tState.nButtons | s_nTapped) & ~nAgain & ~s_nBlocked;
+    s_nTapped = nAgain;
+    s_nLifted = 0;
+    s_nSeen = tState.nButtons;
     return tState;
 }
 
@@ -184,6 +196,8 @@ void ClosePad(SDL_JoystickID nId) {
         s_pPad = nullptr;
         s_nTapped = 0;
         s_nBlocked = 0;
+        s_nSeen = 0;
+        s_nLifted = 0;
         Pad::ResetPadLogic(Logic());
         if (s_eCapture == Pad::kCaptureWaiting) {
             s_eCapture = Pad::kCaptureCancelled;
@@ -221,6 +235,9 @@ void OnButton(const SDL_GamepadButtonEvent& tButton) {
     }
     if (!tButton.down) {
         pPad->nButtons &= ~nBit;
+        if (pPad == s_pPad) {
+            NoteLift(nBit);
+        }
         return;
     }
     pPad->nButtons |= nBit;
@@ -239,9 +256,11 @@ void OnAxisMotion(const SDL_GamepadAxisEvent& tAxis) {
     }
     pPad->afAxes[tAxis.axis] = SDL_clamp(tAxis.value / 32767.0f, -1.0f, 1.0f);
     // A report of either axis speaks for the whole stick: SDL sends none for one that did not move.
+    uint32_t nReported = 0;
     for (const AxisControl& t : kAxisControls) {
         if (t.nAxes & (1u << tAxis.axis)) {
             pPad->nStaleAxes &= ~t.nAxes;
+            nReported = t.nButtons;
         }
     }
     if (s_pPad && pPad != s_pPad) {
@@ -250,11 +269,15 @@ void OnAxisMotion(const SDL_GamepadAxisEvent& tAxis) {
     Pad::PadRaw tRaw;
     ReadRaw(pPad, &tRaw);
     Pad::PadState tState = Normalize(tRaw);
+    // Triggers only, here and for the taps: between a stick's two axes it points elsewhere.
+    constexpr uint32_t kTriggers = Pad::ButtonBit(Pad::kPadLT) | Pad::ButtonBit(Pad::kPadRT);
+    if (pPad == s_pPad) {
+        NoteLift(nReported & kTriggers & ~tState.nButtons);
+    }
     // A pad takes over with a clear push, one that counts as a button: drift does not.
     if (s_pPad ? IsHeld(tState) : tState.nButtons != 0) {
         s_pPad = pPad;
-        // A trigger let go before the step still counts. Not a stick: between its two axes it points elsewhere.
-        s_nTapped |= tState.nButtons & (Pad::ButtonBit(Pad::kPadLT) | Pad::ButtonBit(Pad::kPadRT));
+        s_nTapped |= tState.nButtons & kTriggers;  // one let go before the step still counts
         Pad::NoteDeviceUse(Pad::kDevicePad);
     }
 }
@@ -365,6 +388,7 @@ void ResetPad() {
     PadRaw tRaw;
     ReadRaw(s_pPad, &tRaw);
     s_nBlocked = Normalize(tRaw).nButtons | (s_nBlocked & StaleButtons(s_pPad));
+    s_nLifted &= ~s_nBlocked;  // down now: an earlier release does not free it
     // No input may follow for a while, and a stick let go in that time would keep its tilt.
     for (OpenedPad& t : s_aPads) {
         t.nStaleAxes = (1u << kPadAxisCount) - 1u;
