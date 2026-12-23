@@ -701,6 +701,17 @@ static void CheckRemapRules() {
         Check(Is(Pad::kCmdSkill8, 0, {Pad::kPadX, Pad::kLayerSecond}), "not from the one on LT and X");
     }
 
+    Begin("remap: the menus keep Select, Back and this screen");
+    static constexpr Pad::Command kKept[] = {Pad::kCmdMenuSelect, Pad::kCmdMenuBack, Pad::kCmdMenuRemap};
+    for (Pad::Command eCommand : kKept) {
+        OpenAt(tDefault, eCommand);
+        TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+        Check(Is(eCommand, 0, tDefault.aaBindings[eCommand][0]), Pad::CommandTitle(eCommand));
+    }
+    OpenAt(tDefault, Pad::kCmdMenuShift);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+    Check(Is(Pad::kCmdMenuShift, 0, tNone), "but not Shift");
+
     Begin("remap: the menus keep Up or Down");
     static constexpr Pad::Command kUpDown[] = {Pad::kCmdMenuUp, Pad::kCmdMenuDown};
     for (Pad::Command eFirst : kUpDown) {
@@ -790,6 +801,15 @@ static void CheckRemapDevices() {
     PushButton(SDL_BUTTON_RIGHT, false, 210, 120);
     Drain();
     Check(Find(kKeyDown) && Find(kKeyUp) && Find(0x0204) && Find(0x0205), "the next press is the game's again");
+
+    Begin("remap: Android's Back closes it");
+    Pad::OpenRemapScreen();
+    Drain();
+    s_nLog = 0;
+    Key(SDL_SCANCODE_AC_BACK, SDLK_AC_BACK, true);
+    Check(!Pad::IsRemapScreenOpen(), "it does");
+    Key(SDL_SCANCODE_AC_BACK, SDLK_AC_BACK, false);
+    Check(Input() == 0, "and is not the game's Escape too");
 
     Begin("remap: a key held as it closes types nothing");
     TestPad tPad = AttachPad();

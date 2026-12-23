@@ -320,6 +320,16 @@ void TestOneWrite() {
     PAD_CHECK(sText.find("; first line\r\n\r\n[Video]\r\nScale=smooth\r\n; about the pad\r\n[Pad]\r\nMine=7\r\nautogold=1\r\nLeftDeadZone=0.2\r\n") == 0);
     PAD_CHECK(sText.find("\r\n\r\n[Last]\r\nEnd=1\r\n") != std::string::npos);
 
+    // The first one cannot be read: it is not written over.
+    if (geteuid() == 0) {
+        printf("PadSettingsTest: root reads every file, unreadable case skipped\n");
+    } else {
+        PAD_CHECK(chmod(sPath.c_str(), 0) == 0);
+        PAD_CHECK(!WriteSettingsFile(tIni.szPath, tOut));
+        PAD_CHECK(chmod(sPath.c_str(), 0600) == 0);
+        PAD_CHECK(ReadAll(sPath) == sText);
+    }
+
     // The second file cannot be made: the first one is as it was, to the byte.
     const std::string sBlock = sPath + ".tmp";
     PAD_CHECK(mkdir(sBlock.c_str(), 0700) == 0);
