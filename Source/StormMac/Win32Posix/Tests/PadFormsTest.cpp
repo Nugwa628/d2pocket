@@ -703,6 +703,53 @@ static void TestBack() {
     }
 }
 
+// Android's Back, by its key code; the scancode is Escape's, as only Android maps Back's own. How many Escape presses reach the forms.
+static int PressAndroidBack() {
+    const int nBefore = s_nEscapes;
+    for (int i = 0; i < 2; i++) {
+        const bool bDown = i == 0;
+        SDL_Event e;
+        SDL_zero(e);
+        e.type = bDown ? SDL_EVENT_KEY_DOWN : SDL_EVENT_KEY_UP;
+        e.key.windowID = SDL_GetWindowID(Win32Posix_GetSdlWindow(s_hWnd));
+        e.key.scancode = SDL_SCANCODE_ESCAPE;
+        e.key.key = SDLK_AC_BACK;
+        e.key.down = bDown;
+        SDL_PushEvent(&e);
+        Turn();
+    }
+    return s_nEscapes - nBefore;
+}
+
+static void MainMenu() {
+    ClearForms();
+    Add(kPlay, 264, 324);
+    Add(kExit, 264, 568, 0x1B, 0, 0x13F5);
+    Turn();
+}
+
+// What the front end says of Android's Back, seen by whether Back still arrives as Escape.
+static void TestAndroidBack() {
+    MainMenu();
+    CHECK(!PressAndroidBack() && !Pressed(kExit), "on the main menu Back does not arrive");
+    CHECK(!PressAndroidBack() && !Pressed(kExit), "nor a second time");
+
+    WinMain_::pFormImage = AddBoxImage();
+    Add(kOk, 351, 337, 0x0D, 2);
+    Turn();
+    CHECK(PressAndroidBack() == 1, "with a box over the main menu it does");
+
+    MainMenu();
+    ListScreen();
+    CHECK(PressAndroidBack() == 1, "and on the character list");
+
+    MainMenu();
+    Pad::OpenRemapScreen();
+    Turn();
+    Pad::CloseRemapScreen();
+    CHECK(PressAndroidBack() == 1, "the frames of the remapping screen say it does not quit");
+}
+
 // The hardcore box of the creation screen: Cancel and OK, no keys (UIMenuAreYouSureToCreateHardcoreCharacter); labels and order vary.
 static int s_nNoLabel, s_nYesLabel;
 static bool s_bYesFirst;
@@ -1061,6 +1108,7 @@ int RunFormsTests() {
     TestRelease(SDL_GAMEPAD_BUTTON_WEST);
     AttachPad();
     TestMouse();
+    TestAndroidBack();
     TestCancelPoints();
     TestHookCall();
     char szIni[sizeof(szInstall) + 32];

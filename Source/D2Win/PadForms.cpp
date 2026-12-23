@@ -597,13 +597,18 @@ void PointAtSafeAnswer() {
     }
 }
 
+// Whether Escape on pEscape would quit the game: the main menu's Exit button.
+bool EscapeQuits(const D2ControlStrc* pEscape) {
+    return pEscape && HasLabel(pEscape, kExitGameString);
+}
+
 // B is Escape, but it never quits the game, and in a box without a key for it it clicks the only No or Cancel, or the only button.
 void StepBack(Pad::Intent* pIntent) {
     if (!(pIntent->nPressed & kBacks)) {
         return;
     }
     if (const D2ControlStrc* pEscape = EscapeButton()) {
-        if (HasLabel(pEscape, kExitGameString)) {
+        if (EscapeQuits(pEscape)) {
             pIntent->nPressed &= ~kBacks;
         }
         return;
@@ -639,7 +644,9 @@ void Frame() {
     Pad::Intent tIntent;
     const bool bInput = Pad::ReadIntent(Pad::kContextMenu, nNowMs, &tIntent);
     StepTextEntry();
-    if (Pad::IsRemapScreenOpen()) {
+    const bool bRemap = Pad::IsRemapScreenOpen();
+    Pad::SetBackQuits(!bRemap && EscapeQuits(EscapeButton()));  // while the remapping screen is open, Escape closes that
+    if (bRemap) {
         gTap.pFrame = nullptr;
         Pad::StepRemapScreen(tIntent, nNowMs);
         return;
