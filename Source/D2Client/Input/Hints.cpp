@@ -151,12 +151,20 @@ void ListMenuHints(HintList* pList) {
     static constexpr RowHint kHeld[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuClose, "Close"}};  // B, LB and RB do nothing now
     static constexpr RowHint kSkills[] = {{Pad::kCmdInteract, ""}, {Pad::kCmdSkill2, ""}, {Pad::kCmdSkill3, ""}, {Pad::kCmdSkill4, "Set skill"},
                                           {Pad::kCmdMenuClose, "Close"}};  // the skill list: B is one of the buttons that take a skill
+    static constexpr RowHint kPortrait[] = {{Pad::kCmdMenuSelect, "Mercenary"}, {Pad::kCmdMenuBack, "Close"}};
+    static constexpr RowHint kGive[] = {{Pad::kCmdMenuSelect, "Give"}, {Pad::kCmdMenuClose, "Close"}};
     const auto IsOpen = [](eD2UIvars eScreen) { return UI::ui::GetUIFlag(eScreen) != 0; };
     if (IsOpen(UI_SKILLSELECT)) {
         ListRow(pList, kSkills, 5);
         return;
     }
     const bool bAlone = !IsOpen(UI_NPCSHOP) && !IsOpen(UI_ESCMENU) && !UI::Dialog::GetDialogCounter() && !UI::Text::IsScrollingTextActive();
+    bool bGives;
+    if (bAlone && IsOnMercenary(&bGives)) {
+        const bool bRefuses = Cursor::GetCursorItem() && !bGives;  // then A does nothing: only the way out
+        ListRow(pList, bRefuses ? kGive + 1 : bGives ? kGive : kPortrait, bRefuses ? 1 : 2);
+        return;
+    }
     const bool bChest = IsOpen(UI_STASH) || IsOpen(UI_CUBE);
     if (bAlone && (bChest || IsOpen(UI_INVENTORY))) {
         if (Cursor::GetCursorItem()) {
