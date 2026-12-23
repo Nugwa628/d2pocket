@@ -1932,12 +1932,12 @@ Result StepWaypoints(Run& r) {
     return PhaseTicks() > 10 ? kPassed : kRunning;
 }
 
-// quest N: that quest (eD2Quests) done, as for Kashya's hire list.
+// quest N: that quest (eD2Quests) done, as for Kashya's hire list; quest N pending: its reward waiting, as for Charsi's imbue.
 Result StepQuest(Run& r) {
     if (r.nPhase == 0) {
         ServerPlayer tServer;
         D2Common::QuestRecord::SetQuestState(D2Game::Quests::QUESTS::GetQuestBitBuffer(tServer.pGame, tServer.pUnit), (eD2Quests)r.nArg[0],
-                                             QUESTSTATE_Completed);
+                                             strstr(r.szStep, " pending") ? QUESTSTATE_RewardAwaits : QUESTSTATE_Completed);
         D2Game::Quests::QUESTS::SendQuestInfoToUnit(tServer.pGame, tServer.pUnit);
         NextPhase();
         return kRunning;
