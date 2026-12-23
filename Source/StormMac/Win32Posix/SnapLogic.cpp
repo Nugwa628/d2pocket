@@ -9,8 +9,10 @@ namespace Win32Posix::Pad {
 
 namespace {
 
-// Tier 2 weights cross-axis separation so near-axis targets beat closer ones far off to the side.
+// Among items off to the side, a step sideways counts as this many ahead: the one nearest to the direction wins, not the nearest.
 constexpr double kSideCrossWeight = 3.0;
+// Up to this many times as far to the side as ahead (middles): 1.12 is down from the last class figure to the name, 1.28 a jump to Exit.
+constexpr double kSideLimit = 1.25;
 
 struct ProjectedRect {
     double dAlongMin;
@@ -57,6 +59,85 @@ ProjectedRect ProjectPoint(double dX, double dY, Direction eDirection) {
     }
 }
 
+// How far two ranges overlap; negative is the gap between them.
+double Overlap(double dMinA, double dMaxA, double dMinB, double dMaxB) {
+    return (dMaxA < dMaxB ? dMaxA : dMaxB) - (dMinA > dMinB ? dMinA : dMinB);
+}
+
+// What a candidate is to the item the pointer is on, the best first.
+enum Tier : int {
+    kTierInside,    // overlaps that item and lies ahead of the pointer
+    kTierAhead,     // straight ahead
+    kTierSide,      // ahead, off to the side
+    kTierAround,    // lies around the pointer too, under that item
+    kTierNone,
+};
+
+struct Score {
+    Tier eTier;
+    double dPrimary;
+    double dCrossCenter;
+    double dAlongCenter;
+};
+
+bool IsBetter(const Score& a, const Score& b) {
+    if (a.eTier != b.eTier) {
+        return a.eTier < b.eTier;
+    }
+    if (a.dPrimary != b.dPrimary) {
+        return a.dPrimary < b.dPrimary;
+    }
+    if (a.dCrossCenter != b.dCrossCenter) {
+        return a.dCrossCenter < b.dCrossCenter;
+    }
+    return a.dAlongCenter < b.dAlongCenter;
+}
+
+// tStart is the item the pointer is on, or the pointer itself; tPoint is the pointer.
+Score ScoreItem(const ProjectedRect& tStart, const ProjectedRect& tPoint, const ProjectedRect& tCand) {
+    const double dCrossC = 0.5 * (tCand.dCrossMin + tCand.dCrossMax);
+    const double dAlongC = 0.5 * (tCand.dAlongMin + tCand.dAlongMax);
+    Score t = {kTierNone, 0.0, std::fabs(dCrossC - 0.5 * (tStart.dCrossMin + tStart.dCrossMax)),
+               dAlongC - 0.5 * (tStart.dAlongMin + tStart.dAlongMax)};
+    const double dCross = Overlap(tStart.dCrossMin, tStart.dCrossMax, tCand.dCrossMin, tCand.dCrossMax);
+    const double dAlong = Overlap(tStart.dAlongMin, tStart.dAlongMax, tCand.dAlongMin, tCand.dAlongMax);
+    // A point has no width: it is in line with what holds it, the far edge not included.
+    const bool bInLine = dCross > 0 || (tStart.dCrossMin == tStart.dCrossMax && tStart.dCrossMin >= tCand.dCrossMin &&
+                                        tStart.dCrossMin < tCand.dCrossMax);
+
+    if (tCand.dAlongMin >= tStart.dAlongMax) {
+        if (bInLine) {
+            t.eTier = kTierAhead;
+            t.dPrimary = -dAlong;
+        } else if (-dCross <= kSideLimit * t.dAlongCenter) {
+            t.eTier = kTierSide;
+            t.dPrimary = -dAlong - kSideCrossWeight * dCross;
+        }
+        return t;
+    }
+    if (!(dCross > 0 && dAlong > 0)) {
+        return t;
+    }
+
+    // The two overlap. They are neighbours along the axis on which they overlap less, if the candidate reaches further at both ends.
+    if (dAlong <= dCross && tCand.dAlongMin > tStart.dAlongMin && tCand.dAlongMax > tStart.dAlongMax) {
+        t.eTier = kTierAhead;
+        return t;
+    }
+    const double dAhead = tCand.dAlongMin - tPoint.dAlongMin;
+    const double dSide = -Overlap(tPoint.dCrossMin, tPoint.dCrossMax, tCand.dCrossMin, tCand.dCrossMax);
+    if (dAhead >= 0) {
+        // Not further to the side than ahead: of the directions towards it, this always leaves one.
+        if (dSide <= dAhead) {
+            t.eTier = kTierInside;
+            t.dPrimary = dAhead + (dSide > 0 ? kSideCrossWeight * dSide : 0.0);
+        }
+    } else if (dSide <= 0 && tCand.dAlongMax > tStart.dAlongMax) {
+        t.eTier = kTierAround;
+    }
+    return t;
+}
+
 }  // namespace
 
 int SnapItemAt(const SnapItem* pItems, int nItems, float fX, float fY) {
@@ -87,76 +168,21 @@ int FindSnap(const SnapItem* pItems, int nItems, float fX, float fY, Direction e
     }
 
     const int nStart = SnapItemAt(pItems, nItems, fX, fY);
-    const bool bHasStartRect = nStart >= 0;
-    const ProjectedRect tStart = bHasStartRect
-                                     ? ProjectRect(pItems[nStart].rc, eDirection)
-                                     : ProjectPoint(static_cast<double>(fX), static_cast<double>(fY), eDirection);
-    const double dStartAlongC = 0.5 * (tStart.dAlongMin + tStart.dAlongMax);
-    const double dStartCrossC = 0.5 * (tStart.dCrossMin + tStart.dCrossMax);
+    const ProjectedRect tPoint = ProjectPoint(static_cast<double>(fX), static_cast<double>(fY), eDirection);
+    const ProjectedRect tStart = nStart >= 0 ? ProjectRect(pItems[nStart].rc, eDirection) : tPoint;
 
     int nBest = -1;
-    bool bBestOverlap = false;
-    double dBestPrimary = 0.0;
-    double dBestCrossCenter = 0.0;
-    double dBestAlongCenter = 0.0;
-
+    Score tBest = {kTierNone, 0.0, 0.0, 0.0};
     for (int i = 0; i < nItems; ++i) {
         if (i == nStart || !IsValidRect(pItems[i].rc)) {
             continue;
         }
-        const ProjectedRect tCand = ProjectRect(pItems[i].rc, eDirection);
-        const bool bOverlap = bHasStartRect
-                                  ? ((tStart.dCrossMax < tCand.dCrossMax ? tStart.dCrossMax : tCand.dCrossMax) >
-                                     (tStart.dCrossMin > tCand.dCrossMin ? tStart.dCrossMin : tCand.dCrossMin))
-                                  : (tStart.dCrossMin >= tCand.dCrossMin && tStart.dCrossMin < tCand.dCrossMax);
-
-        // Allow slight along-axis overlap only for cross-aligned items that strictly advance past the start.
-        const bool bAhead = (tCand.dAlongMin >= tStart.dAlongMax) ||
-                            (bHasStartRect && bOverlap && tCand.dAlongMin > tStart.dAlongMin &&
-                             tCand.dAlongMax > tStart.dAlongMax);
-        if (!bAhead) {
-            continue;
-        }
-
-        const double dAlongGap = tCand.dAlongMin > tStart.dAlongMax ? (tCand.dAlongMin - tStart.dAlongMax) : 0.0;
-        const double dCandAlongC = 0.5 * (tCand.dAlongMin + tCand.dAlongMax);
-        const double dCandCrossC = 0.5 * (tCand.dCrossMin + tCand.dCrossMax);
-        const double dCrossCenter = std::fabs(dCandCrossC - dStartCrossC);
-        const double dAlongCenter = dCandAlongC - dStartAlongC;
-
-        double dPrimary = dAlongGap;
-        if (!bOverlap) {
-            double dCrossGap = 0.0;
-            if (tCand.dCrossMin >= tStart.dCrossMax) {
-                dCrossGap = tCand.dCrossMin - tStart.dCrossMax;
-            } else if (tStart.dCrossMin > tCand.dCrossMax) {
-                dCrossGap = tStart.dCrossMin - tCand.dCrossMax;
-            }
-            dPrimary = dAlongGap + kSideCrossWeight * dCrossGap;
-        }
-
-        bool bBetter = false;
-        if (nBest < 0) {
-            bBetter = true;
-        } else if (bOverlap != bBestOverlap) {
-            bBetter = bOverlap;
-        } else if (dPrimary != dBestPrimary) {
-            bBetter = dPrimary < dBestPrimary;
-        } else if (dCrossCenter != dBestCrossCenter) {
-            bBetter = dCrossCenter < dBestCrossCenter;
-        } else if (dAlongCenter < dBestAlongCenter) {
-            bBetter = true;
-        }
-
-        if (bBetter) {
+        const Score t = ScoreItem(tStart, tPoint, ProjectRect(pItems[i].rc, eDirection));
+        if (t.eTier != kTierNone && (nBest < 0 || IsBetter(t, tBest))) {
             nBest = i;
-            bBestOverlap = bOverlap;
-            dBestPrimary = dPrimary;
-            dBestCrossCenter = dCrossCenter;
-            dBestAlongCenter = dAlongCenter;
+            tBest = t;
         }
     }
-
     return nBest;
 }
 

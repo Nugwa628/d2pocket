@@ -389,6 +389,42 @@ void TestSnap() {
     Begin("no items: the D-pad steps");
     Menu(Pressed(kCmdMenuRight));
     CHECK(IsPointerAt(380, 220));
+
+    // Four items leave one hole of 2x1 pixels, where the grid of nine by nine has no point; the tab under them is the target.
+    for (int nHole = 0; nHole < 2; nHole++) {
+        Begin("covered by several items: the nearest free pixel", 50, 350);
+        const int nY = nHole ? 340 : 361;
+        const SnapItem aTab[] = {{{200, 300, 299, 400}, kSnapButton, 0},   {{301, 300, 400, 400}, kSnapButton, 1}, {{299, 300, 301, nY}, kSnapButton, 2},
+                                 {{299, nY + 1, 301, 400}, kSnapButton, 3}, {{200, 300, 400, 400}, kSnapTab, 7}};
+        Menu(Pressed(kCmdMenuNextTab), View(aTab, 5, 0));
+        CHECK(IsPointerAt(299.5f, (float)nY + 0.5f) || IsPointerAt(300.5f, (float)nY + 0.5f));
+    }
+
+    Begin("a covered middle: as near as a search of every pixel finds", 50, 350);
+    const SnapItem aSteps[] = {{{250, 320, 340, 390}, kSnapButton, 0}, {{230, 340, 360, 360}, kSnapButton, 1}, {{200, 300, 400, 400}, kSnapTab, 7}};
+    float fBest = 1e9f, fX, fY;
+    for (int i = 0; i < 200 * 100; i++) {
+        const float fAtX = 200.5f + (float)(i % 200), fAtY = 300.5f + (float)(i / 200);
+        const float fFar = (fAtX - 300) * (fAtX - 300) + (fAtY - 350) * (fAtY - 350);
+        if (fFar < fBest && SnapItemAt(aSteps, 3, fAtX, fAtY) == 2) {
+            fBest = fFar;
+        }
+    }
+    Menu(Pressed(kCmdMenuNextTab), View(aSteps, 3, 0));
+    GetPointer(&fX, &fY);
+    CHECK(SnapItemAt(aSteps, 3, fX, fY) == 2 && (fX - 300) * (fX - 300) + (fY - 350) * (fY - 350) == fBest);
+
+    Begin("all covered: the middle", 50, 350);
+    const SnapItem aHidden[] = {{{200, 300, 300, 400}, kSnapButton, 0}, {{300, 300, 400, 400}, kSnapButton, 1}, {{200, 300, 400, 400}, kSnapTab, 0}};
+    Menu(Pressed(kCmdMenuNextTab), View(aHidden, 3, 0));
+    CHECK(IsPointerAt(300, 350));
+
+    Begin("into an item inside another, and out", 500, 300);
+    const SnapItem aNested[] = {{{600, 280, 640, 320}, kSnapButton, 0}, {{100, 100, 700, 500}, kSnapButton, 1}};
+    Menu(Pressed(kCmdMenuRight), View(aNested, 2));
+    CHECK(IsPointerAt(620, 300));
+    Menu(Pressed(kCmdMenuLeft), View(aNested, 2));
+    CHECK(IsPointerAt(400, 300));
 }
 
 void TestLateWarps() {

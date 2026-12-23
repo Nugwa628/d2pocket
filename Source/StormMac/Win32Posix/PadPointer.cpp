@@ -139,27 +139,54 @@ void CancelButtons() {
     CancelButton(kPointerRight);
 }
 
-// The item's middle; where an earlier item covers that, the nearest point of a grid over it that SnapItemAt gives back as this one.
-void SnapTo(const MenuView& tView, int nItem) {
-    constexpr int kGrid = 9;
+// The first pixel of row nY that shows item nItem, from column nX on in steps of nStep past the items above it; false for none.
+bool FreeInRow(const MenuView& tView, int nItem, int nY, int nStep, int* pnX) {
+    const PadRect& rc = tView.pItems[nItem].rc;
+    while (*pnX >= rc.nLeft && *pnX < rc.nRight) {
+        const int nOver = SnapItemAt(tView.pItems, tView.nItems, (float)*pnX + 0.5f, (float)nY + 0.5f);
+        if (nOver == nItem) {
+            return true;
+        }
+        const PadRect& rcOver = tView.pItems[nOver].rc;
+        *pnX = nStep > 0 ? rcOver.nRight : rcOver.nLeft - 1;
+    }
+    return false;
+}
+
+// The item's middle; where earlier items cover that, the pixel nearest to it that SnapItemAt gives back as this one; all covered, the middle.
+void FreePoint(const MenuView& tView, int nItem, float* pfX, float* pfY) {
     const PadRect& rc = tView.pItems[nItem].rc;
     const float fMidX = (float)(rc.nLeft + rc.nRight) * 0.5f;
     const float fMidY = (float)(rc.nTop + rc.nBottom) * 0.5f;
-    float fToX = fMidX, fToY = fMidY;
-    if (SnapItemAt(tView.pItems, tView.nItems, fMidX, fMidY) != nItem) {
-        float fNearest = INFINITY;
-        for (int i = 0; i < kGrid * kGrid; i++) {
-            const float fX = (float)rc.nLeft + (float)(rc.nRight - rc.nLeft) * ((float)(i % kGrid) + 0.5f) / kGrid;
-            const float fY = (float)rc.nTop + (float)(rc.nBottom - rc.nTop) * ((float)(i / kGrid) + 0.5f) / kGrid;
-            const float fFar = (fX - fMidX) * (fX - fMidX) + (fY - fMidY) * (fY - fMidY);
-            if (fFar < fNearest && SnapItemAt(tView.pItems, tView.nItems, fX, fY) == nItem) {
-                fNearest = fFar;
-                fToX = fX;
-                fToY = fY;
+    *pfX = fMidX;
+    *pfY = fMidY;
+    if (SnapItemAt(tView.pItems, tView.nItems, fMidX, fMidY) == nItem) {
+        return;
+    }
+    float fNearest = INFINITY;
+    const auto TryRow = [&](int nY) {
+        if (nY < rc.nTop || nY >= rc.nBottom) {
+            return;
+        }
+        for (int nStep = -1; nStep <= 1; nStep += 2) {
+            int nX = (int)floorf(fMidX);
+            if (FreeInRow(tView, nItem, nY, nStep, &nX)) {
+                const float fX = (float)nX + 0.5f, fY = (float)nY + 0.5f;
+                const float fFar = (fX - fMidX) * (fX - fMidX) + (fY - fMidY) * (fY - fMidY);
+                if (fFar < fNearest) {
+                    fNearest = fFar;
+                    *pfX = fX;
+                    *pfY = fY;
+                }
             }
         }
+    };
+    // The nearest free pixel is in the middle's row or touches the top or bottom edge of an item that covers what is nearer.
+    TryRow((int)floorf(fMidY));
+    for (int i = 0; i < nItem; i++) {
+        TryRow(tView.pItems[i].rc.nTop - 1);
+        TryRow(tView.pItems[i].rc.nBottom);
     }
-    SetPointer(fToX, fToY);
 }
 
 void LogNoItems(const char* szName) {
@@ -204,7 +231,8 @@ void StepDpad(const MenuView& tView, const DpadWay& tWay) {
     if (tView.nItems > 0) {
         const int nItem = FindSnap(tView.pItems, tView.nItems, fX, fY, tWay.eDirection);
         if (nItem >= 0) {
-            SnapTo(tView, nItem);
+            FreePoint(tView, nItem, &fX, &fY);
+            SetPointer(fX, fY);
         }
         return;
     }
@@ -220,8 +248,7 @@ void StepTab(const MenuView& tView, int nStep) {
     const int nItem = FindTab(tView.pItems, tView.nItems, tView.nCurrentTab, nStep);
     if (nItem >= 0) {
         float fX, fY;
-        SnapTo(tView, nItem);
-        GetPointer(&fX, &fY);
+        FreePoint(tView, nItem, &fX, &fY);
         ClickAt(kPointerLeft, fX, fY);
     }
 }

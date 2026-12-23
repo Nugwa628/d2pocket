@@ -36,6 +36,35 @@ Direction Opposite(Direction eDir) {
     }
 }
 
+// The pixel of the item nearest to its middle that is the item's own, where the pointer lands on it.
+void StandOn(const SnapItem* pItems, int nItems, int nItem, float* pfX, float* pfY) {
+    const PadRect& rc = pItems[nItem].rc;
+    *pfX = CenterX(rc);
+    *pfY = CenterY(rc);
+    if (SnapItemAt(pItems, nItems, *pfX, *pfY) == nItem) {
+        return;
+    }
+    const float fMidX = *pfX, fMidY = *pfY;
+    float fBest = INFINITY;
+    for (int nY = rc.nTop; nY < rc.nBottom; ++nY) {
+        for (int nX = rc.nLeft; nX < rc.nRight; ++nX) {
+            const float fX = static_cast<float>(nX) + 0.5f, fY = static_cast<float>(nY) + 0.5f;
+            const float fFar = (fX - fMidX) * (fX - fMidX) + (fY - fMidY) * (fY - fMidY);
+            if (fFar < fBest && SnapItemAt(pItems, nItems, fX, fY) == nItem) {
+                fBest = fFar;
+                *pfX = fX;
+                *pfY = fY;
+            }
+        }
+    }
+}
+
+int Snap(const SnapItem* pItems, int nItems, int nFrom, Direction eDirection) {
+    float fX, fY;
+    StandOn(pItems, nItems, nFrom, &fX, &fY);
+    return FindSnap(pItems, nItems, fX, fY, eDirection);
+}
+
 void CheckAllPairsReachable(const SnapItem* pItems, int nItems) {
     static const Direction kDirs[4] = {kDirUp, kDirDown, kDirLeft, kDirRight};
     PAD_CHECK(nItems > 0 && nItems <= kMaxSnapItems);
@@ -48,8 +77,9 @@ void CheckAllPairsReachable(const SnapItem* pItems, int nItems) {
         anQueue[nTail++] = nStart;
         while (nHead < nTail) {
             const int nCur = anQueue[nHead++];
-            const float fX = CenterX(pItems[nCur].rc);
-            const float fY = CenterY(pItems[nCur].rc);
+            float fX, fY;
+            StandOn(pItems, nItems, nCur, &fX, &fY);
+            PAD_CHECK(SnapItemAt(pItems, nItems, fX, fY) == nCur);
             for (int d = 0; d < 4; ++d) {
                 const int nNext = FindSnap(pItems, nItems, fX, fY, kDirs[d]);
                 if (nNext >= 0 && nNext < nItems && !abVisited[nNext]) {
@@ -162,14 +192,25 @@ void TestDirectionAndScoring() {
     };
     PAD_CHECK(FindSnap(aOverlapWins, 3, 20.0f, 120.0f, kDirRight) == 2);
 
-    // When nothing overlaps across the direction, near-axis beats far off to the side, and side is reachable alone.
-    const SnapItem aSideChoice[3] = {
-        MakeItem(0, 0, 30, 30, kSnapButton, 0),
-        MakeItem(40, 220, 70, 250, kSnapButton, 1),
-        MakeItem(100, 40, 130, 70, kSnapButton, 2),
-    };
-    PAD_CHECK(FindSnap(aSideChoice, 3, 15.0f, 15.0f, kDirRight) == 2);
-    PAD_CHECK(FindSnap(aSideChoice, 2, 15.0f, 15.0f, kDirRight) == 1);
+    // Off to the side, a pixel sideways counts as three ahead: 10 + 3 * 60 against 160 + 3 * 10, moved a pixel to either side of the tie.
+    for (int nMore = -1; nMore <= 1; nMore += 2) {
+        const SnapItem aWeight[3] = {
+            MakeItem(0, 100, 40, 140, kSnapButton, 0),
+            MakeItem(50, 0, 90, 40, kSnapButton, 1),
+            MakeItem(200 + nMore, 150, 240 + nMore, 190, kSnapButton, 2),
+        };
+        PAD_CHECK(FindSnap(aWeight, 3, 20.0f, 120.0f, kDirRight) == (nMore < 0 ? 2 : 1));
+    }
+
+    // An item to the side counts up to 1.25 times the way ahead between the middles: 100 ahead, 125 to the side, and one more.
+    for (int nSide = 125; nSide <= 126; ++nSide) {
+        const SnapItem aLimit[2] = {
+            MakeItem(0, 0, 40, 40, kSnapButton, 0),
+            MakeItem(100, 40 + nSide, 140, 80 + nSide, kSnapButton, 1),
+        };
+        PAD_CHECK(FindSnap(aLimit, 2, 20.0f, 20.0f, kDirRight) == (nSide == 125 ? 1 : -1));
+        PAD_CHECK(FindSnap(aLimit, 2, 20.0f, 20.0f, kDirDown) == 1);
+    }
 
     // Order independence and determinism: reversing the list yields the same item by nId.
     const SnapItem aPerm1[4] = {
@@ -430,27 +471,167 @@ void TestLayoutSkillTree() {
     CheckAllPairsReachable(aSkills, kCount);
 }
 
+// Items inside or across one another: a press towards one from where the pointer is goes there, ahead of what lies beyond.
+void TestOverlapping() {
+    const SnapItem aInner[4] = {
+        MakeItem(140, 140, 160, 160, kSnapButton, 0),
+        MakeItem(240, 230, 260, 250, kSnapButton, 1),
+        MakeItem(100, 100, 300, 300, kSnapButton, 2),
+        MakeItem(320, 100, 420, 300, kSnapButton, 3),
+    };
+    PAD_CHECK(FindSnap(aInner, 4, 200.0f, 200.0f, kDirRight) == 1);
+    PAD_CHECK(FindSnap(aInner, 4, 200.0f, 200.0f, kDirUp) == 0);
+    PAD_CHECK(FindSnap(aInner, 4, 200.0f, 150.0f, kDirLeft) == 0);
+    PAD_CHECK(FindSnap(aInner, 4, 270.0f, 200.0f, kDirRight) == 3);
+    PAD_CHECK(FindSnap(aInner, 4, 250.0f, 240.0f, kDirRight) == 3);
+    PAD_CHECK(FindSnap(aInner, 4, 250.0f, 240.0f, kDirDown) == 2);
+    CheckAllPairsReachable(aInner, 4);
+
+    // From any point of the outer item some direction leads to the one inside.
+    const SnapItem aOne[2] = {aInner[0], aInner[2]};
+    for (int nY = 100; nY < 300; nY += 3) {
+        for (int nX = 100; nX < 300; nX += 3) {
+            const float fX = static_cast<float>(nX), fY = static_cast<float>(nY);
+            if (SnapItemAt(aOne, 2, fX, fY) == 1) {
+                PAD_CHECK(FindSnap(aOne, 2, fX, fY, kDirUp) == 0 || FindSnap(aOne, 2, fX, fY, kDirDown) == 0 ||
+                          FindSnap(aOne, 2, fX, fY, kDirLeft) == 0 || FindSnap(aOne, 2, fX, fY, kDirRight) == 0);
+            }
+        }
+    }
+
+    const SnapItem aCross[2] = {MakeItem(0, 40, 100, 60, kSnapButton, 0), MakeItem(40, 0, 60, 100, kSnapButton, 1)};
+    CheckAllPairsReachable(aCross, 2);
+}
+
+template <int N>
+void CheckLayout(const SnapItem (&aItems)[N]) {
+    CheckAllPairsReachable(aItems, N);
+}
+
+// The front end's lists below are the game's own, from its form tables, in the order PadForms.cpp makes them.
 void TestLayoutTitleMenu() {
-    SnapItem aMenu[7];
-    for (int i = 0; i < 5; ++i) {
-        const int nY = 200 + i * 45;
-        aMenu[i] = MakeItem(264, nY, 536, nY + 35, kSnapButton, i);
-    }
-    aMenu[5] = MakeItem(20, 540, 120, 575, kSnapButton, 100);
-    aMenu[6] = MakeItem(680, 540, 780, 575, kSnapButton, 101);
+    enum { kBattleNet, kGateway, kOther, kSingle, kCredits, kMovies, kExit };
+    const SnapItem aMenu[] = {
+        MakeItem(264, 366, 536, 391, kSnapButton, 0), MakeItem(264, 331, 536, 366, kSnapButton, 0),
+        MakeItem(264, 398, 536, 433, kSnapButton, 0), MakeItem(264, 289, 536, 324, kSnapButton, 0),
+        MakeItem(264, 503, 399, 528, kSnapButton, 0), MakeItem(402, 503, 537, 528, kSnapButton, 0),
+        MakeItem(264, 533, 536, 568, kSnapButton, 0),
+    };
+    constexpr int kCount = static_cast<int>(sizeof(aMenu) / sizeof(aMenu[0]));
+    PAD_CHECK(Snap(aMenu, kCount, kSingle, kDirDown) == kGateway);
+    PAD_CHECK(Snap(aMenu, kCount, kGateway, kDirDown) == kBattleNet);
+    PAD_CHECK(Snap(aMenu, kCount, kBattleNet, kDirDown) == kOther);
+    PAD_CHECK(Snap(aMenu, kCount, kOther, kDirDown) == kMovies || Snap(aMenu, kCount, kOther, kDirDown) == kCredits);
+    PAD_CHECK(Snap(aMenu, kCount, kCredits, kDirRight) == kMovies);
+    PAD_CHECK(Snap(aMenu, kCount, kMovies, kDirLeft) == kCredits);
+    PAD_CHECK(Snap(aMenu, kCount, kCredits, kDirDown) == kExit);
+    PAD_CHECK(Snap(aMenu, kCount, kExit, kDirDown) == -1);
+    PAD_CHECK(Snap(aMenu, kCount, kSingle, kDirUp) == -1);
+    CheckLayout(aMenu);
+}
 
-    for (int i = 0; i < 4; ++i) {
-        PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[i].rc), CenterY(aMenu[i].rc), kDirDown) == i + 1);
-        PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[i + 1].rc), CenterY(aMenu[i + 1].rc), kDirUp) == i);
-    }
-    PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[4].rc), CenterY(aMenu[4].rc), kDirLeft) == 5);
-    PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[4].rc), CenterY(aMenu[4].rc), kDirRight) == 6);
-    PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[5].rc), CenterY(aMenu[5].rc), kDirRight) == 6);
-    PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[6].rc), CenterY(aMenu[6].rc), kDirLeft) == 5);
-    PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[5].rc), CenterY(aMenu[5].rc), kDirUp) == 4);
-    PAD_CHECK(FindSnap(aMenu, 7, CenterX(aMenu[6].rc), CenterY(aMenu[6].rc), kDirUp) == 4);
+void TestLayoutBoxes() {
+    const SnapItem aDelete[] = {MakeItem(281, 305, 377, 337, kSnapButton, 0), MakeItem(421, 305, 517, 337, kSnapButton, 0)};
+    PAD_CHECK(Snap(aDelete, 2, 0, kDirRight) == 1 && Snap(aDelete, 2, 1, kDirLeft) == 0);
+    CheckLayout(aDelete);
 
-    CheckAllPairsReachable(aMenu, 7);
+    const SnapItem aDifficulty[] = {MakeItem(264, 262, 536, 297, kSnapButton, 0), MakeItem(264, 305, 536, 340, kSnapButton, 0),
+                                    MakeItem(264, 348, 536, 383, kSnapButton, 0)};
+    PAD_CHECK(Snap(aDifficulty, 3, 0, kDirDown) == 1 && Snap(aDifficulty, 3, 1, kDirDown) == 2);
+    CheckLayout(aDifficulty);
+
+    // The other multiplayer menu, whose Cancel is far to the lower left.
+    const SnapItem aTcpIp[] = {MakeItem(265, 171, 537, 206, kSnapButton, 0), MakeItem(265, 229, 537, 264, kSnapButton, 0),
+                               MakeItem(39, 536, 167, 571, kSnapButton, 0)};
+    CheckLayout(aTcpIp);
+}
+
+void TestLayoutCharacterSelect() {
+    enum { kOk, kExit, kNew, kDelete, kFirst };
+    SnapItem aItems[14] = {
+        MakeItem(627, 537, 755, 572, kSnapButton, 0),
+        MakeItem(33, 537, 161, 572, kSnapButton, 0),
+        MakeItem(33, 468, 201, 528, kSnapButton, 0),
+        MakeItem(433, 468, 601, 528, kSnapButton, 0),
+    };
+    static const int kCharacters[] = {1, 3, 8};
+    for (int nCharacters : kCharacters) {
+        for (int i = 0; i < nCharacters; ++i) {
+            const int nX = i % 2 ? 309 : 37, nY = 86 + i / 2 * 93;
+            aItems[kFirst + i] = MakeItem(nX, nY, nX + 272, nY + 92, kSnapRow, 1);
+        }
+        CheckAllPairsReachable(aItems, kFirst + nCharacters);
+        PAD_CHECK(Snap(aItems, kFirst + nCharacters, kFirst, kDirUp) == -1);
+    }
+    for (int nRow = 0; nRow < 3; ++nRow) {
+        const int nAt = kFirst + nRow * 2;
+        PAD_CHECK(Snap(aItems, 12, nAt, kDirRight) == nAt + 1 && Snap(aItems, 12, nAt + 1, kDirLeft) == nAt);
+        PAD_CHECK(Snap(aItems, 12, nAt, kDirDown) == nAt + 2 && Snap(aItems, 12, nAt + 2, kDirUp) == nAt);
+    }
+    PAD_CHECK(Snap(aItems, 12, kFirst + 6, kDirDown) == kNew && Snap(aItems, 12, kFirst + 7, kDirDown) == kDelete);
+    PAD_CHECK(Snap(aItems, 12, kDelete, kDirDown) == kOk && Snap(aItems, 12, kOk, kDirUp) == kDelete);
+
+    // With the scroll bar its arrows come before the characters.
+    for (int i = 13; i >= kFirst + 2; --i) {
+        aItems[i] = aItems[i - 2];
+    }
+    const int kUpArrow = kFirst, kDownArrow = kFirst + 1, kTopLeft = kFirst + 2;
+    aItems[kUpArrow] = MakeItem(585, 94, 595, 105, kSnapButton, 0);
+    aItems[kDownArrow] = MakeItem(585, 448, 595, 457, kSnapButton, 0);
+    CheckAllPairsReachable(aItems, 14);
+    PAD_CHECK(Snap(aItems, 14, kTopLeft + 1, kDirRight) == kUpArrow);
+    PAD_CHECK(Snap(aItems, 14, kTopLeft + 7, kDirRight) == kDownArrow);
+    PAD_CHECK(Snap(aItems, 14, kUpArrow, kDirDown) == kDownArrow);
+    // Up from anywhere on the character at the top left stays there: the arrow is far to the side.
+    for (int nY = 86; nY < 178; ++nY) {
+        PAD_CHECK(FindSnap(aItems, 14, 173.0f, static_cast<float>(nY), kDirUp) == -1);
+    }
+    // Nor does the arrow take a press from the gap between two characters, or from beside the list.
+    PAD_CHECK(FindSnap(aItems, 14, 173.0f, 178.5f, kDirUp) == kTopLeft);
+    PAD_CHECK(FindSnap(aItems, 14, 20.0f, 132.0f, kDirUp) == -1);
+    CheckAllPairsReachable(aItems, 13);
+}
+
+void TestLayoutCreation() {
+    enum { kExit, kName, kExpansion, kHardcore, kOk, kBarbarian, kSorceress, kPaladin, kNecromancer, kAmazon, kDruid, kAssassin };
+    SnapItem aItems[] = {
+        MakeItem(33, 537, 161, 572, kSnapButton, 0),  MakeItem(318, 494, 475, 510, kSnapOther, 0),
+        MakeItem(319, 524, 334, 540, kSnapButton, 0), MakeItem(319, 544, 334, 560, kSnapButton, 0),
+        MakeItem(627, 537, 755, 572, kSnapButton, 0), MakeItem(361, 198, 447, 381, kSnapOther, 0),
+        MakeItem(565, 240, 654, 406, kSnapOther, 0),  MakeItem(486, 212, 568, 391, kSnapOther, 0),
+        MakeItem(270, 213, 328, 396, kSnapOther, 0),  MakeItem(176, 229, 227, 418, kSnapOther, 0),
+        MakeItem(25, 219, 143, 417, kSnapOther, 0),   MakeItem(680, 219, 767, 418, kSnapOther, 0),
+    };
+    constexpr int kCount = static_cast<int>(sizeof(aItems) / sizeof(aItems[0]));
+    // As it stands, then with the figures that grow when chosen: the Necromancer's covers part of the Barbarian's.
+    const PadRect rcNecromancer = aItems[kNecromancer].rc;
+    for (int nChosen = 0; nChosen < 3; ++nChosen) {
+        aItems[kNecromancer].rc = nChosen == 1 ? PadRect{250, 202, 379, 435} : rcNecromancer;
+        aItems[kBarbarian].rc = nChosen == 2 ? PadRect{350, 196, 445, 397} : PadRect{361, 198, 447, 381};
+        static const int kRow[] = {kDruid, kAmazon, kNecromancer, kBarbarian, kPaladin, kSorceress, kAssassin};
+        for (int i = 0; i + 1 < 7; ++i) {
+            PAD_CHECK(Snap(aItems, kCount, kRow[i], kDirRight) == kRow[i + 1]);
+            PAD_CHECK(Snap(aItems, kCount, kRow[i + 1], kDirLeft) == kRow[i]);
+        }
+        PAD_CHECK(Snap(aItems, kCount, kBarbarian, kDirDown) == kName);
+        PAD_CHECK(Snap(aItems, kCount, kPaladin, kDirDown) == kName);
+        PAD_CHECK(Snap(aItems, kCount, kAssassin, kDirDown) == kOk);
+        PAD_CHECK(Snap(aItems, kCount, kName, kDirDown) == kExpansion);
+        CheckAllPairsReachable(aItems, kCount);
+
+        // Before a class is chosen there is only Exit; then the name and its boxes; OK comes with the first letter.
+        SnapItem aFirst[8] = {aItems[kExit]}, aNamed[11];
+        for (int i = 0; i < 7; ++i) {
+            aFirst[1 + i] = aItems[kBarbarian + i];
+        }
+        for (int i = 0; i < 11; ++i) {
+            aNamed[i] = aItems[i < kOk ? i : i + 1];
+        }
+        CheckLayout(aFirst);
+        CheckLayout(aNamed);
+        PAD_CHECK(Snap(aNamed, 11, 10, kDirDown) == kName);
+        PAD_CHECK(Snap(aFirst, 8, 3, kDirDown) == -1);
+    }
 }
 
 }  // namespace
@@ -463,5 +644,9 @@ void TestPadSnap() {
     TestLayoutInventoryEquipmentStash();
     TestLayoutBelt();
     TestLayoutSkillTree();
+    TestOverlapping();
     TestLayoutTitleMenu();
+    TestLayoutBoxes();
+    TestLayoutCharacterSelect();
+    TestLayoutCreation();
 }
