@@ -4,9 +4,11 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
@@ -33,6 +35,29 @@ bool s_bPointerWaits;  // the stick walked the character into the menu and has n
 
 bool IsDying(const D2UnitStrc* pPlayer) {
     return UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Death || UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Dead;
+}
+
+// Binds the skill under the pointer to the slot of the skill button pressed on the open skill list. False when there is nothing to bind.
+bool AssignSlot(const Pad::Intent& tIntent) {
+    if (!tIntent.nPressedOther || !UI::ui::GetUIFlag(UI_SKILLSELECT)) {
+        return false;
+    }
+    int nSlot = tIntent.nPressedOther & Pad::CommandBit(Pad::kCmdInteract) ? 0 : -1;
+    for (int i = 0; i < Pad::kSkillSlots && nSlot < 0; i++) {
+        if (tIntent.nPressedOther & Pad::CommandBit(static_cast<Pad::Command>(Pad::kCmdSkill1 + i))) {
+            nSlot = i;
+        }
+    }
+    Pad::SnapItem aIcons[60];
+    const int nIcons = UI::SpellSel::PadListSkillList(aIcons, 60);
+    // Without the expansion the game has keys for the first nine slots only.
+    if (nSlot < 0 || (nSlot > 8 && !GAME::Game::CheckExpansion()) ||
+        Pad::SnapItemAt(aIcons, nIcons, static_cast<float>(Cursor::GetMouseX()), static_cast<float>(Cursor::GetMouseY())) < 0) {
+        return false;
+    }
+    UI::SpellSel::HandleSkillSelection(nSlot);
+    UI::ui::SetUIFlag(UI_SKILLSELECT, UI_RESET, 0);
+    return true;
 }
 
 }  // namespace
@@ -80,6 +105,9 @@ void Frame() {
         tIntent.fMoveX = 0.0f;
         tIntent.fMoveY = 0.0f;
     }
+    if (AssignSlot(tIntent)) {
+        tIntent.nPressed = 0;
+    }
     StepPanels(tIntent, nNowMs);
 }
 
@@ -95,7 +123,7 @@ Pad::Context GetContext() {
 }
 
 bool IsTextEntryActive() {
-    return UI::ui::GetUIFlag(UI_CHATBOX) != 0;
+    return UI::ui::GetUIFlag(UI_CHATBOX) || (UI::Dialog::GetDialogCounter() != 0 && UI::ui::gpDialogDefaultActionCallback);
 }
 
 }  // namespace D2Client::Input

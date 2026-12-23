@@ -5,6 +5,7 @@
 
 #include <math.h>
 
+#include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Game/Msg.h"
 #include "Source/D2Client/UI/CmdTbl.h"
@@ -418,13 +419,51 @@ void StepShownTarget(D2UnitStrc* pPlayer, const Pad::Intent& tIntent) {
 // ---- buttons ----
 
 void PressCommand(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eCommand) {
-    if (eCommand == Pad::kCmdInteract || (eCommand >= Pad::kCmdSkill1 && eCommand <= Pad::kCmdSkill16)) {
+    if (eCommand == Pad::kCmdInteract) {
         BeginPress(pPlayer, tIntent, eCommand);
+        return;
+    }
+    if (eCommand >= Pad::kCmdSkill1 && eCommand <= Pad::kCmdSkill16) {
+        UI::SpellSel::PadSkillSlot tSlot;
+        if (UI::SpellSel::PadGetSkillSlot(eCommand - Pad::kCmdSkill1, &tSlot)) {
+            BeginPress(pPlayer, tIntent, eCommand);
+        } else if (tSlot.nSkillId == -1) {
+            CmdToggleSkillSelect();
+        }
+        return;
+    }
+    if (eCommand >= Pad::kCmdBelt1 && eCommand <= Pad::kCmdBelt4) {
+        UI::Panel::PadUseBelt(eCommand - Pad::kCmdBelt1, FALSE);
+        return;
+    }
+    if (eCommand >= Pad::kCmdMercBelt1 && eCommand <= Pad::kCmdMercBelt4) {
+        UI::Panel::PadUseBelt(eCommand - Pad::kCmdMercBelt1, TRUE);
         return;
     }
     switch (eCommand) {
         case Pad::kCmdToggleRun:
             UI::CmdTbl::ToggleAlwaysRun();
+            break;
+        case Pad::kCmdSwapWeapons:
+            UI::CmdTbl::SwapWeaponSet();
+            break;
+        case Pad::kCmdMap:
+            CmdToggleAutomap();
+            break;
+        case Pad::kCmdInventory:
+            CmdToggleInventory();
+            break;
+        case Pad::kCmdCharacter:
+            CmdToggleCharScreen();
+            break;
+        case Pad::kCmdSkillTree:
+            CmdToggleSkillTree();
+            break;
+        case Pad::kCmdQuests:
+            CmdToggleQuestLog();
+            break;
+        case Pad::kCmdSkillList:
+            CmdToggleSkillSelect();
             break;
         case Pad::kCmdEscape:
             UI::CmdTbl::ShowEscMenu();
