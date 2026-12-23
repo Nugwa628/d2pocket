@@ -2051,10 +2051,47 @@ private:
 
 }  // namespace
 
+// A left hand's press that began with an item in the hand.
+static struct {
+    BOOL bOpen;
+    int nItemGUID; // -1 once it is dropped
+    uint64_t nSinceMs;
+} sPadDrop = {0, -1, 0};
+
+static const uint64_t kPadDropMs = 500;
+
+static D2UnitStrc* sPadHandItem() {
+    D2UnitStrc* pPlayer = sPadGetPlayer();
+    return pPlayer && pPlayer->pInventory ? D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory) : nullptr;
+}
+
 PadPressResult PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, int nX, int nY, BOOL bRun, BOOL bStandStill) {
     const PadKeepMouseTarget tMouse;
+    D2UnitStrc* pHandItem = sPadHandItem();
     if (ePhase == PAD_UP) {
+      if (sPadDrop.bOpen && pHandItem && UnitGetId(pHandItem) == sPadDrop.nItemGUID) {
+        UnitSnd::PlayPlayerSound(GetPlayerUnitUI(), 0x13);
+      }
+      sPadDrop.bOpen = 0;
       return sPadEndPress();
+    }
+
+    if (ePhase == PAD_DOWN) {
+      sPadDrop.bOpen = bLeftHand && pHandItem;
+      if (sPadDrop.bOpen) {
+        sPadDrop.nItemGUID = UnitGetId(pHandItem);
+        sPadDrop.nSinceMs = ::Win32Posix::Pad::NowMs();
+        return PAD_PRESS_BUSY;
+      }
+    } else if (bLeftHand && (sPadDrop.bOpen || pHandItem)) {
+      // Only the item the press began with, and once: held on it must not turn into an attack.
+      if (!sPadDrop.bOpen || !pHandItem || UnitGetId(pHandItem) != sPadDrop.nItemGUID) {
+        return PAD_PRESS_DONE;
+      }
+      if (::Win32Posix::Pad::NowMs() - sPadDrop.nSinceMs < kPadDropMs) {
+        return PAD_PRESS_BUSY;
+      }
+      ePhase = PAD_DOWN;
     }
 
     D2UnderMouseStrc mouse;
@@ -2063,9 +2100,9 @@ PadPressResult PadSkill(BOOL bLeftHand, PadPhase ePhase, D2UnitStrc* pTarget, in
     }
 
     mouse.flags |= (bLeftHand ? 1 : 2) | (bStandStill ? 0x20 : 0);
-    if (bLeftHand && ePhase == PAD_DOWN && D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(mouse.pPlayer->pInventory)) {
+    if (bLeftHand && sPadDrop.bOpen) {
+      sPadDrop.nItemGUID = -1;
       sInputHandleLeftClickRepeat(&mouse);
-      // The drop was the whole press: holding on must not turn into an attack.
       return sPadEndPress();
     }
 

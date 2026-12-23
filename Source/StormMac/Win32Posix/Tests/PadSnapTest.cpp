@@ -635,12 +635,16 @@ void TestLayoutCreation() {
     }
 }
 
+using D2Client::Input::AnswerWait;
+using D2Client::Input::FindFreePlace;
 using D2Client::Input::GridItem;
 using D2Client::Input::GridShape;
+using D2Client::Input::kAnswerMs;
 using D2Client::Input::kNewPanelMs;
 using D2Client::Input::ListGrid;
 using D2Client::Input::ListGridPlaces;
 using D2Client::Input::PanelGuard;
+using D2Client::Input::StepAnswer;
 using D2Client::Input::StepGuard;
 
 // The expansion's stash grid at 800x600, near enough.
@@ -730,6 +734,26 @@ bool Clicks(PanelGuard* pGuard, uint64_t nScreen, bool bSpends, uint64_t nNowMs)
     return IsPressed(t, kCmdMenuSelect);
 }
 
+void TestFreePlace() {
+    const GridShape tGrid = {0, 0, 29, 29, 4, 3};
+    PAD_CHECK(FindFreePlace(tGrid, nullptr, 0, 2, 2) == 0);  // an empty grid takes an item in its first cell
+    const GridItem aItems[] = {{0, 0, 1, 1}, {2, 0, 2, 2}};
+    PAD_CHECK(FindFreePlace(tGrid, aItems, 2, 1, 1) == 1);  // beside the first item
+    PAD_CHECK(FindFreePlace(tGrid, aItems, 2, 2, 2) == 4);  // a large item goes a row lower, not over the small one
+    PAD_CHECK(FindFreePlace(tGrid, aItems, 2, 1, 3) == 1);  // a tall item takes the free column
+    PAD_CHECK(FindFreePlace(tGrid, aItems, 2, 3, 2) == -1);  // what fits only over an item has no place
+    PAD_CHECK(FindFreePlace(tGrid, nullptr, 0, 5, 1) == -1);  // what is wider than the grid has none either
+}
+
+void TestAnswerWait() {
+    AnswerWait tWait = {-1, 0};
+    PAD_CHECK(!StepAnswer(&tWait, -1, 1000));  // nothing was sent for
+    PAD_CHECK(StepAnswer(&tWait, 7, 1000) && StepAnswer(&tWait, 7, 1000 + kAnswerMs - 1));  // it waits for the answer
+    PAD_CHECK(!StepAnswer(&tWait, 7, 1000 + kAnswerMs));  // but no longer than that
+    PAD_CHECK(StepAnswer(&tWait, 8, 5000));  // another item waits anew
+    PAD_CHECK(!StepAnswer(&tWait, -1, 5010));  // the answer ends it at once
+}
+
 void TestPanelGuard() {
     constexpr uint64_t kRight = CommandBit(kCmdMenuRight);
     // A new panel takes no clicks for the time, nor a panel that replaces another.
@@ -796,5 +820,7 @@ void TestPadSnap() {
     TestLayoutCreation();
     TestGridItems();
     TestGridPlaces();
+    TestFreePlace();
+    TestAnswerWait();
     TestPanelGuard();
 }

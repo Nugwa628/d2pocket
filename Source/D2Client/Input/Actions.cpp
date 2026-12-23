@@ -78,6 +78,7 @@ struct Press {
     bool bTaken = false;     // it has acted
     bool bRefused = false;   // the game turned its last try down: the left stick walks on
     bool bReleased = false;
+    bool bDrop = false;      // it began with an item in the hand: held, it drops that and does nothing else
 };
 
 // Where the character was last told to go; what the path search made of it can lie elsewhere.
@@ -372,13 +373,18 @@ enum UseResult {
     kUseOver,  // nothing more to do for this press
 };
 
+UseResult UseDrop(D2UnitStrc* pPlayer) {
+    const PadPressResult eResult = PadSkill(TRUE, s_tPress.bOpen ? PAD_HOLD : PAD_DOWN, nullptr, PlayerX(pPlayer), PlayerY(pPlayer), FALSE, TRUE);
+    s_tPress.bOpen = s_tPress.bOpen || eResult != PAD_PRESS_NONE;
+    return eResult == PAD_PRESS_DONE ? kUseOver : kUseWait;
+}
+
 UseResult UseSkill(D2UnitStrc* pPlayer, const Aim& tAim, uint32_t nTick) {
+    if (s_tPress.bDrop) {
+        return UseDrop(pPlayer);
+    }
     if (HoldsItem(pPlayer)) {
-        if (s_tPress.eCommand != Pad::kCmdInteract) {
-            return kUseWait;
-        }
-        s_tPress.bLeftHand = true;
-        return PadSkill(TRUE, PAD_DOWN, nullptr, PlayerX(pPlayer), PlayerY(pPlayer), FALSE, TRUE) == PAD_PRESS_DONE ? kUseOver : kUseWait;
+        return kUseWait;
     }
 
     SkillRef tSkill;
@@ -490,7 +496,16 @@ void BeginPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eC
     s_tPress.eKind = kPressSkill;
     s_tPress.eCommand = eCommand;
     s_tPress.bReleased = !IsDown(tIntent, eCommand);
-    if (eCommand == Pad::kCmdInteract && !HoldsItem(pPlayer)) {
+    if (eCommand == Pad::kCmdInteract && HoldsItem(pPlayer)) {
+        s_tPress.bDrop = true;
+        s_tPress.bLeftHand = true;
+        UseDrop(pPlayer);  // now, not in the next tick: a tap can be over by then
+        if (s_tPress.bReleased) {
+            EndPress();
+        }
+        return;
+    }
+    if (eCommand == Pad::kCmdInteract) {
         if (D2UnitStrc* pThing = FindInteractFirst(AimOf(tIntent))) {
             s_tPress.eKind = kPressInteract;
             s_tPress.tTarget = RefUnit(pThing);
@@ -733,6 +748,10 @@ void TakeFingerWalk() {
 
 }  // namespace
 
+bool IsDropOffered() {
+    return IsPlaying() && !IsPlayerDead() && GetContext() == Pad::kContextGame && HoldsItem(GetPlayerUnitUI());
+}
+
 void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
     D2UnitStrc* pPlayer = GetPlayerUnitUI();
     if (!pPlayer) {
@@ -750,7 +769,7 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
         EndPress();  // taken away, not let go: a press still waiting must not act later
     } else if (s_tPress.eKind != kPressNone && !s_tPress.bReleased && IsReleased(tIntent, s_tPress.eCommand)) {
         s_tPress.bReleased = true;
-        if (s_tPress.bTaken) {
+        if (s_tPress.bTaken || s_tPress.bDrop) {
             EndPress();
         }
     }

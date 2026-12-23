@@ -71,6 +71,40 @@ inline int ListGridPlaces(const GridShape& tGrid, int nWidth, int nHeight, ::Win
     return nOut;
 }
 
+// The first place where a held item of nWidth by nHeight cells lies on nothing, by rows: the nId ListGridPlaces gives it, -1 for none.
+inline int FindFreePlace(const GridShape& tGrid, const GridItem* pItems, int nItems, int nWidth, int nHeight) {
+    for (int nRow = 0; nRow + nHeight <= tGrid.nRows; nRow++) {
+        for (int nCol = 0; nCol + nWidth <= tGrid.nCols; nCol++) {
+            bool bTaken = false;
+            for (int i = 0; i < nItems && !bTaken; i++) {
+                bTaken = nCol < pItems[i].nCol + pItems[i].nWidth && pItems[i].nCol < nCol + nWidth && nRow < pItems[i].nRow + pItems[i].nHeight &&
+                         pItems[i].nRow < nRow + nHeight;
+            }
+            if (!bTaken) {
+                return nRow * tGrid.nCols + nCol;
+            }
+        }
+    }
+    return -1;
+}
+
+// ---- an item on its way ----
+
+constexpr uint64_t kAnswerMs = 3000;  // the longest wait for the server's answer
+
+struct AnswerWait {
+    int nItem;  // the item that waits, -1 for none
+    uint64_t nSinceMs;
+};
+
+// Whether nItem, -1 for none, still waits for the server's answer; one that got none in time counts no more.
+inline bool StepAnswer(AnswerWait* pWait, int nItem, uint64_t nNowMs) {
+    if (nItem != pWait->nItem) {
+        *pWait = {nItem, nNowMs};
+    }
+    return nItem != -1 && nNowMs - pWait->nSinceMs < kAnswerMs;
+}
+
 // ---- after a panel or box opens ----
 
 // Windows' double-click time, as in PadForms.cpp: a second press sooner than that was meant for what was there before.

@@ -37,14 +37,16 @@ enum PadMoveResult {
 enum PadPressResult {
     PAD_PRESS_NONE,  // nothing was done: this frame's click is used, or there is no player to act. A PAD_DOWN opened no press: send it again
     PAD_PRESS_BUSY,  // the press is open, but the character is busy: send PAD_HOLD
-    PAD_PRESS_DONE,  // PAD_UP always; also a PAD_DOWN that dropped the item on the cursor, which ends its press
+    PAD_PRESS_DONE,  // PAD_UP always; also a PAD_HOLD that dropped the item in the hand, which ends its press
 };
 
 // Clears a pending interaction and walks or runs to a world point; bRun counts only with stamina left. No repeat timer in here.
 // fMaxTiles: a longer way there is none; 0 takes any. Unless it is PAD_MOVE_SENT, nothing was sent and the character goes on as before.
 PadMoveResult PadMove(int nX, int nY, BOOL bRun, float fMaxTiles = 0.0f);
 // Uses a hand's selected skill.
-PadPressResult PadSkill(BOOL bLeftHand,      // on it PAD_DOWN drops an item held on the cursor, as a left click does
+// With an item in the hand the left hand uses nothing: a press that began so drops that item after half a second of PAD_HOLD, and a shorter one
+// only says at its PAD_UP that it can't. An item that comes to the hand during a press is not dropped by it.
+PadPressResult PadSkill(BOOL bLeftHand,
                         PadPhase ePhase,
                         D2UnitStrc* pTarget,  // NULL: at the world point nX,nY
                         int nX, int nY, BOOL bRun,
@@ -131,6 +133,8 @@ bool IsTextEntryActive();
 
 // One frame of the game context: latches the edges, which come once a frame, and acts once a tick. bNewTick: GetEntryIndex moved.
 void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick);
+// Whether holding the interact button now would drop the item in the hand.
+bool IsDropOffered();
 // Sends PAD_UP for what is held and clears the target and the press buffer: on a context or device change, death and leaving.
 void ReleaseActions();
 
