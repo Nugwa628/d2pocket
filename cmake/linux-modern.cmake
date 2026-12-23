@@ -247,11 +247,17 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
     # d2_user_test  the user layer on SDL's dummy video driver, as on the Mac (cmake/mac-modern.cmake).
     add_executable(d2_user_test EXCLUDE_FROM_ALL
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserPadTest.cpp"
         $<TARGET_OBJECTS:d2_win32posix_kernel> ${_posix_rest_objs})
     d2_win32posix_setup(d2_user_test)
     target_link_libraries(d2_user_test PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
     set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp" PROPERTIES
         COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/Source/D2Headers/d2_platform.h")
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserPadTest.cpp" PROPERTIES
+        COMPILE_OPTIONS "-include;${CMAKE_SOURCE_DIR}/Source/D2Headers/d2_platform.h")
+    # UserPadTest.cpp's main runs in a process of its own, then UserTest.cpp's.
+    set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp" PROPERTIES
+        COMPILE_DEFINITIONS "main=UserTestMain")
 else()
     message(STATUS "linux-modern: no SDL3, OpenGL or GLU; d2_modern and d2_directsound_test are not defined")
 endif()

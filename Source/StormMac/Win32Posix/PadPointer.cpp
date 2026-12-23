@@ -36,6 +36,7 @@ struct Pointer {
     bool bMoving;
     uint64_t nStepMs;
     bool abButton[2];
+    bool abLeftHalf[2];  // the half of the picture the button went down in
     bool abKey[kPadKeyCount];
 };
 
@@ -81,18 +82,60 @@ void Sync(const Wnd* pWnd) {
     s.bKnown = true;
 }
 
-// A button event at a game pixel, through the route real clicks take; clicks 1, so two quick presses stay two presses.
-void SendButton(const Wnd* pWnd, PointerButton eButton, bool bDown, int nX, int nY) {
+// A press at a game pixel, through the route real clicks take; clicks 1, so two quick presses stay two presses.
+void SendPress(const Wnd* pWnd, PointerButton eButton, int nX, int nY) {
     SDL_Event tEvent;
     SDL_zero(tEvent);
-    tEvent.type = bDown ? SDL_EVENT_MOUSE_BUTTON_DOWN : SDL_EVENT_MOUSE_BUTTON_UP;
+    tEvent.type = SDL_EVENT_MOUSE_BUTTON_DOWN;
     tEvent.button.timestamp = SDL_GetTicksNS();
     tEvent.button.windowID = pWnd->nSdlId;
     tEvent.button.button = eButton == kPointerRight ? SDL_BUTTON_RIGHT : SDL_BUTTON_LEFT;
-    tEvent.button.down = bDown;
+    tEvent.button.down = true;
     tEvent.button.clicks = 1;
     ClientToSdl(pWnd, nX, nY, &tEvent.button.x, &tEvent.button.y);
     SendSyntheticEvent(tEvent);
+}
+
+// A mouse message at a point of the main window's client, to the window a real event would go to.
+void PostMouse(const Wnd* pWnd, UINT uMsg, WPARAM wParam, int nX, int nY) {
+    const Wnd* pCapture = G().hCapture ? WndFromHandle(G().hCapture) : nullptr;
+    const Wnd* pTarget = pCapture ? pCapture : pWnd;
+    POINT ptFrom, ptTo;
+    ClientOrigin(pWnd, &ptFrom);
+    ClientOrigin(pTarget, &ptTo);
+    Post(HandleFromWnd(pTarget), uMsg, wParam, MAKELPARAM(nX + ptFrom.x - ptTo.x, nY + ptFrom.y - ptTo.y));
+}
+
+// As OnSdlMouseButton, but with our mark, and at any point: the cursor stays where it is.
+void PostRelease(const Wnd* pWnd, PointerButton eButton, int nX, int nY) {
+    const BYTE nVk = eButton == kPointerRight ? kVkRButton : kVkLButton;
+    SetAsyncKey(nVk, false);
+    G().abKeyState[nVk] &= (BYTE)~0x80;
+    PostMouse(pWnd, eButton == kPointerRight ? kWmRButtonUp : kWmLButtonUp, MouseKeyFlags() | kOwnReleaseFlag, nX, nY);
+}
+
+// Lets go of a held button without its click: a release where nothing takes it, after a move there, as many handlers test the last move's place.
+void CancelButton(PointerButton eButton) {
+    if (!s_tPointer.abButton[eButton]) {
+        return;
+    }
+    s_tPointer.abButton[eButton] = false;
+    const Wnd* pWnd = WndFromHandle(MainWindow());
+    if (!pWnd) {
+        return;
+    }
+    float fX, fY;
+    GetPointer(&fX, &fY);
+    // Top edge, next to the middle: in both side panels but on nothing; beside them a release ends the choice of an item to identify (char.cpp).
+    const int nOutX = pWnd->nClientWidth / 2 + (s_tPointer.abLeftHalf[eButton] ? -1 : 1);
+    PostMouse(pWnd, kWmMouseMove, MouseKeyFlags(), nOutX, 0);
+    PostRelease(pWnd, eButton, nOutX, 0);
+    PostMouse(pWnd, kWmMouseMove, MouseKeyFlags(), (int)fX, (int)fY);
+}
+
+void CancelButtons() {
+    CancelButton(kPointerLeft);
+    CancelButton(kPointerRight);
 }
 
 // The item's middle; where an earlier item covers that, the nearest point of a grid over it that SnapItemAt gives back as this one.
@@ -175,10 +218,21 @@ void StepDpad(const MenuView& tView, const DpadWay& tWay) {
 void StepTab(const MenuView& tView, int nStep) {
     const int nItem = FindTab(tView.pItems, tView.nItems, tView.nCurrentTab, nStep);
     if (nItem >= 0) {
-        SnapTo(tView, nItem);
         float fX, fY;
+        SnapTo(tView, nItem);
         GetPointer(&fX, &fY);
         ClickAt(kPointerLeft, fX, fY);
+    }
+}
+
+void ReleaseFor(const Intent& tIntent, Command eCommand, PointerButton eButton) {
+    if (!IsReleased(tIntent, eCommand)) {
+        return;
+    }
+    if (tIntent.nCancelled & CommandBit(eCommand)) {
+        CancelButton(eButton);
+    } else {
+        SetPointerButton(eButton, false);
     }
 }
 
@@ -262,11 +316,17 @@ void SetPointerButton(PointerButton eButton, bool bDown) {
     float fX, fY;
     GetPointer(&fX, &fY);
     SetPointer(fX, fY);  // the move goes before the button, also when a late warp has the cursor elsewhere
-    SendButton(pWnd, eButton, bDown, (int)fX, (int)fY);
+    if (bDown) {
+        s_tPointer.abLeftHalf[eButton] = fX < (float)pWnd->nClientWidth * 0.5f;
+        SendPress(pWnd, eButton, (int)fX, (int)fY);
+    } else {
+        const POINT pt = CursorInClient(pWnd);
+        PostRelease(pWnd, eButton, (int)pt.x, (int)pt.y);
+    }
 }
 
 void ClickAt(PointerButton eButton, float fX, float fY) {
-    SetPointerButton(eButton, false);
+    CancelButtons();  // both: the front end's buttons take the release of either as theirs
     SetPointer(fX, fY);
     SetPointerButton(eButton, true);
     SetPointerButton(eButton, false);
@@ -306,16 +366,7 @@ void ReleasePointer() {
     s.bMoving = false;
     // Forget the warps: after a change of device, whatever the cursor shows is where the pad goes on from.
     memset(s.aWarps, 0, sizeof(s.aWarps));
-    const Wnd* pWnd = WndFromHandle(MainWindow());
-    for (int i = kPointerLeft; i <= kPointerRight; i++) {
-        if (s.abButton[i]) {
-            s.abButton[i] = false;
-            if (pWnd) {
-                const POINT pt = CursorInClient(pWnd);  // released where it is, without a warp: the mouse may have it
-                SendButton(pWnd, (PointerButton)i, false, (int)pt.x, (int)pt.y);
-            }
-        }
-    }
+    CancelButtons();
     for (int i = 0; i < kPadKeyCount; i++) {
         SetKey((PadKey)i, false);
     }
@@ -323,12 +374,8 @@ void ReleasePointer() {
 
 void StepMenu(const Intent& tIntent, const MenuView& tView, uint64_t nNowMs) {
     // Releases first: in a step where the device changes, a command can be in both.
-    if (IsReleased(tIntent, kCmdMenuSelect)) {
-        SetPointerButton(kPointerLeft, false);
-    }
-    if (IsReleased(tIntent, kCmdMenuUse)) {
-        SetPointerButton(kPointerRight, false);
-    }
+    ReleaseFor(tIntent, kCmdMenuSelect, kPointerLeft);
+    ReleaseFor(tIntent, kCmdMenuUse, kPointerRight);
     if (IsReleased(tIntent, kCmdMenuShift)) {
         SetKey(kKeyShift, false);
     }
@@ -355,10 +402,12 @@ void StepMenu(const Intent& tIntent, const MenuView& tView, uint64_t nNowMs) {
         if (tView.bSelectIsEnter) {
             TapKey(kKeyEnter);
         } else {
+            CancelButton(kPointerRight);
             SetPointerButton(kPointerLeft, true);
         }
     }
     if (IsPressed(tIntent, kCmdMenuUse)) {
+        CancelButton(kPointerLeft);  // as in ClickAt
         SetPointerButton(kPointerRight, true);
     }
     if (IsPressed(tIntent, kCmdMenuBack) || IsPressed(tIntent, kCmdMenuClose)) {
