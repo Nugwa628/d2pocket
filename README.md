@@ -7,8 +7,8 @@ not upstream.
 
 **State:** early. Single player plays in 16:9 widescreen, by touch or with an Xbox-style controller. It is
 tested on the x86_64 Android emulator (API 35) at the Pixel 6 Pro's 3120x1440, and on Linux. On a real
-phone the arm64 build has only been played briefly. Cutscenes do not play, save files cannot be
-imported or exported in the app, and there is no protection yet against losing progress when Android closes
+phone the arm64 build has only been played briefly. Cutscenes do not play, and
+there is no protection yet against losing progress when Android closes
 the app in the background: use Save and Exit first. Uninstalling the app deletes its characters.
 
 **Download.** Ready-made APKs will be on this repository's
@@ -39,13 +39,17 @@ android/build-apk.sh
 adb install -r android/app/build/outputs/apk/debug/app-debug.apk
 ```
 
-Start the app once so that it creates its folder, close it, then copy the MPQ archives of your
-installation in and start it again:
+### First start
 
-```sh
-adb push d2data.mpq d2exp.mpq d2char.mpq d2sfx.mpq d2music.mpq d2speech.mpq d2video.mpq \
-  d2xmusic.mpq d2xtalk.mpq d2xvideo.mpq Patch_D2.mpq /sdcard/Android/data/com.d2pocket.app/files/
-```
+You need your own Diablo II 1.14d with Lord of Destruction on a PC. Open D2Pocket with the phone on the same Wi-Fi as
+the PC, type the address the phone shows into the PC's browser, enter the PIN and drag in your Diablo II folder. About
+1.5 GB is copied; if the connection drops, it continues where it stopped. Then press Play. The videos are optional, as
+D2Pocket does not play them yet. Use a Wi-Fi you trust: the transfer is not encrypted.
+
+**Characters.** Close the game, long-press the app's icon and choose "Files and characters" to back up your characters
+to the PC or to bring some over.
+
+**Without Wi-Fi.** The files can also be copied by USB into `Android/data/com.d2pocket.app/files`.
 
 ### Controls
 
@@ -71,8 +75,8 @@ In menus and panels the D-pad jumps from place to place, A clicks, X is the righ
 The game menu's "Controls" (also View there, or the gear by touch) shows what every button does now; it opens by
 itself the first time in a town. From it, or with "Change buttons" in the menu, comes the screen where every button
 can be changed, and where the button hints, the touch controls with their size and opacity, automatic gold pickup
-and the item names (always, or only while the button is held) are switched. A mouse and a keyboard work as in the
-original.
+and the item names (always, or only while the button is held) are switched. Gold pickup and item names are on for a
+mouse and a keyboard too; everything else works with them as in the original.
 
 The rest of this file is Redivivus's own README.
 
