@@ -151,6 +151,7 @@ std::string MakeD2s(const std::string& sName, int nClass = 1, int nLevel = 42, u
     sName.copy(&s[0x14], 16);
     Set(&s, 0x24, nStatus, 4);
     Set(&s, 0x28, (uint32_t)nClass, 1);
+    Set(&s, 0x2A, 30, 1);
     Set(&s, 0x2B, (uint32_t)nLevel, 1);
     Seal(&s);
     return s;
@@ -162,6 +163,7 @@ std::string MakeOldD2s(const std::string& sName, uint32_t nVersion = 0x57) {
     Set(&s, 4, nVersion, 4);
     sName.copy(&s[8], 15);
     Set(&s, 0x18, 4, 4);
+    Set(&s, 0x1C, 357, 2);
     Set(&s, 0x1E, 0x10, 2);
     Set(&s, 0x20, 0x82, 2);
     Set(&s, 0x22, 4, 2);
@@ -201,6 +203,17 @@ std::string MakeMap() {
     Set(&s, 416, 12, 4);
     Set(&s, 448, 3, 4);
     Set(&s, 444 + 28, 6, 4);
+    return s;
+}
+
+// One cell in a layer; nPart is 0 to 3: floors, walls, objects, and what a town's own map is made of.
+std::string MakeCell(uint32_t nCell, uint32_t nLayer = 0, size_t nPart = 0, uint32_t nSet = 0) {
+    std::string s(400 + 32 + 6, '\0');
+    Set(&s, nLayer * 4, 400, 4);
+    Set(&s, 404, nLayer, 4);
+    Set(&s, 408, nSet, 4);
+    Set(&s, 416 + nPart * 4, 6, 4);
+    Set(&s, 432, nCell, 2);
     return s;
 }
 
@@ -298,6 +311,71 @@ void TestRefusals() {
             CHECK_FOR(Import("Hero", t.aFiles, bReplace) == ImportResult::BadSave, t.szWhat);
             CHECK_FOR(ReadFolder(g_sSaves) == aOther && Names(g_sBackups).empty(), t.szWhat);
         }
+    }
+}
+
+// What the game stops at with an error, or throws the character out for, though size and checksum are right.
+void TestContents() {
+    const std::string sNew = MakeD2s("Hero");
+    const std::string sOld = MakeOldD2s("Hero");
+    struct {
+        bool bOk;
+        std::string sWhat;
+        std::string sD2s;
+        std::string sMap;
+    } const aHeaders[] = {
+        {false, "level 0", MakeD2s("Hero", 1, 0), ""},
+        {true, "level 1", MakeD2s("Hero", 1, 1), ""},
+        {true, "level 99", MakeD2s("Hero", 1, 99), ""},
+        {false, "level 100", MakeD2s("Hero", 1, 100), ""},
+        {false, "Druid without the expansion", MakeD2s("Hero", 5, 42, 0), ""},
+        {false, "Assassin without the expansion", MakeD2s("Hero", 6, 42, 0), ""},
+        {true, "Barbarian without the expansion", MakeD2s("Hero", 4, 42, 0), ""},
+        {false, "29 skills", Change(sNew, 0x2A, 29, 1), ""},
+        {false, "31 skills", Change(sNew, 0x2A, 31, 1), ""},
+        {false, "never played, with more than a header", MakeD2s("Hero", 1, 1, 0x21), ""},
+        {false, "old, level 0", Change(sOld, 0x24, 0, 1, false), ""},
+        {false, "old, level 100", Change(sOld, 0x24, 100, 1, false), ""},
+        {false, "old, left skill", Change(sOld, 0x56, 0xFF, 1, false), ""},
+        {false, "old, right skill", Change(sOld, 0x57, 0xFF, 1, false), ""},
+        {true, "old, skill 254", Change(sOld, 0x56, 0xFEFE, 2, false), ""},
+        {true, "old, empty hotkeys", Change(sOld, 0x46, 0xFFFFFFFF, 4, false), ""},
+        {false, "old, 358 skills", Change(sOld, 0x1C, 358, 2, false), ""},
+        {false, "floor -1", sNew, MakeCell(0xFFFF)},
+        {false, "floor -32768", sNew, MakeCell(0x8000)},
+        {false, "wall -1", sNew, MakeCell(0xFFFF, 57, 1)},
+        {false, "object -1", sNew, MakeCell(0xFFFF, 99, 2)},
+        {false, "town -1", sNew, MakeCell(0xFFFF, 0, 3)},
+        {true, "floor 1498", sNew, MakeCell(1498)},
+        {false, "floor 1499", sNew, MakeCell(1499)},
+        {true, "floor 1498 in Harrogath", sNew, MakeCell(1498, 79, 0, 3)},
+        {true, "town 39 in Lut Gholein", sNew, MakeCell(39, 27, 3, 1)},
+        {false, "town 40 in Lut Gholein", sNew, MakeCell(40, 27, 3, 1)},
+        {true, "town 3 in the Fortress", sNew, MakeCell(3, 77, 3, 2)},
+        {false, "town 4 in the Fortress", sNew, MakeCell(4, 77, 3, 2)},
+        {true, "town 5 in Harrogath", sNew, MakeCell(5, 79, 3, 3)},
+        {false, "town 6 in Harrogath, as another set", sNew, MakeCell(6, 79, 3, 0)},
+        {false, "the second cell -1", sNew, Change(MakeMap(), 438, 0xFFFF, 2, false)},
+        {false, "the second record's cell -1", sNew, Change(MakeMap(), 476, 0xFFFF, 2, false)},
+    };
+    auto Try = [](bool bOk, const std::string& sWhat, const std::string& sD2s, const std::string& sMap) {
+        Fresh();
+        ImportResult eResult = Import("Hero", {{"d2s", sD2s}, {"ma0", sMap}});
+        CHECK_FOR(eResult == (bOk ? ImportResult::Saved : ImportResult::BadSave), sWhat);
+        CHECK_FOR(ListCharacters(g_sSaves).size() == (bOk ? 1u : 0u) && Names(g_sSaves).empty() == !bOk, sWhat);
+    };
+    for (const auto& t : aHeaders) {
+        Try(t.bOk, t.sWhat, t.sD2s, t.sMap);
+    }
+    // The 16 hotkeys, the left and the right hand, and those of the second set. The top bit says which hand.
+    for (size_t nAt = 0x38; nAt < 0x88; nAt += 4) {
+        const std::string sAt = " at " + std::to_string(nAt);
+        Try(true, "skill 356" + sAt, Change(sNew, nAt, 356, 2), "");
+        Try(true, "skill 356 of the left hand" + sAt, Change(sNew, nAt, 0x8000 | 356, 2), "");
+        Try(false, "skill 357" + sAt, Change(sNew, nAt, 357, 2), "");
+        Try(false, "skill 0xFFE" + sAt, Change(sNew, nAt, 0xFFE, 2), "");
+        Try(false, "skill 0xFFF" + sAt, Change(sNew, nAt, 0xFFF, 2), "");
+        Try(nAt != 0x78 && nAt != 0x7C, "no skill" + sAt, Change(sNew, nAt, 0xFFFF, 2), "");
     }
 }
 
@@ -594,6 +672,7 @@ int PhoneSetupSavesTests() {
     g_sBackups = g_sRoot + "/Replaced";
     TestNames();
     TestRefusals();
+    TestContents();
     TestImport();
     TestReplace();
     TestLinks();

@@ -47,6 +47,13 @@ const char* const kOldSuffix = ".d2pold";
 const char* const kClasses[] = {"Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin"};
 constexpr uint32_t kClassCount = 7;
 
+// The rows of 1.14d's skills.txt: nTxtSkillsCount in the running game.
+constexpr uint32_t kSkillCount = 357;
+constexpr uint32_t kClassSkills = 30;
+
+// The pictures in MaxiMap, Act2Map, Act4Map and ExTnMap: nAutoMapDC6FrameCount in the running game.
+constexpr uint32_t kMapCells[] = {1499, 40, 4, 6};
+
 bool IsLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
 
@@ -71,6 +78,18 @@ uint32_t SaveChecksum(const std::string& sData) {
     return nSum;
 }
 
+// The game stops with an error at a skill it does not have. A hotkey can be empty, as can a hand of the second set.
+bool SkillsAreSafe(const std::string& sData) {
+    for (size_t nAt = 0x38; nAt < 0x88; nAt += 4) {
+        bool bInHand = nAt == 0x78 || nAt == 0x7C;
+        uint32_t nSkill = U16(sData, nAt);
+        if ((nSkill & 0xFFF) >= kSkillCount && (nSkill != 0xFFFF || bInHand)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 // As ParseHeaderAndCreateUnit does, and OldSaveGameLoadingPart before 0x5C, where no size or checksum is kept.
 bool ReadSaveHeader(const std::string& sData, const std::string& sName, SaveHeader* ptHeader) {
     if (sData.size() < 0x82 || sData.size() > kMaxD2s || U32(sData, 0) != 0xAA55AA55) {
@@ -87,24 +106,36 @@ bool ReadSaveHeader(const std::string& sData, const std::string& sName, SaveHead
         nStatus = U32(sData, 0x24);
         ptHeader->nClass = U8(sData, 0x28);
         ptHeader->nLevel = (int)U8(sData, 0x2B);
+        // A character that never played is a header and no more.
+        bool bWhole = (nStatus & 1) ? sData.size() == 0x14F : U8(sData, 0x2A) == kClassSkills;
+        if (!bWhole || !SkillsAreSafe(sData)) {
+            return false;
+        }
     } else if (nVersion >= 0x47 && nVersion < 0x5C) {
         nNameAt = 0x08;
         nStatus = U32(sData, 0x18);
         ptHeader->nClass = U16(sData, 0x22);
         ptHeader->nLevel = (int)U8(sData, 0x24);
-        // Act and difficulty, and the count of skill buttons: not looked at in a character that never played.
+        // Not looked at in a character that never played. A skill is a byte here, and only 0xFF is none of the game's.
         uint32_t nPlace = U8(sData, 0x58);
-        bool bPlaceOk = (nPlace & 0xF) < 5 && nPlace >> 4 < 3 && U16(sData, 0x1E) <= 0x10;
-        if (U16(sData, 0x20) != 0x82 || !(bPlaceOk || (nStatus & 1))) {
+        bool bPlaceOk = (nPlace & 0xF) < 5 && nPlace >> 4 < 3;
+        bool bSkillsOk = U16(sData, 0x1C) <= kSkillCount && U16(sData, 0x1E) <= 0x10 && U8(sData, 0x56) != 0xFF &&
+                         U8(sData, 0x57) != 0xFF;
+        if (U16(sData, 0x20) != 0x82 || !((bPlaceOk && bSkillsOk) || (nStatus & 1))) {
             return false;
         }
     } else {
         return false;
     }
     ptHeader->bHardcore = (nStatus & 4) != 0;
+    // The last two classes are the expansion's: without its mark the game throws them out while loading.
+    bool bClassOk = ptHeader->nClass < ((nStatus & 0x20) ? kClassCount : kClassCount - 2);
+    if (!bClassOk || ptHeader->nLevel < 1 || ptHeader->nLevel > 99) {
+        return false;
+    }
     std::string sInside = sData.substr(nNameAt, 15);
     sInside.resize(strlen(sInside.c_str()));
-    return ptHeader->nClass < kClassCount && strcasecmp(sInside.c_str(), sName.c_str()) == 0;
+    return strcasecmp(sInside.c_str(), sName.c_str()) == 0;
 }
 
 // The game uses the commands in here as indexes without a look. A file of another size or version it ignores.
@@ -125,6 +156,9 @@ bool MapListIsSafe(const std::string& sData) {
     return sData.size() < kMapSize || (sData.size() == kMapSize && (U32(sData, 0) != 0x0C || U32(sData, 4) < 4));
 }
 
+// The towns with a map of their own, by their layer in 1.14d's levels.txt: Lut Gholein, the Fortress, Harrogath.
+uint32_t TownMapCells(uint32_t nLayer) { return kMapCells[nLayer == 27 ? 1 : nLayer == 77 ? 2 : nLayer == 79 ? 3 : 0]; }
+
 // A .ma0 to .ma3 holds a chain of records for each of 100 layers. The game stops with an error at one that is cut off.
 bool MapIsSafe(const std::string& sData) {
     if (sData.size() < 400) {
@@ -143,13 +177,21 @@ bool MapIsSafe(const std::string& sData) {
             if (U32(sData, nAt + 8) > 3 || (nNext != 0 && nNext <= nAt)) {
                 return false;
             }
-            size_t nLeft = sData.size() - nAt - 32;
+            size_t nCellAt = nAt + 32;
+            size_t nLeft = sData.size() - nCellAt;
             for (size_t i = 0; i < 4; i++) {
                 size_t nSize = U32(sData, nAt + 16 + i * 4);
                 if (nSize > nLeft || nSize % 6 != 0) {
                     return false;
                 }
                 nLeft -= nSize;
+                // Only the fourth part is drawn from the town's own pictures.
+                uint32_t nCells = i == 3 ? TownMapCells(nLayer) : kMapCells[0];
+                for (size_t nEnd = nCellAt + nSize; nCellAt < nEnd; nCellAt += 6) {
+                    if (U16(sData, nCellAt) >= nCells) {
+                        return false;
+                    }
+                }
             }
             nAt = nNext;
         }
