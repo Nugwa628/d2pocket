@@ -842,6 +842,22 @@ static void TestMenuKeysOnly() {
         PAD_CHECK(!FeedFinger(pLogic, {4, kFingerDown, pShift->fX, pShift->fY, 0}));
         FeedFinger(pLogic, {4, kFingerUp, pShift->fX, pShift->fY, 0});
     }
+    // Switched off on a menu's own screen, with Shift latched: Shift is let go with the control that could.
+    tL.bControls = true;
+    tL.bMenuKeys = false;
+    SetTouchLayout(pLogic, tL);
+    if (pShift) {
+        FeedFinger(pLogic, {6, kFingerDown, pShift->fX, pShift->fY, 0});
+        FeedFinger(pLogic, {6, kFingerUp, pShift->fX, pShift->fY, 0});
+    }
+    Step(kContextMenu);
+    PAD_CHECK(tIntent.nDown == CommandBit(kCmdMenuShift));
+    tL.bControls = false;
+    tL.bMenuKeys = true;
+    SetTouchLayout(pLogic, tL);
+    Step(kContextMenu);
+    PAD_CHECK(tIntent.nDown == 0 && tIntent.nCancelled == CommandBit(kCmdMenuShift));
+
     // Another device takes over: none are left, and none are hit.
     tL.bMenuKeys = false;
     SetTouchLayout(pLogic, tL);
