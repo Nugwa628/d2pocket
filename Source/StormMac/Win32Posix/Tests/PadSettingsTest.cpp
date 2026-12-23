@@ -3,8 +3,17 @@
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#ifdef __linux__
+#include <sys/inotify.h>
+#endif
+
+#include <initializer_list>
+#include <string>
 
 #include "Source/StormMac/Win32Posix/Win32PosixHost.h"
+#include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
@@ -249,6 +258,78 @@ void TestRoundTripAndOtherSection() {
     PAD_CHECK(SameBinding(tIn.aaBindings[kCmdSkill2][1], Binding{kPadPaddle2, kLayerLabels}));
 }
 
+void TestOpacityMinimum() {
+    TempIni tIni;
+    Settings tIn;
+    for (const char* szValue : {"0", "0.1", "0.2", "0.3"}) {
+        WritePrivateProfileStringA("Touch", "Opacity", szValue, tIni.szPath);
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+        PAD_CHECK(NearFloat(tIn.fTouchOpacity, strcmp(szValue, "0.3") == 0 ? 0.3f : 0.2f));
+    }
+}
+
+std::string ReadAll(const std::string& sPath) {
+    std::string sText;
+    if (FILE* pFile = fopen(sPath.c_str(), "rb")) {
+        char aBuffer[4096];
+        size_t n;
+        while ((n = fread(aBuffer, 1, sizeof(aBuffer), pFile)) > 0) {
+            sText.append(aBuffer, n);
+        }
+        fclose(pFile);
+    }
+    return sText;
+}
+
+// All keys go out in one write, by a second file that takes the first one's place.
+void TestOneWrite() {
+    TempIni tIni;
+    const std::string sPath = Win32Posix::Path_ToPosix(tIni.szPath);
+    if (FILE* pFile = fopen(sPath.c_str(), "wb")) {
+        fputs("; first line\r\n\r\n[Video]\r\nScale=smooth\r\n; about the pad\r\n[Pad]\r\nMine=7\r\nautogold=0\r\n\r\n[Last]\r\nEnd=1\r\n", pFile);
+        fclose(pFile);
+    }
+    Settings tOut;
+    DefaultSettings(&tOut);
+    tOut.bAutoGold = true;
+#ifdef __linux__
+    const size_t nSlash = sPath.rfind('/');
+    const std::string sName = sPath.substr(nSlash + 1);
+    const int nWatch = inotify_init1(IN_NONBLOCK);
+    PAD_CHECK(inotify_add_watch(nWatch, sPath.substr(0, nSlash).c_str(), IN_MOVED_TO | IN_MODIFY | IN_CREATE) >= 0);
+#endif
+    PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut));
+#ifdef __linux__
+    int nReplaced = 0, nTouched = 0;
+    alignas(inotify_event) char aEvents[16384];
+    ssize_t nRead;
+    while ((nRead = read(nWatch, aEvents, sizeof(aEvents))) > 0) {
+        for (ssize_t i = 0; i < nRead;) {
+            const inotify_event* pEvent = reinterpret_cast<const inotify_event*>(aEvents + i);
+            if (pEvent->len > 0 && sName == pEvent->name) {
+                ++(pEvent->mask & IN_MOVED_TO ? nReplaced : nTouched);
+            }
+            i += static_cast<ssize_t>(sizeof(inotify_event) + pEvent->len);
+        }
+    }
+    close(nWatch);
+    PAD_CHECK(nReplaced == 1);
+    PAD_CHECK(nTouched == 0);  // never written in place
+#endif
+    const std::string sText = ReadAll(sPath);
+    PAD_CHECK(sText.find("; first line\r\n\r\n[Video]\r\nScale=smooth\r\n; about the pad\r\n[Pad]\r\nMine=7\r\nautogold=1\r\nLeftDeadZone=0.2\r\n") == 0);
+    PAD_CHECK(sText.find("\r\n\r\n[Last]\r\nEnd=1\r\n") != std::string::npos);
+
+    // The second file cannot be made: the first one is as it was, to the byte.
+    const std::string sBlock = sPath + ".tmp";
+    PAD_CHECK(mkdir(sBlock.c_str(), 0700) == 0);
+    tOut.bAutoGold = false;
+    PAD_CHECK(!WriteSettingsFile(tIni.szPath, tOut));
+    PAD_CHECK(ReadAll(sPath) == sText);
+    rmdir(sBlock.c_str());
+    PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut) && ReadAll(sPath) != sText);
+}
+
 void TestBadValuesAndDuplicates() {
     TempIni tIni;
     PAD_CHECK(tIni.szPath[0] != '\0');
@@ -375,6 +456,8 @@ void TestPadSettings() {
     TestDefaults();
     TestSetAndFindBinding();
     TestRoundTripAndOtherSection();
+    TestOpacityMinimum();
+    TestOneWrite();
     TestBadValuesAndDuplicates();
     TestMissingFileAndPartialIni();
     TestLocaleIndependence();

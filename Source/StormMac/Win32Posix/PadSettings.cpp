@@ -7,8 +7,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <unistd.h>
 
 #include "Source/StormMac/Win32Posix/Win32PosixHost.h"
+#include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 namespace Win32Posix::Pad {
@@ -472,20 +474,33 @@ void ReadBoolKey(const char* szIniFile, const char* szSection, const char* szKey
     *pbTarget = bVal;
 }
 
-bool WriteFloatKey(const char* szIniFile, const char* szSection, const char* szKey, float fVal) {
+// Sets a key as WritePrivateProfileString does: a new one goes after the section's last, ahead of the blank lines that close it.
+void SetKey(IniFile* pIni, const char* szSection, const char* szKey, const std::string& sValue) {
+    IniFile::Section& tSection = pIni->Get(szSection);
+    if (IniFile::Entry* pEntry = IniFile::Find(tSection, szKey)) {
+        pEntry->sValue = sValue;
+        return;
+    }
+    auto& aEntries = tSection.aEntries;
+    size_t nAt = aEntries.size();
+    while (nAt > 0 && aEntries[nAt - 1].sKey.empty() && aEntries[nAt - 1].sLine.find_first_not_of(" \t") == std::string::npos) {
+        --nAt;
+    }
+    aEntries.insert(aEntries.begin() + static_cast<long>(nAt), IniFile::Entry{szKey, sValue, std::string()});
+}
+
+void SetFloatKey(IniFile* pIni, const char* szSection, const char* szKey, float fVal) {
     char szValue[64];
     FormatFloatAscii(fVal, szValue, sizeof(szValue));
-    return WritePrivateProfileStringA(szSection, szKey, szValue, szIniFile) != 0;
+    SetKey(pIni, szSection, szKey, szValue);
 }
 
-bool WriteUint32Key(const char* szIniFile, const char* szSection, const char* szKey, uint32_t nVal) {
-    char szValue[32];
-    snprintf(szValue, sizeof(szValue), "%u", nVal);
-    return WritePrivateProfileStringA(szSection, szKey, szValue, szIniFile) != 0;
+void SetUint32Key(IniFile* pIni, const char* szSection, const char* szKey, uint32_t nVal) {
+    SetKey(pIni, szSection, szKey, std::to_string(nVal));
 }
 
-bool WriteBoolKey(const char* szIniFile, const char* szSection, const char* szKey, bool bVal) {
-    return WritePrivateProfileStringA(szSection, szKey, bVal ? "1" : "0", szIniFile) != 0;
+void SetBoolKey(IniFile* pIni, const char* szSection, const char* szKey, bool bVal) {
+    SetKey(pIni, szSection, szKey, bVal ? "1" : "0");
 }
 
 void ReadContextBindings(const char* szIniFile, const char* szSection, Context eContext, Settings* pSettings,
@@ -596,6 +611,7 @@ int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
     ReadBoolKey(szIniFile, "Touch", "Controls", &pSettings->bTouchControls, &nErrors);
     ReadFloatKey(szIniFile, "Touch", "Scale", 0.25f, 4.0f, &pSettings->fTouchScale, &nErrors);
     ReadFloatKey(szIniFile, "Touch", "Opacity", 0.0f, 1.0f, &pSettings->fTouchOpacity, &nErrors);
+    pSettings->fTouchOpacity = fmaxf(pSettings->fTouchOpacity, 0.2f);  // a fainter one could not be found again
 
     ReadContextBindings(szIniFile, "PadGame", kContextGame, pSettings, &nErrors);
     ReadContextBindings(szIniFile, "PadMenu", kContextMenu, pSettings, &nErrors);
@@ -606,33 +622,31 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
     if (!szIniFile || !*szIniFile) {
         return false;
     }
-    if (!WriteFloatKey(szIniFile, "Pad", "LeftDeadZone", tSettings.fLeftDeadZone) ||
-        !WriteFloatKey(szIniFile, "Pad", "RightDeadZone", tSettings.fRightDeadZone) ||
-        !WriteFloatKey(szIniFile, "Pad", "TriggerPoint", tSettings.fTriggerPoint) ||
-        !WriteFloatKey(szIniFile, "Pad", "StickPress", tSettings.fStickPress) ||
-        !WriteUint32Key(szIniFile, "Pad", "RepeatDelayMs", tSettings.nRepeatDelayMs) ||
-        !WriteUint32Key(szIniFile, "Pad", "RepeatIntervalMs", tSettings.nRepeatIntervalMs) ||
-        !WriteFloatKey(szIniFile, "Pad", "PointerSpeed", tSettings.fPointerSpeed) ||
-        !WriteBoolKey(szIniFile, "Pad", "SwapSticks", tSettings.bSwapSticks) ||
-        !WriteBoolKey(szIniFile, "Pad", "LabelToggle", tSettings.bLabelToggle) ||
-        !WriteBoolKey(szIniFile, "Pad", "AutoGold", tSettings.bAutoGold)) {
-        return false;
+    // One write for all keys: IniFile::Save replaces the file by a finished one, so it is the old or the new, never a part.
+    const std::string sPath = Path_ToPosix(szIniFile);
+    IniFile tIni;
+    if (!tIni.Load(sPath) && access(sPath.c_str(), F_OK) == 0) {
+        return false;  // there, but not readable: writing would lose the other sections
     }
-    if (!WriteBoolKey(szIniFile, "Touch", "Controls", tSettings.bTouchControls) ||
-        !WriteFloatKey(szIniFile, "Touch", "Scale", tSettings.fTouchScale) ||
-        !WriteFloatKey(szIniFile, "Touch", "Opacity", tSettings.fTouchOpacity)) {
-        return false;
-    }
+    SetFloatKey(&tIni, "Pad", "LeftDeadZone", tSettings.fLeftDeadZone);
+    SetFloatKey(&tIni, "Pad", "RightDeadZone", tSettings.fRightDeadZone);
+    SetFloatKey(&tIni, "Pad", "TriggerPoint", tSettings.fTriggerPoint);
+    SetFloatKey(&tIni, "Pad", "StickPress", tSettings.fStickPress);
+    SetUint32Key(&tIni, "Pad", "RepeatDelayMs", tSettings.nRepeatDelayMs);
+    SetUint32Key(&tIni, "Pad", "RepeatIntervalMs", tSettings.nRepeatIntervalMs);
+    SetFloatKey(&tIni, "Pad", "PointerSpeed", tSettings.fPointerSpeed);
+    SetBoolKey(&tIni, "Pad", "SwapSticks", tSettings.bSwapSticks);
+    SetBoolKey(&tIni, "Pad", "LabelToggle", tSettings.bLabelToggle);
+    SetBoolKey(&tIni, "Pad", "AutoGold", tSettings.bAutoGold);
+    SetBoolKey(&tIni, "Touch", "Controls", tSettings.bTouchControls);
+    SetFloatKey(&tIni, "Touch", "Scale", tSettings.fTouchScale);
+    SetFloatKey(&tIni, "Touch", "Opacity", tSettings.fTouchOpacity);
     for (int i = 0; i < kCommandCount; ++i) {
-        const Command eCmd = static_cast<Command>(i);
-        const Context eContext = ContextOf(eCmd);
-        const char* szSection = eContext == kContextGame ? "PadGame" : "PadMenu";
-        std::string sVal = FormatBindingPair(tSettings.aaBindings[i], eContext);
-        if (!WritePrivateProfileStringA(szSection, kCommands[i].szKey, sVal.c_str(), szIniFile)) {
-            return false;
-        }
+        const Context eContext = ContextOf(static_cast<Command>(i));
+        SetKey(&tIni, eContext == kContextGame ? "PadGame" : "PadMenu", kCommands[i].szKey,
+               FormatBindingPair(tSettings.aaBindings[i], eContext));
     }
-    return true;
+    return tIni.Save(sPath);
 }
 
 void SetBinding(Settings* pSettings, Command eCommand, int nSlot, Binding tBinding) {
