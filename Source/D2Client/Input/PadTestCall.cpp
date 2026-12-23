@@ -6,6 +6,7 @@
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Game/Game/SGAMEDATA.h"
 #include "Source/D2Client/Game/Msg.h"
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/UI/EscMenu.h"
@@ -16,6 +17,7 @@
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Common/Collision.h"
 #include "Source/D2Common/D2CharStatsTxt.h"
 #include "Source/D2Common/D2DynamicPathStrc.h"
 #include "Source/D2Common/D2MonStatsTxt.h"
@@ -40,7 +42,9 @@
 #include "Source/D2Game/Game/Server.h"
 #include "Source/D2Game/Game/Event.h"
 #include "Source/D2Game/Items/ItemMode.h"
+#include "Source/D2Game/Items/Items/Drop.h"
 #include "Source/D2Game/Monster/MonsterMode.h"
+#include "Source/D2Game/Monster/Monsters.h"
 #include "Source/D2Game/Monsters/Spawn.h"
 #include "Source/D2Game/Player/Player.h"
 #include "Source/D2Game/Player/PlayerMsg.data.h"
@@ -1532,13 +1536,60 @@ Result StepUnequip(Run& r) {
     return StepEquipAt(r, "", szLoc);
 }
 
-// dummy ANGLE TILES [LIFE]: a zombie there that stands still, with that life (20000).
+// item CODE ANGLE TILES [unid]: a new item of that code on the ground there; unid: a magic one, not identified.
+Result StepItem(Run& r) {
+    if (r.nPhase == 0) {
+        char szCode[8] = "", szUnid[8] = "";
+        float fAngle = 0.0f, fTiles = 0.0f;
+        sscanf(r.szStep, "%*s %4s %f %f %7s", szCode, &fAngle, &fTiles, szUnid);
+        uint32_t nCode = 0x20202020;  // four spaces: a code is padded with them
+        memcpy(&nCode, szCode, strlen(szCode));
+        const bool bUnid = !strcmp(szUnid, "unid");
+
+        ServerPlayer tServer;
+        const Point tAt = Polar(PlaceOf(tServer.pUnit), fAngle, fTiles);
+        D2ItemGenContextStrc tItem = {};
+        tItem.nItemClassid = D2Common::DATATBLS::ItemTbls::ItemsConvertItemCodeToItemClassId(nCode);
+        tItem.pDrlgRoom = D2Common::Collision::DungeonFindRoomGame(D2Common::Units::UnitGetRoom(tServer.pUnit), tAt.nX, tAt.nY);
+        if (tItem.nItemClassid == -1 || !tItem.pDrlgRoom) {
+            Log("no item \"%s\", or no room there", szCode);
+            return kFailed;
+        }
+        tItem.wItemFormat = tServer.pGame->wItemFormat;
+        tItem.pUnit = tServer.pUnit;
+        tItem.pGame = tServer.pGame;
+        tItem.dwMode = 3;  // on the ground
+        tItem.nPosX = tAt.nX;
+        tItem.nPosY = tAt.nY;
+        tItem.eQuality = bUnid ? QUALITY_MAGIC : QUALITY_NORMAL;
+        tItem.usually_one = 1;
+        tItem.nItemLevel = 10;
+        D2UnitStrc* pItem = D2Game::ITEMS::Items::Drop::CreateItemInstance(tServer.pGame, &tItem, 0);
+        if (!pItem || !D2Common::ITEMS::Items::CheckItemFlag(pItem, ITEMFLAG_IDENTIFIED, 0, (char*)"PadTestCall.cpp") != bUnid) {
+            return kFailed;
+        }
+        r.tTarget = {UNIT_ITEM, (int)UnitGetId(pItem)};
+        NextPhase();
+        return kRunning;
+    }
+    D2UnitStrc* pUnit = UnitOf(r.tTarget);
+    if (pUnit && IsGroundItem(pUnit)) {
+        SetTarget(pUnit);
+        return kPassed;
+    }
+    return r.nTicks > 50 ? kFailed : kRunning;
+}
+
+// dummy ANGLE TILES [LIFE]: a zombie there that stands still, with that life (20000). boss: the same, but a unique one.
 Result StepDummy(Run& r) {
     if (r.nPhase == 0) {
         ServerPlayer tServer;
         D2UnitStrc* pMonster = g_nStill < 16 && g_nSpawned < 16 ? SpawnZombie(tServer, Polar(PlaceOf(tServer.pUnit), r.fArg[0], r.fArg[1])) : nullptr;
         if (!pMonster) {
             return kFailed;
+        }
+        if (!strcmp(r.szVerb, "boss")) {
+            D2Game::Monsters::PromoteToUnique(tServer.pGame, pMonster);
         }
         const int nLife = (r.nArgs > 2 ? r.nArg[2] : 20000) << 8;
         D2Common::Stats::StatsEx::SetUnitStat(pMonster, UNITSTAT_maxhp, nLife, 0);
@@ -1972,7 +2023,7 @@ constexpr StepEntry kSteps[] = {
     {"hit", StepHit},   {"within", StepWithin}, {"finditem", StepFindItem}, {"findnpc", StepFindNpc},
     {"hero", StepHero}, {"skill", StepSkill},   {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
     {"dummy", StepDummy}, {"corpse", StepCorpse}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
-    {"trace", StepTrace}, {"escmenu", StepEscMenu},
+    {"trace", StepTrace}, {"escmenu", StepEscMenu}, {"item", StepItem},   {"boss", StepDummy},
 };
 
 const StepEntry* FindStep(const char* szVerb) {
