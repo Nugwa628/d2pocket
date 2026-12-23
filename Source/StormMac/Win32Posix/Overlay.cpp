@@ -338,8 +338,8 @@ void RasterPath(int nWidth, int nHeight, float fHalf) {
     }
 }
 
-// One textured quad; nX,nY is the sprite's top left, whole pixels.
-void Quad(const Sprite& tSprite, int nX, int nY, SDL_FColor tColor) {
+// One textured quad; nX,nY is its top left, whole pixels.
+void Quad(const Sprite& tSprite, int nX, int nY, SDL_FColor tColor, bool bMirrorX = false, bool bMirrorY = false) {
     if (s_nQuads >= kMaxQuads) {
         Flush();
     }
@@ -349,6 +349,14 @@ void Quad(const Sprite& tSprite, int nX, int nY, SDL_FColor tColor) {
     float fU0 = (float)tSprite.nX / kAtlasSize, fV0 = (float)tSprite.nY / kAtlasSize;
     float fU1 = (float)(tSprite.nX + tSprite.nWidth) / kAtlasSize;
     float fV1 = (float)(tSprite.nY + tSprite.nHeight) / kAtlasSize;
+    if (bMirrorX) {
+        float f = fU0;
+        fU0 = fU1, fU1 = f;
+    }
+    if (bMirrorY) {
+        float f = fV0;
+        fV0 = fV1, fV1 = f;
+    }
     p[0] = {{fLeft, fTop}, tColor, {fU0, fV0}};
     p[1] = {{fRight, fTop}, tColor, {fU1, fV0}};
     p[2] = {{fRight, fBottom}, tColor, {fU1, fV1}};
@@ -366,6 +374,7 @@ int Quarters(float f) {
 }
 
 // ---- round shapes and boxes, centred ----
+// All but the shade are symmetric both ways: their sprite is the top left quarter, which keeps the atlas small.
 
 const Sprite* ShapeSprite(SpriteKind eKind, int nA, int nB, int nC, int nD) {
     uint64_t nKey = SpriteKey(eKind, nA, nB, nC, nD);
@@ -375,12 +384,15 @@ const Sprite* ShapeSprite(SpriteKind eKind, int nA, int nB, int nC, int nD) {
     }
     float fA = (float)nA / 4.0f, fB = (float)nB / 4.0f, fC = (float)nC / 4.0f, fD = (float)nD / 4.0f;
     bool bBox = eKind == kSpriteBox || eKind == kSpriteBoxLine;
-    int nWidth = (int)ceilf(bBox ? fA : 2.0f * fA) + 2;
-    int nHeight = (int)ceilf(bBox ? fB : 2.0f * fA) + 2;
+    // The centre is a pixel corner, so the mirrored quarters meet exactly.
+    int nHalfWidth = (int)ceilf(bBox ? fA / 2.0f : fA) + 1;
+    int nHalfHeight = (int)ceilf(bBox ? fB / 2.0f : fA) + 1;
+    int nWidth = eKind == kSpriteShade ? 2 * nHalfWidth : nHalfWidth;
+    int nHeight = eKind == kSpriteShade ? 2 * nHalfHeight : nHalfHeight;
     if (nWidth > kMaxSprite || nHeight > kMaxSprite) {
         return nullptr;
     }
-    float fCx = (float)nWidth / 2.0f, fCy = (float)nHeight / 2.0f;
+    float fCx = (float)nHalfWidth, fCy = (float)nHalfHeight;
     for (int nY = 0; nY < nHeight; nY++) {
         for (int nX = 0; nX < nWidth; nX++) {
             float fX = (float)nX + 0.5f - fCx, fY = (float)nY + 0.5f - fCy;
@@ -419,12 +431,23 @@ void Centred(const Sprite* pSprite, float fX, float fY, SDL_FColor tColor) {
     }
 }
 
+void Mirrored(const Sprite* pSprite, float fX, float fY, SDL_FColor tColor) {
+    if (!pSprite || !(tColor.a > 0.0f)) {
+        return;
+    }
+    int nX = Round(fX), nY = Round(fY);
+    Quad(*pSprite, nX - pSprite->nWidth, nY - pSprite->nHeight, tColor);
+    Quad(*pSprite, nX, nY - pSprite->nHeight, tColor, true, false);
+    Quad(*pSprite, nX - pSprite->nWidth, nY, tColor, false, true);
+    Quad(*pSprite, nX, nY, tColor, true, true);
+}
+
 void Disc(float fX, float fY, float fRadius, SDL_FColor tColor) {
-    Centred(ShapeSprite(kSpriteDisc, Quarters(fRadius), 0, 0, 0), fX, fY, tColor);
+    Mirrored(ShapeSprite(kSpriteDisc, Quarters(fRadius), 0, 0, 0), fX, fY, tColor);
 }
 
 void Ring(float fX, float fY, float fRadius, float fWidth, SDL_FColor tColor) {
-    Centred(ShapeSprite(kSpriteRing, Quarters(fRadius), Quarters(fWidth), 0, 0), fX, fY, tColor);
+    Mirrored(ShapeSprite(kSpriteRing, Quarters(fRadius), Quarters(fWidth), 0, 0), fX, fY, tColor);
 }
 
 void Shade(float fX, float fY, float fRadius, SDL_FColor tColor) {
@@ -432,12 +455,12 @@ void Shade(float fX, float fY, float fRadius, SDL_FColor tColor) {
 }
 
 void Box(float fX, float fY, float fWidth, float fHeight, float fCorner, SDL_FColor tColor) {
-    Centred(ShapeSprite(kSpriteBox, Quarters(fWidth), Quarters(fHeight), Quarters(fCorner), 0), fX, fY, tColor);
+    Mirrored(ShapeSprite(kSpriteBox, Quarters(fWidth), Quarters(fHeight), Quarters(fCorner), 0), fX, fY, tColor);
 }
 
 void BoxLine(float fX, float fY, float fWidth, float fHeight, float fCorner, float fLine, SDL_FColor tColor) {
-    Centred(ShapeSprite(kSpriteBoxLine, Quarters(fWidth), Quarters(fHeight), Quarters(fCorner), Quarters(fLine)), fX,
-            fY, tColor);
+    Mirrored(ShapeSprite(kSpriteBoxLine, Quarters(fWidth), Quarters(fHeight), Quarters(fCorner), Quarters(fLine)), fX,
+             fY, tColor);
 }
 
 // ---- the stroke font ----
@@ -624,7 +647,7 @@ float TextWidth(const char* sz, float fCap) {
     return fWidth - fLast + (fWidth > 0.0f ? 2.0f * tStyle.fHalf : 0.0f);
 }
 
-// A font y in pixels below the cap line: the cap line, x height, middle and baseline fall on whole steps, for sharp bars.
+// A font y in pixels below the cap line; cap line, x height, middle and baseline fall on whole pixels, for sharp bars.
 float GlyphY(float fY, float fScale) {
     constexpr float kAnchors[] = {0.0f, 4.0f, 6.0f, 12.0f, 15.5f};
     int i = 1;
@@ -710,7 +733,7 @@ void CentredText(const char* sz, float fX, float fY, float fCap, float fMost, SD
 
 enum Icon : uint8_t {
     kIconPotion,
-    kIconPotionLiquid,
+    kIconSecond,  // the Roman two: the letters alone read as a pause sign
     kIconMap,
     kIconBag,
     kIconGear,
@@ -731,15 +754,17 @@ enum Icon : uint8_t {
     kIconCount,
 };
 
-#define D2_PLUS "-0.34 -1 0.34 -1 0.34 -0.34 1 -0.34 1 0.34 0.34 0.34 0.34 1 -0.34 1 -0.34 0.34 -1 0.34 -1 -0.34 -0.34 -0.34"
+#define D2_PLUS                                                                                  \
+    "-0.34 -1 0.34 -1 0.34 -0.34 1 -0.34 1 0.34 0.34 0.34 0.34 1 -0.34 1 -0.34 0.34 -1 0.34 -1 -0.34 -0.34 -0.34"
 
 constexpr const char* kIcons[] = {
-    "-0.3 -0.95 0.3 -0.95|-0.2 -0.95 -0.2 -0.42 @0 0.28 0.68 0.68 -107 -253 0.2 -0.42 0.2 -0.95",
-    "F @0 0.28 0.5 0.5 -5 185",
+    "-0.3 -0.95 0.3 -0.95|-0.2 -0.95 -0.2 -0.37 @0 0.3 0.68 0.68 -107 -433 0.2 -0.37 0.2 -0.95",
+    "-0.62 -0.8 0.62 -0.8|-0.62 0.8 0.62 0.8|-0.28 -0.8 -0.28 0.8|0.28 -0.8 0.28 0.8",
     "-0.95 -0.62 -0.32 -0.85 0.32 -0.62 0.95 -0.85 0.95 0.62 0.32 0.85 -0.32 0.62 -0.95 0.85 -0.95 -0.62|"
     "-0.32 -0.85 -0.32 0.62|0.32 -0.62 0.32 0.85",
-    "-0.3 -0.45 -0.5 -0.9 0 -0.72 0.5 -0.9 0.3 -0.45 -0.3 -0.45 @-0.18 0.3 0.68 0.75 -100 -270 0.18 1.05 "
-    "@0.18 0.3 0.68 0.75 90 -80 0.3 -0.45",
+    // a sack tied at the neck
+    "-0.25 -0.48 -0.48 -0.9 -0.16 -0.76 0 -0.95 0.16 -0.76 0.48 -0.9 0.25 -0.48 0.66 -0.1 0.9 0.4 0.86 0.72 "
+    "0.62 0.9 -0.62 0.9 -0.86 0.72 -0.9 0.4 -0.66 -0.1 -0.25 -0.48|-0.36 -0.45 0.36 -0.45",
     "",  // the gear is made in GearPath
     "F " D2_PLUS,
     D2_PLUS " -0.34 -1",
@@ -824,7 +849,7 @@ void Label(const Pad::ButtonLabel& tLabel, float fX, float fY, float fHeight) {
     const float fR = fHeight / 2.0f;
     const float fLine = SDL_max(1.25f, fHeight * 0.065f);
     const float fEdge = SDL_max(1.0f, fHeight * 0.04f);
-    const float fStroke = SDL_max(0.75f, fHeight * 0.055f);
+    const float fStroke = SDL_max(0.7f, fHeight * 0.042f);
     const SDL_FColor tFill = Fade(kDark, 0.86f);
     const SDL_FColor tRim = kGold;
     const SDL_FColor tInk = Fade(kInk, 0.75f);
@@ -865,18 +890,19 @@ void Label(const Pad::ButtonLabel& tLabel, float fX, float fY, float fHeight) {
         CentredText(tLabel.szText, fX, fY, fHeight * 0.5f, fHeight * 0.74f, kBone);
         break;
     case Pad::kLabelStick: {
-        Ring(fX, fY, fR * 0.68f, SDL_max(1.0f, fLine * 0.6f), Fade(tRim, 0.6f));
-        CentredText(tLabel.szText, fX, fY, fHeight * (tLabel.szText[1] ? 0.3f : 0.38f), fR * 1.1f, kBone);
-        if (tLabel.eDirection != Pad::kDirNone) {
+        if (tLabel.eDirection == Pad::kDirNone) {
+            Ring(fX, fY, fR * 0.68f, SDL_max(1.0f, fLine * 0.6f), Fade(tRim, 0.6f));
+            CentredText(tLabel.szText, fX, fY, fHeight * (tLabel.szText[1] ? 0.3f : 0.38f), fR * 1.1f, kBone);
+        } else {
             float fDx = tLabel.eDirection == Pad::kDirLeft ? -1.0f : tLabel.eDirection == Pad::kDirRight ? 1.0f : 0.0f;
             float fDy = tLabel.eDirection == Pad::kDirUp ? -1.0f : tLabel.eDirection == Pad::kDirDown ? 1.0f : 0.0f;
             Icon ePoint = tLabel.eDirection == Pad::kDirUp     ? kIconPointUp
                           : tLabel.eDirection == Pad::kDirDown ? kIconPointDown
                           : tLabel.eDirection == Pad::kDirLeft ? kIconPointLeft
                                                                : kIconPointRight;
-            float fAt = fR * 0.86f;
-            DrawIcon(ePoint, fX + fDx * fAt, fY + fDy * fAt, fR * 0.24f, fEdge, tInk);
-            DrawIcon(ePoint, fX + fDx * fAt, fY + fDy * fAt, fR * 0.24f, 0.0f, kBright);
+            // The letter gives way to the arrow.
+            CentredText(tLabel.szText, fX - fDx * fR * 0.2f, fY - fDy * fR * 0.24f, fHeight * 0.32f, fR, kBone);
+            DrawIcon(ePoint, fX + fDx * fR * 0.48f, fY + fDy * fR * 0.48f, fR * 0.26f, 0.0f, kBright);
         }
         break;
     }
@@ -895,6 +921,171 @@ void Label(const Pad::ButtonLabel& tLabel, float fX, float fY, float fHeight) {
     default:
         break;
     }
+}
+
+// ---- touch controls ----
+
+struct Look {
+    float fRim;   // the light rim's width
+    float fEdge;  // the dark line beside it
+    float fFill;  // alphas, at rest or pressed
+    float fRimAlpha;
+    float fInkAlpha;
+    float fText;
+    bool bPressed;
+};
+
+// One weight of line for every control of a frame, by the drawable's height.
+Look LookFor(int nOutputHeight, float fOpacity, bool bPressed) {
+    float o = SDL_clamp(fOpacity, 0.0f, 1.0f);
+    float fLit = SDL_min(1.0f, o * 1.5f);
+    return {SDL_max(1.25f, (float)nOutputHeight * 0.0024f),
+            SDL_max(1.0f, (float)nOutputHeight * 0.0015f),
+            o * (bPressed ? 1.3f : 0.85f),
+            bPressed ? fLit : SDL_min(1.0f, o * 1.3f),
+            o,
+            bPressed ? fLit : SDL_min(1.0f, o * 1.55f),
+            bPressed};
+}
+
+// A round face: fill, then the rim with a dark line on each side of it.
+void Face(float fX, float fY, float fRadius, float fRim, const Look& tLook) {
+    Disc(fX, fY, fRadius - tLook.fEdge, Fade(tLook.bPressed ? kPressedFill : kDark, tLook.fFill));
+    Ring(fX, fY, fRadius, fRim + 2.0f * tLook.fEdge, Fade(kInk, tLook.fInkAlpha));
+    Ring(fX, fY, fRadius - tLook.fEdge, fRim, Fade(tLook.bPressed ? kBright : kGold, tLook.fRimAlpha));
+}
+
+// An icon or a filled shape with its dark surround.
+void Emblem(Icon eIcon, float fX, float fY, float fRadius, float fHalf, float fEdge, SDL_FColor tColor) {
+    DrawIcon(eIcon, fX, fY, fRadius, fHalf + fEdge, Fade(kInk, tColor.a * 0.8f));
+    DrawIcon(eIcon, fX, fY, fRadius, fHalf, tColor);
+}
+
+// The commands drawn as a picture instead of their word.
+bool DrawCommandIcon(const Pad::TouchControl& tControl, float fRadius, const Look& tLook) {
+    const float fX = tControl.fX, fY = tControl.fY;
+    const float fHalf = tLook.fRim * 0.55f;
+    const SDL_FColor tColor = Fade(kBone, tLook.fText);
+    if (tControl.eCommand >= Pad::kCmdBelt1 && tControl.eCommand <= Pad::kCmdBelt4) {
+        const char szColumn[2] = {(char)('1' + (tControl.eCommand - Pad::kCmdBelt1)), 0};
+        float fSize = fRadius * 0.74f;
+        Emblem(kIconPotion, fX, fY, fSize, fHalf, tLook.fEdge, tColor);
+        CentredText(szColumn, fX, fY + fSize * 0.3f, fSize * 0.6f, fSize, tColor);
+        return true;
+    }
+    if (tControl.eCommand == Pad::kCmdSecondBar) {
+        Emblem(kIconSecond, fX, fY, fRadius * 0.46f, fHalf, tLook.fEdge, tColor);
+        return true;
+    }
+    if (tControl.eCommand == Pad::kCmdMap) {
+        Emblem(kIconMap, fX, fY, fRadius * 0.6f, fHalf, tLook.fEdge, tColor);
+        return true;
+    }
+    if (tControl.eCommand == Pad::kCmdInventory) {
+        Emblem(kIconBag, fX, fY, fRadius * 0.6f, fHalf, tLook.fEdge, tColor);
+        return true;
+    }
+    return false;
+}
+
+void Control(const Pad::TouchControl& tControl, int nOutputHeight, float fOpacity) {
+    const Look tLook = LookFor(nOutputHeight, fOpacity, tControl.bPressed);
+    const float fX = tControl.fX, fY = tControl.fY;
+    const float fR = tControl.fHalfWidth;
+    switch (tControl.eShape) {
+    case Pad::kTouchCircle: {
+        const bool bMain = tControl.eCommand == Pad::kCmdInteract;
+        Face(fX, fY, fR, bMain ? tLook.fRim * 1.8f : tLook.fRim, tLook);
+        if (bMain) {
+            Ring(fX, fY, fR * 0.83f, SDL_max(1.0f, tLook.fRim * 0.6f), Fade(kGold, tLook.fRimAlpha * 0.65f));
+        }
+        if (!DrawCommandIcon(tControl, fR, tLook)) {
+            CentredText(tControl.szLabel, fX, fY, fR * (bMain ? 0.42f : 0.5f), fR * 1.55f, Fade(kBone, tLook.fText));
+        }
+        break;
+    }
+    case Pad::kTouchBar: {
+        float fWidth = 2.0f * tControl.fHalfWidth, fHeight = 2.0f * tControl.fHalfHeight;
+        float fCorner = fHeight * 0.32f;
+        float fInWidth = fWidth - 2.0f * tLook.fEdge, fInHeight = fHeight - 2.0f * tLook.fEdge;
+        Box(fX, fY, fInWidth, fInHeight, fCorner - tLook.fEdge,
+            Fade(tLook.bPressed ? kPressedFill : kDark, tLook.fFill));
+        BoxLine(fX, fY, fWidth, fHeight, fCorner, tLook.fRim + 2.0f * tLook.fEdge, Fade(kInk, tLook.fInkAlpha));
+        BoxLine(fX, fY, fInWidth, fInHeight, fCorner - tLook.fEdge, tLook.fRim,
+                Fade(tLook.bPressed ? kBright : kGold, tLook.fRimAlpha));
+        if (!DrawCommandIcon(tControl, SDL_min(tControl.fHalfWidth, tControl.fHalfHeight), tLook)) {
+            // A square bar's words are as large as a circle's of its size.
+            CentredText(tControl.szLabel, fX, fY, SDL_min(tControl.fHalfHeight * 0.72f, tControl.fHalfWidth * 0.5f),
+                        fWidth * 0.82f, Fade(kBone, tLook.fText));
+        }
+        break;
+    }
+    case Pad::kTouchStick: {
+        Disc(fX, fY, fR - tLook.fEdge, Fade(kDark, tLook.fFill * 0.6f));
+        Ring(fX, fY, fR, tLook.fRim + 2.0f * tLook.fEdge, Fade(kInk, tLook.fInkAlpha));
+        Ring(fX, fY, fR - tLook.fEdge, tLook.fRim, Fade(kGold, tLook.fRimAlpha));
+        Ring(fX, fY, fR * 0.56f, SDL_max(1.0f, tLook.fRim * 0.5f), Fade(kGold, tLook.fRimAlpha * 0.3f));
+        float fKnob = fR * 0.42f;
+        float fKx = fX + tControl.fKnobX * fR, fKy = fY + tControl.fKnobY * fR;
+        Disc(fKx, fKy, fKnob, Fade(kInk, tLook.fInkAlpha));
+        Disc(fKx, fKy, fKnob - tLook.fEdge, Fade(kKnobFill, fOpacity * 1.45f));
+        Shade(fKx, fKy, fKnob - tLook.fEdge, Fade(kBone, fOpacity * 0.75f));
+        Ring(fKx, fKy, fKnob - tLook.fEdge, tLook.fRim, Fade(kGold, tLook.fText));
+        break;
+    }
+    case Pad::kTouchGear:
+        Face(fX, fY, fR, tLook.fRim, tLook);
+        Emblem(kIconGear, fX, fY, fR * 0.62f, 0.0f, tLook.fEdge, Fade(kBone, tLook.fText));
+        break;
+    }
+}
+
+// The forced touch views have no real fingers: a TouchLogic of their own, fed two in the game view.
+int ForcedControls(Pad::OverlayView eView, Pad::TouchControl* pControls, int nMax) {
+    static Pad::TouchLogic* s_pLogic;
+    static Pad::OverlayView s_eFed;
+    static int s_nFedWidth, s_nFedHeight;
+    Pad::TouchLayout tLayout;
+    if (!Pad::GetTouchLayout(&tLayout)) {
+        return 0;
+    }
+#ifndef __ANDROID__
+    tLayout.fPixelsPerMm = (float)tLayout.nWindowHeight / 71.0f;  // a phone 71 mm high; no real screen here
+#endif
+    const bool bFresh = !s_pLogic || s_eFed != eView || s_nFedWidth != tLayout.nWindowWidth ||
+                        s_nFedHeight != tLayout.nWindowHeight;
+    if (!s_pLogic) {
+        s_pLogic = Pad::CreateTouchLogic();
+    }
+    if (bFresh) {
+        Pad::ResetTouchLogic(s_pLogic);
+        s_eFed = eView;
+        s_nFedWidth = tLayout.nWindowWidth;
+        s_nFedHeight = tLayout.nWindowHeight;
+    }
+    const Pad::Context eContext = eView == Pad::kOverlayTouchGame ? Pad::kContextGame : Pad::kContextMenu;
+    const uint64_t nNow = Pad::NowMs();
+    Pad::Intent tIntent;
+    Pad::TouchPointer tPointer;
+    Pad::SetTouchLayout(s_pLogic, tLayout);
+    Pad::StepTouchLogic(s_pLogic, eContext, nNow, &tIntent, &tPointer);
+    if (bFresh && eContext == Pad::kContextGame) {
+        const Pad::PadRect& rc = tLayout.rcSafe;
+        float fX = (float)rc.nLeft + 0.14f * (float)(rc.nRight - rc.nLeft);
+        float fY = (float)rc.nTop + 0.70f * (float)(rc.nBottom - rc.nTop);
+        Pad::FeedFinger(s_pLogic, {1, Pad::kFingerDown, fX, fY, nNow});
+        Pad::FeedFinger(s_pLogic, {1, Pad::kFingerMove, fX + 3.5f * tLayout.fPixelsPerMm,
+                                   fY - 4.0f * tLayout.fPixelsPerMm, nNow});
+        int n = Pad::ListTouchControls(s_pLogic, pControls, nMax);
+        for (int i = 0; i < n; i++) {
+            if (pControls[i].eCommand >= Pad::kCmdSkill2 && pControls[i].eCommand <= Pad::kCmdSkill16) {
+                Pad::FeedFinger(s_pLogic, {2, Pad::kFingerDown, pControls[i].fX, pControls[i].fY, nNow});
+                break;
+            }
+        }
+        Pad::StepTouchLogic(s_pLogic, eContext, nNow, &tIntent, &tPointer);
+    }
+    return Pad::ListTouchControls(s_pLogic, pControls, nMax);
 }
 
 }  // namespace
@@ -926,9 +1117,6 @@ void SetHints(const Hint* pHints, int nHints) {
     if (s_nHints > 0) {
         memcpy(s_aHints, pHints, (size_t)s_nHints * sizeof(Hint));
     }
-}
-
-void DrawOverlay() {
 }
 
 // The picture's rectangle in window pixels and the game's size; false without a main window.
@@ -990,6 +1178,130 @@ static OverlayView EnvironmentView() {
 OverlayView ForcedOverlay() {
     static const OverlayView s_eEnvironment = EnvironmentView();
     return s_eForced != kOverlayAuto ? s_eForced : s_eEnvironment;
+}
+
+// ---- hints ----
+
+// The first binding of a command, in its own context.
+static Binding FirstBinding(const Settings& tSettings, Command eCommand) {
+    for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
+        if (tBinding.eButton != kPadNone) {
+            return tBinding;
+        }
+    }
+    return {};
+}
+
+// A label centred on fX, the layer's button before it, the text after it.
+static void HintAt(const ButtonLabel& tLabel, const ButtonLabel* pLayer, const char* szText, float fX, float fY,
+                   float fHeight) {
+    float fHalf = LabelWidth(tLabel, fHeight) / 2.0f;
+    if (pLayer) {
+        Label(*pLayer, fX - fHalf - fHeight * 0.1f - LabelWidth(*pLayer, fHeight) / 2.0f, fY, fHeight);
+    }
+    Label(tLabel, fX, fY, fHeight);
+    Text(szText, fX + fHalf + fHeight * 0.24f, fY, fHeight * 0.52f, kBone);
+}
+
+// Every label shape in the middle of the picture: the forced view with no hints set.
+static void SampleHints(const SDL_Rect& tView, float fHeight) {
+    struct Sample {
+        ButtonLabel tLayer;
+        ButtonLabel tLabel;
+        const char* szText;
+    };
+    static constexpr Sample kSamples[] = {
+        {{}, {kLabelCircle, kDirNone, "A"}, "Attack"},
+        {{kLabelBar, kDirNone, "LT"}, {kLabelCircle, kDirNone, "X"}, "Nova"},
+        {{}, {kLabelBar, kDirNone, "View"}, "Map"},
+        {{}, {kLabelCross, kDirUp, ""}, "Belt 2"},
+        {{}, {kLabelCross, kDirLeft, ""}, "Belt 1"},
+        {{}, {kLabelStick, kDirNone, "R3"}, "Swap"},
+        {{}, {kLabelStick, kDirRight, "R"}, "Aim"},
+        {{}, {kLabelPsCross, kDirNone, ""}, "Select"},
+        {{}, {kLabelPsCircle, kDirNone, ""}, "Back"},
+        {{}, {kLabelPsSquare, kDirNone, ""}, "Use"},
+        {{}, {kLabelPsTriangle, kDirNone, ""}, "Quests"},
+    };
+    const float fGap = fHeight * 0.9f;
+    float fRight = (float)(tView.x + tView.w) - fGap;
+    float fX = (float)tView.x + fGap, fY = (float)tView.y + (float)tView.h * 0.45f;
+    for (const Sample& tSample : kSamples) {
+        float fBefore = tSample.tLayer.eShape == kLabelNone ? 0.0f
+                                                            : LabelWidth(tSample.tLayer, fHeight) + fHeight * 0.1f;
+        float fLabel = LabelWidth(tSample.tLabel, fHeight);
+        float fAll = fBefore + fLabel + fHeight * 0.24f + TextWidth(tSample.szText, fHeight * 0.52f);
+        if (fX + fAll > fRight) {
+            fX = (float)tView.x + fGap;
+            fY += fHeight * 1.7f;
+        }
+        HintAt(tSample.tLabel, fBefore > 0.0f ? &tSample.tLayer : nullptr, tSample.szText, fX + fBefore + fLabel / 2.0f,
+               fY, fHeight);
+        fX += fAll + fGap;
+    }
+}
+
+static void DrawHints(SDL_Renderer* pRenderer, bool bForced) {
+    SDL_Rect tView;
+    int nWidth, nHeight;
+    if ((s_nHints == 0 && !bForced) || !Picture(&tView, &nWidth, &nHeight) || !UseRenderer(pRenderer)) {
+        return;
+    }
+    const float fHeight = 22.0f * (float)tView.w / (float)nWidth;
+    if (s_nHints == 0) {
+        SampleHints(tView, fHeight);
+    }
+    const Settings& tSettings = GetSettings();
+    for (int i = 0; i < s_nHints; i++) {
+        const Hint& tHint = s_aHints[i];
+        Binding tBinding = tHint.eCommand < kCommandCount ? FirstBinding(tSettings, tHint.eCommand) : Binding{};
+        float fX, fY;
+        if (tBinding.eButton == kPadNone || !GameToWindow((float)tHint.nX, (float)tHint.nY, &fX, &fY)) {
+            continue;
+        }
+        ButtonLabel tLabel, tLayer = {};
+        GetButtonLabel(tBinding.eButton, &tLabel);
+        if (tBinding.eLayer != kLayerBase) {
+            Command eHolds = tBinding.eLayer == kLayerSecond ? kCmdSecondBar : kCmdItemLabels;
+            Binding tHeld = FirstBinding(tSettings, eHolds);
+            if (tHeld.eButton != kPadNone) {
+                GetButtonLabel(tHeld.eButton, &tLayer);
+            }
+        }
+        HintAt(tLabel, tLayer.eShape != kLabelNone ? &tLayer : nullptr, tHint.szText, fX, fY, fHeight);
+    }
+    Flush();
+}
+
+void DrawOverlay() {
+    const OverlayView eView = ForcedOverlay();
+    HWND hWnd = MainWindow();
+    SDL_Window* pWindow = hWnd ? Win32Posix_GetSdlWindow(hWnd) : nullptr;
+    SDL_Renderer* pRenderer = pWindow ? SDL_GetRenderer(pWindow) : nullptr;
+    if (!pRenderer) {
+        return;
+    }
+    if (IsRemapScreenOpen() || eView == kOverlayRemap) {
+        DrawRemapScreen(pRenderer);
+        return;
+    }
+    if (eView == kOverlayHints || (eView == kOverlayAuto && ActiveDevice() == kDevicePad)) {
+        DrawHints(pRenderer, eView == kOverlayHints);
+        return;
+    }
+    TouchControl aControls[kMaxTouchControls];
+    int nControls = eView == kOverlayAuto ? GetTouchControls(aControls, kMaxTouchControls)
+                                          : ForcedControls(eView, aControls, kMaxTouchControls);
+    int nOutputWidth = 0, nOutputHeight = 0;
+    if (nControls <= 0 || !SDL_GetCurrentRenderOutputSize(pRenderer, &nOutputWidth, &nOutputHeight) ||
+        !UseRenderer(pRenderer)) {
+        return;
+    }
+    const float fOpacity = GetSettings().fTouchOpacity;
+    for (int i = 0; i < nControls; i++) {
+        Control(aControls[i], nOutputHeight, fOpacity);
+    }
+    Flush();
 }
 
 }  // namespace Pad
