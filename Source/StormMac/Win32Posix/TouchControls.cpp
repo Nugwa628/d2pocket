@@ -314,9 +314,9 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     t.bSlots = bView && t.tView.bSkillList;
     TouchLayout tLayout;
     if (GetTouchLayout(&tLayout)) {
-        const bool bPad = IsPadConnected();
-        tLayout.bControls = GetSettings().bTouchControls && !bPad;
-        tLayout.bMenuKeys = !GetSettings().bTouchControls && !bPad && t.eDevice == kDeviceTouch;
+        const bool bNone = IsPadConnected() || IsRemapScreenOpen();  // that screen covers the controls: they must not take its taps
+        tLayout.bControls = GetSettings().bTouchControls && !bNone;
+        tLayout.bMenuKeys = !GetSettings().bTouchControls && !bNone && t.eDevice == kDeviceTouch;
         tLayout.bGear = bView && t.tView.bEscMenu;
         tLayout.bSlots = t.bSlots;
         tLayout.bNewStats = bView && t.tView.bNewStats;

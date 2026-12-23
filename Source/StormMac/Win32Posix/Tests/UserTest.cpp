@@ -1911,6 +1911,26 @@ static void CheckRemapFingers() {
     Check(!Pad::IsRemapScreenOpen() && nButtons == 0, "is a tap, and the game gets nothing");
     Pad::CloseRemapScreen();
 
+    Begin("fingers: no controls under the remapping screen");
+    PlayTurns(2, kMenu, 20, false);
+    s_nAheadMs += 1000;
+    Pad::TouchControl tEsc;
+    Check(FindTouchControl(Pad::kCmdMenuBack, &tEsc), "Esc in a menu");
+    Pad::OpenRemapScreen();
+    PlayTurns(2, kMenu, 21, false);
+    Pad::TouchControl aControls[Pad::kMaxTouchControls];
+    Check(Pad::GetTouchControls(aControls, Pad::kMaxTouchControls) == 0, "none is laid out");
+    s_nAheadMs += 1000;
+    Finger(SDL_EVENT_FINGER_DOWN, 1, tEsc.fX, tEsc.fY);
+    Pad::Intent t;
+    Turn(&t, kMenu);
+    Check(!Pad::IsPressed(t, Pad::kCmdMenuBack) && Pad::IsRemapScreenOpen(), "a tap where it was presses nothing");
+    Finger(SDL_EVENT_FINGER_UP, 1, tEsc.fX, tEsc.fY);
+    PlayTurns(2, kMenu, 21, false);
+    Pad::CloseRemapScreen();
+    PlayTurns(2, kMenu, 20, false);
+    Check(FindTouchControl(Pad::kCmdMenuBack, &tEsc), "back with the menu");
+
     Begin("finger: the second of two taps, on the remapping screen");
     PlayTurns(2, kMenu, 20, false);
     s_nAheadMs += 1000;
