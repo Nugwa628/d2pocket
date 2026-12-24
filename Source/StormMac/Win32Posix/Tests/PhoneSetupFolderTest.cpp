@@ -1253,6 +1253,23 @@ void TestPatchKept() {
     CHECK(t.tCopy.GetStatus().bKeptPatch && ReadFile(t.Data(kPatch)) == OriginalPatch());
 }
 
+// A mod's patch of just the original's size, whole in the mod's folder: with the yes it is here.
+void TestPatchOfSameSize() {
+    Phone t;
+    const std::string& sDir = t.tConfig.sDataDir;
+    WriteFile(t.Data(kPatch), OneByteOff());
+    const PatchHere tHere = LookAtPatch(sDir);
+    CHECK(tHere.bWhole && !tHere.bInUse);
+    CHECK(ChoosePatch(2008, true, tHere) == PatchChoice::Same);
+    CHECK(ChoosePatch(2008, false, tHere) == PatchChoice::Copy);
+    CHECK(ChoosePatch(9000, true, tHere) == PatchChoice::Copy);
+    CHECK(ChoosePatch(2008, true, PatchHere()) == PatchChoice::Copy);
+    CHECK(PlanFile(sDir, kPatchFile, 2008, 7, true).eDo == FilePlan::Do::Skip);
+    CHECK(PlanFile(sDir, kPatchFile, 2008, 7, false).eDo == FilePlan::Do::Copy);
+    CHECK(PlanFile(sDir, kPatchFile, 9000, 7, true).eDo == FilePlan::Do::Copy);
+    CHECK(ReadFile(t.Data(kPatch)) == OneByteOff());
+}
+
 // Killed between the yes and the end: the part stays, and a new run asks before it goes on with it.
 void TestPatchKilled() {
     for (const size_t nHave : {size_t(5000), size_t(9000)}) {
@@ -1405,6 +1422,7 @@ struct {
     {"PatchKeepHere", TestPatchKeepHere},
     {"PatchSpellings", TestPatchSpellings},
     {"PatchKept", TestPatchKept},
+    {"PatchOfSameSize", TestPatchOfSameSize},
     {"PatchKilled", TestPatchKilled},
     {"PatchWithOthers", TestPatchWithOthers},
     {"Words", TestWords},

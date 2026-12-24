@@ -460,7 +460,9 @@ static void PutOriginalInUse(const std::string& sDataDir) {
 
 PatchChoice ChoosePatch(int64_t nSize, bool bYes, const PatchHere& tHere) {
     if (nSize == g_tOriginalPatch.nSize) {
-        return tHere.bInUse ? PatchChoice::Same : PatchChoice::Copy;
+        // In a mod's folder one of this size can be the mod's own.
+        const bool bHere = tHere.bInUse || (bYes && tHere.bWhole && tHere.nSize == nSize);
+        return bHere ? PatchChoice::Same : PatchChoice::Copy;
     }
     if (tHere.bOriginal) {
         return PatchChoice::Keep;
