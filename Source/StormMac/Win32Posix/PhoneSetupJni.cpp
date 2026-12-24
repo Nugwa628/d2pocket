@@ -10,6 +10,8 @@
 #include <jni.h>
 #include <errno.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
@@ -217,6 +219,13 @@ bool WriteAll(int nFd, const std::string& s) {
         nAt += nPut > 0 ? (size_t)nPut : 0;
     }
     return true;
+}
+
+// The number that the label of MakeBackup's zip has; the label is its last entry.
+int CharactersIn(const std::string& sZip) {
+    const char* const szLine = "\nCharacters=";
+    const size_t nAt = sZip.rfind(szLine);
+    return nAt == std::string::npos ? -1 : atoi(sZip.c_str() + nAt + strlen(szLine));
 }
 
 }  // namespace
@@ -516,14 +525,24 @@ JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_modRemove(JNIEnv* pE
     return RemoveMod(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId));
 }
 
-JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_backUp(JNIEnv* pEnv, jclass, jstring sDataDir,
-                                                                  jstring sSharedDir, jstring sId, jint nFd) {
+JNIEXPORT jlongArray JNICALL Java_com_d2pocket_app_PhoneSetup_backUp(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                    jstring sSharedDir, jstring sId, jint nFd) {
     const ModPlace tPlace = ToPlace(pEnv, sDataDir, sSharedDir);
     const std::string sGame = ToString(pEnv, sId), sSaveDir = GameSaveDir(tPlace, sGame);
     const BackupLabel tLabel = LabelOf(tPlace, sGame);
     std::string sZip;
-    return !sSaveDir.empty() && MakeBackup(sSaveDir, kMaxBackup, &sZip, &tLabel) && WriteAll(nFd, sZip) &&
-           (fsync(nFd) == 0 || errno == EINVAL || errno == EROFS);
+    // A name that the backup leaves out still is a character the player was told of.
+    if (sSaveDir.empty() || !MakeBackup(sSaveDir, kMaxBackup, &sZip, &tLabel) ||
+        CharactersIn(sZip) < CountCharacters(sSaveDir) || !WriteAll(nFd, sZip) ||
+        (fsync(nFd) != 0 && errno != EINVAL && errno != EROFS)) {
+        return nullptr;
+    }
+    const jlong anWritten[] = {(jlong)sZip.size(), (jlong)Crc32(0, sZip.data(), sZip.size())};
+    jlongArray aOut = pEnv->NewLongArray(2);
+    if (aOut) {
+        pEnv->SetLongArrayRegion(aOut, 0, 2, anWritten);
+    }
+    return aOut;
 }
 
 // ---- characters from the separate app ----

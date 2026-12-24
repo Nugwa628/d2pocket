@@ -36,6 +36,7 @@ import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.BiConsumer;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -90,7 +91,8 @@ public class SetupActivity extends Activity {
 
     // One at a time and in the process: the screen can go while it works, and the lock stays until it is done.
     private static boolean sWorking;
-    private static boolean sEndAfterWork;
+    private static Consumer<SetupActivity> sThen;  // to close when the work is done, and then this
+    private static boolean sClosing;               // that is the work
     private static boolean sTidied;  // since the lock was taken
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
@@ -139,12 +141,12 @@ public class SetupActivity extends Activity {
         sCurrent = this;
         AppSupport.exportStoragePaths(this);
         PhoneSetup.loadLibraries();
-        if (savedInstanceState == null) {
-            mOpen = getIntent().getStringExtra(EXTRA_PAGE);
-        } else {
-            mPage = Page.valueOf(savedInstanceState.getString("page"));
+        Page page = savedInstanceState == null ? null : stored(Page.class, savedInstanceState, "page");
+        if (page != null && mMods.restore(savedInstanceState)) {
+            mPage = page;
             mMod = savedInstanceState.getBoolean("mod");
-            mMods.restore(savedInstanceState);
+        } else {
+            mOpen = getIntent().getStringExtra(EXTRA_PAGE);
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -168,6 +170,17 @@ public class SetupActivity extends Activity {
         });
         setContentView(mRoot);
         AppSupport.applyImmersiveFullscreen(getWindow());
+    }
+
+    /** Null for what this version does not know: Android keeps the state over an update, and 0.1.1 wrote a number. */
+    static <T extends Enum<T>> T stored(Class<T> type, Bundle state, String key) {
+        String name = state.getString(key);
+        for (T one : type.getEnumConstants()) {
+            if (one.name().equals(name)) {
+                return one;
+            }
+        }
+        return null;
     }
 
     @Override
@@ -227,7 +240,9 @@ public class SetupActivity extends Activity {
     protected void onDestroy() {
         super.onDestroy();
         if (isFinishing() && sCurrent == this) {
-            close();
+            close(screen -> {
+            });
+            mHandler.removeCallbacks(mPoll);
         }
     }
 
@@ -249,7 +264,8 @@ public class SetupActivity extends Activity {
             showGameIsOpen();
             return;
         }
-        sEndAfterWork = false;
+        // It was opened again while it closed.
+        sThen = sClosing ? SetupActivity::enter : null;
         if (sWorking) {
             waitInPlace();
             return;
@@ -278,6 +294,9 @@ public class SetupActivity extends Activity {
             } else {
                 FolderJob.chooseMod(this, picked, mPickedFor == PICK_MOD_FILE);
             }
+        }
+        if (mOpen != null && !mOpen.equals(PAGE_ANY) && FolderJob.current() == null) {
+            mPage = Page.STATUS;  // not the folder's page from before
         }
         if (mPage == Page.FOLDER || FolderJob.current() != null) {
             openFolder();
@@ -353,9 +372,8 @@ public class SetupActivity extends Activity {
             T result = job.get();
             handler.post(() -> {
                 sWorking = false;
-                if (sEndAfterWork) {
-                    sEndAfterWork = false;
-                    endAll();
+                if (sThen != null && !sClosing) {
+                    sCurrent.endAll();
                 } else {
                     done.accept(sCurrent, result);
                 }
@@ -385,29 +403,36 @@ public class SetupActivity extends Activity {
         return new File(AppSupport.sharedDir(context), "Save backup").getAbsolutePath();
     }
 
-    /** Stops what writes files and lets the game in, at once: onDestroy can come much later. */
-    private void close() {
-        mHandler.removeCallbacks(mPoll);
+    /** Stops what writes files, and lets the game in once the last write is over; then comes after that. */
+    private void close(Consumer<SetupActivity> then) {
         mStatus = null;
         FolderJob.end(this);
         PhoneSetup.stopSoon();
-        if (sWorking) {
-            sEndAfterWork = true;
-        } else {
+        sThen = then;
+        if (!sWorking) {
             endAll();
         }
     }
 
-    private static void endAll() {
-        PhoneSetup.stopAndWait();
-        PhoneSetup.folderEnd();
-        sTidied = false;
-        OpenLock.release();
+    private void endAll() {
+        sClosing = true;
+        work(() -> {
+            PhoneSetup.stopAndWait();
+            PhoneSetup.folderEnd();
+            return true;
+        }, (screen, ended) -> {
+            Consumer<SetupActivity> then = sThen;
+            sThen = null;
+            sClosing = false;
+            sTidied = false;
+            OpenLock.release();
+            screen.mHandler.removeCallbacks(screen.mPoll);
+            then.accept(screen);
+        });
     }
 
     void leave() {
-        close();
-        finish();
+        close(Activity::finish);
     }
 
     /** "Play": with a mod installed it asks which game. */
@@ -419,10 +444,22 @@ public class SetupActivity extends Activity {
 
     void start(String choice) {
         if (!AppSupport.writeStartNext(this, choice)) {
-            mMods.sayNotStarted();
+            AppSupport.takeStartNext(this);  // an older one must not choose
+            boolean needed = !choice.equals(PhoneSetup.DIABLO_2) || mMods.hasMod()
+                    || AppSupport.readStartNext(this) != null;
+            if (needed) {
+                mMods.sayNotStarted();
+                return;
+            }
+        }
+        close(SetupActivity::startGame);
+    }
+
+    private void startGame() {
+        if (!mVisible) {
+            AppSupport.takeStartNext(this);  // Android lets no app start a screen from behind
             return;
         }
-        close();
         Intent game = new Intent(this, D2PocketActivity.class).putExtras(getIntent());
         game.removeExtra(EXTRA_PAGE);
         startActivity(game);

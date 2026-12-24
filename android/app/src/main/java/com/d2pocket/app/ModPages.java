@@ -31,9 +31,12 @@ import android.widget.Space;
 import android.widget.TextView;
 
 import java.io.IOException;
+import java.io.InputStream;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.zip.CRC32;
 
 /** The setup screen's pages for mods: choosing the game, the list, adding and removing. */
 final class ModPages {
@@ -89,17 +92,25 @@ final class ModPages {
         state.putString("modsNext", mNext.name());
     }
 
-    void restore(Bundle state) {
-        mPage = Page.valueOf(state.getString("modsPage"));
-        mWay = Way.valueOf(state.getString("modsWay"));
+    /** False when it is another version's; then nothing is taken from it. */
+    boolean restore(Bundle state) {
+        Page page = SetupActivity.stored(Page.class, state, "modsPage");
+        Way way = SetupActivity.stored(Way.class, state, "modsWay");
+        Page next = SetupActivity.stored(Page.class, state, "modsNext");
+        if (page == null || way == null || next == null) {
+            return false;
+        }
+        mPage = page;
+        mWay = way;
         mGame = state.getString("modsGame");
         mBackedUp = state.getBoolean("modsBackedUp");
         mName = state.getString("modsName");
-        mProblem = state.getString("modsProblem");
-        mTitle = state.getString("modsTitle");
-        mText = state.getString("modsText");
-        mNote = state.getString("modsNote");
-        mNext = Page.valueOf(state.getString("modsNext"));
+        mProblem = state.getString("modsProblem", "");
+        mTitle = state.getString("modsTitle", "");
+        mText = state.getString("modsText", "");
+        mNote = state.getString("modsNote", "");
+        mNext = next;
+        return true;
     }
 
     // ---- between the pages ----
@@ -154,6 +165,12 @@ final class ModPages {
         mGame = null;
         go(Page.CHOOSE);
         return true;
+    }
+
+    /** Whether a mod is installed now. */
+    boolean hasMod() {
+        refresh();
+        return hasInstalled();
     }
 
     void sayNotStarted() {
@@ -507,6 +524,7 @@ final class ModPages {
         TextView problem = mScreen.text("", 15, SetupActivity.WRONG);
         problem.setAccessibilityLiveRegion(View.ACCESSIBILITY_LIVE_REGION_POLITE);
         NameField field = new NameField(mScreen);
+        mTyping = false;  // that was in the field before
         field.setId(View.generateViewId());
         label.setLabelFor(field.getId());
         mField = field;
@@ -666,19 +684,25 @@ final class ModPages {
         String dataDir = dataDir();
         String sharedDir = sharedDir();
         String id = mGame;
+        PhoneSetup.stopSoon();
         mScreen.work(() -> writeBackup(resolver, file, dataDir, sharedDir, id),
                 (screen, saved) -> screen.mods().backedUp(saved));
     }
 
     private static boolean writeBackup(ContentResolver resolver, Uri file, String dataDir, String sharedDir, String id) {
+        PhoneSetup.stopAndWait();
+        PhoneSetup.folderEnd();
         boolean opened = false;
         boolean saved = false;
-        try (ParcelFileDescriptor out = resolver.openFileDescriptor(file, "wt")) {
-            opened = out != null;
-            saved = opened && PhoneSetup.backUp(dataDir, sharedDir, id, out.getFd());
+        try {
+            long[] written = null;
+            try (ParcelFileDescriptor out = resolver.openFileDescriptor(file, "wt")) {
+                opened = out != null;
+                written = opened ? PhoneSetup.backUp(dataDir, sharedDir, id, out.getFd()) : null;
+            }
+            saved = written != null && Arrays.equals(written, readBack(resolver, file));
         } catch (IOException | RuntimeException e) {  // a provider throws what it likes
             Log.w("D2Pocket", "Failed to write the backup", e);
-            saved = false;
         }
         if (opened && !saved) {
             try {
@@ -688,6 +712,22 @@ final class ModPages {
             }
         }
         return saved;
+    }
+
+    /** Its size and its CRC-32, as PhoneSetup.backUp has them. */
+    private static long[] readBack(ContentResolver resolver, Uri file) throws IOException {
+        try (InputStream in = resolver.openInputStream(file)) {
+            if (in == null) {
+                return null;
+            }
+            CRC32 crc = new CRC32();
+            byte[] part = new byte[1 << 16];
+            long size = 0;
+            for (int count; (count = in.read(part)) >= 0; size += count) {
+                crc.update(part, 0, count);
+            }
+            return new long[] {size, crc.getValue()};
+        }
     }
 
     private void backedUp(boolean saved) {

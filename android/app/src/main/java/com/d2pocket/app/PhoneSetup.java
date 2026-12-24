@@ -435,8 +435,11 @@ final class PhoneSetup {
     /** A worker, with the server and any folder job stopped before. False: some of it could not be removed. */
     static native boolean modRemove(String dataDir, String sharedDir, String id);
 
-    /** A worker: writes the zip of a game's characters, id "" for Diablo II. fd stays the caller's to close. */
-    static native boolean backUp(String dataDir, String sharedDir, String id, int fd);
+    /**
+     * A worker, with the server and any folder job stopped before: writes the zip of all of a game's characters, id ""
+     * for Diablo II. Its size and CRC-32, or null. fd stays the caller's to close.
+     */
+    static native long[] backUp(String dataDir, String sharedDir, String id, int fd);
 
     // ---- characters from the separate app, into an installed mod; workers ----
 
