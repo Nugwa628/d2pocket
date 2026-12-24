@@ -3,6 +3,7 @@ package com.d2pocket.app;
 import android.content.Intent;
 import android.os.Bundle;
 import android.os.Process;
+import android.os.SystemClock;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -13,6 +14,7 @@ import org.libsdl.app.SDLActivity;
 public class D2PocketActivity extends SDLActivity {
     /** The longest onStop waits for a save, twice: well below Android's limit of 10 s. */
     private static final int SAVE_WAIT_MS = 1500;
+    private static final int RESTART_WAIT_MS = 4000;
 
     private static boolean sCreated;
     private static String sGame = PhoneSetup.DIABLO_2;  // what this process plays
@@ -82,7 +84,8 @@ public class D2PocketActivity extends SDLActivity {
         }
         startActivity(new Intent(this, RestartActivity.class).putExtras(getIntent())
                 .putExtra(RestartActivity.EXTRA_PID, Process.myPid()));
-        finishAndRemoveTask();
+        // RestartActivity ends this process. When this activity finishes or dies while it still starts, Android can lose the next one.
+        SystemClock.sleep(RESTART_WAIT_MS);
         // System.exit would run the destructors of libmain.so under a game thread that is still ending.
         Process.killProcess(Process.myPid());
     }
@@ -148,6 +151,9 @@ public class D2PocketActivity extends SDLActivity {
         // A game that is still ending keeps the lock; it goes with the process.
         if (mSDLThread == null || !mSDLThread.isAlive()) {
             OpenLock.release();
+            if (isFinishing() && sCreated) {
+                Process.killProcess(Process.myPid());  // after Exit: SDL can't start in it again
+            }
         }
     }
 

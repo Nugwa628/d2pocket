@@ -3,13 +3,14 @@ package com.d2pocket.app;
 import android.app.Activity;
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Process;
 import android.os.SystemClock;
 import android.system.ErrnoException;
 import android.system.Os;
 import android.system.OsConstants;
 import android.util.Log;
 
-/** Starts the game again once its old process is gone: only then are the game's files free. */
+/** Ends the game's old process and starts the game again: only then are its files free. */
 public class RestartActivity extends Activity {
     static final String EXTRA_PID = "com.d2pocket.app.PID";
 
@@ -21,7 +22,11 @@ public class RestartActivity extends Activity {
         super.onCreate(savedInstanceState);
         Intent game = new Intent(this, D2PocketActivity.class).putExtras(getIntent());
         game.removeExtra(EXTRA_PID);
-        if (!waitForEnd(getIntent().getIntExtra(EXTRA_PID, 0))) {
+        int pid = getIntent().getIntExtra(EXTRA_PID, 0);
+        if (pid > 0) {
+            Process.killProcess(pid);
+        }
+        if (!waitForEnd(pid)) {
             Log.w("D2Pocket", "The game's old process has not ended");
         }
         startActivity(game);
