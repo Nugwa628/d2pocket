@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <unistd.h>
 
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
@@ -57,6 +58,27 @@ std::string OpenPath(const char* szPath, bool bWrites) {
     std::string sPath = Path_ToPosix(szPath);
     MakeParents(sPath);
     return sPath;
+}
+
+// The suffix PhoneSetupSaves.cpp knows as a leftover, which the game's "*.d2s" does not ask for.
+const char* const kNewSuffix = ".d2pnew";
+
+bool WriteAll(int fd, const char* pBytes, size_t nSize) {
+    while (nSize > 0) {
+        ssize_t n = write(fd, pBytes, nSize);
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            if (n == 0) {
+                errno = EIO;
+            }
+            return false;
+        }
+        pBytes += n;
+        nSize -= (size_t)n;
+    }
+    return true;
 }
 
 time_t TimeOf(const FILETIME& tFileTime) {
@@ -148,6 +170,55 @@ int Win32Posix_rename(const char* szOld, const char* szNew) {
     std::string sNew = Path_ToPosix(szNew);
     MakeParents(sNew);
     return (rename)(Path_ToPosix(szOld).c_str(), sNew.c_str());
+}
+
+BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize) {
+    if (!szPath || (!pBytes && nSize > 0)) {
+        errno = EINVAL;
+        return FALSE;
+    }
+    std::string sPath = OpenPath(szPath, true);
+    // A linked file stays linked: the file it leads to is the one replaced.
+    char szReal[PATH_MAX];
+    if (realpath(sPath.c_str(), szReal)) {
+        sPath = szReal;
+    }
+    struct stat tOld;
+    const bool bExists = (stat)(sPath.c_str(), &tOld) == 0;
+    // A rename would replace a read-only file, which fopen refuses to write.
+    if (bExists && access(sPath.c_str(), W_OK) != 0) {
+        return FALSE;
+    }
+    const std::string sNew = sPath + kNewSuffix;
+    int fd = open(sNew.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
+    if (fd < 0) {
+        return FALSE;
+    }
+    if (bExists) {
+        (void)fchmod(fd, tOld.st_mode & 0777);  // not every file system has modes
+    }
+    bool bOk = WriteAll(fd, (const char*)pBytes, nSize) && fsync(fd) == 0;
+    int nError = errno;
+    if (close(fd) != 0 && bOk) {
+        bOk = false;
+        nError = errno;
+    }
+    if (bOk && (rename)(sNew.c_str(), sPath.c_str()) != 0) {
+        bOk = false;
+        nError = errno;
+    }
+    if (!bOk) {
+        unlink(sNew.c_str());
+        errno = nError;
+        return FALSE;
+    }
+    // Not every file system can sync a folder, so this can't fail the work.
+    int nDir = open(sPath.substr(0, sPath.rfind('/') + 1).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (nDir >= 0) {
+        (void)fsync(nDir);
+        close(nDir);
+    }
+    return TRUE;
 }
 
 int _mkdir(const char* szPath) {

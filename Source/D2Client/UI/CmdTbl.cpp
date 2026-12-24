@@ -1039,9 +1039,50 @@ static HANDLE sGetKeyFileHandle(DWORD dwDesiredAccess, DWORD dwCreationDispositi
     return hFile;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Writes the key file where sGetKeyFileHandle opens it: the realm's folder first, then the save folder.
+static BOOL sReplaceKeyFile(const void * pBytes, uint32_t nSize) {
+    char szPath[260] = "";
+    char szRealmDir[260];
+    char szKeyFilePath[260];
+    Fog::Source::SFile::GetAndCreateSavePath(szPath, 0x104);
+    if (RealmName[0] != '\0') {
+      Storm::Source::SSTR::SStrPrintf(szRealmDir, sizeof(szRealmDir), "%s%s\\", szPath, RealmName);
+      Fog::Source::SFile::SafeCreateDirectoryTree(szRealmDir);
+      Storm::Source::SSTR::SStrPrintf(szKeyFilePath, sizeof(szKeyFilePath), "%s%s.key", szRealmDir, D2Game::Save::szSaveCharacterName);
+      if (Win32Posix_ReplaceFile(szKeyFilePath, pBytes, nSize)) {
+        return TRUE;
+      }
+    }
+
+    Storm::Source::SSTR::SStrPrintf(szKeyFilePath, sizeof(szKeyFilePath), "%s%s.key", szPath, D2Game::Save::szSaveCharacterName);
+    return Win32Posix_ReplaceFile(szKeyFilePath, pBytes, nSize);
+}
+#endif
+
 // Serializes the global key-bindings table (g_KeyBindingsTable, 0x474 bytes, 0x11d entries) to two files: the user's active key file (via GetKeyFileHandle) and the install-directory "default.key" fallback. Writes a header with signature 0x5357 and version 0x25 before the binding data.
 // 1.14d mac: 000a1f1e
 void __stdcall WriteKeyFile() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    D2KeyFileStrc sKeyFile;
+    sKeyFile.wVersion = 0x25;
+    memcpy(sKeyFile.aBindings, g_KeyBindingsTable, sizeof(sKeyFile.aBindings));
+    if (!sReplaceKeyFile(&sKeyFile, 0x476)) {
+      return;
+    }
+
+    D2KeyFileHeaderStrc sHeader;
+    sHeader.wSignature = 0x5357;
+    sHeader.wVersion = 0x25;
+    sHeader.wDataSize = 0x47a;
+    uint8_t aDefaultKey[0x47a];
+    memcpy(aDefaultKey, &sHeader, 6);
+    memcpy(aDefaultKey + 6, g_KeyBindingsTable, 0x474);
+    char szInstallPath[260];
+    Fog::Source::SFile::GetInstallPath(szInstallPath, 0xdc);
+    strcat(szInstallPath, "default.key");
+    Win32Posix_ReplaceFile(szInstallPath, aDefaultKey, sizeof(aDefaultKey));
+#else
     D2KeyFileStrc sKeyFile;
     char szInstallPath[260];
     D2KeyFileHeaderStrc sKeyFileHeader;
@@ -1077,6 +1118,7 @@ void __stdcall WriteKeyFile() {
     Fog::Source::SFile::WriteFileThunk(hFile, &sKeyFileHeader, 6, &nWritten, nullptr);
     Fog::Source::SFile::WriteFileThunk(hFile, g_KeyBindingsTable, 0x474, &nWritten, nullptr);
     Fog::Source::SFile::Win32CloseHandle(hFile);
+#endif
 }
 
 // @sourcefile .\UI\CmdTbl.cpp

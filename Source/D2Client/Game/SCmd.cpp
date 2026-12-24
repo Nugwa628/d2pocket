@@ -1230,6 +1230,9 @@ void __stdcall SaveCharacter() {
 
     Fog::Source::SFile::GetAndCreateSavePath(szFilePath, 0x400);
     sprintf(szFullPath, "%s%s.d2s", szFilePath, D2Game::Save::szSaveCharacterName);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Win32Posix_ReplaceFile(szFullPath, D2Game::Save::pRawSaveBuffer, D2Game::Save::nRawSaveBufferSize);
+#else
     FILE* pFile = fopen(szFullPath, "wb");
     if (!pFile) {
       return;
@@ -1237,6 +1240,7 @@ void __stdcall SaveCharacter() {
 
     fwrite(D2Game::Save::pRawSaveBuffer, D2Game::Save::nRawSaveBufferSize, 1, pFile);
     fclose(pFile);
+#endif
 }
 
 // Processes one chunk of an in-flight character save upload from the client (SCmd handler). Allocates or reuses D2Game::Save::pRawSaveBuffer on the first chunk (pBytes[2]==0 skips realloc). Appends pBytes[1] bytes from the packet payload into the buffer, advancing nRawSaveBufferSize. When nRawSaveBufferSize reaches the declared total length (pBytes+3), calls SaveCharacter() and frees the buffer.

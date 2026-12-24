@@ -168,6 +168,14 @@ namespace D2Game::PLAYER::PlayerSave {
 void (*gpfnSaveFileHook)(const char * szPath, const void * pBytes, uint32_t nSize) = nullptr;
 #endif
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static uint32_t gnReplacedSaves = 0;
+
+uint32_t GetReplacedSaveCount() {
+    return gnReplacedSaves;
+}
+#endif
+
 // Reconstructs a D2UnitStrc item from a D2UnknownItemRelatedStruct loaded out of a save file. Fills a D2ItemGenContextStrc (format, level, classId, position, quality, seeds, flags, item code string) and calls CreateItemInstance, then sets the item's file index and page. Called during player load to restore inventory items.
 // 1.14d mac: 00206d88
 static D2UnitStrc * sPlrSaveCreateItemFromSaveData(::SGAMEDATA * pGame, D2UnknownItemRelatedStruct * pItemRelated) {
@@ -973,12 +981,20 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
       }
 #endif
       if ((int)nSize > 0) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        // The system can kill the game at any moment: the old save stays until the new one is whole.
+        if (Win32Posix_ReplaceFile(szFilePath, saveFileBuffer, nBytesWritten)) {
+          gnReplacedSaves++;
+          return;
+        }
+#else
         pFile = fopen(szFilePath, "wb");
         if (pFile) {
           fwrite(saveFileBuffer, nBytesWritten, 1, pFile);
           fclose(pFile);
           return;
         }
+#endif
 
         Fog::Src::LogManager::LogFileWriteStringToFile("Unable to open player save file %s", szFilePath);
       }

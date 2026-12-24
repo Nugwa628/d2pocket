@@ -359,8 +359,26 @@ add_executable(d2_win32posix_crt_test EXCLUDE_FROM_ALL
 d2_win32posix_setup(d2_win32posix_crt_test)
 target_link_libraries(d2_win32posix_crt_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
 
+# d2_safe_write_test  the writers of the .d2s, .key and .maN files, killed and on a full disk. The game's units are real; of
+# them only what the test reaches is linked, so the rest of the game is not needed.
+add_executable(d2_safe_write_test EXCLUDE_FROM_ALL
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/SafeWriteTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/D2Client/UI/Automap.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/D2Game/Player/PlayerSave.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Fog/Source/SFile.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Storm/Source/SSTR.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/globals/D2Client.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/globals/D2Game.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/globals/Fog.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/globals/Storm.cpp"
+    $<TARGET_OBJECTS:d2_win32posix_kernel>)
+d2_modern_game_setup(d2_safe_write_test)
+target_compile_options(d2_safe_write_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_libraries(d2_safe_write_test PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
+
 include("${CMAKE_SOURCE_DIR}/cmake/tests.cmake")
 d2_add_layer_tests()
+d2_add_test(d2_safe_write_test d2_safe_write_test)
 
 if(REDIVIVUS_SERVER)
     include("${CMAKE_SOURCE_DIR}/cmake/linux-server.cmake")

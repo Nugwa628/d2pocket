@@ -926,7 +926,122 @@ HANDLE __stdcall GetMapFileHandle() {
     return Fog::Source::SFile::CreateFileAThunk(szFileName, 0xc0000000, 0, (LPSECURITY_ATTRIBUTES)0x0, 4, 0x80, (HANDLE)0x0);
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// What a .maN file holds: 100 offsets, one list for each layer, then the entries. An entry is the offset of the next one,
+// the first 0x1c bytes of D2AutomapFileEntryStrc, and the four blocks of cells.
+static constexpr uint32_t kMapTableSize = 400;
+static constexpr uint32_t kMapEntryHeaderSize = 0x20;
+
+static BOOL sReadMapFile(HANDLE hFile, uint32_t nOffset, void * pBytes, uint32_t nSize) {
+    DWORD dwBytesRead = 0;
+    Fog::Source::SFile::Win32SetFilePointer(hFile, (LONG)nOffset, nullptr, 0);
+    return Fog::Source::SFile::ReadFileThunk(hFile, pBytes, nSize, &dwBytesRead, nullptr) && dwBytesRead == nSize;
+}
+
+static BOOL sWriteMapFile(HANDLE hFile, uint32_t nOffset, const void * pBytes, uint32_t nSize) {
+    DWORD dwBytesWritten = 0;
+    Fog::Source::SFile::Win32SetFilePointer(hFile, (LONG)nOffset, nullptr, 0);
+    return Fog::Source::SFile::WriteFileThunk(hFile, pBytes, nSize, &dwBytesWritten, nullptr) && dwBytesWritten == nSize;
+}
+
+// Reads an entry's header and leaves the file at its cells. FALSE for an entry the file ends in: 0.1.1 linked an entry
+// before it wrote it, so a kill could leave one.
+static BOOL sReadWholeEntry(HANDLE hFile, uint32_t nOffset, uint32_t * pnNextOffset, uint32_t * pnEnd, D2AutomapFileEntryStrc * pEntry) {
+    uint8_t aHeader[kMapEntryHeaderSize];
+    if (nOffset < kMapTableSize || !sReadMapFile(hFile, nOffset, aHeader, sizeof(aHeader))) {
+      return FALSE;
+    }
+
+    uint32_t nNextOffset;
+    memcpy(&nNextOffset, aHeader, 4);
+    memcpy(pEntry, aHeader + 4, sizeof(aHeader) - 4);
+    const uint64_t nEnd = (uint64_t)nOffset + sizeof(aHeader) + pEntry->dwFloorDataSize + pEntry->dwWallDataSize
+                          + pEntry->dwObjectDataSize + pEntry->dwExtraDataSize;
+    // Entries are only ever added at the end: a list that runs back would never stop.
+    if (nEnd > GetFileSize(hFile, nullptr) || (nNextOffset && nNextOffset < nEnd)) {
+      return FALSE;
+    }
+
+    *pnNextOffset = nNextOffset;
+    *pnEnd = (uint32_t)nEnd;
+    return TRUE;
+}
+
+// The entry goes to the disk before the link to it, so a kill or a full disk leaves a file that loads.
+static void sAppendLayerEntry(HANDLE hFile, const D2AutomapFileEntryStrc * pEntry) {
+    uint32_t anTable[kMapTableSize / 4] = {0};
+    if (GetFileSize(hFile, nullptr) < kMapTableSize) {
+      if (!sWriteMapFile(hFile, 0, anTable, kMapTableSize)) {
+        return;
+      }
+    } else if (!sReadMapFile(hFile, 0, anTable, kMapTableSize)) {
+      return;
+    }
+
+    // Every list is walked, not only this layer's: the new entry would fill in what an entry cut short lacks.
+    uint32_t nNewOffset = kMapTableSize;
+    uint32_t nLinkAt = 0;
+    for (int nLayer = 0; nLayer < (int)_countof(anTable); nLayer++) {
+      uint32_t nAt = (uint32_t)nLayer * 4;
+      uint32_t nOffset = anTable[nLayer];
+      while (nOffset) {
+        D2AutomapFileEntryStrc sEntry;
+        uint32_t nNext;
+        uint32_t nEnd;
+        if (!sReadWholeEntry(hFile, nOffset, &nNext, &nEnd, &sEntry)) {
+          const uint32_t nNone = 0;
+          if (!sWriteMapFile(hFile, nAt, &nNone, 4)) {
+            return;
+          }
+          break;
+        }
+
+        nNewOffset = nEnd > nNewOffset ? nEnd : nNewOffset;
+        nAt = nOffset;
+        nOffset = nNext;
+      }
+
+      if (nLayer == pEntry->nLayer) {
+        nLinkAt = nAt;
+      }
+    }
+
+    uint8_t aHeader[kMapEntryHeaderSize] = {0};
+    memcpy(aHeader + 4, pEntry, sizeof(aHeader) - 4);
+    const struct {
+      const void* pBytes;
+      uint32_t nSize;
+    } aParts[] = {
+      { aHeader, sizeof(aHeader) },
+      { pEntry->pFloorData, pEntry->dwFloorDataSize },
+      { pEntry->pWallData, pEntry->dwWallDataSize },
+      { pEntry->pObjectData, pEntry->dwObjectDataSize },
+      { pEntry->pExtraData, pEntry->dwExtraDataSize },
+    };
+    uint32_t nWriteAt = nNewOffset;
+    for (const auto& tPart : aParts) {
+      if (tPart.nSize && !sWriteMapFile(hFile, nWriteAt, tPart.pBytes, tPart.nSize)) {
+        return;
+      }
+      nWriteAt += tPart.nSize;
+    }
+
+    if (FlushFileBuffers(hFile)) {
+      sWriteMapFile(hFile, nLinkAt, &nNewOffset, 4);
+    }
+}
+#endif
+
 static void sSaveLayerToFile(D2AutomapFileEntryStrc * pEntry) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    HANDLE hFile = GetMapFileHandle();
+    if (hFile == (HANDLE)-1) {
+      return;
+    }
+
+    sAppendLayerEntry(hFile, pEntry);
+    Fog::Source::SFile::Win32CloseHandle(hFile);
+#else
     // Frame slots -16..-4 are ONE object: &dwFileSize is passed out and the callee reaches the rest by byte offset.
     // Separate locals let the compiler reorder them, so the run is one struct.
     struct __frame0_t {
@@ -995,6 +1110,7 @@ static void sSaveLayerToFile(D2AutomapFileEntryStrc * pEntry) {
     }
 
     Fog::Source::SFile::Win32CloseHandle(hFile);
+#endif
 }
 
 // 1.14d mac: 0009b247
@@ -1144,6 +1260,12 @@ void __stdcall LoadLayerFromFile() {
       uint32_t nWord;
       while (nNextOffset) {
         D2AutomapFileEntryStrc sFileEntry = {0};
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        uint32_t nEntryEnd;
+        if (!sReadWholeEntry(hFile, (uint32_t)nNextOffset, (uint32_t*)&nNextOffset, &nEntryEnd, &sFileEntry)) {
+          break;
+        }
+#else
         Fog::Source::SFile::Win32SetFilePointer(hFile, nNextOffset, (PLONG)0x0, 0);
         Fog::Source::SFile::ReadFileThunk(hFile, &nNextOffset, 4, &dwBytesRead, (LPOVERLAPPED)0x0);
         Fog::Source::SFile::ReadFileThunk(hFile, &sFileEntry.nLayer, 4, &dwBytesRead, (LPOVERLAPPED)0x0);
@@ -1153,6 +1275,7 @@ void __stdcall LoadLayerFromFile() {
         Fog::Source::SFile::ReadFileThunk(hFile, &sFileEntry.dwWallDataSize, 4, &dwBytesRead, (LPOVERLAPPED)0x0);
         Fog::Source::SFile::ReadFileThunk(hFile, &sFileEntry.dwObjectDataSize, 4, &dwBytesRead, (LPOVERLAPPED)0x0);
         Fog::Source::SFile::ReadFileThunk(hFile, &sFileEntry.dwExtraDataSize, 4, &dwBytesRead, (LPOVERLAPPED)0x0);
+#endif
         if (sFileEntry.nLayer != sgpAutomapLayerEx->nLayer) {
           sInvalidateLayerEntry(nEntryOffset, hFile, anLayerOffsets);
           break;
@@ -1163,8 +1286,13 @@ void __stdcall LoadLayerFromFile() {
           nWordCount = sFileEntry.dwFloorDataSize / 2;
           Fog::Source::SFile::ReadFileThunk(hFile, pCellData, sFileEntry.dwFloorDataSize, &dwBytesRead, (LPOVERLAPPED)0x0);
           if (dwBytesRead != sFileEntry.dwFloorDataSize) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            D2_FREE_AT(pCellData, ".\\UI\\automap.cpp", 0x586);
+            break;
+#else
             Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", (uint16_t*)Fog::Src::ErrorManager::GetInstructionPointer(), 0x57a);
             exit(-1);
+#endif
           }
 
           for (nWord = 0; nWord < nWordCount; nWord += 3) {
@@ -1184,8 +1312,13 @@ void __stdcall LoadLayerFromFile() {
           nWordCount = sFileEntry.dwWallDataSize / 2;
           Fog::Source::SFile::ReadFileThunk(hFile, pCellData, sFileEntry.dwWallDataSize, &dwBytesRead, (LPOVERLAPPED)0x0);
           if (dwBytesRead != sFileEntry.dwWallDataSize) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            D2_FREE_AT(pCellData, ".\\UI\\automap.cpp", 0x59b);
+            break;
+#else
             Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", (uint16_t*)Fog::Src::ErrorManager::GetInstructionPointer(), 0x58f);
             exit(-1);
+#endif
           }
 
           for (nWord = 0; nWord < nWordCount; nWord += 3) {
@@ -1206,8 +1339,13 @@ void __stdcall LoadLayerFromFile() {
             nWordCount = sFileEntry.dwObjectDataSize / 2;
             Fog::Source::SFile::ReadFileThunk(hFile, pCellData, sFileEntry.dwObjectDataSize, &dwBytesRead, (LPOVERLAPPED)0x0);
             if (dwBytesRead != sFileEntry.dwObjectDataSize) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+              D2_FREE_AT(pCellData, ".\\UI\\automap.cpp", 0x5b3);
+              break;
+#else
               Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", (uint16_t*)Fog::Src::ErrorManager::GetInstructionPointer(), 0x5a7);
               exit(-1);
+#endif
             }
 
             for (nWord = 0; nWord < nWordCount; nWord += 3) {
@@ -1230,8 +1368,13 @@ void __stdcall LoadLayerFromFile() {
           nWordCount = sFileEntry.dwExtraDataSize / 2;
           Fog::Source::SFile::ReadFileThunk(hFile, pCellData, sFileEntry.dwExtraDataSize, &dwBytesRead, (LPOVERLAPPED)0x0);
           if (dwBytesRead != sFileEntry.dwExtraDataSize) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            D2_FREE_AT(pCellData, ".\\UI\\automap.cpp", 0x5ce);
+            break;
+#else
             Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", (uint16_t*)Fog::Src::ErrorManager::GetInstructionPointer(), 0x5c2);
             exit(-1);
+#endif
           }
 
           for (nWord = 0; nWord < nWordCount; nWord += 3) {

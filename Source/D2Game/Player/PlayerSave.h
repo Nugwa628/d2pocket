@@ -173,6 +173,10 @@ int32_t __fastcall LoadPlayerFromSaveFile(::SGAMEDATA * pGame, struct D2ClientSt
 // Loads player from save or creates new character. Dispatches to disk loader (SP/LAN), network loader (BNet), or fresh character creator based on game type and bLoadFromSave. After unit creation, updates passive skills and returns status. Called during join flow before placing unit in world.
 BOOL __fastcall LoadOrCreatePlayerUnit(::SGAMEDATA * pGame, struct D2ClientStrc * pClient, char * pClientCharName, BOOL bLoadFromSave, struct D2UnitStrc * * ppUnitOut, struct D2RoomStrc * pRoomOrNull, uint32_t nX, uint32_t nY);
 void __stdcall WapperSaveGameAllGameTypes(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, char * szText);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Raised by one each time a player's .d2s has been put in place: a save that failed leaves it.
+uint32_t GetReplacedSaveCount();
+#endif
 #endif // D2_MODULE_D2Game
 // 14 internal functions (defined in .cpp)
 
