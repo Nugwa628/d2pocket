@@ -6,6 +6,8 @@ running natively, in widescreen, with touch and controller play built in.
 **[Download the APK](https://github.com/Nugwa628/d2pocket/releases/latest)** · [Install](#install) · [Controls](#controls) ·
 [What to expect](#what-to-expect) · [Build it](#build-it-yourself)
 
+![A Sorceress casting Chain Lightning at zombies in front of the Den of Evil, with the touch buttons on both sides](docs/images/play-touch.jpg)
+
 D2Pocket builds on [Redivivus](https://github.com/jaenster/redivivus), which recovered Diablo II 1.14d as C++ source.
 The game rules, monsters, drops and save files are the original's. D2Pocket adds what a phone needs.
 
@@ -26,6 +28,12 @@ Diablo II with Lord of Destruction, version 1.14d.
 - **Gets the game from your PC over Wi-Fi.** Open a page in the PC's browser and drag your Diablo II folder in. No
   cable, no PC program, no account.
 - **Moves your characters too.** Back them up to the PC, or bring your old single-player ones to the phone.
+
+|Fighting with a controller|The inventory with a controller|
+|-|-|
+|![Frozen Orb and Chain Lightning, with a list of what each button casts](docs/images/play-controller.jpg)|![The inventory in Harrogath, with the buttons to pick up, use and close at the top](docs/images/inventory-controller.jpg)|
+
+The game pictures show a test character and were taken on a PC running the same code, the first at a phone's screen shape.
 
 ## Install
 
@@ -164,5 +172,5 @@ The same tree still builds Redivivus for Windows, Linux and macOS: see [Redivivu
 
 MIT, see [LICENSE](LICENSE). Vendored code keeps its own license in `3rdparty/`; SDL is under the zlib license.
 
-Diablo and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc. This project is not affiliated with or
-endorsed by Blizzard.
+Diablo and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc., and the game art in the pictures above is
+theirs. This project is not affiliated with or endorsed by Blizzard.
