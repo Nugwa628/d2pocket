@@ -1649,7 +1649,6 @@ void TestModSpace() {
     CHECK(ReadFile(t.New(kPatch)) == sPatch);
 }
 
-// "Add it as a mod" on a new phone: the originals to their place, and then only the patch.
 // The file was written to while it was read: neither the folder nor the server takes what came in for whole.
 void TestModChanged() {
     for (const bool bMod : {true, false}) {
@@ -1698,6 +1697,38 @@ void TestModChanged() {
     CHECK(t.tCopy.Changed(t.nRun, kPatchFile) && ReadFile(t.Data(kPatch)) == OriginalPatch());
 }
 
+// The same, seen by the open file itself: nothing is put in place at all.
+void TestChangedBetweenReads() {
+    for (const bool bMod : {true, false}) {
+        for (const bool bLonger : {false, true}) {
+            ModPhone t(bMod);
+            const std::string sFile = bMod ? "patch_d2.mpq" : "d2exp.mpq", sNew = MakeArchive(kBig, 5);
+            const std::string sWhole = bMod ? t.New(kPatch) : t.Data("d2exp.mpq");
+            const std::string sPart = bMod ? t.New("Patch_D2.mpq.part") : t.Data("d2exp.mpq.part");
+            t.PutAt(sFile, MakeArchive(kBig, 4));
+            t.tConfig.eTask = bMod ? Task::AddMod : Task::Game;
+            CHECK((bMod ? t.JudgeAll() : t.Look()) && t.tCopy.Begin(t.nRun, bMod));
+            const auto tTime = fs::last_write_time(t.Card(sFile));
+            int nPieces = 0;
+            t.pfnOnFree = [&] {
+                if (nPieces++ == 3) {
+                    WriteFile(t.Card(sFile), bLonger ? sNew + "x" : sNew);
+                    fs::last_write_time(t.Card(sFile), tTime + std::chrono::milliseconds(bLonger ? 0 : 5));
+                }
+            };
+            t.CopyMod();
+            t.pfnOnFree = nullptr;
+            CHECK(nPieces > 3);
+            CHECK_IS(t.State(), FolderState::Unreadable);
+            CHECK(!fs::exists(sWhole) && !fs::exists(sPart));
+            CHECK(!bMod || t.LookNew() == Incoming::Coming);
+            t.PutAt(sFile, sNew, 8);
+            CHECK_IS(bMod ? t.Add() : t.CopyAll(), bMod ? FolderState::ModFound : FolderState::Missing);
+            CHECK(ReadFile(sWhole) == sNew);
+        }
+    }
+}
+
 // The room that a half mod takes goes to the originals when they need it, and only then.
 void TestHalfModGivesRoom() {
     const std::string sExp = MakeArchive(kBig, 6);
@@ -1731,6 +1762,7 @@ void TestHalfModGivesRoom() {
     }
 }
 
+// "Add it as a mod" on a new phone: the originals to their place, and then only the patch.
 void TestModFromOriginals() {
     for (const std::string& sForeign : {MakeArchive(9000, 4), OneByteOff()}) {
         const bool bBySize = sForeign.size() != OriginalPatch().size();
@@ -1872,6 +1904,7 @@ struct {
     {"ModBad", TestModBad},
     {"ModSpace", TestModSpace},
     {"ModChanged", TestModChanged},
+    {"ChangedBetweenReads", TestChangedBetweenReads},
     {"HalfModGivesRoom", TestHalfModGivesRoom},
     {"ModFromOriginals", TestModFromOriginals},
     {"Words", TestWords},

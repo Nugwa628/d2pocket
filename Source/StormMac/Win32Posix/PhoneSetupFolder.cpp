@@ -251,6 +251,31 @@ struct Job {
     }
 };
 
+// Size and time of a regular file; of anything else nothing is known, and it never differs.
+struct Stamp {
+    bool bKnown = false;
+    int64_t nSize = 0, nSeconds = 0, nNanos = 0;
+
+    explicit Stamp(int nFd) {
+        struct stat tStat;
+        if (fstat(nFd, &tStat) != 0 || !S_ISREG(tStat.st_mode)) {
+            return;
+        }
+        bKnown = true;
+        nSize = tStat.st_size;
+#ifdef __APPLE__
+        nSeconds = tStat.st_mtimespec.tv_sec;
+        nNanos = tStat.st_mtimespec.tv_nsec;
+#else
+        nSeconds = tStat.st_mtim.tv_sec;
+        nNanos = tStat.st_mtim.tv_nsec;
+#endif
+    }
+    bool Differs(const Stamp& t) const {
+        return bKnown && t.bKnown && (nSize != t.nSize || nSeconds != t.nSeconds || nNanos != t.nNanos);
+    }
+};
+
 // Where in the source to go on, which it then stands at; -1: it can't be read.
 int64_t PlaceToGoOn(int nFd, const FilePlan& tPlan) {
     if (tPlan.nOffset > 0) {
@@ -1008,6 +1033,7 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
         });
     }
 
+    const Stamp tBefore(tFd.n);
     PartWriter tPart;
     int64_t nAt = PlaceToGoOn(tFd.n, tJob.tPlan);
     int64_t nSynced = nAt;
@@ -1073,6 +1099,17 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
         return false;
     }
     tPart.Close();
+    if (eResult == PartResult::Ok && tBefore.Differs(Stamp(tFd.n))) {
+        // It can be half the old one and half the new one.
+        if (Write(t, [&] { DropPart(sDir, nFile); })) {
+            Change(t, [&] {
+                t.aJobs[nFile].tHere.tPart = Part();
+                t.aJobs[nFile].nGot = 0;
+                t.eState = FolderState::Unreadable;
+            });
+        }
+        return false;
+    }
     if (eResult == PartResult::Ok && !Write(t, [&] { eResult = FinishPart(sDir, nFile, tJob.bYes); })) {
         return false;
     }
