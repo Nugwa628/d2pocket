@@ -99,7 +99,10 @@ public class D2PocketActivity extends SDLActivity {
         return PhoneSetup.mayStart(dataDir, AppSupport.sharedDir(this), choice) ? null : SetupActivity.PAGE_CHOOSE;
     }
 
-    /** From the title menu, where nothing is left to save; the process ends as in restart. */
+    /**
+     * From the title menu, where nothing is left to save. The process ends at once, as the lock is free for the setup and
+     * the game's thread must not run on beside it. This activity has long started, so the page is not lost.
+     */
     private void leaveForSetup(String page) {
         startSetup(page);
         Process.killProcess(Process.myPid());
