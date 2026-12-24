@@ -1076,7 +1076,8 @@ void TestPatchAsked() {
     }
 }
 
-// The whole part of a patch that was not the original is not used again: the file there can be a good one by now.
+// The whole part of a patch that was not the original is not used again by the next look, as the file there can be a
+// good one by then. The same run keeps to what it asked about.
 void TestPatchBadCopy() {
     for (const int64_t nModified : {7, 0}) {
         for (const bool bSameRun : {false, true}) {
@@ -1087,13 +1088,14 @@ void TestPatchBadCopy() {
             CHECK(fs::exists(t.Data("Patch_D2.mpq.part")));
             t.Put(kPatch, OriginalPatch(), nModified);
             if (bSameRun) {
-                CHECK(t.tCopy.Begin(t.nRun, false));
-            } else {
-                CHECK(t.Look());
-                CHECK_IS(t.State(), FolderState::Found);
-                CHECK_IS(t.tCopy.GetStatus().nCopyBytes, 2008);
-                CHECK(t.tCopy.Begin(t.nRun, false));
+                CHECK(!t.tCopy.Begin(t.nRun, false));
+                CHECK_IS(t.State(), FolderState::ForeignPatch);
+                CHECK(ReadFile(t.Data("Patch_D2.mpq.part")) == OneByteOff());
             }
+            CHECK(t.Look());
+            CHECK_IS(t.State(), FolderState::Found);
+            CHECK_IS(t.tCopy.GetStatus().nCopyBytes, 2008);
+            CHECK(t.tCopy.Begin(t.nRun, false));
             t.CopyOn();
             CHECK_IS(t.State(), FolderState::Ready);
             CHECK(ReadFile(t.Data(kPatch)) == OriginalPatch() && !fs::exists(t.Data("Patch_D2.mpq.part")));
@@ -1696,6 +1698,39 @@ void TestModChanged() {
     CHECK(t.tCopy.Changed(t.nRun, kPatchFile) && ReadFile(t.Data(kPatch)) == OriginalPatch());
 }
 
+// The room that a half mod takes goes to the originals when they need it, and only then.
+void TestHalfModGivesRoom() {
+    const std::string sExp = MakeArchive(kBig, 6);
+    const int64_t nBig = static_cast<int64_t>(kBig);
+    for (const bool bWhole : {false, true}) {
+        for (const bool bLater : {false, true}) {
+            ModPhone t(false);
+            t.PutAt("patch_d2.mpq", MakeArchive(kBig, 4));
+            if (bWhole) {
+                CHECK_IS(t.Add(), FolderState::ModFound);
+            } else {
+                CopySomeMod(t, 5, [&] { t.tCopy.Cancel(t.nRun); });
+                CHECK(t.LookNew() == Incoming::Coming);
+            }
+            t.aEntries.clear();
+            t.PutAt("d2exp.mpq", sExp);
+            t.tConfig.eTask = Task::Game;
+            // With room it stays.
+            CHECK(t.Look() && t.tCopy.Begin(t.nRun, false));
+            CHECK(t.LookNew() == (bWhole ? Incoming::Found : Incoming::Coming));
+            int nPieces = 0;
+            t.pfnOnFree = [&] {
+                const bool bGone = t.LookNew() == Incoming::None;
+                t.nFree = !bGone && (!bLater || nPieces++ > 3) ? kLeastSpace : nBig + kSpareSpace;
+            };
+            CHECK_IS(t.CopyAll(), bWhole ? FolderState::NoSpace : FolderState::Missing);
+            t.pfnOnFree = nullptr;
+            CHECK_IS(fs::exists(t.Data("d2exp.mpq")), !bWhole);
+            CHECK(t.LookNew() == (bWhole ? Incoming::Found : Incoming::None));
+        }
+    }
+}
+
 void TestModFromOriginals() {
     for (const std::string& sForeign : {MakeArchive(9000, 4), OneByteOff()}) {
         const bool bBySize = sForeign.size() != OriginalPatch().size();
@@ -1706,6 +1741,10 @@ void TestModFromOriginals() {
         t.tConfig.eTask = Task::Game;
         CHECK_IS(t.CopyAll(true), FolderState::ForeignPatch);
         CHECK(t.IsSame("d2exp.mpq") && t.IsSame("d2xvideo.mpq") && !fs::exists(t.Data(kPatch)));
+        CHECK_IS(fs::exists(t.Data("Patch_D2.mpq.part")), !bBySize);
+        // "Add it as a mod" goes on in the same run, and what is here does not come again.
+        CHECK(!t.tCopy.Begin(t.nRun, false));
+        CHECK_IS(t.State(), FolderState::ForeignPatch);
         CHECK_IS(fs::exists(t.Data("Patch_D2.mpq.part")), !bBySize);
         t.tConfig.eTask = Task::AddMod;
         CHECK(t.JudgeAll());
@@ -1833,6 +1872,7 @@ struct {
     {"ModBad", TestModBad},
     {"ModSpace", TestModSpace},
     {"ModChanged", TestModChanged},
+    {"HalfModGivesRoom", TestHalfModGivesRoom},
     {"ModFromOriginals", TestModFromOriginals},
     {"Words", TestWords},
 };

@@ -737,6 +737,7 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
     Run& t = *pRun;
     bool aWanted[kFileCount] = {};
     int64_t aSize[kFileCount] = {}, aModifiedMs[kFileCount] = {};
+    bool aAsk[kFileCount] = {};
     bool bYes = false;
     bool bGo = false;
     Change(t, [&] {
@@ -753,7 +754,9 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
                 }
                 t.LeaveOut(i);
             }
-            aWanted[i] = tJob.bInFolder && (bVideos || !kFiles[i].bOptional);
+            // One that this run has asked about is here already, as a part.
+            aAsk[i] = tJob.bAsk;
+            aWanted[i] = tJob.bInFolder && !tJob.bAsk && (bVideos || !kFiles[i].bOptional);
             aSize[i] = tJob.nSize;
             aModifiedMs[i] = tJob.nModifiedMs;
         }
@@ -793,7 +796,8 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
             const FilePlan::Do eDo = aPlans[i].eDo;
             tJob.tHere = aHere[i];
             tJob.tPlan = aPlans[i];
-            tJob.bAsk = aWanted[i] && eDo == FilePlan::Do::Ask;
+            aAsk[i] = aAsk[i] || (aWanted[i] && eDo == FilePlan::Do::Ask);
+            tJob.bAsk = aAsk[i];
             tJob.bKept = aWanted[i] && eDo == FilePlan::Do::Keep;
             aWanted[i] = aWanted[i] && !tJob.bAsk && !tJob.bKept;
             tJob.bWanted = aWanted[i];
@@ -816,7 +820,7 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
     if (nLeft >= 0 && nLeft < nComing + kSpareSpace) {
         const bool bLive = Write(t, [&] {
             for (int i = 0; i < kFileCount; i++) {
-                if (!aWanted[i] && aPlans[i].eDo != FilePlan::Do::Ask) {
+                if (!aWanted[i] && !aAsk[i]) {
                     DropPart(sDir, i);
                 }
             }
@@ -824,6 +828,9 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
         if (!bLive) {
             return false;
         }
+        nLeft = t.Free();
+    }
+    if (nLeft >= 0 && nLeft < nComing + kSpareSpace && GiveUpHalfMod(t)) {
         nLeft = t.Free();
     }
     if (nLeft >= 0 && nLeft < nComing + kSpareSpace) {
@@ -946,6 +953,12 @@ bool FolderCopy::SettleMod(Run& t) {
     });
 }
 
+// The originals come first: a mod that is half here takes room that the player could free in no other way.
+bool FolderCopy::GiveUpHalfMod(Run& t) {
+    bool bDropped = false;
+    return !t.bMod && Write(t, [&] { bDropped = DropComing(t.tPlace); }) && bDropped;
+}
+
 void FolderCopy::RunOutOfSpace(Run& t, int64_t nFree) {
     Change(t, [&] {
         t.eState = FolderState::NoSpace;
@@ -1017,8 +1030,11 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
         }
         const int64_t nLeft = t.Free();
         if (nLeft >= 0 && nLeft < nGot + kLeastSpace) {
-            eResult = PartResult::Full;
-            break;
+            const int64_t nMore = GiveUpHalfMod(t) ? t.Free() : nLeft;
+            if (nMore >= 0 && nMore < nGot + kLeastSpace) {
+                eResult = PartResult::Full;
+                break;
+            }
         }
         // Only now that the source gives something: opening at 0 drops the part that is there.
         if (!tPart.IsOpen() && !Write(t, [&] {

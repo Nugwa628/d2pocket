@@ -299,7 +299,6 @@ final class FolderJob {
         if (mBusy) {
             return;
         }
-        mVideos = true;
         mCopying = true;
         mForeignPatch = true;
         mKeepPatch = false;

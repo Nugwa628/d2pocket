@@ -164,7 +164,8 @@ final class FolderPages {
         }
         mScreen.addText(text);
         mScreen.addDim(mScreen.getString(mNoPicker ? R.string.folder_no_picker : R.string.folder_go_on_card));
-        boolean mod = FolderJob.record(mScreen).mod;
+        // While originals are missing they come first: the page this one is opened from asks for nothing else.
+        boolean mod = FolderJob.record(mScreen).mod && PhoneSetup.hasAllFiles(AppSupport.dataDir(mScreen));
         mScreen.addButton(R.string.setup_back, false, mScreen::openPc);
         mScreen.addButton(R.string.folder_choose_another, false, mod ? this::pickMod : this::pick);
         mScreen.addButton(R.string.folder_go_on, true, () -> {

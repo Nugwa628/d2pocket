@@ -142,6 +142,7 @@ private:
     bool Settle(Run& t);
     bool SettleMod(Run& t);
     bool TakeMod(Run& t, const ModVerdict& tVerdict);
+    bool GiveUpHalfMod(Run& t);
     void RunOutOfSpace(Run& t, int64_t nFree);
     bool FailFile(Run& t, int nFile, bool bUnsaved);
 
