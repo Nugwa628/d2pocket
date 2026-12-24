@@ -142,11 +142,12 @@ public class D2PocketActivity extends SDLActivity {
 
     @Override
     protected void onDestroy() {
+        boolean finishing = isFinishing();  // SDL's ending thread finishes the activity, also when Android only makes it again
         super.onDestroy();
         // A game that is still ending keeps the lock; it goes with the process.
         if (mSDLThread == null || !mSDLThread.isAlive()) {
             OpenLock.release();
-            if (isFinishing()) {
+            if (finishing) {
                 Process.killProcess(Process.myPid());  // SDL can't start twice in one process: the next start gets a new one
             }
         }
