@@ -1183,6 +1183,33 @@ void TestPatchKeepHere() {
     CHECK_IS(v.State(), FolderState::Ready);
 }
 
+// An empty or half patch on the phone is none that could be kept.
+void TestPatchHereBroken() {
+    for (const std::string& sHere : {std::string(), MakeArchive(9000, 2).substr(0, 4500), OriginalPatch().substr(0, 1004)}) {
+        for (const std::string& sForeign : {MakeArchive(9500, 3), OneByteOff()}) {
+            const bool bBySize = sForeign.size() != 2008;
+            Phone t;
+            t.PutRest();
+            t.Put(kPatch, sForeign);
+            WriteFile(t.Data(kPatch), sHere);
+            const auto CheckNotOffered = [&] {
+                CHECK_IS(t.State(), FolderState::ForeignPatch);
+                CHECK(!t.tCopy.GetStatus().bCanKeepPatch && !t.tCopy.GetStatus().bHaveAll);
+                CHECK(!t.tCopy.KeepPatch(t.nRun));
+                CHECK_IS(t.State(), FolderState::ForeignPatch);
+            };
+            CHECK(t.Look());
+            if (bBySize) {
+                CheckNotOffered();
+            }
+            CHECK(t.tCopy.Begin(t.nRun, false));
+            t.CopyOn();
+            CheckNotOffered();
+            CHECK(t.IsSame("d2exp.mpq") && ReadFile(t.Data(kPatch)) == sHere);
+        }
+    }
+}
+
 // The game opens Patch_D2.mpq, whatever lies beside it.
 void TestPatchSpellings() {
     const char* const szOther = "patch_d2.MPQ";
@@ -1949,6 +1976,7 @@ struct {
     {"PatchAsked", TestPatchAsked},
     {"PatchBadCopy", TestPatchBadCopy},
     {"PatchKeepHere", TestPatchKeepHere},
+    {"PatchHereBroken", TestPatchHereBroken},
     {"PatchSpellings", TestPatchSpellings},
     {"PatchKept", TestPatchKept},
     {"PatchOfSameSize", TestPatchOfSameSize},
