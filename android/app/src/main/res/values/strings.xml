@@ -40,6 +40,7 @@
     <string name="folder_intro_step3_api26">Tap ☰ at the top left, then your phone’s name or the SD card. Open the folder, then tap “Select”.</string>
     <string name="folder_intro_limits">Android can’t open the whole Download folder or a whole card. If the files lie loose there, move them into a folder first.</string>
     <string name="folder_intro_no_wifi">No Wi-Fi? Copy the folder from your PC to this phone with a USB cable, then choose it here.</string>
+    <string name="folder_intro_controller">Playing with a controller? Choose the folder by touch: Android’s folder screen does not work with a controller alone.</string>
     <string name="folder_intro_version">You need Diablo II with Lord of Destruction, version 1.14d.</string>
 
     <string name="folder_go_on_title">Go on copying?</string>

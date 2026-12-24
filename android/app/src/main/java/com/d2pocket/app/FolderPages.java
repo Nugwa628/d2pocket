@@ -1,6 +1,7 @@
 package com.d2pocket.app;
 
 import android.os.Build;
+import android.view.InputDevice;
 import android.widget.LinearLayout;
 
 import java.util.ArrayList;
@@ -101,7 +102,8 @@ final class FolderPages {
 
     private void showIntro() {
         boolean limits = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R;
-        if (!begin(R.string.folder_intro_title, String.valueOf(mNoPicker))) {
+        boolean controller = hasController();
+        if (!begin(R.string.folder_intro_title, String.valueOf(mNoPicker), String.valueOf(controller))) {
             return;
         }
         int choose = limits ? R.string.folder_intro_step3
@@ -122,11 +124,26 @@ final class FolderPages {
         int gap = card.getChildCount() > 0 ? 8 : 0;
         card.addView(mScreen.text(mScreen.getString(R.string.folder_intro_no_wifi), 15, SetupActivity.TEXT),
                 mScreen.matchWrap(gap));
+        if (controller) {
+            card.addView(mScreen.text(mScreen.getString(R.string.folder_intro_controller), 15, SetupActivity.TEXT),
+                    mScreen.matchWrap(8));
+        }
         mScreen.addColumn(columns, card, 1);
         mScreen.addDim(mScreen.getString(R.string.folder_intro_version));
         mScreen.addButton(R.string.setup_back, false, mScreen::openPc);
         mScreen.addButton(R.string.folder_choose, true, this::pick);
         mScreen.end();
+    }
+
+    /** A controller can't reach the button that chooses the folder on Android's own screen, so the page says so. */
+    private static boolean hasController() {
+        for (int id : InputDevice.getDeviceIds()) {
+            InputDevice device = InputDevice.getDevice(id);
+            if (device != null && !device.isVirtual() && device.supportsSource(InputDevice.SOURCE_GAMEPAD)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private void showGoOn() {
