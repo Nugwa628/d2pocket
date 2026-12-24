@@ -32,6 +32,8 @@ struct SkillFlags {
     bool bTargetItem;
     bool bAttackNoMana;
     bool bInTown;
+    bool bStartsOnPet;     // cltstfunc: does not start without an own pet
+    bool bEnchants;        // srvdofunc: enchants a friend, or else the caster
     bool bWeaponIsRanged;  // the player's: decides nRange 3
     bool bWarp;            // moves the caster at once
     bool bNeedsSight;      // LineOfSight: the place aimed at must be in sight

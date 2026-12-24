@@ -253,11 +253,13 @@ void TestSkillKinds() {
     PAD_CHECK(IsSkill({.nRange = 1, .bSearchEnemyNear = true, .bTargetCorpse = true}, kSkillOnTarget, kTargetCorpse, kMeleeTiles));                              // Find Item
     PAD_CHECK(IsSkill({.bTargetPet = true, .bTargetAlly = true, .bInTown = true}, kSkillOnTarget, kTargetPet | kTargetAlly | kTargetSelf, kRangedTiles));        // Enchant
     PAD_CHECK(IsSkill({.nRange = 2, .bTargetableOnly = true, .bTargetPet = true}, kSkillOnTarget, kTargetPet, kRangedTiles));                                    // Unsummon
-    // No vanilla skill is like these: a left one or a warp that needs a pet, and a left one for friends that is allowed in town.
-    PAD_CHECK(IsSkill({.nRange = 2, .bLeftSkill = true, .bTargetableOnly = true, .bTargetPet = true, .bClientEffect = true}, kSkillOnTarget, kTargetPet, kRangedTiles));
-    PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetableOnly = true, .bTargetPet = true, .bClientEffect = true}, kSkillOnTarget, kTargetPet, kRangedTiles));
-    PAD_CHECK(IsSkill({.bTargetableOnly = true, .bTargetPet = true, .bWarp = true}, kSkillOnTarget, kTargetPet, kRangedTiles));
-    PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetPet = true, .bTargetAlly = true, .bInTown = true}, kSkillOnTarget, kTargetPet | kTargetAlly | kTargetSelf, kRangedTiles));
+    // No vanilla skill is like these: a left one or a warp that starts on a pet, a left one that enchants, and a warp that only may go to a friend.
+    PAD_CHECK(IsSkill({.nRange = 2, .bLeftSkill = true, .bTargetableOnly = true, .bTargetPet = true, .bStartsOnPet = true, .bClientEffect = true}, kSkillOnTarget, kTargetPet, kRangedTiles));
+    PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetableOnly = true, .bTargetPet = true, .bStartsOnPet = true, .bClientEffect = true}, kSkillOnTarget, kTargetPet, kRangedTiles));
+    PAD_CHECK(IsSkill({.bTargetableOnly = true, .bTargetPet = true, .bStartsOnPet = true, .bWarp = true}, kSkillOnTarget, kTargetPet, kRangedTiles));
+    PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetPet = true, .bTargetAlly = true, .bEnchants = true}, kSkillOnTarget, kTargetPet | kTargetAlly | kTargetSelf, kRangedTiles));
+    PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetPet = true, .bTargetAlly = true, .bInTown = true}, kSkillRanged, kTargetEnemy | kTargetPet | kTargetAlly, kRangedTiles));
+    PAD_CHECK(IsSkill({.bTargetPet = true, .bTargetAlly = true, .bWarp = true}, kSkillOpenGround, 0, 0));
     PAD_CHECK(IsSkill({.bLeftSkill = true, .bTargetableOnly = true}, kSkillRanged, kTargetEnemy, kMeleeTiles));  // needs a target, but no pet
     PAD_CHECK(IsSkill({.bSearchEnemyNear = true, .bTargetItem = true, .bNeedsSight = true, .bSummons = true}, kSkillOnTarget, kTargetItem, kRangedTiles));       // Iron Golem
     PAD_CHECK(IsSkill({.bTargetItem = true, .bInTown = true}, kSkillOnTarget, kTargetEnemy | kTargetObject | kTargetItem, kRangedTiles));                         // Telekinesis

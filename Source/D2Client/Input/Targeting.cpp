@@ -44,6 +44,8 @@ constexpr int32_t kBlocking = COLLIDE_WALL | COLLIDE_DOOR;
 constexpr float kTurn = 6.2831853f;
 // The skill table's cltstfunc for CltStFuncCheckTargetIsPetWithFlag, the start of Unsummon and of a mod's skills used on a pet.
 constexpr int kStartsOnPet = 3;
+// The skill table's srvdofunc for SrvDoFuncEnchant.
+constexpr int kEnchants = 25;
 
 struct CandidateList {
     Candidate aCandidates[kMaxCandidates];
@@ -270,6 +272,8 @@ bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo) {
     tFlags.bTargetItem = pRecord->TargetItem;
     tFlags.bAttackNoMana = pRecord->AttackNoMana;
     tFlags.bInTown = pRecord->InTown;
+    tFlags.bStartsOnPet = pRecord->cltstfunc == kStartsOnPet;
+    tFlags.bEnchants = pRecord->srvdofunc == kEnchants;
     tFlags.bWeaponIsRanged = D2Common::Skills::GetSkillWeaponClass(pUnit, pSkill) == 2;
     tFlags.bWarp = pRecord->warp;
     tFlags.bNeedsSight = pRecord->lineofsight != 0;

@@ -73,10 +73,9 @@ SkillKind ClassifySkill(const SkillFlags& tFlags) {
     if (tFlags.bAura) {
         return kSkillAura;
     }
-    // A left skill for friends is an attack, as Holy Bolt is, unless it needs a pet to work at all or is allowed in town, where nothing can be attacked.
-    const bool bNotAttack = !tFlags.bLeftSkill || tFlags.bInTown || (tFlags.bTargetPet && tFlags.bTargetableOnly);
-    // Before the warp, which can also lead to a pet.
-    if ((tFlags.bTargetPet || tFlags.bTargetAlly) && bNotAttack) {
+    // A left skill for friends is an attack, as Holy Bolt is, and a warp goes to open ground, unless the skill starts on a pet or enchants.
+    const bool bForFriends = tFlags.bStartsOnPet || tFlags.bEnchants || (!tFlags.bLeftSkill && !tFlags.bWarp);
+    if ((tFlags.bTargetPet || tFlags.bTargetAlly) && bForFriends) {
         return kSkillOnTarget;
     }
     // Teleport; Dragon Flight warps too, but to an enemy, and is a left skill.
