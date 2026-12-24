@@ -19,6 +19,8 @@ bool InGiga(int64_t nBytes);
 // bSomeHere: the phone has files already, and the note says that they are saved.
 void SayMissing(From eFrom, const std::vector<int>& aMissing, bool bFoundNone, bool bSomeHere, Words* ptWords);
 void SayBad(From eFrom, const std::vector<int>& aBad, bool bUnsaved, bool bSomeHere, Words* ptWords);
+// The same for the archives of a mod.
+void SayModBad(From eFrom, const std::vector<int>& aBad, bool bUnsaved, bool bSomeHere, Words* ptWords);
 void SayNoSpace(From eFrom, int64_t nNeed, int64_t nFree, bool bSomeHere, Words* ptWords);
 // The folder's Patch_D2.mpq is not the original.
 void SayForeignPatch(Words* ptWords);

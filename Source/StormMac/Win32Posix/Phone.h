@@ -37,9 +37,9 @@ bool TakeRefused(int* pnReason);
 void NoteStarting();
 // From the title menu, each time it comes up: writes Starting=0, the first time only.
 void NoteMenu();
-// From the first frame in the world, when the tables are loaded: writes them into state.ini unless they are there.
-// anMapCells: the pictures in MaxiMap, Act2Map, Act4Map and ExTnMap.
-void NoteLimits(uint32_t nSkillCount, const uint32_t (&anMapCells)[4], int nMaxLevel);
+// From the first frame in the world, when the tables are loaded: writes them into state.ini when they are not what is there.
+// anMapCells: the pictures in MaxiMap, Act2Map, Act4Map and ExTnMap. nClassSkills: nSkillCountMaxPerClass.
+void NoteLimits(uint32_t nSkillCount, const uint32_t (&anMapCells)[4], int nMaxLevel, uint32_t nClassSkills);
 
 // ---- characters from the separate app ----
 

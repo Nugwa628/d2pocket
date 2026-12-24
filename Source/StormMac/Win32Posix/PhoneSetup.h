@@ -69,12 +69,14 @@
 //                     <path>\t<size>\t<modified, ms>    each .mpq, .dll, .exe, .zip and D2SE_SETUP.ini; ModFile::sPath
 //                     <path of a loose data folder>/\t0\t0
 //                     =<path>                           a file from the list that was found the same, in any round so far
-//                   then, when the text of a D2SE_SETUP.ini was asked for: an empty line, its <path>, and its bytes.
+//                     !<path>                           one that was compared and is not the same, or could not be read
+//                   then, when the text of a D2SE_SETUP.ini was asked for: an empty line, its <path>, and its bytes. A
+//                   text that does not fit into kMaxModList with the rest is left out, as one that can't be read.
 //                   200, one of:
 //                   {"ini":"<path>"}  send the same again with the text of this one; nothing after its path when it
 //                     can't be read
 //                   {"compare":[{"path":"","tail":n,"crc":c}]}  send the same again with "=<path>" for each file whose
-//                     last tail bytes have this CRC-32
+//                     last tail bytes have this CRC-32, and "!<path>" for each of the others
 //                   {"state":"modcopying|modfound|modwindows|modnotyet|modnone","title":"","text":"","note":"",
 //                    "files":[{"path":"","name":"patch_d2","skip":false,"offset":n,"tail":t,"crc":c}]}
 //                     files only with modcopying and modfound; skip, offset, tail and crc as in /api/begin.
@@ -148,6 +150,7 @@ struct SaveLimits {
     uint32_t nSkillCount = 357;                              // the rows of skills.txt
     std::array<uint32_t, 4> aMapCells = {{1499, 40, 4, 6}};  // the pictures in MaxiMap, Act2Map, Act4Map and ExTnMap
     int nMaxLevel = 99;
+    uint32_t nClassSkills = 30;  // the most skills that one class has; the save's byte 0x2A
 };
 
 // "d2pocket.txt" in a backup: which game it is from. The last entry of the zip, UTF-8 lines ending in \n:
@@ -259,8 +262,11 @@ public:
     void Stop();                            // returns once nothing listens
     // Out of the foreground the server stops: at once, or a minute later while files are coming in.
     void SetForeground(bool bForeground);
-    void Cancel();          // from Copying to Waiting; what came in stays, to go on from
-    void SendAgain();       // from Missing, NoSpace, BadFile, ForeignPatch or Ready to Waiting
+    // From Copying to Waiting and from ModCopying to ModWaiting; what came in stays, to go on from.
+    void Cancel();
+    // From Missing, NoSpace, BadFile, ForeignPatch or Ready to Waiting; in the task mod from ModWindows, ModNotYet,
+    // ModNone, NoSpace or BadFile to ModWaiting.
+    void SendAgain();
     // The phone's change of task, with the PIN and the session as they are; the page's is POST /api/task. Returns at
     // once, and GetStatus says when it is done. It does nothing while a file is being written, or for the task that is
     // set already. AddMod goes to ModWaiting, or to ModFound when that is what .new is; Game goes to Waiting.

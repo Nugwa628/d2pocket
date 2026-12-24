@@ -208,9 +208,9 @@ struct RequestedGame {
 // False: no id, or no mod that is installed. Without Config::sSharedDir there is only Diablo II.
 bool FindGame(const Config& tConfig, const std::string& sId, RequestedGame* ptGame);
 // The value of "games" in /api/status. It opens archives, so the server keeps it and asks again when a mod may have come
-// or gone: at its start, and at each change of the task.
+// or gone: at its start, at each change of the task, and after a character came in.
 std::string GamesJson(const Config& tConfig);
-// The body of /api/mod/begin. False: it is not what the protocol says, or a "=" names no file of the list.
+// The body of /api/mod/begin. False: it is not what the protocol says, or a "=" or "!" names no file of the list.
 bool ParseModList(const std::string& sBody, ModSource* ptSource, std::vector<int>* paSame);
 // The answer for a verdict that asks for something: "ini" or "compare". Empty for the others.
 std::string ModAskJson(const ModSource& tSource, const ModVerdict& tVerdict);

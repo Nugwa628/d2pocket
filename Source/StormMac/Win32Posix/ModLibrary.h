@@ -62,11 +62,12 @@ std::string ModIniText(const ModIni& tIni);
 bool ReadModIni(const ModPlace& tPlace, const std::string& sId, ModIni* ptIni);
 
 // state.ini: "Name=" (a copy, for when the archives are gone), "Starting=0|1", "SkillCount=", "MapCells=a,b,c,d",
-// "MaxLevel=". AddMod writes the name; the game writes the rest (Phone.cpp).
+// "MaxLevel=", "ClassSkills=". AddMod writes the name, and drops the limits when it takes over an old half: the new
+// files may be another version of the mod. The game writes the rest (Phone.cpp).
 struct ModState {
     std::string sName;
     bool bStarting = false;   // the game was started and has not reached its title menu
-    bool bHasLimits = false;  // the last three are there, all of them
+    bool bHasLimits = false;  // the last four are there, all of them
     SaveLimits tLimits;
 };
 // <shared>/Mods/<sId>/state.ini. False when it is absent; then *ptState is as new.
@@ -134,6 +135,7 @@ struct ModSource {
     std::vector<ModFile> aFiles;
     int nIni = -1;     // the entry in aFiles that sIni is the text of; -1: none was read
     std::string sIni;  // of one that could not be read: empty, with nIni set all the same
+    std::vector<int> aDifferent;  // the entries that were compared and are not the same, of all rounds
 };
 // The phone's originals, by kFiles. LookAtOriginals reads the last 64 KB of each: not on the UI thread.
 struct OriginalHere {
@@ -186,8 +188,9 @@ struct ModVerdict {
     ModNotes tNotes;           // of Take
     std::string sWhat;         // of Windows: the file's name, "D2Sigma.dll"; for a switch of D2SE the file it stands for
 };
-// Pure: reads no file. The sender calls it again, with the same list, until it is none of the first two; aSame grows
-// from round to round and has the entries found the same so far. Every round asks for something new, so it ends.
+// Pure: reads no file. The sender calls it again, with the same list, until it is none of the first two; aSame and
+// ModSource::aDifferent grow from round to round: each entry that was asked about goes into one of them. An entry in
+// either is never asked about again, so it ends.
 // patch_d2 is never in aCompare. The patch can still turn out to be the original after the copy: FinishIncoming.
 ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, const OriginalsHere& aHere);
 
@@ -250,7 +253,9 @@ std::string SuggestModName(const IncomingMod& tMod);
 std::string MakeModId(const ModPlace& tPlace, const std::string& sName);
 // WRITES. The player's "Add mod": only when it is Found or Adding. Checks every archive again, writes mod.ini and
 // state.ini and puts the folder in place in one step; where both halves are one folder, by way of .new/commit, and Save
-// is never moved. Ok: *psId is its id, new or taken over. After any other result it is Found or Adding as before.
+// is never moved. Ok: *psId is its id, new or taken over. After BadName,
+// Full or Failed it is Found or Adding as before. After Damaged it is Coming: the damaged file is removed and has to come
+// again; from Adding, the archives go back to .new and commit is deleted first.
 ModResult AddMod(const ModPlace& tPlace, const std::string& sName, std::string* psId);
 // WRITES. Both halves, with the characters and their old copies; links in them are removed, not followed. The server and
 // any folder job have been stopped by the caller. False: something is left, which ListGames still shows, or TidyMods

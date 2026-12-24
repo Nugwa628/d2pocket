@@ -218,7 +218,12 @@ const std::string& SharedDir() {
 
 const std::string& ModId() {
     static const std::string sId = [] {
+#if D2_WIN32POSIX_HEADLESS
+        // The server has no start that looks whether the mod is there (POSIX_LocateGameData).
+        const char* szEnv = nullptr;
+#else
         const char* szEnv = getenv("D2_MOD");
+#endif
         const std::string s = szEnv ? szEnv : "";
         if (!s.empty() && !PhoneSetup::IsModId(s)) {
             fprintf(stderr, "Win32Posix: D2_MOD is no mod's id; Diablo II is played\n");

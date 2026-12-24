@@ -88,6 +88,16 @@ void SayBad(From eFrom, const std::vector<int>& aBad, bool bUnsaved, bool bSomeH
     ptWords->sNote = bSomeHere ? "The other files are saved." : "";
 }
 
+void SayModBad(From eFrom, const std::vector<int>& aBad, bool bUnsaved, bool bSomeHere, Words* ptWords) {
+    SayBad(eFrom, aBad, bUnsaved, bSomeHere, ptWords);
+    if (!bUnsaved) {
+        const bool bOne = aBad.size() == 1;
+        ptWords->sText = FileList(aBad) + (bOne ? " is damaged or not whole." : " are damaged or not whole.") +
+                         (eFrom == From::Pc ? " Send " : " Copy ") + (bOne ? "it" : "them") +
+                         " again. If it happens again, download the mod again.";
+    }
+}
+
 void SayNoSpace(From eFrom, int64_t nNeed, int64_t nFree, bool bSomeHere, Words* ptWords) {
     ptWords->sTitle = "Not enough space";
     ptWords->sText = "The files need " + Amount(nNeed, InGiga(nNeed), Round::Up, true) + " and this phone has " +
