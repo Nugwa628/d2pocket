@@ -777,11 +777,12 @@ ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, con
     for (const SentFolder& tFolder : aFolders) {
         ModVerdict tAsk;
         std::vector<ModVerdict::File> aLeft;
-        bool bSure = false, bAny = false;
+        bool bSure = false;
         for (int i = 0; i < kFileCount; i++) {
             const int nEntry = tFolder.aArchive[static_cast<size_t>(i)];
             const OriginalHere& tHere = aHere[static_cast<size_t>(i)];
-            if (nEntry < 0) {
+            // No video plays in the app, so none is taken.
+            if (nEntry < 0 || kFiles[i].bOptional) {
                 continue;
             }
             if (i != kPatchFile && tHere.bWhole && tHere.nSize == SizeOf(nEntry)) {
@@ -793,8 +794,7 @@ ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, con
                 }
             }
             aLeft.push_back({i, nEntry});
-            bAny = bAny || !kFiles[i].bOptional;
-            bSure = bSure || (!kFiles[i].bOptional && (i != kPatchFile || SizeOf(nEntry) != g_tOriginalPatch.nSize));
+            bSure = bSure || i != kPatchFile || SizeOf(nEntry) != g_tOriginalPatch.nSize;
         }
         if (!tAsk.aCompare.empty()) {
             tAsk.eDo = Do::Compare;
@@ -806,7 +806,7 @@ ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, con
             aTake = aLeft;
             break;
         }
-        if (bAny && !ptMaybe) {
+        if (!aLeft.empty() && !ptMaybe) {
             ptMaybe = &tFolder;
             aMaybe = aLeft;
         }

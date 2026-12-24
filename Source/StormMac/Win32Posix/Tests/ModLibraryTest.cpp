@@ -537,11 +537,12 @@ void TestJudge() {
     t = Judge({aD2se.begin(), aD2se.end() - 2}, asGame, {{"Diablo II/MODS/Mine/D2SE_SETUP.ini", "ModMPQ1=Mine.mpq"}});
     CHECK(t.t.eDo == Do::NotYet && t.t.eWhy == Why::OwnArchives);
 
-    // Videos alone are no mod.
+    // Videos are never taken or compared, and alone they are no mod.
     t = Judge({{"x/d2video.mpq", 5}});
     CHECK(t.t.eDo == Do::Nothing && t.t.eWhy == Why::NoMod);
-    t = Judge({{"x/d2video.mpq", 5}, {"x/d2data.mpq", 5}});
-    CHECK(t.t.eDo == Do::Take && t.t.aTake.size() == 2);
+    t = Judge({{"x/d2video.mpq", 5}, {"x/D2XVIDEO.MPQ", 1000 + FindFile("d2xvideo")}, {"x/d2data.mpq", 5}});
+    CHECK(t.t.eDo == Do::Take && t.asRounds.empty());
+    CHECK_IS(t.sTake, "x/d2data.mpq");
 
     // Programs nobody knows.
     t = Judge({{"Ünï/patch_d2.mpq", 5}, {"Ünï/Own.DLL", 5}, {"Ünï/Own.exe", 5}, {"Ünï/sub/Other.dll", 5}});
