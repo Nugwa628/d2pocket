@@ -105,6 +105,15 @@ function(d2_add_layer_tests)
             "${_setup_dir}/PhoneSetupWords.cpp")
         d2_win32posix_setup(d2_mod_library_test)
         target_link_libraries(d2_mod_library_test PRIVATE Threads::Threads)
+        # d2_character_move_test  characters from the separate app (CharacterMove.h).
+        add_executable(d2_character_move_test EXCLUDE_FROM_ALL
+            "${_setup_dir}/Tests/CharacterMoveTest.cpp"
+            "${_setup_dir}/CharacterMove.cpp"
+            "${_setup_dir}/ModLibrary.cpp"
+            "${_setup_dir}/PhoneSetupFiles.cpp"
+            "${_setup_dir}/PhoneSetupSaves.cpp")
+        d2_win32posix_setup(d2_character_move_test)
+        target_link_libraries(d2_character_move_test PRIVATE Threads::Threads)
         # With SDL3 the d2_mpqdir_test also asks POSIX_LocateGameData whether a mod may start.
         if(TARGET d2_mpqdir_test AND TARGET SDL3::SDL3)
             target_sources(d2_mpqdir_test PRIVATE
@@ -120,7 +129,7 @@ function(d2_add_layer_tests)
     foreach(_t d2_win32posix_test d2_win32posix_crt_test d2_mpqdir_test d2_smem_test d2_fogmem_test
                d2_scomp_test d2_unicode_format_test d2_sockets_test d2_directsound_test d2_uni_test
                d2_user_test d2_pad_test d2_phone_setup_test
-               d2_phone_setup_folder_test d2_mod_library_test)
+               d2_phone_setup_folder_test d2_mod_library_test d2_character_move_test)
         if(TARGET ${_t})
             d2_add_test(${_t} ${_t})
         endif()
