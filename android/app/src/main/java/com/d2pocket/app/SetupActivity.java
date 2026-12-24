@@ -369,7 +369,7 @@ public class SetupActivity extends Activity {
         new Thread(() -> {
             PhoneSetup.stopAndWait();
             mHandler.post(() -> {
-                if (mVisible && !isFinishing()) {
+                if (mVisible && !isFinishing() && !sClosing) {
                     enter();
                 }
             });

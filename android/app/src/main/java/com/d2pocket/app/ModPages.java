@@ -68,7 +68,7 @@ final class ModPages {
     private Page mPage = Page.CHOOSE;
     private Way mWay = Way.FILES;
     private String mGame;          // to be removed or backed up; on CHOOSE the one that was just added
-    private boolean mBackedUp;
+    private boolean mBackedUp;     // not kept with the state: the mod can be played before that comes back
     private boolean mCheck;        // what the separate app is asked for: to check again, not to bring over
     private boolean mNoPicker;
     private String mName;          // as typed so far; null: the suggestion
@@ -92,7 +92,6 @@ final class ModPages {
         state.putString("modsPage", mPage.name());
         state.putString("modsWay", mWay.name());
         state.putString("modsGame", mGame);
-        state.putBoolean("modsBackedUp", mBackedUp);
         state.putBoolean("modsCheck", mCheck);
         state.putString("modsName", mName);
         state.putString("modsProblem", mProblem);
@@ -113,7 +112,6 @@ final class ModPages {
         mPage = page;
         mWay = way;
         mGame = state.getString("modsGame");
-        mBackedUp = state.getBoolean("modsBackedUp");
         mCheck = state.getBoolean("modsCheck");
         mName = state.getString("modsName");
         mProblem = state.getString("modsProblem", "");
@@ -575,10 +573,12 @@ final class ModPages {
 
     private void showFound() {
         if (mIncoming == null && !hasIncoming()) {
+            endTyping();
             leaveAdd();  // it was added or dropped while this screen was away
             return;
         }
         if (PhoneSetup.status().state.equals(PhoneSetup.MOD_COPYING)) {
+            endTyping();
             mScreen.openServer(true);  // the PC sends another one
             return;
         }
