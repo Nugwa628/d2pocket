@@ -1,9 +1,11 @@
 // A scripted call of the pad entry and of targeting in a running game: D2_PAD_TEST lists the steps, as in "walk 10 0,left,npc" (kSteps).
 #include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Client/Input/Background.h"
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/D2ClientStrc.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Game/Game/SGAMEDATA.h"
@@ -40,6 +42,7 @@
 #include "Source/D2Common/Stats/StatsEx.h"
 #include "Source/D2Common/Units/Units.h"
 #include "Source/D2Common/Waypoints.h"
+#include "Source/D2gfx/D2gfx.public.h"
 #include "Source/D2Game/D2Game.h"
 #include "Source/D2Game/D2GameRoot.h"
 #include "Source/D2Game/Game/Level.h"
@@ -63,7 +66,11 @@
 #include "Source/D2Headers/D2PacketIds.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 
+#if !D2_TARGET_SERVER
+#include <SDL3/SDL_events.h>
+#endif
 #include <algorithm>
+#include <chrono>
 #include <initializer_list>
 #include <math.h>
 #include <stdarg.h>
@@ -71,6 +78,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -2007,7 +2015,61 @@ struct Later {
 int g_nLater;
 int g_nSinceEnd = -1;
 
-// later TICKS walk DX DY | moor | spawn DX DY | life N | points STAT SKILL
+// ---- the background: asking for the save as Android's pause and stop do ----
+
+bool g_bWatchStill;
+
+// asksave: from a thread of its own, which waits as onStop does.
+Result StepAskSave(Run&) {
+    g_bWatchStill = true;
+    std::thread([] {
+        const auto tStart = std::chrono::steady_clock::now();
+        const int nAsk = AskSave();
+        const bool bAnswered = WaitSaved(nAsk, 1500);
+        const std::chrono::duration<double, std::milli> tTook = std::chrono::steady_clock::now() - tStart;
+        fprintf(stderr, "PadTrace asksave %d: %s after %.1f ms\n", nAsk, bAnswered ? "answered" : "NO ANSWER", tTook.count());
+    }).detach();
+    return kPassed;
+}
+
+// background: SDL's event for it, with what Android's thread does there left out: the game goes on.
+Result StepEnterBackground(Run&) {
+    g_bWatchStill = true;
+#if !D2_TARGET_SERVER
+    const int nAsk = AskSave();
+    SDL_Event tEvent = {};
+    tEvent.type = SDL_EVENT_WILL_ENTER_BACKGROUND;
+    SDL_PushEvent(&tEvent);
+    fprintf(stderr, "PadTrace background: ask %d %s when the event returns\n", nAsk, WaitSaved(nAsk, 0) ? "answered" : "NOT ANSWERED");
+#endif
+    return kPassed;
+}
+
+// Every frame: whether the server's frames stand still, and under which menu.
+void WatchStill() {
+    static uint32_t s_nFrame;
+    static int s_nStill;
+    ::SGAMEDATA* pGame = D2Game::GAME::Server::QServerGetFirstActiveGame();
+    if (!pGame) {
+        return;  // destroyed while leaving
+    }
+    const uint32_t nFrame = pGame->dwGameFrame;
+    D2Game::GAME::Server::LeaveCriticalSectionLastGameServer();
+    if (nFrame != s_nFrame) {
+        if (s_nStill >= 100) {
+            fprintf(stderr, "PadTrace still: goes on at frame %u\n", nFrame);
+        }
+        s_nFrame = nFrame;
+        s_nStill = 0;
+    } else if (++s_nStill == 100) {
+        fprintf(stderr, "PadTrace still: frame %u for 100 calls, gold %d, act %d, esc menu %d, controls page %d, mode %d\n", nFrame,
+                StatOf(Player(), UNITSTAT_gold), (int)Player()->nAct + 1,
+                (int)UI::ui::GetUIFlag(UI_ESCMENU), (int)UI::ui::GetUIFlag(UI_CONFIG), (int)UnitGetMode(Player()));
+        StepAskSave(g_tRun);  // as onStop after onPause: nothing more to write
+    }
+}
+
+// later TICKS walk DX DY | moor | harrogath asksave | harrogath background | spawn DX DY | life N | gold N | points STAT SKILL | config | asksave | background | leave asksave | leave background
 Result StepLater(Run& r) {
     if (g_nLater == 8) {
         return kFailed;
@@ -2016,31 +2078,83 @@ Result StepLater(Run& r) {
     return sscanf(r.szStep, "%*s %d %47[^\n]", &t.nTicks, t.szWhat) == 2 ? kPassed : kFailed;
 }
 
+void DoLater(const char* szWhat) {
+    char szVerb[16] = "";
+    int nX = 0, nY = 0;
+    sscanf(szWhat, "%15s %d %d", szVerb, &nX, &nY);
+    if (!strcmp(szVerb, "walk")) {
+        const Point tAt = PlaceOf(Player());
+        Move({tAt.nX + nX, tAt.nY + nY}, FALSE);
+    } else if (!strcmp(szVerb, "moor")) {
+        ServerPlayer tServer;
+        D2Game::GAME::Level::InitLevel(tServer.pGame, tServer.pUnit, LEVEL_BloodMoor, 0);
+    } else if (!strcmp(szVerb, "harrogath")) {
+        ServerPlayer tServer;
+        D2Game::GAME::Level::InitLevel(tServer.pGame, tServer.pUnit, LEVEL_Harrogath, 0);
+        // The act is loaded within one tick here, so no frame of ours begins in that state.
+        fprintf(stderr, "PadTrace act: connection state %d\n", tServer.pGame->pClient->ConnectionState);
+        strstr(szWhat, "background") ? StepEnterBackground(g_tRun) : StepAskSave(g_tRun);
+    } else if (!strcmp(szVerb, "spawn")) {
+        Spawn(nX, nY);
+    } else if (!strcmp(szVerb, "life")) {
+        ServerPlayer tServer;
+        SetServerStat(tServer, UNITSTAT_hitpoints, nX << 8);
+    } else if (!strcmp(szVerb, "gold")) {
+        ServerPlayer tServer;
+        SetServerStat(tServer, UNITSTAT_gold, nX);
+    } else if (!strcmp(szVerb, "points")) {
+        ServerPlayer tServer;
+        SetServerStat(tServer, UNITSTAT_statpts, nX);
+        SetServerStat(tServer, UNITSTAT_newskills, nY);
+    } else if (!strcmp(szVerb, "config")) {
+        UI::ui::SetUIFlag(UI_CONFIG, UI_SET, 0);
+    } else if (!strcmp(szVerb, "asksave")) {
+        StepAskSave(g_tRun);
+    } else if (!strcmp(szVerb, "background")) {
+        StepEnterBackground(g_tRun);
+    } else if (!strcmp(szVerb, "leave")) {
+        SendMessageA(D2gfx::D2GFX::GetHwnd(), WM_CLOSE, 0, 0);
+        // The server handles it within this frame.
+        strstr(szWhat, "background") ? StepEnterBackground(g_tRun) : StepAskSave(g_tRun);
+    }
+}
+
 void RunLater() {
     g_nSinceEnd++;
     for (int i = 0; i < g_nLater; i++) {
-        if (g_aLater[i].nTicks != g_nSinceEnd) {
-            continue;
+        if (g_aLater[i].nTicks == g_nSinceEnd) {
+            Log("later: %s", g_aLater[i].szWhat);
+            DoLater(g_aLater[i].szWhat);
         }
-        char szVerb[16] = "";
-        int nX = 0, nY = 0;
-        sscanf(g_aLater[i].szWhat, "%15s %d %d", szVerb, &nX, &nY);
-        Log("later: %s", g_aLater[i].szWhat);
-        if (!strcmp(szVerb, "walk")) {
-            const Point tAt = PlaceOf(Player());
-            Move({tAt.nX + nX, tAt.nY + nY}, FALSE);
-        } else if (!strcmp(szVerb, "moor")) {
-            ServerPlayer tServer;
-            D2Game::GAME::Level::InitLevel(tServer.pGame, tServer.pUnit, LEVEL_BloodMoor, 0);
-        } else if (!strcmp(szVerb, "spawn")) {
-            Spawn(nX, nY);
-        } else if (!strcmp(szVerb, "life")) {
-            ServerPlayer tServer;
-            SetServerStat(tServer, UNITSTAT_hitpoints, nX << 8);
-        } else if (!strcmp(szVerb, "points")) {
-            ServerPlayer tServer;
-            SetServerStat(tServer, UNITSTAT_statpts, nX);
-            SetServerStat(tServer, UNITSTAT_newskills, nY);
+    }
+}
+
+struct When {
+    char szState[12];
+    char szWhat[48];
+} g_tWhen;
+
+// when dying|dead|inv|stash|shop|npcmenu WHAT: once, in the first frame of that state, what `later` can do.
+Result StepWhen(Run& r) {
+    return sscanf(r.szStep, "%*s %11s %47[^\n]", g_tWhen.szState, g_tWhen.szWhat) == 2 ? kPassed : kFailed;
+}
+
+void RunWhen() {
+    const int nMode = UnitGetMode(Player());
+    const struct {
+        const char* szState;
+        bool bNow;
+    } aStates[] = {{"dying", nMode == eD2PlayerAnimMode_ns::Death},
+                   {"dead", nMode == eD2PlayerAnimMode_ns::Dead},
+                   {"inv", UI::ui::GetUIFlag(UI_INVENTORY) != 0},
+                   {"stash", UI::ui::GetUIFlag(UI_STASH) != 0},
+                   {"shop", UI::ui::GetUIFlag(UI_NPCSHOP) != 0},
+                   {"npcmenu", UI::ui::GetUIFlag(UI_NPCMENU) != 0}};
+    for (const auto& t : aStates) {
+        if (t.bNow && !strcmp(t.szState, g_tWhen.szState)) {
+            g_tWhen.szState[0] = '\0';
+            fprintf(stderr, "PadTrace when %s: %s\n", t.szState, g_tWhen.szWhat);
+            DoLater(g_tWhen.szWhat);
         }
     }
 }
@@ -2566,7 +2680,7 @@ struct StepEntry {
 
 constexpr StepEntry kSteps[] = {
     {"gold", StepGold}, {"points", StepPoints}, {"life", StepLife},     {"give", StepGive},     {"fill", StepGive},
-    {"cursor", StepCursor}, {"waypoints", StepWaypoints}, {"near", StepNear}, {"later", StepLater}, {"owns", StepOwns},
+    {"cursor", StepCursor}, {"waypoints", StepWaypoints}, {"near", StepNear}, {"later", StepLater}, {"when", StepWhen}, {"owns", StepOwns},
     {"quest", StepQuest},
     {"walk", StepWalk}, {"run", StepRun},       {"replace", StepReplace}, {"wall", StepWall},     {"goto", StepGoto},
     {"left", StepLeft}, {"right", StepRight},   {"swing", StepSwing},     {"drop", StepDrop},     {"pickup", StepPickup},
@@ -2575,7 +2689,7 @@ constexpr StepEntry kSteps[] = {
     {"hit", StepHit},   {"within", StepWithin}, {"finditem", StepFindItem}, {"findnpc", StepFindNpc},
     {"hero", StepHero}, {"skill", StepSkill},   {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
     {"dummy", StepDummy}, {"corpse", StepCorpse}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
-    {"trace", StepTrace}, {"escmenu", StepEscMenu}, {"item", StepItem},   {"boss", StepDummy},
+    {"trace", StepTrace}, {"escmenu", StepEscMenu}, {"asksave", StepAskSave}, {"background", StepEnterBackground}, {"item", StepItem},   {"boss", StepDummy},
 };
 
 const StepEntry* FindStep(const char* szVerb) {
@@ -2636,6 +2750,12 @@ void PadTestCall() {
         const PadPressResult eInteract = PadInteract(PAD_DOWN, nullptr, FALSE);
         fprintf(stderr, "PadTest: without a player: UP %s and %s, DOWN %s, PadInteract DOWN %s, PadMove %s\n", PressName(eUp),
                 PressName(eInteractUp), PressName(eDown), PressName(eInteract), MoveName(PadMove(1, 1, FALSE)));
+    }
+    if (Player()) {
+        RunWhen();
+        if (g_bWatchStill) {
+            WatchStill();
+        }
     }
     if (!GAME::Game::ServerLoadingComplete || !Player() || GAME::Game::GetEntryIndex() == s_nLastTick) {
         return;

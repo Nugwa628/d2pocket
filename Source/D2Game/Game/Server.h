@@ -550,4 +550,20 @@ void StaticInitFramesTimeBetweenFrames();
 #endif // D2_MODULE_D2Game
 // 16 internal functions (defined in .cpp)
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Redivivus: the save D2Client/Input/Background.cpp asks for when the app goes to the background.
+enum eSinglePlayerSave {
+    SP_SAVE_DONE,
+    SP_SAVE_FAILED,      // the file was not replaced
+    SP_SAVE_SAME_FRAME,  // *pnFrame is this frame: nothing written
+    SP_SAVE_DYING,
+    SP_SAVE_DEAD,
+    SP_SAVE_NO_CLIENT,   // no single player game, or nobody in it
+};
+// Between two ticks, on the thread that runs them, in any connection state. Sets *pnFrame to the game's frame after a good save.
+eSinglePlayerSave SaveSinglePlayerGame(uint32_t * pnFrame);
+// FALSE while the player is joining or changing acts.
+BOOL IsSinglePlayerInGame();
+#endif
+
 } // namespace D2Game::GAME::Server

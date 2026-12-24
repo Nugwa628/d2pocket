@@ -932,6 +932,72 @@ void __fastcall SaveAllPlayers(::SGAMEDATA * pGame) {
     }
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// The single player game, locked, and its player's client. Unlock it when it is not NULL.
+static ::SGAMEDATA * sLockSinglePlayerGame(D2ClientStrc * * ppClient) {
+    for (int i = 0; i < (int)_countof(gaQServerGameTokens); i++) {
+      const uint32_t nToken = gaQServerGameTokens[i];
+      ::SGAMEDATA* pGame = nToken && nToken != 0xffffffff ? QServerFindAndLockGame(nToken) : nullptr;
+      if (!pGame) {
+        continue;
+      }
+      if (pGame->nGameType == SGAMETYPE_SINGLEPLAYER) {
+        for (D2ClientStrc* pClient = pGame->pClient; pClient; pClient = pClient->pNext) {
+          if (Clients::ClientGetControlUnit(pClient, 0)) {
+            *ppClient = pClient;
+            return pGame;
+          }
+        }
+      }
+      Unlock(pGame);
+    }
+    return nullptr;
+}
+
+static eSinglePlayerSave sSaveSinglePlayer(::SGAMEDATA * pGame, D2ClientStrc * pClient, uint32_t * pnFrame) {
+    const eD2PlayerAnimMode eMode = UnitGetMode(Clients::ClientGetControlUnit(pClient, 0));
+    if (eMode == eD2PlayerAnimMode_ns::Death) {
+      return SP_SAVE_DYING;
+    }
+    if (eMode == eD2PlayerAnimMode_ns::Dead) {
+      return SP_SAVE_DEAD;
+    }
+    if (*pnFrame == pGame->dwGameFrame) {
+      return SP_SAVE_SAME_FRAME;
+    }
+
+    const uint32_t nReplaced = PLAYER::PlayerSave::GetReplacedSaveCount();
+    SaveAllPlayers(pGame);
+    if (PLAYER::PlayerSave::GetReplacedSaveCount() == nReplaced) {
+      return SP_SAVE_FAILED;
+    }
+    *pnFrame = pGame->dwGameFrame;
+    return SP_SAVE_DONE;
+}
+
+eSinglePlayerSave SaveSinglePlayerGame(uint32_t * pnFrame) {
+    D2ClientStrc* pClient;
+    ::SGAMEDATA* pGame = sLockSinglePlayerGame(&pClient);
+    if (!pGame) {
+      return SP_SAVE_NO_CLIENT;
+    }
+    const eSinglePlayerSave eSave = sSaveSinglePlayer(pGame, pClient, pnFrame);
+    Unlock(pGame);
+    return eSave;
+}
+
+BOOL IsSinglePlayerInGame() {
+    D2ClientStrc* pClient;
+    ::SGAMEDATA* pGame = sLockSinglePlayerGame(&pClient);
+    if (!pGame) {
+      return FALSE;
+    }
+    const BOOL bInGame = pClient->ConnectionState == 4;
+    Unlock(pGame);
+    return bInGame;
+}
+#endif
+
 // Gracefully disconnects a single client from a game. Broadcasts a 0x5A leave-game event message with char name and account name, calls CleanUpClient to remove the client from game state, sends 0xB0 ConnectionTerminated packet, then calls QServerKillConnection to close the network connection. nDisconnectReason byte is embedded in the event packet.
 // 1.14d mac: 001ad34e
 void __fastcall DisconnectClient(::SGAMEDATA * pGame, D2ClientStrc * pClient, uint8_t nDisconnectReason) {

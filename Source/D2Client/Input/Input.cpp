@@ -6,6 +6,7 @@
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Input/Background.h"
 #include "Source/D2Client/Input/ControlsGame.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Path.h"
@@ -65,6 +66,7 @@ bool AssignSlot(const Pad::Intent& tIntent) {
 }  // namespace
 
 void Frame() {
+    StepBackground();
     PadTestCall();
 
     const Pad::Context eContext = GetContext();

@@ -18,6 +18,7 @@ int main() {
     Run("PadTouchTest.cpp", TestPadTouch);
     Run("PadTargetTest.cpp", TestPadTarget);
     Run("ControlsTest.cpp", TestControls);
+    Run("BackgroundTest.cpp", TestBackground);
     printf("%d failures\n", g_nPadFailures);
     return g_nPadFailures ? 1 : 0;
 }

@@ -187,6 +187,7 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
     add_library(d2_uni_objs OBJECT EXCLUDE_FROM_ALL ${_uni_sources})
     d2_modern_game_setup(d2_uni_objs)
     target_link_libraries(d2_uni_objs PRIVATE SDL3::SDL3)
+    target_link_libraries(d2_modern_objs PRIVATE SDL3::SDL3)
     target_link_libraries(d2_modern_opengl_objs PRIVATE SDL3::SDL3)
     if(REDIVIVUS_OPENGL)
         set(_ogl_objs $<TARGET_OBJECTS:d2_modern_opengl_objs>)
@@ -297,6 +298,7 @@ add_executable(d2_pad_test EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTouchTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTargetTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/ControlsTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/BackgroundTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/ControlsLogic.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PadLogic.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PadSettings.cpp"

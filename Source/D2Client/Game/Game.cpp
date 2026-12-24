@@ -22,6 +22,7 @@
 #include "Source/D2Client/Game/SCmd.h"
 #include "Source/D2Client/Game/Select.h"
 #include "Source/D2Client/Game/View.h"
+#include "Source/D2Client/Input/Background.h"
 #include "Source/D2Client/Input/HidePointer.h"
 #include "Source/D2Client/Input/PadGame.h"
 #include "Source/D2Client/Message.h"
@@ -2990,6 +2991,7 @@ static uint32_t gdwHostGameThreadId; D2_STATIC_GUARD_BSS(gdwHostGameThreadId, "D
     D2CLIENT_ExitVar3 = 1;
     Input::Frame();
     D2CLIENT_ExitVar3 = bExit;
+    Input::EndBackground();
     Win32Posix::Pad::HoldBack();  // until the menu says whether Android's Back would quit it
 #endif
     GetTickCount();
