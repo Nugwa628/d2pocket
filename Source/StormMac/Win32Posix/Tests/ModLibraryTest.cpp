@@ -509,16 +509,30 @@ void TestJudge() {
     t = Judge({{"x/patch_d2.mpq", 1000 + kPatchFile}});
     CHECK(t.t.eDo == Do::Take && t.asRounds.empty());
 
-    // A D2SE installation: the originals first, in the next round the mod's own folder, then its ini.
+    // A D2SE installation: the mod's own folder first, then its ini; the originals are not asked about.
     auto aD2se = aGame;
     aD2se.push_back({"Diablo II/D2SE.exe", 9});
     aD2se.push_back({"Diablo II/MODS/Mine/D2SE_SETUP.ini", 9});
     aD2se.push_back({"Diablo II/MODS/Mine/patch_d2.mpq", 9});
     aD2se.push_back({"Diablo II/MODS/Mine/d2exp.mpq", 1000 + FindFile("d2exp")});
     t = Judge(aD2se, asGame, {{"Diablo II/MODS/Mine/D2SE_SETUP.ini", "ModName=Mine"}});
-    CHECK(t.t.eDo == Do::Take && t.asRounds.size() == 3);
+    CHECK(t.t.eDo == Do::Take && t.asRounds.size() == 2);
     CHECK_IS(t.sTake, "Diablo II/MODS/Mine/d2exp.mpq Diablo II/MODS/Mine/patch_d2.mpq");
     CHECK_IS(t.t.tNotes.sName, "Mine");
+    // The root's patch is an older original, which nobody knows. Of two mods the first by path is taken.
+    aD2se[static_cast<size_t>(kPatchFile)].second = 2108703;
+    t = Judge(aD2se, asGame, {{"Diablo II/MODS/Mine/D2SE_SETUP.ini", "ModName=Mine"}});
+    CHECK(t.t.eDo == Do::Take && t.t.tNotes.sName == "Mine");
+    CHECK_IS(t.sTake, "Diablo II/MODS/Mine/d2exp.mpq Diablo II/MODS/Mine/patch_d2.mpq");
+    t = Judge({{"D/Patch_D2.mpq", 2108703}, {"D/d2exp.mpq", 5}, {"D/MODS/b/patch_d2.mpq", 6}, {"D/MODS/b/D2SE_SETUP.ini", 5},
+               {"D/MODS/a/D2SE_SETUP.ini", 5}, {"D/MODS/a/patch_d2.mpq", 7}});
+    CHECK(t.t.eDo == Do::Take && t.t.tNotes.sName == "a");
+    CHECK_IS(t.sTake, "D/MODS/a/patch_d2.mpq");
+    CHECK_IS(Join(t.asRounds), "ini D/MODS/a/D2SE_SETUP.ini");
+    // An ini without an archive beside it changes nothing.
+    t = Judge({{"D/patch_d2.mpq", 5}, {"D/MODS/a/D2SE_SETUP.ini", 5}});
+    CHECK(t.sTake == "D/patch_d2.mpq" && t.asRounds.empty());
+    aD2se[static_cast<size_t>(kPatchFile)].second = nOriginal;
     // The same with archives of its own alone.
     t = Judge({aD2se.begin(), aD2se.end() - 2}, asGame, {{"Diablo II/MODS/Mine/D2SE_SETUP.ini", "ModMPQ1=Mine.mpq"}});
     CHECK(t.t.eDo == Do::NotYet && t.t.eWhy == Why::OwnArchives);

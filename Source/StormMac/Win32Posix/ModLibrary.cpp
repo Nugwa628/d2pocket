@@ -687,7 +687,15 @@ std::vector<SentFolder> SortFolders(const std::vector<ModFile>& aFiles, bool* pb
         }
         *pbZip = *pbZip || EndsWith(sName, ".zip");
     }
-    std::stable_sort(aFolders.begin(), aFolders.end(), [](const SentFolder& a, const SentFolder& b) {
+    // A mod's own folder in a D2SE installation comes before the root, whose patch can be an older original.
+    const auto IsSetup = [](const SentFolder& t) { return t.nIni >= 0 && t.nArchives > 0; };
+    std::stable_sort(aFolders.begin(), aFolders.end(), [&](const SentFolder& a, const SentFolder& b) {
+        if (IsSetup(a) != IsSetup(b)) {
+            return IsSetup(a);
+        }
+        if (IsSetup(a) && a.nArchives == b.nArchives && a.nDepth == b.nDepth) {
+            return a.sDir < b.sDir;
+        }
         return a.nArchives != b.nArchives ? a.nArchives > b.nArchives : a.nDepth < b.nDepth;
     });
     return aFolders;
