@@ -104,6 +104,9 @@ void Open(Page ePage) {
 
 void NoteRefused(int nReason) {
     ForgetLoading();
+    if (!HasLibrary() && Win32Posix::ModId().empty()) {
+        return;
+    }
     g_bRefused = true;
     g_nRefused = nReason;
 }
