@@ -8,6 +8,7 @@
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Input/Background.h"
 #include "Source/D2Client/Input/ControlsGame.h"
+#include "Source/D2Client/UI/Automap.data.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
@@ -15,9 +16,12 @@
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Common/D2Common.globals.h"
 #include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Common/DataTbls/DataTbls.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/d2_enums.h"
+#include "Source/StormMac/Win32Posix/Phone.h"
 
 namespace D2Client::Input {
 
@@ -63,6 +67,18 @@ bool AssignSlot(const Pad::Intent& tIntent) {
     return true;
 }
 
+// The character is in the world: what the app's setup wants to know of it and of a mod's tables.
+void NoteInWorld() {
+    Phone::NoteOpened();
+    uint32_t anMapCells[4];
+    for (int i = 0; i < 4; i++) {
+        anMapCells[i] = static_cast<uint32_t>(UI::Automap::nAutoMapDC6FrameCount[i]);
+    }
+    const D2DataTableTxtStrc* pTables = D2Common::ITEMS::Items::sgptDataTable;
+    Phone::NoteLimits(static_cast<uint32_t>(pTables->nTxtSkillsCount), anMapCells, D2Common::DATATBLS::DataTbls::ExperienceGetMaxLevel(0),
+                      static_cast<uint32_t>(pTables->nSkillCountMaxPerClass));
+}
+
 }  // namespace
 
 void Frame() {
@@ -82,6 +98,9 @@ void Frame() {
     if (!bPlaying || tScene.bPlaying != s_tScene.bPlaying || tScene.bDead != s_tScene.bDead || tScene.nAct != s_tScene.nAct ||
         tScene.eContext != s_tScene.eContext || tScene.eDevice != s_tScene.eDevice) {
         ReleaseActions();
+    }
+    if (bPlaying && !s_tScene.bPlaying) {
+        NoteInWorld();
     }
     if (!bPlaying && s_tScene.bPlaying) {
         // Nothing held or waiting goes on in the front end. ReleasePointer first: it lets go where nothing takes the click, ResetTouch where the finger is.

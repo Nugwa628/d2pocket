@@ -149,6 +149,9 @@
 #if D2_TARGET_SERVER
 #include "Source/D2Game/Game/Server.h"  // gpfnServerGuildHook
 #endif
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/StormMac/Win32Posix/Phone.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -2324,6 +2327,9 @@ static int32_t __fastcall sReadAndLoadSaveFile(::SGAMEDATA * pGame, D2ClientStrc
     if (pFile) {
       uint32_t nBytesRead = (uint32_t)fread(saveBuffer, 1, sizeof(saveBuffer), pFile);
       fclose(pFile);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      Phone::NoteLoading(charName, saveBuffer, nBytesRead);
+#endif
       if (nBytesRead) {
         nLoadResult = LoadPlayerFromSaveFile(pGame, pClient, (D2SaveFileHeaderStrc*)saveBuffer, nBytesRead, &pLoadedUnit, pRoom, nX, nY);
         if (nLoadResult) {
