@@ -304,8 +304,17 @@ function show(name) {
     view = name;
     for (const each of views) $("view-" + each).hidden = each !== name;
     if (name !== "send") document.title = "D2Pocket";
-    if (name === "pin") $("characters").hidden = true;
+    if (name === "pin") listed = false;
+    showCharacters();
     (name === "pin" ? $("pin") : $("view-" + name).querySelector("h1")).focus();
+}
+
+let task = "";          // the phone's: "game" or "mod"
+let listed = false;     // the characters have been read since the PIN
+
+// Not beside a mod that is being added: its characters would go to another game.
+function showCharacters() {
+    $("characters").hidden = !listed || task === "mod";
 }
 
 // Empty lines take no room.
@@ -409,6 +418,8 @@ async function readStatus() {
     const { status, answer } = await request("GET", "/api/status");
     if (status !== 200 || !Array.isArray(answer.files)) throw new Failure("refused");
     files = answer.files;
+    task = answer.task;
+    showCharacters();
     takeGames(Array.isArray(answer.games) ? answer.games : []);
     return answer;
 }
@@ -431,6 +442,8 @@ setInterval(async () => {
 async function setTask(name) {
     const { status, answer } = await request("POST", "/api/task?t=" + name);
     if (status !== 200 && answer.error !== "busy") throw new Failure("refused");
+    if (status === 200) task = answer.task;
+    showCharacters();
     return status === 200;
 }
 
@@ -1039,12 +1052,13 @@ async function loadCharacters() {
         }));
         // The phone can hold characters that it can't list; the backup has them all.
         const others = Math.max(0, (answer.files || 0) - list.length);
-        const them = (others === 1 ? "1 character" : others + " characters") + (list.length ? " more" : "");
+        const them = others + (list.length ? " more" : "") + (others === 1 ? " character" : " characters");
         put("more", others ? them + " can’t be shown here. “Download all” has every one." : "");
         $("none").hidden = list.length + others > 0;
         $("list").hidden = !list.length;
         $("backup").hidden = !(list.length + others);
-        $("characters").hidden = view === "pin";
+        listed = view !== "pin";
+        showCharacters();
     } catch (error) {
         // Without a list the part stays as it is; the game files matter more.
         if (error.kind === "token") fail(error);
@@ -1345,9 +1359,7 @@ window.addEventListener("drop", (event) => {
     if (!names.length) return;
     const onlySaves = !source.entries.some((entry) => entry.isDirectory) &&
         names.every((name) => isSave(name) || isZip(name));
-    // On the area for a mod, a zip is one that has to be unpacked.
-    const onMod = event.target instanceof Element && event.target.closest("#mod-drop");
-    if (area === $("save-drop") || (onlySaves && !onMod)) takeSaves(source);
+    if (area === $("save-drop") || (onlySaves && !$("characters").hidden)) takeSaves(source);
     else takeFiles(source);
 });
 
