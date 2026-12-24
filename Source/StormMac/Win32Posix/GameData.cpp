@@ -4,6 +4,7 @@
 // on an earlier run (Win32PosixKernelPriv.h, MpqDir); when none holds d2data.mpq, the player is
 // asked for the folder once, and the choice is kept in Win32Posix.ini for the next launch. The
 // folder found is the game's InstallPath (InstallPath_Record), as the install folder is on Windows.
+// A mod (D2_MOD) starts only when it is installed whole, on top of the same originals.
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include <SDL3/SDL.h>
@@ -11,6 +12,8 @@
 
 #include <string>
 
+#include "Source/StormMac/Win32Posix/ModLibrary.h"
+#include "Source/StormMac/Win32Posix/Phone.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 
 using namespace Win32Posix;
@@ -58,14 +61,10 @@ FolderChoice AskForFolder() {
 }
 #endif
 
-}  // namespace
-
-int POSIX_LocateGameData(void) {
+// The originals, if need be after asking for them; false when there are none.
+bool LocateOriginals() {
     if (HasGameData(MpqDir())) {
-        if (!InstallPath_Record()) {
-            fprintf(stderr, "Win32Posix: could not keep InstallPath in the registry\n");
-        }
-        return 1;
+        return true;
     }
 #ifdef __ANDROID__
     const std::string& sMpqDir = MpqDir();
@@ -78,12 +77,12 @@ int POSIX_LocateGameData(void) {
     if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_INFORMATION, kTitle, sMsg.c_str(), nullptr)) {
         fprintf(stderr, "Win32Posix: SDL_ShowSimpleMessageBox failed (%s)\n", SDL_GetError());
     }
-    return 0;
+    return false;
 #else
     fprintf(stderr, "Win32Posix: no d2data.mpq in %s; asking for the game folder\n", MpqDir().c_str());
     if (!SDL_InitSubSystem(SDL_INIT_VIDEO | SDL_INIT_EVENTS)) {
         fprintf(stderr, "Win32Posix: no folder picker (%s)\n", SDL_GetError());
-        return 0;
+        return false;
     }
     const char* szNotFound = nullptr;
     for (;;) {
@@ -108,7 +107,7 @@ int POSIX_LocateGameData(void) {
                                      "next time the game starts.",
 #endif
                                      nullptr);
-            return 0;
+            return false;
         }
         if (!HasGameData(tChoice.sFolder)) {
             szNotFound = "That folder has no d2data.mpq. Choose the folder your Diablo II is installed in.";
@@ -118,12 +117,30 @@ int POSIX_LocateGameData(void) {
             fprintf(stderr, "Win32Posix: could not keep the game folder in Win32Posix.ini\n");
         }
         fprintf(stderr, "Win32Posix: game data in %s\n", MpqDir().c_str());
-        if (!InstallPath_Record()) {
-            fprintf(stderr, "Win32Posix: could not keep InstallPath in the registry\n");
-        }
-        return 1;
+        return true;
     }
 #endif
+}
+
+}  // namespace
+
+int POSIX_LocateGameData(void) {
+    if (!LocateOriginals()) {
+        return 0;
+    }
+    if (!ModId().empty() && !PhoneSetup::IsInstalled({MpqDir(), SharedDir()}, ModId())) {
+        fprintf(stderr, "Win32Posix: the mod %s is not whole in %s\n", ModId().c_str(), ModMpqDir().c_str());
+        if (!SDL_ShowSimpleMessageBox(SDL_MESSAGEBOX_WARNING, kTitle,
+                                      "This mod's files are missing or damaged. Add the mod again.", nullptr)) {
+            fprintf(stderr, "Win32Posix: SDL_ShowSimpleMessageBox failed (%s)\n", SDL_GetError());
+        }
+        return 0;
+    }
+    if (!InstallPath_Record()) {
+        fprintf(stderr, "Win32Posix: could not keep InstallPath in the registry\n");
+    }
+    Phone::NoteStarting();
+    return 1;
 }
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX

@@ -1,6 +1,7 @@
 // What the units of PhoneSetup share with each other and with their tests; PhoneSetup.h has the rest.
 #pragma once
 
+#include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
 
 #include <stddef.h>
@@ -24,6 +25,7 @@ int64_t FreeBytes(const std::string& sPath);
 bool ReadAt(int nFd, int64_t nOffset, void* pData, size_t nSize);
 
 // The folder copy holds this for each step that writes; whoever has ended it takes it once, to wait for the last one.
+// It is held for everything that ModLibrary.h marks WRITES too. Never taken twice by one thread.
 extern std::mutex g_tDataFolder;
 // Whether nFd is one of the folder's own files, under any name.
 bool IsInFolder(const std::string& sDataDir, int nFd);
@@ -95,6 +97,9 @@ void DropPart(const std::string& sDataDir, int nFile);
 constexpr int kMaxTail = 65536;
 bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTail, uint32_t* pnCrc);
 uint32_t Crc32(uint32_t nCrc, const void* pData, size_t nSize);
+// The same of the end of a whole archive: kFiles[nFile] in the folder, under any spelling, with its size. False when it
+// is missing or damaged, or can't be read.
+bool ArchiveTail(const std::string& sDataDir, int nFile, int64_t* pnSize, int* pnTail, uint32_t* pnCrc);
 
 // NotMoved: the part is whole and on the disk, but could not take the file's place. It is kept.
 // Ask: the same for a patch that is not the original. Left: such a one was removed, as the original is here.
@@ -103,8 +108,9 @@ enum class PartResult { Ok, Damaged, Full, Failed, NotMoved, Ask, Left };
 // bForeignToo: the player said yes to a patch that is not the original.
 PartResult FinishPart(const std::string& sDataDir, int nFile, bool bForeignToo = false);
 // Once before anything goes on with it: cuts the part back to what was synced, finishes one that is complete, and
-// removes one that nobody will go on with.
-void TidyPart(const std::string& sDataDir, int nFile);
+// removes one that nobody will go on with. bForeignToo as in FinishPart: always for a mod's own folder (IncomingDir), as
+// there a finished patch would otherwise stay a part after a crash; never for the originals.
+void TidyPart(const std::string& sDataDir, int nFile, bool bForeignToo = false);
 
 // What there is to do about a file of this size and time.
 struct FilePlan {
@@ -185,5 +191,28 @@ constexpr size_t kMaxHead = 8192;
 int HeadLength(const char* pData, size_t nSize);
 // 0, or the status code to refuse the request with.
 int ParseRequest(const char* pData, size_t nHead, Request* ptRequest);
+
+// ---- the server's part for mods (PhoneSetupServerMods.cpp) ---- called by the server on its own thread; the protocol
+// is in PhoneSetup.h. None of these writes; for AddMod's writes the server takes g_tDataFolder for each step.
+
+constexpr int64_t kMaxModList = 65536;  // the body of /api/mod/begin
+
+// The game that g=<id> of a request names, "" for Diablo II.
+struct RequestedGame {
+    std::string sSaveDir;
+    std::string sBackupDir;
+    BackupLabel tLabel;
+    bool bHasLimits = false;  // false: "playfirst"
+    SaveLimits tLimits;
+};
+// False: no id, or no mod that is installed. Without Config::sSharedDir there is only Diablo II.
+bool FindGame(const Config& tConfig, const std::string& sId, RequestedGame* ptGame);
+// The value of "games" in /api/status. It opens archives, so the server keeps it and asks again when a mod may have come
+// or gone: at its start, and at each change of the task.
+std::string GamesJson(const Config& tConfig);
+// The body of /api/mod/begin. False: it is not what the protocol says, or a "=" names no file of the list.
+bool ParseModList(const std::string& sBody, ModSource* ptSource, std::vector<int>* paSame);
+// The answer for a verdict that asks for something: "ini" or "compare". Empty for the others.
+std::string ModAskJson(const ModSource& tSource, const ModVerdict& tVerdict);
 
 }  // namespace PhoneSetup

@@ -2,6 +2,7 @@
 // The platform walks the folder and opens the files (Android: FolderJob.java); this decides everything and writes.
 #pragma once
 
+#include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
 
 #include <mutex>
@@ -48,6 +49,12 @@ enum class FolderState {
     Stopped,     // by Cancel: this run is over
     Ready,
     ForeignPatch,  // the folder's Patch_D2.mpq is not the original: only with the player's yes
+    // Only in a run for a mod; Idle, Looking, NoSpace, BadFile, Unreadable and Stopped are in both.
+    ModCopying,
+    ModFound,      // all of it is in .new, and the run is done: the screen asks for the name (LookAtIncoming)
+    ModWindows,
+    ModNotYet,
+    ModNone,       // no mod in there
 };
 
 struct FolderStatus : Words {
@@ -102,6 +109,21 @@ public:
     // ImportCharacter. False: the run is over.
     bool Import(int nRun, const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
                 const std::vector<SaveFile>& aFiles, bool bReplace, ImportResult* peResult);
+
+    // ---- a mod ---- a run whose Config::eTask is AddMod; sSharedDir is set then
+    // The order is Start, Look, Judge until it is settled, Begin(nRun, true), then Next and Copy to the end as for the
+    // originals. The files go to IncomingDir. A single file from the picker is a list of one entry with an empty sDir.
+    // Look keeps the list and stays at Looking. Files gives the entries of the archives that are taken, -1 for the
+    // others, once Judge is settled. Saves is empty: a mod's characters come by the PC. AcceptPatch and KeepPatch do
+    // nothing. After the last file Next returns -1 and has done FinishIncoming: ModFound, ModNone, BadFile or NoSpace.
+    //
+    // One round of JudgeMod, on the run's worker. sFolder: the picked folder's name, "" for a single file. nIni and
+    // sIni: the entry that ReadIni asked for and its text, -1 and "" before that. aSame: the entries found the same, of
+    // all rounds. *ptVerdict: ReadIni and Compare ask for another round, with entries of Look's list; Take has called
+    // StartIncoming, and Begin comes next; the rest have set the state and its words. False: the run is over, or .new
+    // could not be made and the state says so.
+    bool Judge(int nRun, const std::string& sFolder, int nIni, const std::string& sIni, const std::vector<int>& aSame,
+               ModVerdict* ptVerdict);
 
 private:
     struct Run;

@@ -1221,7 +1221,8 @@ void TestPatchKept() {
             CHECK_IS(t.tCopy.GetStatus().bKeptPatch, sForeign.size() != 2008);
             if (t.tCopy.GetStatus().bKeptPatch) {
                 CHECK_IS(t.tCopy.GetStatus().sNote,
-                         "The Patch_D2.mpq in that folder is not the original, so the one on this phone was kept.");
+                         "The Patch_D2.mpq in that folder is not the original, so the one on this phone was kept. To play the "
+                         "mod, use “Add a mod”.");
             }
             // What was left from before, whole or not, does not get past it either, not even with a yes.
             for (const size_t nHave : {sForeign.size(), size_t(1500)}) {

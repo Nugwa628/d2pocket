@@ -436,6 +436,11 @@ FolderStatus FolderCopy::Run::MakeStatus() const {
             tNew.sNote = tNew.bKeptPatch ? kKeptPatch : "";
             break;
         case FolderState::ForeignPatch: SayForeignPatch(&tNew); break;
+        case FolderState::ModCopying:
+        case FolderState::ModFound:
+        case FolderState::ModWindows:
+        case FolderState::ModNotYet:
+        case FolderState::ModNone: break;
     }
     return tNew;
 }
@@ -934,6 +939,12 @@ bool FolderCopy::Import(int nRun, const std::string& sSaveDir, const std::string
     return pRun && Write(*pRun, [&] {
         *peResult = ImportCharacter(sSaveDir, sBackupDir, sName, aFiles, bReplace);
     });
+}
+
+// A stub, W3's to fill: no run is for a mod yet.
+bool FolderCopy::Judge(int /*nRun*/, const std::string& /*sFolder*/, int /*nIni*/, const std::string& /*sIni*/,
+                       const std::vector<int>& /*aSame*/, ModVerdict* /*ptVerdict*/) {
+    return false;
 }
 
 }  // namespace PhoneSetup

@@ -47,12 +47,7 @@ const char* const kOldSuffix = ".d2pold";
 const char* const kClasses[] = {"Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin"};
 constexpr uint32_t kClassCount = 7;
 
-// The rows of 1.14d's skills.txt: nTxtSkillsCount in the running game.
-constexpr uint32_t kSkillCount = 357;
 constexpr uint32_t kClassSkills = 30;
-
-// The pictures in MaxiMap, Act2Map, Act4Map and ExTnMap: nAutoMapDC6FrameCount in the running game.
-constexpr uint32_t kMapCells[] = {1499, 40, 4, 6};
 
 bool IsLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
@@ -79,11 +74,11 @@ uint32_t SaveChecksum(const std::string& sData) {
 }
 
 // The game stops with an error at a skill it does not have. A hotkey can be empty, as can a hand of the second set.
-bool SkillsAreSafe(const std::string& sData) {
+bool SkillsAreSafe(const std::string& sData, const SaveLimits& tLimits) {
     for (size_t nAt = 0x38; nAt < 0x88; nAt += 4) {
         bool bInHand = nAt == 0x78 || nAt == 0x7C;
         uint32_t nSkill = U16(sData, nAt);
-        if ((nSkill & 0xFFF) >= kSkillCount && (nSkill != 0xFFFF || bInHand)) {
+        if ((nSkill & 0xFFF) >= tLimits.nSkillCount && (nSkill != 0xFFFF || bInHand)) {
             return false;
         }
     }
@@ -91,7 +86,8 @@ bool SkillsAreSafe(const std::string& sData) {
 }
 
 // As ParseHeaderAndCreateUnit does, and OldSaveGameLoadingPart before 0x5C, where no size or checksum is kept.
-bool ReadSaveHeader(const std::string& sData, const std::string& sName, SaveHeader* ptHeader) {
+bool ReadSaveHeader(const std::string& sData, const std::string& sName, const SaveLimits& tLimits,
+                    SaveHeader* ptHeader) {
     if (sData.size() < 0x82 || sData.size() > kMaxD2s || U32(sData, 0) != 0xAA55AA55) {
         return false;
     }
@@ -108,7 +104,7 @@ bool ReadSaveHeader(const std::string& sData, const std::string& sName, SaveHead
         ptHeader->nLevel = (int)U8(sData, 0x2B);
         // A character that never played is a header and no more.
         bool bWhole = (nStatus & 1) ? sData.size() == 0x14F : U8(sData, 0x2A) == kClassSkills;
-        if (!bWhole || !SkillsAreSafe(sData)) {
+        if (!bWhole || !SkillsAreSafe(sData, tLimits)) {
             return false;
         }
     } else if (nVersion >= 0x47 && nVersion < 0x5C) {
@@ -119,7 +115,7 @@ bool ReadSaveHeader(const std::string& sData, const std::string& sName, SaveHead
         // Not looked at in a character that never played. A skill is a byte here, and only 0xFF is none of the game's.
         uint32_t nPlace = U8(sData, 0x58);
         bool bPlaceOk = (nPlace & 0xF) < 5 && nPlace >> 4 < 3;
-        bool bSkillsOk = U16(sData, 0x1C) <= kSkillCount && U16(sData, 0x1E) <= 0x10 && U8(sData, 0x56) != 0xFF &&
+        bool bSkillsOk = U16(sData, 0x1C) <= tLimits.nSkillCount && U16(sData, 0x1E) <= 0x10 && U8(sData, 0x56) != 0xFF &&
                          U8(sData, 0x57) != 0xFF;
         if (U16(sData, 0x20) != 0x82 || !((bPlaceOk && bSkillsOk) || (nStatus & 1))) {
             return false;
@@ -130,7 +126,7 @@ bool ReadSaveHeader(const std::string& sData, const std::string& sName, SaveHead
     ptHeader->bHardcore = (nStatus & 4) != 0;
     // The last two classes are the expansion's: without its mark the game throws them out while loading.
     bool bClassOk = ptHeader->nClass < ((nStatus & 0x20) ? kClassCount : kClassCount - 2);
-    if (!bClassOk || ptHeader->nLevel < 1 || ptHeader->nLevel > 99) {
+    if (!bClassOk || ptHeader->nLevel < 1 || ptHeader->nLevel > tLimits.nMaxLevel) {
         return false;
     }
     std::string sInside = sData.substr(nNameAt, 15);
@@ -157,10 +153,12 @@ bool MapListIsSafe(const std::string& sData) {
 }
 
 // The towns with a map of their own, by their layer in 1.14d's levels.txt: Lut Gholein, the Fortress, Harrogath.
-uint32_t TownMapCells(uint32_t nLayer) { return kMapCells[nLayer == 27 ? 1 : nLayer == 77 ? 2 : nLayer == 79 ? 3 : 0]; }
+uint32_t TownMapCells(uint32_t nLayer, const SaveLimits& tLimits) {
+    return tLimits.aMapCells[nLayer == 27 ? 1 : nLayer == 77 ? 2 : nLayer == 79 ? 3 : 0];
+}
 
 // A .ma0 to .ma3 holds a chain of records for each of 100 layers. The game stops with an error at one that is cut off.
-bool MapIsSafe(const std::string& sData) {
+bool MapIsSafe(const std::string& sData, const SaveLimits& tLimits) {
     if (sData.size() < 400) {
         return true;
     }
@@ -186,7 +184,7 @@ bool MapIsSafe(const std::string& sData) {
                 }
                 nLeft -= nSize;
                 // Only the fourth part is drawn from the town's own pictures.
-                uint32_t nCells = i == 3 ? TownMapCells(nLayer) : kMapCells[0];
+                uint32_t nCells = i == 3 ? TownMapCells(nLayer, tLimits) : tLimits.aMapCells[0];
                 for (size_t nEnd = nCellAt + nSize; nCellAt < nEnd; nCellAt += 6) {
                     if (U16(sData, nCellAt) >= nCells) {
                         return false;
@@ -517,7 +515,7 @@ bool IsCharacterName(const std::string& sName) {
     return true;
 }
 
-std::vector<Character> ListCharacters(const std::string& sSaveDir) {
+std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLimits& tLimits) {
     std::vector<Character> aCharacters;
     Fd tDir(OpenFolder(sSaveDir));
     std::vector<Entry> aEntries;
@@ -529,7 +527,7 @@ std::vector<Character> ListCharacters(const std::string& sSaveDir) {
         struct stat tStat;
         SaveHeader tHeader;
         if (tEntry.nType != kD2s || !ReadRegular(tDir.Get(), tEntry.sFile, kMaxD2s, &sData, &tStat) ||
-            !ReadSaveHeader(sData, tEntry.sName, &tHeader)) {
+            !ReadSaveHeader(sData, tEntry.sName, tLimits, &tHeader)) {
             continue;
         }
         Character tCharacter;
@@ -543,7 +541,8 @@ std::vector<Character> ListCharacters(const std::string& sSaveDir) {
     return aCharacters;
 }
 
-bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip) {
+// W1: the label is not written yet.
+bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* /*ptLabel*/) {
     psZip->clear();
     std::vector<Entry> aEntries;
     Fd tDir(OpenFolder(sSaveDir));
@@ -614,7 +613,7 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
 }
 
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
-                             const std::vector<SaveFile>& aFiles, bool bReplace) {
+                             const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits) {
     if (!IsCharacterName(sName)) {
         return ImportResult::BadSave;
     }
@@ -632,14 +631,14 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
         apNew[nType] = &tFile.sData;
         bool bSafe = nType == kKey   ? KeysAreSafe(tFile.sData)
                      : nType == kMap ? MapListIsSafe(tFile.sData)
-                     : nType != kD2s ? MapIsSafe(tFile.sData)
+                     : nType != kD2s ? MapIsSafe(tFile.sData, tLimits)
                                      : true;
         if (!bSafe) {
             return ImportResult::BadSave;
         }
     }
     SaveHeader tHeader;
-    if (!apNew[kD2s] || !ReadSaveHeader(*apNew[kD2s], sName, &tHeader)) {
+    if (!apNew[kD2s] || !ReadSaveHeader(*apNew[kD2s], sName, tLimits, &tHeader)) {
         return ImportResult::BadSave;
     }
 

@@ -1,6 +1,7 @@
 // The words that the PC's way (PhoneSetupServer.cpp) and the folder's way (PhoneSetupFolder.cpp) have in common.
 #pragma once
 
+#include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
 
 namespace PhoneSetup {
@@ -24,5 +25,17 @@ void SayForeignPatch(Words* ptWords);
 extern const char* const kKeptPatch;  // the note when the phone kept its original
 // nCurrent: the file that comes, -1 for none. bQuiet: nothing has come in for a while.
 void SayCopying(From eFrom, int nCurrent, int64_t nBytes, int64_t nTotalBytes, bool bQuiet, Words* ptWords);
+
+// ---- mods ---- the texts with several lines have \n between them
+void SayModWaiting(Status* ptStatus);  // the title and the steps
+void SayModCopying(From eFrom, int nCurrent, int64_t nBytes, int64_t nTotalBytes, bool bQuiet, Words* ptWords);
+void SayModFound(const IncomingMod& tMod, Words* ptWords);
+// For Windows, NotYet and Nothing, and for FinishIncoming's NothingLeft with a new ModVerdict.
+void SayModRefused(From eFrom, const ModVerdict& tVerdict, Words* ptWords);
+const char* ModNameProblem(ModName eName);     // "" for Ok
+const char* ModAddProblem(ModResult eResult);  // the same; for BadName ModNameProblem knows more
+extern const char* const kTooManyFiles;        // the page, at 413
+extern const char* const kPlayModFirst;        // an import before the mod's limits are known
+extern const char* const kNameOnPhone;         // the page, at ModFound
 
 }  // namespace PhoneSetup

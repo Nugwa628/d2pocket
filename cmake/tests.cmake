@@ -74,7 +74,9 @@ function(d2_add_layer_tests)
             "${_setup_dir}/PhoneSetupFiles.cpp"
             "${_setup_dir}/PhoneSetupPage.cpp"
             "${_setup_dir}/PhoneSetupSaves.cpp"
-            "${_setup_dir}/PhoneSetupWords.cpp")
+            "${_setup_dir}/PhoneSetupWords.cpp"
+            "${_setup_dir}/PhoneSetupServerMods.cpp"
+            "${_setup_dir}/ModLibrary.cpp")
         if(EXISTS "${_setup_dir}/Tests/PhoneSetupSavesTest.cpp")
             target_sources(d2_phone_setup_test PRIVATE "${_setup_dir}/Tests/PhoneSetupSavesTest.cpp")
             target_compile_definitions(d2_phone_setup_test PRIVATE D2_PHONE_SETUP_SAVES_TEST=1)
@@ -89,14 +91,36 @@ function(d2_add_layer_tests)
             "${_setup_dir}/PhoneSetupFiles.cpp"
             "${_setup_dir}/PhoneSetupPage.cpp"
             "${_setup_dir}/PhoneSetupSaves.cpp"
-            "${_setup_dir}/PhoneSetupWords.cpp")
+            "${_setup_dir}/PhoneSetupWords.cpp"
+            "${_setup_dir}/PhoneSetupServerMods.cpp"
+            "${_setup_dir}/ModLibrary.cpp")
         d2_win32posix_setup(d2_phone_setup_folder_test)
         target_link_libraries(d2_phone_setup_folder_test PRIVATE Threads::Threads)
+        # d2_mod_library_test  the mods on the phone (ModLibrary.h), and the words for them.
+        add_executable(d2_mod_library_test EXCLUDE_FROM_ALL
+            "${_setup_dir}/Tests/ModLibraryTest.cpp"
+            "${_setup_dir}/ModLibrary.cpp"
+            "${_setup_dir}/PhoneSetupFiles.cpp"
+            "${_setup_dir}/PhoneSetupSaves.cpp"
+            "${_setup_dir}/PhoneSetupWords.cpp")
+        d2_win32posix_setup(d2_mod_library_test)
+        target_link_libraries(d2_mod_library_test PRIVATE Threads::Threads)
+        # With SDL3 the d2_mpqdir_test also asks POSIX_LocateGameData whether a mod may start.
+        if(TARGET d2_mpqdir_test AND TARGET SDL3::SDL3)
+            target_sources(d2_mpqdir_test PRIVATE
+                "${_setup_dir}/GameData.cpp"
+                "${_setup_dir}/Phone.cpp"
+                "${_setup_dir}/ModLibrary.cpp"
+                "${_setup_dir}/PhoneSetupFiles.cpp"
+                "${_setup_dir}/PhoneSetupSaves.cpp")
+            target_compile_definitions(d2_mpqdir_test PRIVATE D2_MPQDIR_TEST_GAMEDATA=1)
+            target_link_libraries(d2_mpqdir_test PRIVATE SDL3::SDL3)
+        endif()
     endif()
     foreach(_t d2_win32posix_test d2_win32posix_crt_test d2_mpqdir_test d2_smem_test d2_fogmem_test
                d2_scomp_test d2_unicode_format_test d2_sockets_test d2_directsound_test d2_uni_test
                d2_user_test d2_pad_test d2_phone_setup_test
-               d2_phone_setup_folder_test)
+               d2_phone_setup_folder_test d2_mod_library_test)
         if(TARGET ${_t})
             d2_add_test(${_t} ${_t})
         endif()

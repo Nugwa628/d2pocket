@@ -1,0 +1,55 @@
+// What the game and the app around it tell each other on a phone: the title menu's way to the mods and files, a character
+// that was refused, and what a mod's state.ini and moved.ini record (ModLibrary.h). For D2Launch, D2Client and D2Game,
+// so with no header of the host's in it.
+//
+// Every call but NoteLoading is for the game's main thread. All of them return at once and none fails: what can't be
+// written is left out. The Note calls that write do so for a mod alone (ModId() is not empty); Diablo II's own start
+// touches no file of a mod, NotePlayed's games.ini excepted.
+#pragma once
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+
+#include <stddef.h>
+#include <stdint.h>
+
+namespace Phone {
+
+// ---- the title menu (MainMenus.cpp) ----
+
+// Whether the app has pages for mods and files, and the title menu buttons for them. On Android, and anywhere with
+// D2_PHONE_MENU=1 in the environment, for tests. False gives the menu of the PC. The same for the whole process.
+bool HasLibrary();
+enum class Page { Mods = 0, Files = 1 };
+// Leaves the game for that page. Android: calls the static D2PocketActivity.openLibrary(int page), which ends this
+// process. Elsewhere it writes one line to stderr, "phone: open mods" or "phone: open files", for the tests, and returns.
+void Open(Page ePage);
+
+// ---- a character that was refused ----
+
+// From the client's handler of packet 0xB4 in a single player game: keeps the reason for the next title menu.
+void NoteRefused(int nReason);
+// From the title menu, before its early return: true once after each NoteRefused, with the reason. 3: another game's.
+bool TakeRefused(int* pnReason);
+
+// ---- the start ----
+
+// From POSIX_LocateGameData, once, when the game is going to start: writes games.ini (NotePlayed) and Starting=1.
+void NoteStarting();
+// From the title menu, each time it comes up: writes Starting=0, the first time only.
+void NoteMenu();
+// From the first frame in the world, when the tables are loaded: writes them into state.ini unless they are there.
+// anMapCells: the pictures in MaxiMap, Act2Map, Act4Map and ExTnMap.
+void NoteLimits(uint32_t nSkillCount, const uint32_t (&anMapCells)[4], int nMaxLevel);
+
+// ---- characters from the separate app ----
+
+// From where the game reads a character's .d2s, before anything can save it; from any thread. Keeps the name and the
+// CRC-32 of these bytes for NoteOpened. szName: without the ending.
+void NoteLoading(const char* szName, const void* pData, size_t nSize);
+// From the first live frame in the world, Input::Frame: writes Opened=1 for what NoteLoading kept (MarkOpened), once
+// for each loading.
+void NoteOpened();
+
+}  // namespace Phone
+
+#endif  // !defined(_WIN32) && D2_BACKEND_POSIX

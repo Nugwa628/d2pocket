@@ -379,6 +379,45 @@ void TestContents() {
     }
 }
 
+// A character of a mod: Diablo II's limits refuse it, and the mod's own take it, but no more than that.
+void TestLimits() {
+    SaveLimits tMod;
+    tMod.nSkillCount = 700;
+    tMod.nMaxLevel = 105;
+    tMod.aMapCells = {{1600, 50, 14, 16}};
+    const std::string sNew = MakeD2s("Hero");
+    struct {
+        std::string sWhat;
+        std::string sInside, sOutside;
+        std::string sMapInside, sMapOutside;
+    } const aCases[] = {
+        {"skill 614", Change(sNew, 0x38, 614, 2), Change(sNew, 0x38, 700, 2), "", ""},
+        {"level 105", MakeD2s("Hero", 1, 105), MakeD2s("Hero", 1, 106), "", ""},
+        {"floor 1599", sNew, sNew, MakeCell(1599), MakeCell(1600)},
+        {"town 49 in Lut Gholein", sNew, sNew, MakeCell(49, 27, 3, 1), MakeCell(50, 27, 3, 1)},
+        {"town 13 in the Fortress", sNew, sNew, MakeCell(13, 77, 3, 2), MakeCell(14, 77, 3, 2)},
+        {"town 15 in Harrogath", sNew, sNew, MakeCell(15, 79, 3, 3), MakeCell(16, 79, 3, 3)},
+    };
+    auto Try = [](const std::string& sD2s, const std::string& sMap, const SaveLimits& tLimits) {
+        Fresh();
+        std::vector<SaveFile> aFiles = {{"d2s", sD2s}};
+        if (!sMap.empty()) {
+            aFiles.push_back({"ma0", sMap});
+        }
+        const ImportResult eResult = ImportCharacter(g_sSaves, g_sBackups, "Hero", aFiles, false, tLimits);
+        CHECK(ListCharacters(g_sSaves, tLimits).size() == (eResult == ImportResult::Saved ? 1u : 0u));
+        return eResult;
+    };
+    for (const auto& t : aCases) {
+        CHECK_FOR(Try(t.sInside, t.sMapInside, SaveLimits()) == ImportResult::BadSave, t.sWhat);
+        CHECK_FOR(Try(t.sOutside, t.sMapOutside, tMod) == ImportResult::BadSave, t.sWhat);
+        CHECK_FOR(Try(t.sInside, t.sMapInside, tMod) == ImportResult::Saved, t.sWhat);
+    }
+    Fresh();
+    WriteFile(g_sSaves + "/Hero.d2s", MakeD2s("Hero", 1, 105));
+    CHECK(ListCharacters(g_sSaves).empty() && ListCharacters(g_sSaves, tMod).size() == 1);
+}
+
 void TestImport() {
     // Everything the game writes, in a folder that is not there yet.
     Fresh();
@@ -673,6 +712,7 @@ int PhoneSetupSavesTests() {
     TestNames();
     TestRefusals();
     TestContents();
+    TestLimits();
     TestImport();
     TestReplace();
     TestLinks();

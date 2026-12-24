@@ -8,10 +8,12 @@
 //
 //   PhoneSetupFiles.cpp   the list of names, the archive check, part files
 //   PhoneSetupServer.cpp  the HTTP server, the PIN and the token, the state
+//   PhoneSetupServerMods.cpp  what the server says and takes for mods
 //   PhoneSetupSaves.cpp   the characters: list, backup, import
 //   PhoneSetupPage.cpp    the page
 //   PhoneSetupWords.cpp   the words that both ways share
 //   PhoneSetupFolder.cpp  the copy from a folder on the phone
+//   ModLibrary.cpp        the mods on the phone (ModLibrary.h)
 //
 // ---- The protocol ----
 // HTTP/1.1, Content-Length bodies only. Every answer except the page and the backup is JSON; an error is
@@ -54,10 +56,41 @@
 //                   in that order; one of them is the d2s. 200 {"saved":"<name>","kept":true}; kept: the old
 //                   character was moved to the backup folder. 409 {"error":"exists"} when r is 0 and there is one.
 //                   422 {"error":"badsave"}. 507 {"error":"space"}.
+//
+// ---- The protocol for mods ----
+// GET  /api/status  has also "task":"game|mod", the states "modwaiting|modcopying|modfound|modwindows|modnotyet|modnone",
+//                   and "games":[{"id":"","name":"Diablo II","characters":5,"patch":""},
+//                                {"id":"median-xl-2012","name":"Median XL 2012","characters":2,"patch":"<PatchSha>"}]
+//                   with Diablo II first, and of the mods those that are installed. characters counts the .d2s files.
+// POST /api/task?t=mod|game  200 {"task":"mod"}. Ends what was asked or said before, as Cancel does; what came in stays.
+//                   409 {"error":"busy"} while a file is being written. The task that is set already: 200, and no change.
+// POST /api/mod/begin  Only in the task mod, else 409 {"error":"task"}. At most kMaxModList bytes, else 413
+//                   {"error":"toomany"} (kTooManyFiles). Lines, each ending in \n, in this order:
+//                     <path>\t<size>\t<modified, ms>    each .mpq, .dll, .exe, .zip and D2SE_SETUP.ini; ModFile::sPath
+//                     <path of a loose data folder>/\t0\t0
+//                     =<path>                           a file from the list that was found the same, in any round so far
+//                   then, when the text of a D2SE_SETUP.ini was asked for: an empty line, its <path>, and its bytes.
+//                   200, one of:
+//                   {"ini":"<path>"}  send the same again with the text of this one; nothing after its path when it
+//                     can't be read
+//                   {"compare":[{"path":"","tail":n,"crc":c}]}  send the same again with "=<path>" for each file whose
+//                     last tail bytes have this CRC-32
+//                   {"state":"modcopying|modfound|modwindows|modnotyet|modnone","title":"","text":"","note":"",
+//                    "files":[{"path":"","name":"patch_d2","skip":false,"offset":n,"tail":t,"crc":c}]}
+//                     files only with modcopying and modfound; skip, offset, tail and crc as in /api/begin.
+//                   507 {"error":"space","need":n,"free":n}. 400 {"error":"request"}.
+// POST /api/mod/chunk?f=<name>&o=<offset>  As /api/chunk, without "foreign"; f is a name of kFiles. 409 {"error":"task"}.
+//                   After the last file the state is modfound, or modnone when nothing is left of the mod.
+// GET  /api/characters, GET /api/backup, POST /api/character  take g=<id>, after the other parameters; none means Diablo
+//                   II. 404 {"error":"game"}: there is no such mod installed. The list has also "files":n, the number of
+//                   .d2s files, known or not. A backup's file name begins with the game's name.
+//                   409 {"error":"playfirst"} for a character: the mod's limits are not known yet (kPlayModFirst).
+// Every string from the disk goes out as JSON, and no path from a request is ever used on the phone.
 #pragma once
 
 #include <stdint.h>
 
+#include <array>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -107,18 +140,46 @@ struct SaveFile {
     std::string sData;
 };
 constexpr int64_t kMaxCharacterBody = 1LL << 20;
+constexpr int64_t kMaxBackup = 64LL << 20;  // the largest zip that is made or taken
+
+// What the game at hand has in its tables. The game stops with an error at a save that goes beyond them, so the importer
+// refuses it first. These are Diablo II 1.14d's; a mod's come from LimitsOf (ModLibrary.h).
+struct SaveLimits {
+    uint32_t nSkillCount = 357;                              // the rows of skills.txt
+    std::array<uint32_t, 4> aMapCells = {{1499, 40, 4, 6}};  // the pictures in MaxiMap, Act2Map, Act4Map and ExTnMap
+    int nMaxLevel = 99;
+};
+
+// "d2pocket.txt" in a backup: which game it is from. The last entry of the zip, UTF-8 lines ending in \n:
+//   App=<kBackupApp, or the id of the app that made it>
+//   Game=<name for the player>
+//   PatchSha=<64 small hex digits; empty for Diablo II>
+//   Characters=<number of .d2s files in the zip>
+//   File=<name in the zip> <size> <CRC-32, 8 small hex digits>      for each other entry
+// A reader skips lines that it does not know.
+struct BackupLabel {
+    std::string sApp;
+    std::string sGame;
+    std::string sPatchSha;
+};
+constexpr const char* kBackupLabelFile = "d2pocket.txt";
+constexpr const char* kBackupApp = "com.d2pocket.app";
 
 enum class ImportResult { Saved, SavedAndKept, Exists, BadSave, NoSpace, Failed };
 
 // Letters, digits, - and _, at most 15, a letter or digit first: every name the game makes, and safe in a path.
 bool IsCharacterName(const std::string& sName);
-std::vector<Character> ListCharacters(const std::string& sSaveDir);
-// All the characters' files as one zip. False when they can't be read or come to more than nMaxBytes.
-bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip);
+// The characters that the game with these limits can open; one it can't is left out.
+std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLimits& tLimits = SaveLimits());
+// All the characters' files as one zip, also of those that ListCharacters leaves out. False when they can't be read or
+// come to more than nMaxBytes. ptLabel: goes in as kBackupLabelFile and counts too; without one the zip has no label.
+bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel = nullptr);
 // Puts a character in the save folder. One that is there already is left alone unless bReplace; then all its
-// files go to a new folder under sBackupDir first.
+// files go to a new folder under sBackupDir first. BadSave for one that goes beyond the limits. With a mod's folders its
+// own limits have to be given: the default is Diablo II's.
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
-                             const std::vector<SaveFile>& aFiles, bool bReplace);
+                             const std::vector<SaveFile>& aFiles, bool bReplace,
+                             const SaveLimits& tLimits = SaveLimits());
 
 // ---- the page (PhoneSetupPage.cpp) ----
 
@@ -126,6 +187,9 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
 extern const char* const kPage;
 
 // ---- the server (PhoneSetupServer.cpp) ----
+
+// What the files that come in are for: the originals, or a mod (ModLibrary.h).
+enum class Task { Game, AddMod };
 
 enum class State {
     Stopped,     // not started, or stopped in the background: Start again
@@ -138,6 +202,13 @@ enum class State {
     Ready,       // everything came
     Locked,      // too many wrong PINs: nothing listens until the next Start
     ForeignPatch,  // the PC's Patch_D2.mpq is not the original; the player answers on the PC
+    // Only in Task::AddMod, which has Copying's, Missing's and Ready's place taken by these; NoSpace and BadFile stay.
+    ModWaiting,  // address and PIN, and what to send
+    ModCopying,
+    ModFound,    // all of it is in .new; the phone asks for the name (LookAtIncoming)
+    ModWindows,  // it needs a program of its own
+    ModNotYet,   // a kind that is not supported yet
+    ModNone,     // no mod in what was sent
 };
 
 // The words for a state; empty where the screen has none.
@@ -151,6 +222,7 @@ struct Words {
 
 struct Status : Words {
     State eState = State::Stopped;
+    Task eTask = Task::Game;
     bool bHaveAll = false;      // the game can start
     std::string aSteps[3];      // Waiting
     std::string sAddress;       // "<address>:8080"
@@ -165,6 +237,10 @@ struct Config {
     std::string sDataDir;       // the .mpq files
     std::string sSaveDir;       // the game's save folder
     std::string sBackupDir;     // replaced characters
+    // The app's own "Diablo II" folder, with the mods' other halves (ModPlace). Empty: there are no mods, and AddMod
+    // can't be the task.
+    std::string sSharedDir;
+    Task eTask = Task::Game;    // the first one; Server::SetTask changes it
     // For tests. Empty: the local network's address, looked up again as networks come and go.
     std::string sAddress;
     int nPort = 8080;           // the next free one of ten; 0 for any
@@ -185,6 +261,10 @@ public:
     void SetForeground(bool bForeground);
     void Cancel();          // from Copying to Waiting; what came in stays, to go on from
     void SendAgain();       // from Missing, NoSpace, BadFile, ForeignPatch or Ready to Waiting
+    // The phone's change of task, with the PIN and the session as they are; the page's is POST /api/task. Returns at
+    // once, and GetStatus says when it is done. It does nothing while a file is being written, or for the task that is
+    // set already. AddMod goes to ModWaiting, or to ModFound when that is what .new is; Game goes to Waiting.
+    void SetTask(Task eTask);
     Status GetStatus();
 
 private:

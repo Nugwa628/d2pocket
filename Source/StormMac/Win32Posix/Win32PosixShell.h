@@ -48,11 +48,12 @@ void POSIX_WriteBacktrace(POSIX_LINEPROC pfnLine, void* pContext, int nSkipFrame
 // Finds the player's game data before the game starts (GameData.cpp): nonzero when the MPQ
 // directory holds d2data.mpq, if need be after asking for the folder with the native folder
 // picker (the choice is kept for the next launch); 0 when the player cancelled, after a message
-// box saying the files of their own Diablo II install are needed.
+// box saying the files of their own Diablo II install are needed. With a mod chosen (D2_MOD) that is
+// not installed whole, a message box says so and it returns 0: the originals never run on a mod's saves.
 int POSIX_LocateGameData(void);
 
 // ---- the layer's settings ----
-// The Windows path of Win32Posix.ini in the install directory, the layer's own settings for
+// The Windows path of Win32Posix.ini in the shared directory (the same for every mod), the layer's own settings for
 // GetPrivateProfileStringA and WritePrivateProfileStringA: [Paths] MpqDir (the game folder the
 // player picked), [Mac] CmdAsCtrl (Command acts as the game's Ctrl, 1 by default), and [Window]
 // Display, X, Y (where the game's window was last, on which display) and Fullscreen (the

@@ -513,16 +513,29 @@ void DropPart(const std::string& sDataDir, int nFile) {
     unlink((InfoPath(sDataDir, nFile) + kNewSuffix).c_str());
 }
 
-bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTail, uint32_t* pnCrc) {
+static bool TailBefore(int nFd, int64_t nOffset, int* pnTail, uint32_t* pnCrc) {
     const int nTail = static_cast<int>(std::min<int64_t>(nOffset, kMaxTail));
     std::vector<char> aTail(static_cast<size_t>(nTail));
-    const Fd tFd(OpenFile(PartPath(sDataDir, nFile), O_RDONLY | O_NOFOLLOW));
-    if (tFd.n < 0 || !ReadAt(tFd.n, nOffset - nTail, aTail.data(), aTail.size())) {
+    if (nFd < 0 || !ReadAt(nFd, nOffset - nTail, aTail.data(), aTail.size())) {
         return false;
     }
     *pnTail = nTail;
     *pnCrc = Crc32(0, aTail.data(), aTail.size());
     return true;
+}
+
+bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTail, uint32_t* pnCrc) {
+    const Fd tFd(OpenFile(PartPath(sDataDir, nFile), O_RDONLY | O_NOFOLLOW));
+    return TailBefore(tFd.n, nOffset, pnTail, pnCrc);
+}
+
+bool ArchiveTail(const std::string& sDataDir, int nFile, int64_t* pnSize, int* pnTail, uint32_t* pnCrc) {
+    const std::string sPath = FindSpelling(sDataDir, ListFolder(sDataDir), nFile);
+    if (sPath.empty() || CheckArchive(sPath, pnSize) != FileState::Whole) {
+        return false;
+    }
+    const Fd tFd(OpenFile(sPath, O_RDONLY | O_NONBLOCK));
+    return TailBefore(tFd.n, *pnSize, pnTail, pnCrc);
 }
 
 // Whether the whole part holds the same bytes as the file that is in place.
@@ -579,7 +592,7 @@ PartResult FinishPart(const std::string& sDataDir, int nFile, bool bForeignToo) 
     return PartResult::Ok;
 }
 
-void TidyPart(const std::string& sDataDir, int nFile) {
+void TidyPart(const std::string& sDataDir, int nFile, bool bForeignToo) {
     Part tPart;
     struct stat tStat;
     if (!FindPart(sDataDir, nFile, &tPart) || lstat(PartPath(sDataDir, nFile).c_str(), &tStat) != 0 ||
@@ -592,7 +605,7 @@ void TidyPart(const std::string& sDataDir, int nFile) {
             DropPart(sDataDir, nFile);
         }
     } else if (tPart.nHave == tPart.nSize) {
-        FinishPart(sDataDir, nFile);
+        FinishPart(sDataDir, nFile, bForeignToo);
     }
 }
 

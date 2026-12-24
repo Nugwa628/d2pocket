@@ -36,7 +36,6 @@ namespace {
 constexpr size_t kMaxConnections = 24;
 constexpr size_t kMaxPerPeer = 8;
 constexpr int64_t kMaxSmallBody = 16384;
-constexpr int64_t kMaxBackup = 64LL << 20;
 constexpr size_t kBufferSize = 65536;
 
 constexpr int64_t kRequestMs = 10000;  // for all of the headers, and for all of a small body
@@ -577,6 +576,8 @@ struct Server::Impl {
     bool bStop = false;
     bool bCancel = false;
     bool bSendAgain = false;
+    bool bNewTask = false;
+    Task eNewTask = Task::Game;
     bool bForeground = true;
     int64_t nBackgroundMs = 0;
 
@@ -616,6 +617,7 @@ struct Server::Impl {
         int64_t nModifiedMs = 0;
         int64_t nGot = 0;
     };
+    Task eTask = Task::Game;
     State eState = State::Waiting;
     Job aJobs[kFileCount];
     bool bBegun = false;      // chunks are welcome
@@ -733,8 +735,25 @@ struct Server::Impl {
         }
         bBegun = false;
         bFoundNone = false;
-        eState = State::Waiting;
+        eState = eTask == Task::AddMod ? State::ModWaiting : State::Waiting;
         LookAtFiles();
+    }
+
+    bool IsWriting() const {
+        return std::any_of(aConnections.begin(), aConnections.end(), [](const std::unique_ptr<Connection>& p) {
+            return p->nFd >= 0 && p->ePhase == Phase::File;
+        });
+    }
+
+    // False while a file is being written.
+    bool ChangeTask(Task eNew) {
+        const bool bCan = eNew == Task::Game || !tConfig.sSharedDir.empty();
+        if (eNew == eTask || !bCan || IsWriting()) {
+            return eNew == eTask;
+        }
+        eTask = eNew;
+        BackToWaiting();
+        return true;
     }
 
     Answer NoSpace(int64_t nNeeded, int64_t nLeft) {
@@ -1497,6 +1516,7 @@ struct Server::Impl {
     Status MakeStatus() const {
         Status tNew;
         tNew.eState = eState;
+        tNew.eTask = eTask;
         tNew.bHaveAll = HaveAll();
         const bool bSomeHere = bPartsHere || std::any_of(std::begin(aHave), std::end(aHave), [](bool b) { return b; });
         for (const Job& tJob : aJobs) {
@@ -1515,7 +1535,9 @@ struct Server::Impl {
         }
         tNew.sPin = tPin.Locked() ? "" : tPin.Pin();
         tNew.sAddress = sAuthority;
-        if (nListener < 0 && (eState == State::Waiting || eState == State::Copying)) {
+        const bool bNeedsNetwork = eState == State::Waiting || eState == State::Copying || eState == State::ModWaiting ||
+                                   eState == State::ModCopying;
+        if (nListener < 0 && bNeedsNetwork) {
             tNew.eState = State::NoNetwork;
             tNew.sTitle = "No Wi-Fi";
             tNew.sText = "Connect this phone to the same Wi-Fi as your PC. This screen then goes on by itself.";
@@ -1548,6 +1570,7 @@ struct Server::Impl {
                 SayForeignPatch(&tNew);
                 tNew.sNote = "Answer on your PC.";
                 break;
+            case State::ModWaiting: SayModWaiting(&tNew); break;
             default:
                 tNew.sTitle = "Ready";
                 tNew.sNote = aJobs[kPatchFile].bKept ? kKeptPatch : "";
@@ -1598,7 +1621,8 @@ struct Server::Impl {
 
     // What the phone asked for. False: stop.
     bool Obey() {
-        bool bCancelNow, bAgainNow, bBackground;
+        bool bCancelNow, bAgainNow, bTaskNow, bBackground;
+        Task eTaskNow;
         int64_t nSince;
         {
             const std::lock_guard<std::mutex> tGuard(tLock);
@@ -1607,7 +1631,9 @@ struct Server::Impl {
             }
             bCancelNow = bCancel;
             bAgainNow = bSendAgain;
-            bCancel = bSendAgain = false;
+            bTaskNow = bNewTask;
+            eTaskNow = eNewTask;
+            bCancel = bSendAgain = bNewTask = false;
             bBackground = !bForeground;
             nSince = nBackgroundMs;
         }
@@ -1623,6 +1649,9 @@ struct Server::Impl {
         if (bAgainNow && (eState == State::Missing || eState == State::NoSpace || eState == State::BadFile ||
                           eState == State::ForeignPatch || eState == State::Ready)) {
             BackToWaiting();
+        }
+        if (bTaskNow) {
+            ChangeTask(eTaskNow);
         }
         return true;
     }
@@ -1728,6 +1757,7 @@ bool Server::Start(const Config& tConfig) {
     mkdir(tConfig.sDataDir.c_str(), 0755);
     t.nNow = t.Now();
     t.LookAtFiles();
+    t.ChangeTask(tConfig.eTask);
     t.LookAtNetwork();
     t.Publish(t.MakeStatus());
     try {
@@ -1770,6 +1800,14 @@ void Server::Cancel() {
 void Server::SendAgain() {
     const auto pImpl = Get();
     pImpl->Tell([&] { pImpl->bSendAgain = true; });
+}
+
+void Server::SetTask(Task eTask) {
+    const auto pImpl = Get();
+    pImpl->Tell([&] {
+        pImpl->bNewTask = true;
+        pImpl->eNewTask = eTask;
+    });
 }
 
 Status Server::GetStatus() {

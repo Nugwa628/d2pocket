@@ -1895,6 +1895,29 @@ void TestPatchBadCopy() {
     }
 }
 
+void TestTask() {
+    Phone t;
+    t.PutAll();
+    t.tServer.SetTask(Task::AddMod);  // without a shared folder there are no mods
+    CHECK(!Soon([&] { return t.tServer.GetStatus().eTask == Task::AddMod; }) && t.Is(State::Waiting));
+    t.tConfig.sSharedDir = t.sDir + "/shared";
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(t.tServer.GetStatus().eTask == Task::Game);
+    t.Enter();
+    const std::string sPin = t.tServer.GetStatus().sPin;
+    t.tServer.SetTask(Task::AddMod);
+    CHECK(t.Is(State::ModWaiting));
+    Status s = t.tServer.GetStatus();
+    CHECK(s.eTask == Task::AddMod);
+    CHECK_IS(s.sTitle, "Add a mod");
+    CHECK_IS(s.aSteps[2], "Drag in the mod's folder or its patch_d2.mpq.");
+    CHECK_IS(t.Get("/api/status").nCode, 200);  // the session is as it was
+    t.tServer.SetTask(Task::Game);
+    CHECK(t.Is(State::Waiting) && t.tServer.GetStatus().eTask == Task::Game && t.tServer.GetStatus().sPin == sPin);
+    t.tConfig.eTask = Task::AddMod;
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(t.Is(State::ModWaiting) && !Exists(t.tConfig.sSharedDir));
+}
 void TestPatch() {
     const char* const szPart = "Patch_D2.mpq.part";
     const std::string sKeep = "{\"files\":[{\"name\":\"patch_d2\",\"skip\":true,\"kept\":true}]}";
@@ -1945,7 +1968,8 @@ void TestPatch() {
             CHECK_IS(t.Send(sz, sLine).sBody, sKeep);
             CHECK(t.Is(State::Ready));
             CHECK_IS(t.tServer.GetStatus().sNote,
-                     "The Patch_D2.mpq in that folder is not the original, so the one on this phone was kept.");
+                     "The Patch_D2.mpq in that folder is not the original, so the one on this phone was kept. To play the "
+                     "mod, use “Add a mod”.");
             CHECK(!Exists(t.Data(szPart)) && ReadFile(t.Data("Patch_D2.mpq")) == OriginalPatch());
         }
         CHECK_IS(t.Send("/api/begin", t.Line("patch_d2", OriginalPatch())).nCode, 200);
@@ -2024,6 +2048,7 @@ struct {
     {"Background", TestBackground},
     {"Network", TestNetwork},
     {"CharacterBodies", TestCharacterBodies},
+    {"Task", TestTask},
     {"Patch", TestPatch},
     {"PatchBadCopy", TestPatchBadCopy},
     {"ShippedPatch", TestShippedPatch},
