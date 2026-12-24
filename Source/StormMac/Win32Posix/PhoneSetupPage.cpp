@@ -46,6 +46,7 @@ h1:focus { outline: none; }
 p { margin: 0 0 8px; }
 .dim { color: var(--dim); font-size: 14px; }
 .warn { color: var(--warn); font-weight: 600; }
+.lines { white-space: pre-line; }
 button {
     font: inherit; padding: 9px 16px; border: 1.5px solid var(--edge); border-radius: 10px;
     background: transparent; color: var(--button); cursor: pointer;
@@ -80,6 +81,10 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--bar); outli
 ul { list-style: none; margin: 10px 0; padding: 0; }
 #list li { display: flex; flex-wrap: wrap; gap: 0 14px; padding: 7px 0; border-bottom: 1px solid var(--line); }
 #list b { min-width: 9em; }
+#game {
+    font: inherit; max-width: 100%; padding: 7px 10px; border: 1.5px solid var(--edge); border-radius: 10px;
+    background: var(--drop); color: var(--text);
+}
 .ask {
     margin: 10px 0; padding: 12px 14px;
     border: 1.5px solid var(--edge); border-radius: 10px; background: var(--drop);
@@ -120,6 +125,28 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
         <span>Cutscene videos (0.5 GB)<span class="dim">Cutscenes do not play in the app yet.</span></span>
     </label>
     <p class="dim">You need Diablo II with Lord of Destruction, version 1.14d. The files go only to your phone.</p>
+    <button id="choose-mod" type="button">Add a mod</button>
+</section>
+
+<section id="view-mod" hidden>
+    <h1 id="mod-title" tabindex="-1"></h1>
+    <p id="mod-text" class="lines"></p>
+    <p id="mod-note" class="dim lines"></p>
+    <p id="mod-warn" class="warn" role="alert"></p>
+    <div id="mod-drop" class="drop">
+        <b>Drag the mod’s folder or its patch_d2.mpq here</b>
+        <button id="mod-choose" type="button">Choose folder</button>
+        <button id="mod-choose-file" type="button">Choose file</button>
+        <input id="mod-input" type="file" webkitdirectory multiple hidden>
+        <input id="mod-input-file" type="file" accept=".mpq" hidden>
+    </div>
+    <button id="mod-back" type="button">Send Diablo II files instead</button>
+</section>
+
+<section id="view-found" hidden>
+    <h1 id="found-title" tabindex="-1"></h1>
+    <p id="found-text" class="lines"></p>
+    <p id="found-note" class="lines"></p>
 </section>
 
 <section id="view-send" hidden>
@@ -145,20 +172,23 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
     <h1 id="patch-title" tabindex="-1"></h1>
     <p id="patch-text"></p>
     <p id="patch-note" class="dim"></p>
-    <button id="patch-use" type="button">Use it anyway</button>
-    <button id="patch-other" class="main" type="button">Choose another folder</button>
+    <button id="patch-mod" class="main" type="button">Add it as a mod</button>
+    <button id="patch-other" type="button">Choose another folder</button>
 </section>
 
 <section id="view-done" hidden>
     <h1 tabindex="-1">Done. Press Play on your phone.</h1>
     <p id="done-note"></p>
     <button id="done-more" type="button">Send more files</button>
+    <button id="done-mod" type="button">Add a mod</button>
 </section>
 
 <section id="characters" aria-labelledby="characters-title" hidden>
     <h2 id="characters-title">Characters</h2>
+    <p id="game-row" hidden><label for="game">Game:</label> <select id="game"></select></p>
     <p id="none">There are no characters on your phone yet.</p>
     <ul id="list" aria-labelledby="characters-title"></ul>
+    <p id="more" class="dim"></p>
     <button id="backup" type="button">Download all</button>
     <p id="backup-note" class="warn" role="alert"></p>
     <div id="save-drop" class="drop">
@@ -185,6 +215,11 @@ const kMaxDepth = 3;
 const kMaxEntries = 20000;
 const kStallMs = 20000;
 const kSettleMs = 60000;
+const kMaxModList = 65536;
+const kLabelFile = "d2pocket.txt";
+const kThisApp = "com.d2pocket.app";
+// Median XL 2012's patch: its characters may come from the app that has only that mod.
+const kOldAppPatch = "5a9da6ea9aa0cf229a011407a1ece89f56652fb7079c4328ffb4e6b7696b1f9b";
 const kSaveTypes = ["d2s", "key", "map", "ma0", "ma1", "ma2", "ma3"];
 
 const $ = (id) => document.getElementById(id);
@@ -228,7 +263,7 @@ async function request(method, path, body, read = "json", timeout = kStallMs) {
 }
 
 // XMLHttpRequest, as fetch does not tell how much of a body has gone out.
-function sendChunk(name, offset, blob, isLast, onProgress) {
+function sendChunk(path, name, offset, blob, isLast, onProgress) {
     return new Promise((resolve, reject) => {
         const xhr = new XMLHttpRequest();
         let last = performance.now(), patience = kStallMs;
@@ -253,7 +288,7 @@ function sendChunk(name, offset, blob, isLast, onProgress) {
         xhr.onerror = lost;
         xhr.onabort = lost;
         xhr.onloadend = () => clearInterval(timer);
-        xhr.open("POST", "/api/chunk?f=" + encodeURIComponent(name) + "&o=" + offset);
+        xhr.open("POST", path + "?f=" + encodeURIComponent(name) + "&o=" + offset);
         xhr.setRequestHeader("X-D2P-Token", token);
         xhr.send(blob);
     });
@@ -261,7 +296,7 @@ function sendChunk(name, offset, blob, isLast, onProgress) {
 
 // ---- Views ----
 
-const views = ["pin", "choose", "send", "stop", "patch", "done"];
+const views = ["pin", "choose", "mod", "found", "send", "stop", "patch", "done"];
 let view = "";
 
 function show(name) {
@@ -367,19 +402,46 @@ $("pin").addEventListener("input", () => {
 // ---- After the PIN ----
 
 let files = [];     // as /api/status lists them
+let games = [];     // the same: Diablo II first, then the mods
 let job = null;     // what is being sent, or stopped half-way
 
 async function readStatus() {
     const { status, answer } = await request("GET", "/api/status");
     if (status !== 200 || !Array.isArray(answer.files)) throw new Failure("refused");
     files = answer.files;
+    takeGames(Array.isArray(answer.games) ? answer.games : []);
     return answer;
 }
 
-// The phone may end a session that is quiet for a minute, and choosing a folder can take longer.
-setInterval(() => {
-    if (token && view !== "pin") request("GET", "/api/status").catch(() => { /* the next real request tells */ });
-}, 20000);
+// Keeps the session alive while a folder is chosen, and follows the phone when it goes over to a mod or back.
+let ticks = 0;
+setInterval(async () => {
+    if (!token || view === "pin") return;
+    // Seldom while sending: on a connection just used, browsers send a stuck chunk again and hide the break.
+    if (++ticks % 4 && job && job.active) return;
+    const before = view;
+    try {
+        const status = await readStatus();
+        const shown = { choose: "game", done: "game", mod: "mod", found: "mod" }[view];
+        if (view === before && shown && !job && !looking && status.task && status.task !== shown) showStatus(status);
+    } catch { /* the next real request tells */ }
+}, 5000);
+
+// False: a file is still being written.
+async function setTask(name) {
+    const { status, answer } = await request("POST", "/api/task?t=" + name);
+    if (status !== 200 && answer.error !== "busy") throw new Failure("refused");
+    return status === 200;
+}
+
+async function goTo(task) {
+    try {
+        if (!await setTask(task)) throw new Failure("refused");
+        showStatus(await readStatus());
+    } catch (error) {
+        fail(error);
+    }
+}
 
 async function enter() {
     try {
@@ -394,9 +456,10 @@ async function enter() {
 }
 
 const hasAll = () => files.every((file) => file.optional || file.have);
-const fileName = (name) => name + ".mpq";
+const fileName = (name) => name.includes(".") ? name : name + ".mpq";
 
 function showStatus(status, note = "") {
+    if (status.task === "mod") return showModStatus(status);
     put("done-note", [status.note, note].filter(Boolean).join(" "));
     if (status.state === "ready") return show("done");
     // Without the files at hand, after a reload, a patch in question can only be chosen again.
@@ -407,15 +470,31 @@ function showStatus(status, note = "") {
     }, note);
 }
 
-// The patch is not the original: the player decides, for this one alone.
+function showModStatus(status) {
+    if (status.state === "modfound") {
+        put("found-title", status.title);
+        put("found-text", status.text);
+        put("found-note", status.note);
+        return show("found");
+    }
+    if (status.state === "modcopying") return showMod({ text: "Choose the folder again to go on where it stopped." });
+    showMod(status.state === "modwaiting" ? {} : status);
+}
+
+function showMod(words, warn = "") {
+    put("mod-title", words.title || "Add a mod to your phone");
+    put("mod-text", words.text);
+    put("mod-note", words.note);
+    put("mod-warn", warn);
+    show("mod");
+}
+
+// The patch is not the original. The files are still at hand, so the same folder can be sent as a mod.
 function askPatch(run, status) {
     put("patch-title", status.title);
     put("patch-text", status.text);
     put("patch-note", status.note);
-    $("patch-use").onclick = () => {
-        run.patchToo = true;
-        send(run);
-    };
+    $("patch-mod").onclick = () => startMod(run.source);
     $("patch-other").onclick = () => {
         job = null;
         showChoose({});
@@ -434,26 +513,32 @@ function showChoose(words, note = "", warn = "") {
 $("done-more").onclick = () => showChoose({
     text: "Your phone has all the files it needs. You can send them again, or add the videos.",
 });
+$("done-mod").onclick = $("choose-mod").onclick = () => goTo("mod");
+$("mod-back").onclick = () => goTo("game");
 
 // ---- Finding the files ----
 
 // Each file found is {dir, depth, name, open}; open() gives its File. Only names are looked at here.
 
 function fromList(list) {
-    return Array.from(list, (file) => {
+    const data = new Set();
+    const found = Array.from(list, (file) => {
         const parts = (file.webkitRelativePath || file.name).split("/");
+        const at = parts.slice(0, -1).findIndex(isData);
+        if (at >= 0) data.add(parts.slice(0, at + 1).join("/"));
         return {
             dir: parts.slice(0, -1).join("/"), depth: Math.max(0, parts.length - 2), name: file.name,
             open: async () => file,
         };
     }).filter((file) => file.depth <= kMaxDepth);
+    return { entries: [], files: found, data: [...data] };
 }
 
 // The entries of a drop. They are gone once the event is over, so this runs inside it.
 function dropped(transfer) {
     const items = Array.from(transfer.items || []).filter((item) => item.kind === "file");
     const entries = items.map((item) => item.webkitGetAsEntry && item.webkitGetAsEntry()).filter(Boolean);
-    return { entries, files: entries.length ? [] : fromList(transfer.files) };
+    return entries.length ? { entries, files: [], data: [] } : fromList(transfer.files);
 }
 
 function readFolder(entry, onEntry) {
@@ -468,12 +553,28 @@ function readFolder(entry, onEntry) {
     });
 }
 
+// Whether there is a file in the folder, at any depth.
+async function holdsFile(folder) {
+    const queue = [folder];
+    let found = false;
+    for (let i = 0; i < queue.length && i < 200 && !found; i++) {
+        await readFolder(queue[i], (entry) => {
+            if (entry.isDirectory) queue.push(entry);
+            else found = true;
+            return !found;
+        });
+    }
+    return found;
+}
+
 // Goes through the folders level by level, so that the limit cuts off the deepest ones.
-async function walk({ entries, files: found }, isWanted, maxDepth) {
+async function walk({ entries, files: found, data }, isWanted, maxDepth) {
+    const dataFolders = [];
     let left = kMaxEntries;
     const queue = [];
     const take = (entry, dir, depth) => {
         if (entry.isDirectory) {
+            if (isData(entry.name)) dataFolders.push({ entry, path: dir + "/" + entry.name });
             if (depth <= maxDepth) queue.push({ entry, dir: dir + "/" + entry.name, depth });
         } else if (isWanted(entry.name)) {
             found.push({
@@ -487,6 +588,9 @@ async function walk({ entries, files: found }, isWanted, maxDepth) {
     for (let i = 0; i < queue.length && left > 0; i++) {
         const { entry, dir, depth } = queue[i];
         await readFolder(entry, (child) => take(child, dir, depth + 1));
+    }
+    if (isWanted === isModFile) {
+        for (const { entry, path } of dataFolders) if (await holdsFile(entry)) data.push(path);
     }
     return found.filter((file) => isWanted(file.name));
 }
@@ -509,21 +613,29 @@ function pickFolder(found, wanted) {
     return best.files;
 }
 
+// What the phone judges a mod by.
+const isModFile = (name) => /\.(mpq|dll|exe|zip)$|^d2se_setup\.ini$/i.test(name);
 const isMpq = (name) => /\.mpq$/i.test(name);
+const isData = (name) => /^data$/i.test(name);
 
 let looking = false;
 
-async function takeGame(source) {
-    if (looking || (view !== "choose" && view !== "done")) return;
+async function takeFiles(source) {
+    if (looking || !["choose", "done", "mod"].includes(view)) return;
     looking = true;
+    const wantsMod = view === "mod";
     const wasFolder = source.entries.some((entry) => entry.isDirectory) || source.files.some((file) => file.dir);
     if (view === "done") showChoose({});
     put("choose-warn", "");
+    put("mod-warn", "");
     say("Looking for the files");
     try {
+        const all = { found: await walk(source, isModFile, kMaxDepth), data: source.data };
+        // The phone may have gone over to a mod since this page asked.
+        if (wantsMod || (await readStatus()).task === "mod") return await startMod(all);
         const withVideos = $("videos").checked;
         const wanted = new Set(files.filter((file) => withVideos || !file.optional).map((file) => file.name));
-        const picked = pickFolder(await walk(source, isMpq, kMaxDepth), wanted);
+        const picked = pickFolder(all.found.filter((file) => isMpq(file.name)), wanted);
         if (!picked.size && !wasFolder) {
             return put("choose-warn",
                 "That is not a folder. Drag in the whole Diablo II folder, or use “Choose folder”.");
@@ -531,7 +643,7 @@ async function takeGame(source) {
         if (!picked.size && hasAll()) {
             return put("choose-warn", "None of the files are in that folder. Choose your Diablo II folder.");
         }
-        const next = { files: new Map(), bad: new Set(), notes: [], active: false };
+        const next = { files: new Map(), bad: new Set(), notes: [], active: false, source: all };
         for (const { name } of files) {
             if (!picked.has(name)) continue;
             const file = await picked.get(name).open().catch(() => { throw new Failure("unreadable", name); });
@@ -551,9 +663,99 @@ async function takeGame(source) {
 }
 
 function showUnreadable(name) {
+    const why = "Your PC can’t read " + fileName(name) + " any more. Check that the folder is still there, " +
+        "then choose it again.";
+    const wasMod = job ? job.mod : view === "mod";
     job = null;
-    showChoose({}, "", "Your PC can’t read " + fileName(name) + " any more. Check that the folder is still there, " +
-        "then choose it again.");
+    if (wasMod) showMod({}, why);
+    else showChoose({}, "", why);
+}
+
+// ---- A mod ----
+
+// The path as the phone gets it, and gives it back in its answers.
+const modPath = (path) => path.replace(/^\//, "").replace(/\p{Cs}/gu, "\uFFFD");
+const hasControl = (path) => /\p{Cc}/u.test(path);
+
+async function startMod({ found, data }) {
+    const run = {
+        mod: true, list: new Map(), data: [...new Set(data.map(modPath))].filter((path) => !hasControl(path)),
+        same: new Set(), different: new Set(), ini: "", files: new Map(), bad: new Set(), notes: [], active: false,
+    };
+    try {
+        for (const entry of found) {
+            const path = modPath(entry.dir + "/" + entry.name);
+            if (hasControl(path) || run.list.has(path)) continue;
+            // Of a program only the name counts.
+            run.list.set(path, await entry.open().catch(() => {
+                if (isMpq(entry.name)) throw new Failure("unreadable", entry.name);
+                return new File([], entry.name, { lastModified: 0 });
+            }));
+        }
+    } catch (error) {
+        if (error.kind !== "unreadable") throw error;
+        job = run;
+        return showUnreadable(error.name);
+    }
+    job = run;
+    send(run);
+}
+
+// What /api/mod/begin takes.
+async function modBody(run) {
+    const utf8 = new TextEncoder();
+    const lines = [...run.list].map(([path, file]) => path + "\t" + file.size + "\t" + Math.floor(file.lastModified));
+    lines.push(...run.data.map((path) => path + "/\t0\t0"), ...[...run.same].map((path) => "=" + path),
+        ...[...run.different].map((path) => "!" + path));
+    const list = utf8.encode(lines.map((line) => line + "\n").join(""));
+    if (!run.ini) return new Blob([list]);
+    const head = utf8.encode("\n" + run.ini + "\n");
+    // Room is kept for all that can still be compared, so that no later round has to leave the text out.
+    const later = [...run.list.keys()].filter((path) => isMpq(path) && !run.same.has(path) && !run.different.has(path));
+    const room = kMaxModList - list.length - head.length - utf8.encode(later.join("==")).length - 2;
+    const file = run.list.get(run.ini);
+    const text = file.size <= room ? await file.arrayBuffer().catch(() => "") : "";
+    return new Blob([list, head, text]);
+}
+
+async function isSame(file, { tail, crc }) {
+    if (!(tail > 0 && tail <= file.size)) return false;
+    try {
+        return crc32(new Uint8Array(await file.slice(file.size - tail).arrayBuffer())) === crc >>> 0;
+    } catch {
+        return false;
+    }
+}
+
+// Asks until the phone has decided, and gives its last answer.
+async function beginMod(run) {
+    for (;;) {
+        const body = await modBody(run);
+        const { status, answer } = await request("POST", "/api/mod/begin", body, "json", kSettleMs);
+        if (status !== 200 || answer.state) return { status, answer };
+        const open = (Array.isArray(answer.compare) ? answer.compare : []).filter(({ path }) =>
+            run.list.has(path) && !run.same.has(path) && !run.different.has(path));
+        for (const each of open) {
+            const same = await isSame(run.list.get(each.path), each);
+            (same ? run.same : run.different).add(each.path);
+        }
+        if (open.length) continue;
+        if (!run.list.has(answer.ini) || run.ini === answer.ini) throw new Failure("refused");
+        run.ini = answer.ini;
+    }
+}
+
+function beginGame(run) {
+    const list = [...run.files].filter(([name]) => !run.bad.has(name)).map(([name, file]) =>
+        name + " " + file.size + " " + Math.floor(file.lastModified) + "\n").join("");
+    return request("POST", "/api/begin", list, "json", kSettleMs);
+}
+
+// The phone's words, where it takes nothing of the mod.
+function refusedMod(words, warn) {
+    job = null;
+    showMod(words, warn);
+    return true;
 }
 
 // ---- Sending ----
@@ -618,18 +820,23 @@ async function send(run) {
 // One go at everything that is left. False when the connection broke.
 async function attempt(run) {
     try {
+        if (!run.begun && !await setTask(run.mod ? "mod" : "game")) return false;
         // After a break "waiting" means Cancel on the phone: begin would start the copy again against it.
-        if (run.failures && run.begun && (await readStatus()).state === "waiting") return stopped(run);
-        const names = [...run.files.keys()].filter((name) => !run.bad.has(name));
-        const list = names.map((name) => {
-            const file = run.files.get(name);
-            return name + " " + file.size + " " + Math.floor(file.lastModified) + "\n";
-        }).join("");
-        const { status, answer } = await request("POST", run.patchToo ? "/api/begin?m=1" : "/api/begin", list,
-            "json", kSettleMs);
+        if (run.failures && run.begun && /^(mod)?waiting$/.test((await readStatus()).state)) return stopped(run);
+        const { status, answer } = await (run.mod ? beginMod(run) : beginGame(run));
         if (status === 507) return noSpace(run, answer);
         if (status >= 500) return false;
+        if (status === 409 && answer.error === "task") return stopped(run);
+        if (run.mod && status === 413) return refusedMod({}, answer.text);
+        if (run.mod && status === 409) return refusedMod({}, "Finish adding the other mod on your phone first.");
+        if (run.mod && status === 200 && !answer.files) return refusedMod(answer);
         if (status !== 200 || !Array.isArray(answer.files)) throw new Failure("refused");
+        if (run.mod) {
+            run.bad.clear();
+            run.files = new Map(answer.files.map(({ name, path }) => [name, run.list.get(path)]));
+            if ([...run.files.values()].includes(undefined)) throw new Failure("refused");
+        }
+        const names = [...run.files.keys()].filter((name) => !run.bad.has(name));
         run.begun = true;
         const plans = new Map(answer.files.map((plan) => [plan.name, plan]));
         run.sent = new Map(names.map((name) => {
@@ -671,7 +878,9 @@ async function sendFile(run, name, plan) {
         const blob = file.slice(offset, offset + kMaxChunk);
         let result;
         try {
-            result = await sendChunk(name, offset, blob, offset + blob.size === file.size, (loaded) => {
+            const isLast = offset + blob.size === file.size;
+            const path = run.mod ? "/api/mod/chunk" : "/api/chunk";
+            result = await sendChunk(path, name, offset, blob, isLast, (loaded) => {
                 put("send-lost", "");
                 progress(run, name, offset + loaded);
             });
@@ -789,9 +998,32 @@ window.addEventListener("beforeunload", (event) => {
 
 // ---- Characters ----
 
+// The game that the characters are of.
+const chosenGame = () => games.find((game) => game.id === $("game").value) || games[0] || { id: "", name: "Diablo II" };
+
+// The list to pick from is there only when there is a mod.
+function takeGames(list) {
+    const news = JSON.stringify(list) !== JSON.stringify(games);
+    const before = chosenGame().id;
+    games = list;
+    if (!news) return;
+    $("game").replaceChildren(...games.map((game) => new Option(game.name, game.id)));
+    $("game").value = games.some((game) => game.id === before) ? before : "";
+    $("game-row").hidden = games.length < 2;
+    if (chosenGame().id !== before) loadCharacters();
+}
+
+$("game").onchange = () => {
+    $("results").replaceChildren();
+    put("backup-note", "");
+    loadCharacters();
+};
+
 async function loadCharacters() {
+    const { id } = chosenGame();
     try {
-        const { status, answer } = await request("GET", "/api/characters");
+        const { status, answer } = await request("GET", "/api/characters" + (id ? "?g=" + id : ""));
+        if (chosenGame().id !== id) return;
         if (status !== 200 || !Array.isArray(answer.characters)) return;
         const list = answer.characters;
         $("list").replaceChildren(...list.map((character) => {
@@ -805,8 +1037,13 @@ async function loadCharacters() {
             }));
             return row;
         }));
-        $("none").hidden = list.length > 0;
-        $("list").hidden = $("backup").hidden = !list.length;
+        // The phone can hold characters that it can't list; the backup has them all.
+        const others = Math.max(0, (answer.files || 0) - list.length);
+        const them = (others === 1 ? "1 character" : others + " characters") + (list.length ? " more" : "");
+        put("more", others ? them + " can’t be shown here. “Download all” has every one." : "");
+        $("none").hidden = list.length + others > 0;
+        $("list").hidden = !list.length;
+        $("backup").hidden = !(list.length + others);
         $("characters").hidden = view === "pin";
     } catch (error) {
         // Without a list the part stays as it is; the game files matter more.
@@ -815,17 +1052,19 @@ async function loadCharacters() {
 }
 
 $("backup").onclick = async () => {
+    const { id, name } = chosenGame();
     $("backup").disabled = true;
     put("backup-note", "");
     try {
-        const { status, answer } = await request("GET", "/api/backup", undefined, "blob", 120000);
+        const path = "/api/backup" + (id ? "?g=" + id : "");
+        const { status, answer } = await request("GET", path, undefined, "blob", 120000);
         if (status !== 200) throw new Failure("refused");
         const day = new Date();
         const two = (n) => String(n).padStart(2, "0");
         const link = document.createElement("a");
         link.href = URL.createObjectURL(answer);
-        link.download = "D2Pocket characters " + day.getFullYear() + "-" + two(day.getMonth() + 1) + "-" +
-            two(day.getDate()) + ".zip";
+        const date = day.getFullYear() + "-" + two(day.getMonth() + 1) + "-" + two(day.getDate());
+        link.download = name.replace(/[\\/:*?"<>|]/g, "_") + " characters " + date + ".zip";
         document.body.append(link);
         link.click();
         link.remove();
@@ -846,7 +1085,26 @@ function result(text) {
     $("results").append(row);
 }
 
-// The entries of a zip as {dir, name, open}. Throws a sentence for the player.
+// What d2pocket.txt in a backup says. Keys that this page does not know are passed over.
+function readLabel(text) {
+    const of = (key) => (new RegExp("^" + key + "=(.*)$", "m").exec(text) || ["", ""])[1].trim();
+    return { app: of("App"), game: of("Game"), patch: of("PatchSha") };
+}
+
+// What to do with a backup that goes into this game: "" (take it), or {no: why not} or {ask: the question}.
+function judgeZip(label, game, hasMods) {
+    if (!label) return hasMods ? { ask: "Bring these into " + game.name + "?" } : "";
+    if (label.patch ? label.patch === game.patch : !game.patch && label.game === game.name) return "";
+    const from = label.game || "another game";
+    const isMods = label.patch || label.game !== "Diablo II";
+    // Its mod may have been removed and added again in another version, and this may be the only copy.
+    if (game.id && label.app === kThisApp && isMods) {
+        return { ask: "This backup is from " + from + ", perhaps another version. Bring them into " + game.name + "?" };
+    }
+    return { no: "is from " + from + ", not from " + game.name + ", so nothing was taken from it." };
+}
+
+// The entries of a zip as {dir, name, open}, and its label if it has one. Throws a sentence for the player.
 function readZip(bytes) {
     const damaged = "is not a zip that this page can read.";
     const zip = new DataView(bytes.buffer, bytes.byteOffset, bytes.length);
@@ -857,6 +1115,7 @@ function readZip(bytes) {
     const count = zip.getUint16(end + 10, true);
     let at = zip.getUint32(end + 16, true);
     const found = [];
+    let label = null;
     for (let i = 0; i < count; i++) {
         if (at + 46 > end || zip.getUint32(at, true) !== 0x02014B50) throw damaged;
         const flags = zip.getUint16(at + 8, true), method = zip.getUint16(at + 10, true);
@@ -868,7 +1127,8 @@ function readZip(bytes) {
         const path = new TextDecoder().decode(bytes.subarray(at + 46, at + 46 + nameSize)).split(/[\\/]/);
         at += 46 + nameSize + more;
         const name = path.pop();
-        if (!isSave(name)) continue;
+        const isLabel = name === kLabelFile && !path.length;
+        if (!isSave(name) && !isLabel) continue;
         if (method !== 0 || flags & 1 || packed !== size) {
             throw "is compressed. Unzip it first, then drag in the files.";
         }
@@ -877,15 +1137,17 @@ function readZip(bytes) {
         if (start + size > end) throw damaged;
         const data = bytes.subarray(start, start + size);
         if (crc32(data) !== crc) throw "is damaged.";
-        found.push({ dir: path.join("/"), name, open: async () => new Blob([data]) });
+        if (isLabel) label = readLabel(new TextDecoder().decode(data));
+        else found.push({ dir: path.join("/"), name, open: async () => new Blob([data]) });
     }
-    return found;
+    return { entries: found, label };
 }
 
 let saveBusy = false;
 
 async function takeSaves(source) {
     if (saveBusy || $("characters").hidden) return;
+    const game = chosenGame();
     saveBusy = true;
     $("save-choose").disabled = true;
     $("results").replaceChildren();
@@ -897,10 +1159,16 @@ async function takeSaves(source) {
             try {
                 const file = await zip.open();
                 if (file.size > kMaxZip) throw "is too large for a zip from this page.";
-                const entries = readZip(new Uint8Array(await file.arrayBuffer()));
+                const { entries, label } = readZip(new Uint8Array(await file.arrayBuffer()));
                 if (!entries.length) throw "has no characters in it.";
-                for (const entry of entries) saves.push({ ...entry, dir: zip.dir + "/" + zip.name + "/" + entry.dir });
+                const verdict = judgeZip(label, game, games.length > 1);
+                if (verdict.no) throw verdict.no;
+                const known = Boolean(label) && label.app === kThisApp;
+                if (verdict.ask) question(zip.name, zip.name + ": " + verdict.ask, "Bring them in", "Leave them out",
+                    () => importSaves(entries, game, known), () => result(zip.name + " was left out."));
+                else await importSaves(entries, game, known);
             } catch (why) {
+                if (why instanceof Failure) throw why;
                 result(zip.name + " " + (typeof why === "string" ? why : "can’t be read."));
             }
         }
@@ -909,18 +1177,7 @@ async function takeSaves(source) {
         else if (others.length) result(others.length + " other files are not save files, so they were left out.");
         else if (!all.length) result("There are no save files in that folder.");
 
-        const groups = new Map();
-        for (const file of saves) {
-            const dot = file.name.lastIndexOf(".");
-            const base = file.name.slice(0, dot), type = file.name.slice(dot + 1).toLowerCase();
-            const key = file.dir + "/" + base.toLowerCase();
-            if (!groups.has(key)) groups.set(key, { name: base, files: new Map() });
-            const group = groups.get(key);
-            if (type === "d2s") group.name = base;
-            if (!group.files.has(type)) group.files.set(type, file);
-        }
-        for (const group of groups.values()) await takeCharacter(group);
-        await loadCharacters();
+        await importSaves(saves, game, false);
     } catch (error) {
         fail(error);
     }
@@ -928,7 +1185,32 @@ async function takeSaves(source) {
     $("save-choose").disabled = false;
 }
 
-async function takeCharacter({ name, files: parts }) {
+// known: a backup of this app's own, so it did not come from the app that has only the one mod.
+async function importSaves(saves, game, known) {
+    const groups = new Map();
+    for (const file of saves) {
+        const dot = file.name.lastIndexOf(".");
+        const base = file.name.slice(0, dot), type = file.name.slice(dot + 1).toLowerCase();
+        const key = file.dir + "/" + base.toLowerCase();
+        if (!groups.has(key)) groups.set(key, { name: base, files: new Map() });
+        const group = groups.get(key);
+        if (type === "d2s") group.name = base;
+        if (!group.files.has(type)) group.files.set(type, file);
+    }
+    let taken = false;
+    for (const group of groups.values()) {
+        const outcome = await takeCharacter(group, game);
+        if (outcome === "stop") break;
+        taken ||= outcome === "taken";
+    }
+    if (taken && !known && game.id && game.patch === kOldAppPatch) {
+        result("Open each of these once on your phone, and compare the list with the old app, before you remove it.");
+    }
+    if (groups.size) await loadCharacters();
+}
+
+// "taken" (or asked about), "stop" when no other one can go in either.
+async function takeCharacter({ name, files: parts }, game) {
     if (!parts.has("d2s")) return result(name + ": " + name + ".d2s is not there, so it was left out.");
     let body;
     try {
@@ -941,63 +1223,78 @@ async function takeCharacter({ name, files: parts }) {
         return result(name + ": your PC can’t read its files.");
     }
     if (body.size > kMaxCharacterBody) return result(name + ": the files are too large for a character.");
-    await sendCharacter(name, body, false);
+    return sendCharacter(name, body, game, false);
 }
 
-async function sendCharacter(name, body, replace) {
+async function sendCharacter(name, body, game, replace) {
     let status, answer;
     try {
         ({ status, answer } = await request("POST",
-            "/api/character?n=" + encodeURIComponent(name) + "&r=" + (replace ? 1 : 0), body));
+            "/api/character?n=" + encodeURIComponent(name) + "&r=" + (replace ? 1 : 0) +
+            (game.id ? "&g=" + game.id : ""), body));
     } catch (error) {
         if (error.kind === "token") throw error;
         return result(name + ": the connection was lost. Send it again.");
     }
     if (status === 200) {
         result(name + (answer.kept ? " was replaced. The old one is kept on the phone." : " was added."));
+        return "taken";
     } else if (status === 409 && answer.error === "exists" && !replace) {
-        ask(name, body);
+        ask(name, body, game);
+        return "taken";
+    } else if (status === 409 && answer.error === "playfirst") {
+        result(answer.text);
+        return "stop";
+    } else if (status === 404) {
+        result(game.name + " is not on your phone any more.");
+        await readStatus();
+        return "stop";
     } else if (status === 507) {
         result(name + ": there is not enough room on your phone.");
     } else if (status === 422) {
-        result(name + " is damaged or not a Diablo II character, so it was refused.");
+        const kind = game.id ? "character of " + game.name : "Diablo II character";
+        result(name + " is damaged or not a " + kind + ", so it was refused.");
     } else {
         result(name + ": your phone did not take it.");
     }
 }
 
-function ask(name, body) {
+function ask(name, body, game) {
+    const where = games.length > 1 ? " in " + game.name : "";
+    question(name, name + " is already on your phone" + where +
+        ". Replace it? The old one is kept as a backup on the phone.", "Replace", "Keep the phone’s", async () => {
+        await sendCharacter(name, body, game, true);
+        await loadCharacters();
+    }, () => result(name + " was skipped. The one on your phone stays."));
+}
+
+function question(about, words, yesText, noText, onYes, onNo) {
     const box = document.createElement("div");
     const text = document.createElement("p");
     const yes = document.createElement("button");
     const no = document.createElement("button");
     box.className = "ask";
     box.setAttribute("role", "group");
-    box.setAttribute("aria-label", name);
+    box.setAttribute("aria-label", about);
     text.setAttribute("role", "alert");
     yes.type = no.type = "button";
-    yes.textContent = "Replace";
-    no.textContent = "Keep the phone’s";
-    const answered = async (replace) => {
+    yes.textContent = yesText;
+    no.textContent = noText;
+    const answered = async (action) => {
         yes.disabled = no.disabled = true;
         try {
-            if (replace) {
-                await sendCharacter(name, body, true);
-                await loadCharacters();
-            } else {
-                result(name + " was skipped. The one on your phone stays.");
-            }
+            await action();
         } catch (error) {
             fail(error);
         }
         box.remove();
         ($("questions").querySelector("button") || $("save-choose")).focus();
     };
-    yes.onclick = () => answered(true);
-    no.onclick = () => answered(false);
+    yes.onclick = () => answered(onYes);
+    no.onclick = () => answered(onNo);
     box.append(text, yes, no);
     $("questions").append(box);
-    text.textContent = name + " is already on your phone. Replace it? The old one is kept as a backup on the phone.";
+    text.textContent = words;
 }
 
 // ---- Choosing and dropping ----
@@ -1007,21 +1304,23 @@ function chooser(button, input, take) {
     $(input).onchange = () => {
         const found = fromList($(input).files);
         $(input).value = "";
-        if (found.length) take({ entries: [], files: found });
+        if (found.files.length || found.data.length) take(found);
     };
 }
-chooser("game-choose", "game-input", takeGame);
+chooser("game-choose", "game-input", takeFiles);
+chooser("mod-choose", "mod-input", takeFiles);
+chooser("mod-choose-file", "mod-input-file", takeFiles);
 chooser("save-choose", "save-input", takeSaves);
 
 // The drop area under the pointer, or the only one that can take something; null for none.
 function dropArea(event) {
     if (view === "pin") return null;
     if (event.target instanceof Element && event.target.closest("#characters")) return $("save-drop");
-    return view === "choose" || view === "done" ? $("game-drop") : null;
+    return view === "mod" ? $("mod-drop") : view === "choose" || view === "done" ? $("game-drop") : null;
 }
 
 function mark(area) {
-    for (const each of [$("game-drop"), $("save-drop")]) each.classList.toggle("over", each === area);
+    for (const each of [$("game-drop"), $("mod-drop"), $("save-drop")]) each.classList.toggle("over", each === area);
 }
 
 // On the whole window: a file that lands beside the areas must not make the browser open it.
@@ -1046,8 +1345,10 @@ window.addEventListener("drop", (event) => {
     if (!names.length) return;
     const onlySaves = !source.entries.some((entry) => entry.isDirectory) &&
         names.every((name) => isSave(name) || isZip(name));
-    if (area === $("save-drop") || onlySaves) takeSaves(source);
-    else takeGame(source);
+    // On the area for a mod, a zip is one that has to be unpacked.
+    const onMod = event.target instanceof Element && event.target.closest("#mod-drop");
+    if (area === $("save-drop") || (onlySaves && !onMod)) takeSaves(source);
+    else takeFiles(source);
 });
 
 if (token) enter();

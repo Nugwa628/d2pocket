@@ -918,7 +918,8 @@ void TestCopy() {
     CHECK(Names(t.tConfig.sDataDir) == aWant);
     const Reply tJson = t.Get("/api/status");
     CHECK(Has(tJson.sBody,
-              "{\"state\":\"ready\",\"title\":\"Ready\",\"text\":\"\",\"note\":\"\",\"files\":[{\"name\":\"d2data\","
+              "{\"state\":\"ready\",\"title\":\"Ready\",\"text\":\"\",\"note\":\"\",\"task\":\"game\","
+              "\"games\":[{\"id\":\"\",\"name\":\"Diablo II\",\"characters\":0,\"patch\":\"\"}],\"files\":[{\"name\":\"d2data\","
               "\"label\":\"Game data\",\"optional\":false,\"have\":true,\"size\":5000},"));
     CHECK(
         Has(tJson.sBody,
@@ -1848,7 +1849,7 @@ void TestNetwork() {
 void TestCharacterBodies() {
     Phone t;
     t.Enter();
-    CHECK_IS(t.Get("/api/characters").sBody, "{\"characters\":[]}");
+    CHECK_IS(t.Get("/api/characters").sBody, "{\"characters\":[],\"files\":0}");
     for (const char* sz : {"", "d2s 5\n\nabcd", "d2s 3\n\nabcd", "d2s 4\nabcd", "d2x 4\n\nabcd", "d2s 2\nd2s 2\n\nabcd",
                            "d2s -4\n\nabcd", "d2s4\n\nabcd", "../ 4\n\nabcd", "d2s 4 \n\nabcd",
                            "d2s 999999999999999999\n\nabcd", "ma4 4\n\nabcd"}) {
@@ -1899,7 +1900,8 @@ void TestTask() {
     Phone t;
     t.PutAll();
     t.tServer.SetTask(Task::AddMod);  // without a shared folder there are no mods
-    CHECK(!Soon([&] { return t.tServer.GetStatus().eTask == Task::AddMod; }) && t.Is(State::Waiting));
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    CHECK(t.tServer.GetStatus().eTask == Task::Game && t.Is(State::Waiting));
     t.tConfig.sSharedDir = t.sDir + "/shared";
     CHECK(t.tServer.Start(t.tConfig));
     CHECK(t.tServer.GetStatus().eTask == Task::Game);
@@ -1918,6 +1920,7 @@ void TestTask() {
     CHECK(t.tServer.Start(t.tConfig));
     CHECK(t.Is(State::ModWaiting) && !Exists(t.tConfig.sSharedDir));
 }
+
 void TestPatch() {
     const char* const szPart = "Patch_D2.mpq.part";
     const std::string sKeep = "{\"files\":[{\"name\":\"patch_d2\",\"skip\":true,\"kept\":true}]}";
@@ -1939,33 +1942,26 @@ void TestPatch() {
         CHECK(Has(sStatus, "The original is in a Diablo II 1.14d folder"));
         CHECK_IS(PatchChunk(t, 0, sForeign), "{\"error\":\"foreign\"}");
         CHECK(!Exists(t.Data(szPart)));
-        // The yes is for the one that was asked about.
-        CHECK_IS(t.Send("/api/begin?m=1", "patch_d2 9001 7\n").sBody, sAsk);
-        CHECK_IS(t.Send("/api/begin?m=1", sLine).sBody, sAsk);
-        CHECK_IS(t.Send("/api/begin?m=1", "patch_d2 9000 8\n").sBody, sAsk);
-        CHECK_IS(t.Send("/api/begin?m=1", sLine).sBody, sAsk);
-        CHECK(Has(t.Send("/api/begin?m=1", sLine).sBody, "\"skip\":false"));
-        CHECK_IS(PatchChunk(t, 0, sForeign.substr(0, 5000)), "{\"offset\":5000,\"done\":false}");
-        // Without it the same file is a question again, and so it is after a kill.
-        CHECK_IS(t.Send("/api/begin", sLine).sBody, sAsk);
-        CHECK(t.tServer.Start(t.tConfig));
-        t.sToken.clear();
-        t.Enter();
-        CHECK_IS(t.Send("/api/begin?m=1", sLine).sBody, sAsk);
-        CHECK(Has(t.Send("/api/begin?m=1", sLine).sBody, "\"offset\":5000"));
-        CHECK_IS(PatchChunk(t, 5000, sForeign.substr(5000)), "{\"offset\":9000,\"done\":true}");
-        CHECK(t.Is(State::Ready));
-        CHECK(ReadFile(t.Data("Patch_D2.mpq")) == sForeign && t.tServer.GetStatus().sNote.empty());
+        // There is no yes to it any more.
+        for (const char* sz : {"/api/begin?m=1", "/api/begin?m=0", "/api/begin?x"}) {
+            CHECK_IS(t.Send(sz, sLine).sBody, "{\"error\":\"request\"}");
+        }
+        CHECK(t.tServer.GetStatus().eState == State::ForeignPatch && !Exists(t.Data(szPart)));
+        // One that 0.1.1 took is in use, and the game starts with it.
+        WriteFile(t.Data("Patch_D2.mpq"), sForeign);
         CHECK_IS(t.Send("/api/begin", sLine).sBody, "{\"files\":[{\"name\":\"patch_d2\",\"skip\":true}]}");
+        CHECK(t.Is(State::Ready) && t.tServer.GetStatus().sNote.empty());
+        CHECK_IS(t.Send("/api/begin", "patch_d2 9001 7\n").sBody, sAsk);
+        CHECK(ReadFile(t.Data("Patch_D2.mpq")) == sForeign);
         // The original takes its place without a question.
         CHECK(Has(t.Send("/api/begin", t.Line("patch_d2", OriginalPatch())).sBody, "\"skip\":false"));
         CHECK_IS(PatchChunk(t, 0, OriginalPatch()), "{\"offset\":2000,\"done\":true}");
         CHECK(t.Is(State::Ready) && ReadFile(t.Data("Patch_D2.mpq")) == OriginalPatch());
         // And stays.
-        for (const char* sz : {"/api/begin", "/api/begin?m=1", "/api/begin?m=1"}) {
+        for (int i = 0; i < 2; i++) {
             WriteFile(t.Data(szPart), sForeign);
             WriteFile(t.Data("Patch_D2.mpq.part.info"), Info(9000, 7, 9000));
-            CHECK_IS(t.Send(sz, sLine).sBody, sKeep);
+            CHECK_IS(t.Send("/api/begin", sLine).sBody, sKeep);
             CHECK(t.Is(State::Ready));
             CHECK_IS(t.tServer.GetStatus().sNote,
                      "The Patch_D2.mpq in that folder is not the original, so the one on this phone was kept. To play the "
@@ -2000,10 +1996,10 @@ void TestPatch() {
     CHECK_IS(t.Chunk("d2exp", 0, sNew).nCode, 200);
     CHECK(t.Is(State::ForeignPatch));
     unlink(t.Data("d2sfx.mpq").c_str());
-    CHECK_IS(t.Send("/api/begin?m=1", sOffLine).nCode, 200);
-    CHECK(t.Is(State::Missing) && ReadFile(t.Data("Patch_D2.mpq")) == sOff);
+    CHECK_IS(t.Send("/api/begin", sOffLine).nCode, 200);
+    CHECK_IS(PatchChunk(t, 0, sOff), "{\"error\":\"foreign\"}");
+    CHECK(t.Is(State::ForeignPatch) && !Exists(t.Data("Patch_D2.mpq")));
     // Another folder without a patch, and back to waiting from the phone.
-    unlink(t.Data("Patch_D2.mpq").c_str());
     CHECK_IS(t.Send("/api/begin", sLine).sBody, sAsk);
     CHECK_IS(t.Send("/api/begin", t.Line("d2exp", sNew)).nCode, 200);
     CHECK(t.Is(State::Missing));
@@ -2011,6 +2007,411 @@ void TestPatch() {
     CHECK(t.Is(State::ForeignPatch));
     t.tServer.SendAgain();
     CHECK(t.Is(State::Waiting));
+}
+
+// ---- mods ---- what the server says and takes; the library has tests of its own
+
+void TestModList() {
+    ModSource t;
+    std::vector<int> aSame;
+    const std::string sFiles = "X/patch_d2.mpq\t168375551\t-7\nX/d2exp.mpq\t9\t0\n"
+                               "X/D2SE_SETUP.ini\t20\t1\nX/data/\t0\t0\n";
+    CHECK(ParseModList("", &t, &aSame) && t.aFiles.empty() && aSame.empty() && t.nIni == -1);
+    CHECK(ParseModList(sFiles + "!X/patch_d2.mpq\n=X/d2exp.mpq\n\nX/D2SE_SETUP.ini\nA=1\r\n\nB=\t2", &t, &aSame));
+    CHECK_IS(t.aFiles.size(), 4u);
+    CHECK_IS(t.aFiles[0].sPath, "X/patch_d2.mpq");
+    CHECK_IS(t.aFiles[0].nSize, 168375551);
+    CHECK_IS(t.aFiles[0].nModifiedMs, -7);
+    CHECK_IS(t.aFiles[3].sPath, "X/data/");
+    CHECK(aSame == std::vector<int>{1} && t.aDifferent == std::vector<int>{0});
+    CHECK_IS(t.nIni, 2);
+    CHECK_IS(t.sIni, "A=1\r\n\nB=\t2");
+    // One that could not be read.
+    CHECK(ParseModList(sFiles + "\nX/D2SE_SETUP.ini\n", &t, &aSame) && t.nIni == 2 && t.sIni.empty());
+    CHECK(ParseModList("=x/a.mpq\t9\t0\n!b.mpq\t9\t0\n==x/a.mpq\n!!b.mpq\n", &t, &aSame) && aSame.size() == 1);
+    CHECK(ParseModList("M\xC3\xA9/\xE6\x97\xA5/\xF0\x9F\x98\x80.mpq\t9\t0\n", &t, &aSame));
+
+    const ModSource tBefore = t;
+    for (const std::string& s : std::vector<std::string>{
+             "a.mpq\t9\t0", "a.mpq\t9\n", "a.mpq\n", "\t9\t0\n", "a.mpq\t9\t0\t0\n", "a.mpq\t-9\t0\n", "a.mpq\t\t0\n",
+             "a.mpq\t9\t\n", "a.mpq\t9\t-\n", "a.mpq\t9\t0\r\n", "a.mpq\t0x9\t0\n", "a.mpq\t9999999999999999999\t0\n",
+             "a.mpq\t9\t0\na.mpq\t8\t0\n", "data/\t1\t0\n", "=a.mpq\n", "a.mpq\t9\t0\n=b.mpq\n", "a.mpq\t9\t0\n=\n",
+             "a.mpq\t9\t0\n=a.mpq\n=a.mpq\n", "a.mpq\t9\t0\n=a.mpq\n!a.mpq\n", "a.mpq\t9\t0\n?a.mpq\n",
+             "a.mpq\t9\t0\n=a.mpq\nb.mpq\t9\t0\n", "a.mpq\t9\t0\n\n", "a.mpq\t9\t0\n\nb.ini\n", "a.mpq\t9\t0\n\na.mpq",
+             "a\x01.mpq\t9\t0\n", "a\x7F.mpq\t9\t0\n", std::string("a\0.mpq\t9\t0\n", 11), "a\xFF.mpq\t9\t0\n",
+             "a\xC3\t9\t0\n", "\xC0\xAF.mpq\t9\t0\n", "\xE0\x80\xAF.mpq\t9\t0\n", "\xED\xA0\x80.mpq\t9\t0\n",
+             "\xF4\x90\x80\x80.mpq\t9\t0\n", "\xC2\x85.mpq\t9\t0\n"}) {
+        Check(!ParseModList(s, &t, &aSame), __LINE__, "taken: " + s);
+    }
+    CHECK_IS(t.aFiles.size(), tBefore.aFiles.size());  // left alone
+    // As many files as a body can hold, all of them compared.
+    std::string sMany;
+    for (int i = 0; static_cast<int64_t>(sMany.size()) < kMaxModList; i++) {
+        sMany += std::to_string(i) + "\t9\t0\n";
+    }
+    CHECK(ParseModList(sMany, &t, &aSame) && t.aFiles.size() > 5000);
+
+    ModVerdict v;
+    ParseModList("a \"b\"\\c.mpq\t9\t0\nx.ini\t9\t0\n", &t, &aSame);
+    CHECK_IS(ModAskJson(t, v), "");
+    v.eDo = ModVerdict::Do::ReadIni;
+    v.nIni = 1;
+    CHECK_IS(ModAskJson(t, v), "{\"ini\":\"x.ini\"}");
+    v.eDo = ModVerdict::Do::Compare;
+    v.aCompare = {{0, 9, 4000000000u}, {1, 5, 0}};
+    CHECK_IS(ModAskJson(t, v), "{\"compare\":[{\"path\":\"a \\\"b\\\"\\\\c.mpq\",\"tail\":9,\"crc\":4000000000},"
+                               "{\"path\":\"x.ini\",\"tail\":5,\"crc\":0}]}");
+}
+
+// A phone with a shared folder, and so with mods.
+struct ModPhone : Phone {
+    ModPhone() : Phone(false) {
+        tConfig.sSharedDir = sDir + "/shared";
+        CHECK(tServer.Start(tConfig));
+        Enter();
+    }
+    void Restart() {
+        CHECK(tServer.Start(tConfig));
+        sToken.clear();
+        Enter();
+    }
+    ModPlace Place() const { return {tConfig.sDataDir, tConfig.sSharedDir}; }
+    std::string New(const std::string& sName) const { return IncomingDir(Place()) + "/" + sName; }
+    Reply SetTask(const std::string& sTask) { return Send("/api/task?t=" + sTask, ""); }
+    Reply Begin(const std::string& sBody) { return Send("/api/mod/begin", sBody); }
+    Reply ModChunk(const std::string& sName, size_t nOffset, const std::string& sBody) {
+        return Send("/api/mod/chunk?f=" + sName + "&o=" + std::to_string(nOffset), sBody);
+    }
+    static std::string Entry(const std::string& sPath, const std::string& sData, int nModified = 7) {
+        return sPath + "\t" + std::to_string(sData.size()) + "\t" + std::to_string(nModified) + "\n";
+    }
+};
+
+void TestModRoutes() {
+    ModPhone t;
+    const std::string sFile = MakeArchive(9000, 2), sTask = "{\"error\":\"task\"}";
+    CHECK_IS(t.Begin(t.Entry("patch_d2.mpq", sFile)).sBody, sTask);
+    CHECK_IS(t.ModChunk("patch_d2", 0, sFile).sBody, sTask);
+    CHECK(Has(t.Get("/api/status").sBody, "\"task\":\"game\",\"games\":[{\"id\":\"\",\"name\":\"Diablo II\","
+                                          "\"characters\":0,\"patch\":\"\"}],\"files\":["));
+    CHECK_IS(t.SetTask("game").sBody, "{\"task\":\"game\"}");
+    for (const char* sz : {"", "?", "?t=", "?t=Mod", "?t=mod&t=game", "?t=mod&x=1", "?mod"}) {
+        CHECK_IS(t.Send(std::string("/api/task") + sz, "").nCode, 400);
+    }
+    CHECK_IS(t.Send("/api/task?t=mod", "x").nCode, 413);
+    CHECK_IS(t.Get("/api/task?t=mod").nCode, 405);
+
+    // Not while a file is being written; the task that is set already is no change.
+    CHECK_IS(t.Send("/api/begin", t.Line("d2exp", sFile)).nCode, 200);
+    Client tUpload(t.Port());
+    const std::string sRaw = t.Post("/api/chunk?f=d2exp&o=0", sFile);
+    tUpload.Send(sRaw.substr(0, sRaw.size() - 4000));
+    CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 5000; }));
+    const Reply tBusy = t.SetTask("mod");
+    CHECK_IS(tBusy.nCode, 409);
+    CHECK_IS(tBusy.sBody, "{\"error\":\"busy\"}");
+    CHECK_IS(t.SetTask("game").nCode, 200);
+    t.tServer.SetTask(Task::AddMod);
+    CHECK_IS(t.Get("/api/status").nCode, 200);
+    CHECK(t.tServer.GetStatus().eTask == Task::Game);
+    tUpload.Send(sRaw.substr(sRaw.size() - 4000));
+    CHECK_IS(tUpload.Read().sBody, "{\"offset\":9000,\"done\":true}");
+
+    CHECK_IS(t.SetTask("mod").sBody, "{\"task\":\"mod\"}");
+    CHECK(t.tServer.GetStatus().eState == State::ModWaiting);
+    CHECK(Has(t.Get("/api/status").sBody, "{\"state\":\"modwaiting\",\"title\":\"Add a mod\""));
+    CHECK_IS(t.Send("/api/begin", t.Line("d2sfx", sFile)).sBody, sTask);
+    CHECK_IS(t.Chunk("d2sfx", 0, sFile).sBody, sTask);
+    CHECK_IS(t.ModChunk("patch_d2", 0, sFile).sBody, "{\"error\":\"cancelled\"}");
+    for (const char* sz : {"../x", "mod.ini", "patch_d2.mpq", ""}) {
+        CHECK_IS(t.ModChunk(sz, 0, sFile).nCode, 400);
+    }
+    for (const char* sz : {"x", "a.mpq\t9\n", "\n", "=a\n"}) {
+        CHECK_IS(t.Begin(sz).sBody, "{\"error\":\"request\"}");
+    }
+    const Reply tMany = t.Begin(std::string(65537, 'x'));
+    CHECK_IS(tMany.nCode, 413);
+    CHECK_IS(tMany.sBody, "{\"error\":\"toomany\",\"text\":"
+                          "\"That folder has too many files. Choose the mod's own folder.\"}");
+    CHECK_IS(t.Begin(std::string(65536, 'x')).nCode, 400);
+    CHECK(Names(t.tConfig.sDataDir) == std::set<std::string>{"d2exp.mpq"} && !Exists(t.tConfig.sSharedDir));
+
+    // No mod in there: the page's words and the phone's; OK on the phone goes back.
+    CHECK(Has(t.Begin("").sBody, "{\"state\":\"modnone\",\"title\":\"No mod found in there\",\"text\":\"Look for"));
+    CHECK(t.tServer.GetStatus().eState == State::ModNone);
+    CHECK_IS(t.tServer.GetStatus().sNote, "Nothing was added.");
+    t.tServer.SendAgain();
+    CHECK(t.Is(State::ModWaiting));
+    CHECK_IS(t.SetTask("game").nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::Waiting);
+
+    const std::string sGood = t.sToken;
+    t.sToken = std::string(32, '0');
+    CHECK_IS(t.SetTask("mod").nCode, 401);
+    CHECK_IS(t.Begin("").nCode, 401);
+    CHECK_IS(t.ModChunk("patch_d2", 0, sFile).nCode, 401);
+    CHECK(t.tServer.GetStatus().eTask == Task::Game);
+
+    Phone tNone;  // without a shared folder
+    tNone.Enter();
+    CHECK_IS(tNone.Send("/api/task?t=mod", "").sBody, sTask);
+    CHECK(Has(tNone.Get("/api/status").sBody, "\"games\":[{\"id\":\"\",\"name\":\"Diablo II\""));
+}
+
+void TestUnknownGame() {
+    ModPhone t;
+    mkdir(t.tConfig.sSharedDir.c_str(), 0755);
+    mkdir((t.tConfig.sSharedDir + "/Mods").c_str(), 0755);
+    mkdir((t.tConfig.sSharedDir + "/Mods/gone").c_str(), 0755);
+    const std::string sAll = "{\"error\":\"game\"}";
+    for (const char* sz : {"", "x", "gone", "..", "../..", "a/b", "%2e%2e", ".new", "-", "Median", "mod%00", "g=x",
+                           "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}) {
+        const std::string sGame = std::string("g=") + sz;
+        for (const Reply& r : {t.Get("/api/characters?" + sGame), t.Get("/api/backup?" + sGame),
+                               t.Send("/api/character?n=Someone&r=0&" + sGame, "d2s 4\n\nabcd")}) {
+            Check(r.nCode == 404 && r.sBody == sAll, __LINE__, sGame + ": " + r.sBody);
+        }
+    }
+    CHECK_IS(Names(t.tConfig.sSharedDir + "/Mods/gone").size(), 0u);
+    CHECK(Names(t.tConfig.sSaveDir).empty());
+    CHECK_IS(t.Send("/api/character?g=x&n=Someone&r=0", "d2s 4\n\nabcd").nCode, 400);
+
+    // Files that nobody can read count, and are in the backup.
+    WriteFile(t.tConfig.sSaveDir + "/Someone.d2s", "nonsense");
+    CHECK_IS(t.Get("/api/characters").sBody, "{\"characters\":[],\"files\":1}");
+    const Reply r = t.Get("/api/backup");
+    CHECK(Has(r.sHead, "filename=\"Diablo II characters.zip\"") && Has(r.sBody, "nonsense"));
+}
+
+void InstallMod(ModPhone& t, const std::string& sId, const std::string& sName, const std::string& sSha) {
+    const std::string sPatch = MakeArchive(9000, 2);
+    for (const std::string& s : {t.tConfig.sDataDir + "/Mods", GameDataDir(t.Place(), sId), t.tConfig.sSharedDir,
+                                 t.tConfig.sSharedDir + "/Mods", GamePlayerDir(t.Place(), sId)}) {
+        mkdir(s.c_str(), 0755);
+    }
+    WriteFile(GameDataDir(t.Place(), sId) + "/Patch_D2.mpq", sPatch);
+    ModIni tIni;
+    tIni.sName = sName;
+    tIni.aArchives = {{kPatchFile, 9000}};
+    tIni.sPatchSha = sSha;
+    WriteFile(GameDataDir(t.Place(), sId) + "/mod.ini", ModIniText(tIni));
+}
+
+void TestModGames() {
+    ModPhone t;
+    const std::string sSha(64, 'a'), sName = "M\xC3\xA9 \"x\"; a/b";
+    InstallMod(t, "two", sName, sSha);
+    const std::string sSave = GameSaveDir(t.Place(), "two");
+    mkdir(sSave.c_str(), 0755);
+    WriteFile(sSave + "/Someone.d2s", "nonsense");
+    WriteFile(t.tConfig.sSaveDir + "/Other.d2s", "vanilla");
+    WriteFile(t.tConfig.sSaveDir + "/Third.d2s", "vanilla");
+    CHECK_IS(t.SetTask("game").nCode, 200);  // asks for the games again
+    CHECK(Has(t.Get("/api/status").sBody,
+              "\"games\":[{\"id\":\"\",\"name\":\"Diablo II\",\"characters\":2,\"patch\":\"\"},{\"id\":\"two\","
+              "\"name\":\"M\xC3\xA9 \\\"x\\\"; a/b\",\"characters\":1,\"patch\":\"" + sSha + "\"}]"));
+    CHECK_IS(t.Get("/api/characters?g=two").sBody, "{\"characters\":[],\"files\":1}");
+    CHECK_IS(t.Get("/api/characters").sBody, "{\"characters\":[],\"files\":2}");
+    const Reply r = t.Get("/api/backup?g=two");
+    CHECK(Has(r.sHead, "filename=\"M__ _x__ a_b characters.zip\"\r\n"));
+    CHECK(Has(r.sBody, "nonsense") && !Has(r.sBody, "vanilla"));
+    CHECK(Has(r.sBody, "d2pocket.txt") && Has(r.sBody, "PatchSha=" + sSha + "\n"));
+    CHECK(!Has(t.Get("/api/backup").sBody, "nonsense"));
+
+    const std::string sTarget = "/api/character?n=Someone&r=1&g=two", sBody = "d2s 4\n\nabcd";
+    const Reply tFirst = t.Send(sTarget, sBody);
+    CHECK_IS(tFirst.nCode, 409);
+    CHECK_IS(tFirst.sBody, "{\"error\":\"playfirst\",\"text\":\"Play this mod once, then send its characters.\"}");
+    ModState tState;
+    tState.sName = sName;
+    tState.bHasLimits = true;
+    CHECK(WriteModState(t.Place(), "two", tState));
+    CHECK_IS(t.Send(sTarget, sBody).sBody, "{\"error\":\"badsave\"}");
+    CHECK_IS(ReadFile(sSave + "/Someone.d2s"), "nonsense");
+    // Damaged since: no such game.
+    WriteFile(GameDataDir(t.Place(), "two") + "/Patch_D2.mpq", "x");
+    CHECK_IS(t.Get("/api/characters?g=two").nCode, 404);
+}
+
+std::string Answered(const Reply& r, const std::string& sPath, const std::string& sTail) {
+    return Has(r.sBody, "\"path\":\"" + sPath + "\"," + sTail) ? "" : r.sBody;
+}
+
+void TestModCopy() {
+    ModPhone t;
+    t.PutAll();
+    const std::string sPatch = MakeArchive(300000, 2), sExp = MakeArchive(2000, 1), sMusic = MakeArchive(2000, 9);
+    const std::string sList = t.Entry("My/patch_d2.mpq", sPatch) + t.Entry("My/d2exp.mpq", sExp) +
+                              t.Entry("My/d2music.mpq", sMusic) + t.Entry("My/Unknown.dll", "") + "My/data/\t0\t0\n";
+    const std::set<std::string> aBefore = Names(t.tConfig.sDataDir);
+    CHECK_IS(t.SetTask("mod").nCode, 200);
+    // The two of the original's size are compared; one is the same.
+    Reply r = t.Begin(sList);
+    CHECK(Has(r.sBody, "{\"compare\":[") && Has(r.sBody, "\"path\":\"My/d2exp.mpq\",\"tail\":2000,\"crc\":" +
+                                                             std::to_string(Crc32(0, sExp.data(), sExp.size()))));
+    CHECK(Has(r.sBody, "My/d2music.mpq") && !Has(r.sBody, "patch_d2"));
+    CHECK(t.tServer.GetStatus().eState == State::ModWaiting && !Exists(t.New("source")));
+    const std::string sFull = sList + "=My/d2exp.mpq\n!My/d2music.mpq\n";
+    r = t.Begin(sFull);
+    CHECK(Has(r.sBody, "{\"state\":\"modcopying\",\"title\":\"Copying the mod\""));
+    const char* const szAnew = "\"name\":\"patch_d2\",\"skip\":false,\"offset\":0,\"tail\":0,\"crc\":0}";
+    CHECK_IS(Answered(r, "My/patch_d2.mpq", szAnew), "");
+    CHECK_IS(Answered(r, "My/d2music.mpq", "\"name\":\"d2music\",\"skip\":false,\"offset\":0"), "");
+    CHECK(!Has(r.sBody, "d2exp"));
+    CHECK_IS(t.ModChunk("d2exp", 0, sExp).nCode, 400);
+    CHECK_IS(t.Chunk("patch_d2", 0, sPatch).sBody, "{\"error\":\"task\"}");
+
+    // It breaks off in the middle, and the app is closed.
+    {
+        Client tClient(t.Port());
+        const std::string sRaw = t.Post("/api/mod/chunk?f=patch_d2&o=0", sPatch);
+        tClient.Send(sRaw.substr(0, sRaw.size() - 200000));
+        CHECK(Soon([&] { return t.tServer.GetStatus().nBytes == 100000; }));
+        CHECK_IS(t.SetTask("game").sBody, "{\"error\":\"busy\"}");
+    }
+    CHECK(Soon([&] { return ReadFile(t.New("Patch_D2.mpq.part.info")) == Info(300000, 7, 100000); }));
+    t.tConfig.eTask = Task::AddMod;
+    t.Restart();
+    CHECK(t.Is(State::ModWaiting));
+    CHECK_IS(Answered(t.Begin(sFull), "My/patch_d2.mpq", "\"name\":\"patch_d2\",\"skip\":false,\"offset\":100000"), "");
+    CHECK_IS(t.ModChunk("patch_d2", 100000, sPatch.substr(100000)).sBody, "{\"offset\":300000,\"done\":true}");
+    CHECK(t.tServer.GetStatus().eState == State::ModCopying);
+    t.tServer.Cancel();
+    CHECK(t.Is(State::ModWaiting));
+    CHECK_IS(t.ModChunk("d2music", 0, sMusic).sBody, "{\"error\":\"cancelled\"}");
+    CHECK_IS(Answered(t.Begin(sFull), "My/patch_d2.mpq", "\"name\":\"patch_d2\",\"skip\":true}"), "");
+    CHECK_IS(t.ModChunk("d2music", 0, sMusic).nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::ModFound);
+    const Status s = t.tServer.GetStatus();
+    CHECK_IS(s.sTitle, "Mod found");
+    CHECK(Has(s.sNote, "nknown.dll") && Has(s.sNote, "The loose files in its data folder are left out."));
+    r = t.Get("/api/status");
+    CHECK(Has(r.sBody, "{\"state\":\"modfound\"") && Has(r.sBody, "\\u000aNow give it a name on your phone.\""));
+    CHECK(ReadFile(t.New("Patch_D2.mpq")) == sPatch && ReadFile(t.New("d2music.mpq")) == sMusic);
+    // The originals are as they were.
+    std::set<std::string> aNow = Names(t.tConfig.sDataDir);
+    aNow.erase("Mods");
+    CHECK(aNow == aBefore && ReadFile(t.Data("Patch_D2.mpq")) == OriginalPatch());
+
+    // Found again after a restart, and when the same is sent again; another mod takes its place.
+    t.Restart();
+    CHECK(t.Is(State::ModFound));
+    CHECK(Has(t.Begin(sFull).sBody, "{\"state\":\"modfound\"") && t.tServer.GetStatus().eState == State::ModFound);
+    CHECK(Has(t.Begin("Z/D2Sigma.dll\t9\t0\n").sBody,
+              "{\"state\":\"modwindows\",\"title\":\"This mod needs Windows\""));
+    CHECK_IS(t.ModChunk("patch_d2", 0, sPatch).sBody, "{\"error\":\"cancelled\"}");
+    t.tServer.SendAgain();
+    CHECK(t.Is(State::ModFound));
+    const std::string sOther = MakeArchive(5000, 3);
+    CHECK(Has(t.Begin(t.Entry("patch_d2.mpq", sOther)).sBody, "{\"state\":\"modcopying\""));
+    CHECK(!Exists(t.New("Patch_D2.mpq")) && !Exists(t.New("d2music.mpq")));
+    CHECK_IS(t.ModChunk("patch_d2", 0, sOther).nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::ModFound);
+    // Killed after the last byte, before the end: nothing has to be sent again.
+    t.tServer.Stop();
+    std::string sSource = ReadFile(t.New("source"));
+    const size_t nSha = sSource.find("PatchSha=") + 9;
+    CHECK(sSource.size() > nSha + 64);
+    WriteFile(t.New("source"), sSource.replace(nSha, 64, ""));
+    CHECK(rename(t.New("Patch_D2.mpq").c_str(), t.New("Patch_D2.mpq.part").c_str()) == 0);
+    WriteFile(t.New("Patch_D2.mpq.part.info"), Info(5000, 7, 5000));
+    t.Restart();
+    CHECK(t.Is(State::ModFound) && ReadFile(t.New("Patch_D2.mpq")) == sOther);
+    // Dropped on the phone.
+    {
+        const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+        CHECK(DropIncoming(t.Place()) == ModResult::Ok);
+    }
+    CHECK_IS(t.ModChunk("patch_d2", 0, sOther).nCode, 409);
+    t.tServer.SetTask(Task::Game);
+    CHECK(t.Is(State::Waiting) && !Exists(t.New("source")));
+}
+
+// The same ask twice would go on for ever; so would a page that never says what it found.
+void TestModRounds() {
+    ModPhone t;
+    t.PutAll();
+    CHECK_IS(t.SetTask("mod").nCode, 200);
+    const std::string sExp = MakeArchive(2000, 1), sIni = "[X]\nModDll1=D2Extra.dll\n";
+    const std::string sList = t.Entry("a/d2exp.mpq", sExp) + t.Entry("a/D2SE_SETUP.ini", sIni);
+    std::string sBody = sList, sSaid;
+    int nRounds = 0;
+    Reply r = t.Begin(sBody);
+    for (; nRounds < 10 && !Has(r.sBody, "\"state\""); nRounds++) {
+        if (Has(r.sBody, "{\"ini\":")) {
+            sSaid = "\na/D2SE_SETUP.ini\n" + sIni;
+        } else {
+            sBody += "=a/d2exp.mpq\n";
+        }
+        r = t.Begin(sBody + sSaid);
+    }
+    CHECK(Has(r.sBody, "{\"state\":\"modwindows\"") && Has(r.sBody, "D2Extra.dll"));
+    CHECK(nRounds == 1 || nRounds == 2);
+    // All of it is the player's own: nothing is left.
+    CHECK(Has(t.Begin(t.Entry("a/d2exp.mpq", sExp) + "=a/d2exp.mpq\n").sBody, "{\"state\":\"modnone\""));
+}
+
+// The patch that came as the original and was not is not sent a second time.
+void TestModPatchMoves() {
+    const std::string sOff = OneByteOff();
+    for (const bool bSame : {true, false}) {
+        ModPhone t;
+        t.PutAll();
+        unlink(t.Data("Patch_D2.mpq").c_str());
+        CHECK_IS(t.Send("/api/begin", t.Line("patch_d2", sOff)).nCode, 200);
+        CHECK_IS(PatchChunk(t, 0, sOff), "{\"error\":\"foreign\"}");
+        CHECK(t.Is(State::ForeignPatch));
+        CHECK_IS(t.SetTask("mod").nCode, 200);
+        const std::string sBody = t.Begin(t.Entry("X/patch_d2.mpq", sOff, bSame ? 7 : 8)).sBody;
+        CHECK_IS(Has(sBody, "\"state\":\"modfound\""), bSame);
+        CHECK_IS(Exists(t.Data("Patch_D2.mpq.part")), !bSame);
+        CHECK_IS(ReadFile(t.New("Patch_D2.mpq")) == sOff, bSame);
+        CHECK_IS(t.SetTask("game").nCode, 200);
+        CHECK(!t.tServer.GetStatus().bHaveAll);
+    }
+    // 1.14d's own patch is no mod.
+    ModPhone t;
+    CHECK_IS(t.SetTask("mod").nCode, 200);
+    CHECK_IS(t.Begin(t.Entry("patch_d2.mpq", OriginalPatch())).nCode, 200);
+    CHECK_IS(t.ModChunk("patch_d2", 0, OriginalPatch()).nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::ModNone && !Exists(t.New("Patch_D2.mpq")));
+    // Damaged on the way: it says so, and takes it again.
+    std::string sBad = MakeArchive(9000, 2);
+    sBad[0] = 'X';
+    CHECK_IS(t.Begin(t.Entry("patch_d2.mpq", sBad)).nCode, 200);
+    CHECK_IS(t.ModChunk("patch_d2", 0, sBad).nCode, 422);
+    CHECK(t.tServer.GetStatus().eState == State::BadFile && !Has(t.tServer.GetStatus().sText, "Diablo II on your PC"));
+    CHECK_IS(t.Begin(t.Entry("patch_d2.mpq", MakeArchive(9000, 2))).nCode, 200);
+    CHECK_IS(t.ModChunk("patch_d2", 0, MakeArchive(9000, 2)).nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::ModFound);
+}
+
+void TestModSpace() {
+    ModPhone t;
+    const std::string sPatch = MakeArchive(3000000, 1), sList = t.Entry("patch_d2.mpq", sPatch);
+    CHECK_IS(t.SetTask("mod").nCode, 200);
+    t.nFree = 203000000 - 1;
+    CHECK_IS(t.Begin(sList).sBody, "{\"error\":\"space\",\"need\":203000000,\"free\":202999999}");
+    CHECK(t.tServer.GetStatus().eState == State::NoSpace);
+    t.tServer.SendAgain();
+    CHECK(t.Is(State::ModWaiting));
+    t.nFree = 203000000;
+    CHECK_IS(t.Begin(sList).nCode, 200);
+    CHECK_IS(t.ModChunk("patch_d2", 0, sPatch.substr(0, 1000000)).nCode, 200);
+    // In the background it goes on for a while, as with the originals.
+    t.tServer.SetForeground(false);
+    t.nNow += 5000;
+    CHECK_IS(t.Get("/api/status").nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::ModCopying);
+    t.tServer.SetForeground(true);
+    t.nFree = 20000000;
+    CHECK_IS(t.ModChunk("patch_d2", 1000000, sPatch.substr(1000000)).nCode, 507);
+    CHECK(t.tServer.GetStatus().eState == State::NoSpace);
+    CHECK_IS(ReadFile(t.New("Patch_D2.mpq.part")).size(), 1000000u);
+    t.nFree = 100000000000;
+    CHECK_IS(Answered(t.Begin(sList), "patch_d2.mpq", "\"name\":\"patch_d2\",\"skip\":false,\"offset\":1000000"), "");
+    CHECK_IS(t.ModChunk("patch_d2", 1000000, sPatch.substr(1000000)).nCode, 200);
+    CHECK(t.tServer.GetStatus().eState == State::ModFound);
 }
 
 struct {
@@ -2050,6 +2451,14 @@ struct {
     {"CharacterBodies", TestCharacterBodies},
     {"Task", TestTask},
     {"Patch", TestPatch},
+    {"ModList", TestModList},
+    {"ModRoutes", TestModRoutes},
+    {"UnknownGame", TestUnknownGame},
+    {"ModGames", TestModGames},
+    {"ModCopy", TestModCopy},
+    {"ModRounds", TestModRounds},
+    {"ModPatchMoves", TestModPatchMoves},
+    {"ModSpace", TestModSpace},
     {"PatchBadCopy", TestPatchBadCopy},
     {"ShippedPatch", TestShippedPatch},
 };

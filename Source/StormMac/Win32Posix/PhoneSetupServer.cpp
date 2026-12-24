@@ -49,6 +49,7 @@ constexpr int kPorts = 10;
 constexpr int kTriesPerPin = 5;
 constexpr int kTriesPerStart = 50;
 constexpr size_t kMaxTriers = 16;
+const char* const kPinsUsedUp = "Too many wrong PINs. To connect another PC, open this screen again.";
 
 // ---- small helpers ----
 
@@ -139,6 +140,8 @@ bool ParseNumber(const std::string& s, int64_t* pn) {
     return true;
 }
 
+}  // namespace
+
 std::string Json(const std::string& s) {
     std::string sOut = "\"";
     for (char c : s) {
@@ -155,6 +158,8 @@ std::string Json(const std::string& s) {
     }
     return sOut + "\"";
 }
+
+namespace {
 
 std::string JsonNames(const std::vector<int>& aFiles) {
     std::string sOut = "[";
@@ -362,6 +367,19 @@ bool TakeOnce(bool* pbHas, std::string* psTo, const std::string& sValue) {
     return true;
 }
 
+// The game of a query that ends in "g=<id>", which is taken off it; empty when it has none. False: it is no id.
+bool TakeGame(std::string* psQuery, std::string* psId) {
+    const size_t nAnd = psQuery->rfind('&');
+    const size_t nAt = nAnd == std::string::npos ? 0 : nAnd + 1;
+    psId->clear();
+    if (psQuery->compare(nAt, 2, "g=") != 0) {
+        return true;
+    }
+    *psId = psQuery->substr(nAt + 2);
+    psQuery->resize(nAnd == std::string::npos ? 0 : nAnd);
+    return IsModId(*psId);
+}
+
 // The two values of "a=1&b=2", in either order. Nothing is decoded: no value that is valid needs an escape.
 bool ReadQuery(const std::string& sQuery, char cFirst, std::string* psFirst, char cSecond, std::string* psSecond) {
     const size_t nAnd = sQuery.find('&');
@@ -380,7 +398,7 @@ bool ReadQuery(const std::string& sQuery, char cFirst, std::string* psFirst, cha
     return true;
 }
 
-enum class Route { Page, Pin, Status, Begin, Chunk, Characters, Backup, Character };
+enum class Route { Page, Pin, Status, Task, Begin, Chunk, ModBegin, ModChunk, Characters, Backup, Character };
 struct RouteInfo {
     const char* szPath;
     Route eRoute;
@@ -392,12 +410,46 @@ const RouteInfo kRoutes[] = {
     {"/", Route::Page, false, false, 0},
     {"/api/pin", Route::Pin, true, false, kMaxSmallBody},
     {"/api/status", Route::Status, false, true, 0},
+    {"/api/task", Route::Task, true, true, 0},
     {"/api/begin", Route::Begin, true, true, kMaxSmallBody},
     {"/api/chunk", Route::Chunk, true, true, kMaxChunk},
+    {"/api/mod/begin", Route::ModBegin, true, true, kMaxModList},
+    {"/api/mod/chunk", Route::ModChunk, true, true, kMaxChunk},
     {"/api/characters", Route::Characters, false, true, 0},
     {"/api/backup", Route::Backup, false, true, 0},
     {"/api/character", Route::Character, true, true, kMaxCharacterBody},
 };
+
+const char* StateName(State eState) {
+    switch (eState) {
+        case State::Copying: return "copying";
+        case State::Missing: return "missing";
+        case State::Ready: return "ready";
+        case State::NoSpace: return "nospace";
+        case State::BadFile: return "badfile";
+        case State::ForeignPatch: return "foreignpatch";
+        case State::ModWaiting: return "modwaiting";
+        case State::ModCopying: return "modcopying";
+        case State::ModFound: return "modfound";
+        case State::ModWindows: return "modwindows";
+        case State::ModNotYet: return "modnotyet";
+        case State::ModNone: return "modnone";
+        default: return "waiting";
+    }
+}
+
+std::string JsonWords(const Words& t) {
+    return "\"title\":" + Json(t.sTitle) + ",\"text\":" + Json(t.sText) + ",\"note\":" + Json(t.sNote);
+}
+
+// The part of a file's name that every system takes, without what could end the header it goes into.
+std::string PlainName(std::string s) {
+    for (char& c : s) {
+        const bool bLetter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z');
+        c = bLetter || (c >= '0' && c <= '9') || c == ' ' || c == '-' ? c : '_';
+    }
+    return s;
+}
 
 struct Answer {
     int nCode = 200;
@@ -609,10 +661,9 @@ struct Server::Impl {
         bool bDone = false;
         bool bBad = false;
         bool bUnsaved = false;  // bad because the phone could not write it
-        // The patch: one that waits for a yes, or gave way to the phone's own, is not declared as far as a copy goes.
+        // The patch: one that is not the original, or gave way to the phone's own, does not count as declared.
         bool bAsk = false;
         bool bKept = false;
-        bool bYes = false;
         int64_t nSize = 0;
         int64_t nModifiedMs = 0;
         int64_t nGot = 0;
@@ -623,9 +674,9 @@ struct Server::Impl {
     bool bBegun = false;      // chunks are welcome
     bool bFoundNone = false;  // the folder held none of the files
     bool bPartsHere = false;
-    // The patch that the player was asked about: a yes is for this one alone.
-    int64_t nAskedSize = -1;
-    int64_t nAskedModifiedMs = 0;
+    IncomingMod tIncoming;    // of ModFound
+    ModVerdict tVerdict;      // of ModWindows, ModNotYet and ModNone
+    std::string sGames = "[]";  // GamesJson
     int nCurrent = -1;
     int64_t nNeed = 0;
     int64_t nFree = 0;
@@ -644,6 +695,15 @@ struct Server::Impl {
     int64_t Now() const { return tConfig.pfnNowMs ? tConfig.pfnNowMs() : ClockMs(); }
     int64_t Free() const {
         return tConfig.pfnFreeBytes ? tConfig.pfnFreeBytes(tConfig.sDataDir) : FreeBytes(tConfig.sDataDir);
+    }
+
+    ModPlace Place() const { return {tConfig.sDataDir, tConfig.sSharedDir}; }
+    bool IsMod() const { return eTask == Task::AddMod; }
+    // Where the files of the task go.
+    std::string FilesDir() const { return IsMod() ? IncomingDir(Place()) : tConfig.sDataDir; }
+    // Around each step that writes there: the phone adds or drops a mod on another thread.
+    std::unique_lock<std::mutex> Hold() const {
+        return IsMod() ? std::unique_lock<std::mutex>(g_tDataFolder) : std::unique_lock<std::mutex>();
     }
 
     void Wake() {
@@ -711,6 +771,9 @@ struct Server::Impl {
                 return;
             }
         }
+        if (IsMod()) {
+            return SettleMod();
+        }
         LookAtFiles();
         eState = !BadFiles().empty()       ? State::BadFile
                  : aJobs[kPatchFile].bAsk  ? State::ForeignPatch
@@ -721,21 +784,71 @@ struct Server::Impl {
         }
     }
 
+    void SettleMod() {
+        if (!BadFiles().empty()) {
+            eState = State::BadFile;
+            return;
+        }
+        ModResult eResult;
+        {
+            const auto tHold = Hold();
+            eResult = FinishIncoming(Place());
+        }
+        if (eResult == ModResult::Ok && LookAtIncoming(Place(), &tIncoming) == Incoming::Found) {
+            eState = State::ModFound;
+        } else if (eResult == ModResult::NothingLeft) {
+            tVerdict = ModVerdict();
+            eState = State::ModNone;
+        } else if (eResult == ModResult::Full) {
+            NoSpace(kSpareSpace, Free());
+        } else {
+            FailMod();
+        }
+    }
+
+    // All of it came, and .new is not whole: what is not there has to come again, or else the phone could not write it.
+    void FailMod() {
+        bool bGone = false;
+        for (int nPass = 0; nPass < 2 && !bGone; nPass++) {
+            for (int i = 0; i < kFileCount; i++) {
+                Job& tJob = aJobs[i];
+                const bool bThere = nPass == 0 && CheckFile(FilesDir(), i) == FileState::Whole;
+                if ((tJob.bDeclared || tJob.bKept) && !bThere) {
+                    tJob.bBad = bGone = true;
+                    tJob.bDone = false;
+                    tJob.bUnsaved = nPass > 0;
+                }
+            }
+        }
+        eState = State::BadFile;
+    }
+
     void DropUndeclaredParts() {
+        const auto tHold = Hold();
         for (int i = 0; i < kFileCount; i++) {
             if (!aJobs[i].bDeclared && !aJobs[i].bAsk) {
-                DropPart(tConfig.sDataDir, i);
+                DropPart(FilesDir(), i);
             }
         }
     }
 
-    void BackToWaiting() {
+    void ForgetJobs() {
         for (Job& tJob : aJobs) {
             tJob = Job();
         }
+        nCurrent = -1;
         bBegun = false;
         bFoundNone = false;
-        eState = eTask == Task::AddMod ? State::ModWaiting : State::Waiting;
+    }
+
+    void BackToWaiting() {
+        ForgetJobs();
+        eState = State::Waiting;
+        if (IsMod()) {
+            const Incoming eIncoming = LookAtIncoming(Place(), &tIncoming);
+            const bool bFound = eIncoming == Incoming::Found || eIncoming == Incoming::Adding;
+            eState = bFound ? State::ModFound : State::ModWaiting;
+        }
         LookAtFiles();
     }
 
@@ -754,6 +867,21 @@ struct Server::Impl {
         eTask = eNew;
         BackToWaiting();
         return true;
+    }
+
+    Answer SwitchTask(const std::string& sQuery) {
+        if (sQuery != "t=mod" && sQuery != "t=game") {
+            return {400, JsonError("request")};
+        }
+        const Task eNew = sQuery == "t=mod" ? Task::AddMod : Task::Game;
+        if (eNew == Task::AddMod && tConfig.sSharedDir.empty()) {
+            return {409, JsonError("task")};
+        }
+        if (!ChangeTask(eNew)) {
+            return {409, JsonError("busy")};
+        }
+        sGames = GamesJson(tConfig);
+        return {200, std::string("{\"task\":\"") + (IsMod() ? "mod" : "game") + "\"}"};
     }
 
     Answer NoSpace(int64_t nNeeded, int64_t nLeft) {
@@ -779,17 +907,18 @@ struct Server::Impl {
         tJob.bDeclared = false;
         tJob.bAsk = bAsk;
         tJob.bKept = !bAsk;
-        if (bAsk) {
-            nAskedSize = tJob.nSize;
-            nAskedModifiedMs = tJob.nModifiedMs;
-        }
     }
 
-    // Decides for one declared file where to go on, and says so.
-    std::string BeginFile(int nFile) {
+    // Decides for one declared file where to go on, and says so. sPath: a mod's file, as JSON.
+    std::string BeginFile(int nFile, const std::string& sPath = "") {
         Job& tJob = aJobs[nFile];
-        const std::string sName = "{\"name\":" + Json(kFiles[nFile].szName);
-        const FilePlan tPlan = PlanFile(tConfig.sDataDir, nFile, tJob.nSize, tJob.nModifiedMs, tJob.bYes);
+        const std::string sName =
+            (sPath.empty() ? "{" : "{\"path\":" + sPath + ",") + "\"name\":" + Json(kFiles[nFile].szName);
+        FilePlan tPlan;
+        {
+            const auto tHold = Hold();
+            tPlan = PlanFile(FilesDir(), nFile, tJob.nSize, tJob.nModifiedMs, IsMod());
+        }
         if (tPlan.eDo == FilePlan::Do::Ask || tPlan.eDo == FilePlan::Do::Keep) {
             SetAside(tJob, tPlan.eDo == FilePlan::Do::Ask);
             return sName + ",\"skip\":true," + (tJob.bAsk ? "\"foreign\":true}" : "\"kept\":true}");
@@ -834,15 +963,16 @@ struct Server::Impl {
         return true;
     }
 
-    Answer Begin(const std::string& sBody, bool bYes) {
+    Answer Begin(const std::string& sQuery, const std::string& sBody) {
         Job aNew[kFileCount];
-        if (!ParseBegin(sBody, aNew)) {
+        if (!sQuery.empty() || !ParseBegin(sBody, aNew)) {
             return {400, JsonError("request")};
+        }
+        if (IsMod()) {
+            return {409, JsonError("task")};
         }
         // An upload still open is one whose connection broke without a word: the PC would not begin again otherwise.
         CloseUploads(-1);
-        Job& tPatch = aNew[kPatchFile];
-        tPatch.bYes = bYes && tPatch.nSize == nAskedSize && tPatch.nModifiedMs == nAskedModifiedMs;
         LookAtFiles();
         nLastNewsMs = nNow;
         nCurrent = -1;
@@ -860,36 +990,157 @@ struct Server::Impl {
                 nCurrent = nCurrent < 0 ? i : nCurrent;
             }
         }
-        if (const int64_t nComing = StillToCome()) {
-            int64_t nLeft = Free();
-            if (nLeft >= 0 && nLeft < nComing + kSpareSpace) {
-                DropUndeclaredParts();
-                nLeft = Free();
-            }
-            if (nLeft >= 0 && nLeft < nComing + kSpareSpace) {
-                return NoSpace(nComing + kSpareSpace, nLeft);
-            }
+        Answer tFull;
+        if (!HasRoom(&tFull)) {
+            return tFull;
         }
-        eState = State::Copying;
+        StartCopying(State::Copying);
+        return {200, "{\"files\":[" + sFiles + "]}"};
+    }
+
+    // False: *ptFull is the answer.
+    bool HasRoom(Answer* ptFull) {
+        const int64_t nComing = StillToCome();
+        int64_t nLeft = nComing ? Free() : -1;
+        if (nLeft >= 0 && nLeft < nComing + kSpareSpace) {
+            DropUndeclaredParts();
+            nLeft = Free();
+        }
+        if (nLeft >= 0 && nLeft < nComing + kSpareSpace) {
+            *ptFull = NoSpace(nComing + kSpareSpace, nLeft);
+            return false;
+        }
+        return true;
+    }
+
+    void StartCopying(State eCopying) {
+        eState = eCopying;
         bBegun = true;
         Settle();
-        return {200, "{\"files\":[" + sFiles + "]}"};
+    }
+
+    // ---- a mod ----
+
+    // A round has to ask for something that the page has not said yet; else it would go on for ever.
+    static bool AsksForNew(const ModSource& tSource, const std::vector<int>& aSame, const ModVerdict& tNew) {
+        if (tNew.eDo == ModVerdict::Do::ReadIni) {
+            return tNew.nIni != tSource.nIni;
+        }
+        const auto In = [](const std::vector<int>& a, int n) { return std::find(a.begin(), a.end(), n) != a.end(); };
+        return std::any_of(tNew.aCompare.begin(), tNew.aCompare.end(), [&](const ModVerdict::Tail& t) {
+            return !In(aSame, t.nEntry) && !In(tSource.aDifferent, t.nEntry);
+        });
+    }
+
+    // The patch that came as the original, and was not, is on the phone already: it goes over instead of coming again.
+    void MovePatchToMod() {
+        const Job& tJob = aJobs[kPatchFile];
+        const std::string sFrom = tConfig.sDataDir + "/" + kFiles[kPatchFile].szFile + kPartSuffix;
+        const std::string sTo = FilesDir() + "/" + kFiles[kPatchFile].szFile + kPartSuffix;
+        Part tPart;
+        if (!tJob.bDeclared || !FindPart(tConfig.sDataDir, kPatchFile, &tPart) || tPart.nSize != tJob.nSize ||
+            tPart.nModifiedMs != tJob.nModifiedMs || tPart.nHave != tPart.nSize || tPart.nSynced != tPart.nSize ||
+            CheckFile(FilesDir(), kPatchFile) == FileState::Whole || KindOfPatch(sFrom) != PatchKind::Foreign) {
+            return;
+        }
+        // A break in between leaves two halves, and neither counts as a part.
+        if (rename((sFrom + ".info").c_str(), (sTo + ".info").c_str()) != 0 ||
+            rename(sFrom.c_str(), sTo.c_str()) != 0) {
+            DropPart(FilesDir(), kPatchFile);
+        }
+    }
+
+    Answer BeginMod(const std::string& sBody) {
+        ModSource tSource;
+        std::vector<int> aSame;
+        if (!IsMod()) {
+            return {409, JsonError("task")};
+        }
+        if (!ParseModList(sBody, &tSource, &aSame)) {
+            return {400, JsonError("request")};
+        }
+        const ModVerdict tNew = JudgeMod(tSource, aSame, LookAtOriginals(tConfig.sDataDir));
+        nLastNewsMs = nNow;
+        const std::string sAsk = ModAskJson(tSource, tNew);
+        if (!sAsk.empty()) {
+            return AsksForNew(tSource, aSame, tNew) ? Answer{200, sAsk} : Answer{400, JsonError("request")};
+        }
+        // As in Begin: an upload still open is one that broke.
+        CloseUploads(-1);
+        ForgetJobs();
+        if (tNew.eDo != ModVerdict::Do::Take) {
+            tVerdict = tNew;
+            eState = tNew.eDo == ModVerdict::Do::Windows  ? State::ModWindows
+                     : tNew.eDo == ModVerdict::Do::NotYet ? State::ModNotYet
+                                                          : State::ModNone;
+            return ModAnswer("");
+        }
+        return TakeMod(tSource, tNew);
+    }
+
+    Answer TakeMod(const ModSource& tSource, const ModVerdict& tNew) {
+        IncomingMod tMod;
+        tMod.tNotes = tNew.tNotes;
+        int64_t nAll = 0;
+        for (const ModVerdict::File& t : tNew.aTake) {
+            const ModFile& tFile = tSource.aFiles[static_cast<size_t>(t.nEntry)];
+            tMod.aFiles.push_back({t.nFile, tFile.nSize, tFile.nModifiedMs});
+            aJobs[t.nFile].bDeclared = true;
+            aJobs[t.nFile].nSize = tFile.nSize;
+            aJobs[t.nFile].nModifiedMs = tFile.nModifiedMs;
+            nAll += std::min(tFile.nSize, kMaxFileSize);
+        }
+        LookAtFiles();
+        ModResult eResult;
+        {
+            const auto tHold = Hold();
+            eResult = StartIncoming(Place(), tMod);
+            if (eResult == ModResult::Ok) {
+                MovePatchToMod();
+            }
+        }
+        if (eResult == ModResult::Full) {
+            return NoSpace(nAll + kSpareSpace, Free());
+        }
+        if (eResult != ModResult::Ok) {
+            BackToWaiting();
+            return eResult == ModResult::NotThere ? Answer{409, JsonError("busy")} : Answer{500, JsonError("write")};
+        }
+        std::string sFiles;
+        for (const ModVerdict::File& t : tNew.aTake) {
+            sFiles += (sFiles.empty() ? "" : ",") +
+                      BeginFile(t.nFile, Json(tSource.aFiles[static_cast<size_t>(t.nEntry)].sPath));
+            const Job& tJob = aJobs[t.nFile];
+            nCurrent = nCurrent < 0 && tJob.bDeclared && !tJob.bDone && !tJob.bBad ? t.nFile : nCurrent;
+        }
+        Answer tFull;
+        if (!HasRoom(&tFull)) {
+            return tFull;
+        }
+        StartCopying(State::ModCopying);
+        return ModAnswer(",\"files\":[" + sFiles + "]");
+    }
+
+    Answer ModAnswer(const std::string& sFiles) const {
+        return {200, std::string("{\"state\":\"") + StateName(eState) + "\"," + JsonWords(PageStatus()) + sFiles + "}"};
     }
 
     // ---- the answers ----
 
-    std::string StatusJson() {
-        const char* szState = eState == State::Copying   ? "copying"
-                              : eState == State::Missing ? "missing"
-                              : eState == State::Ready   ? "ready"
-                              : eState == State::NoSpace ? "nospace"
-                              : eState == State::BadFile ? "badfile"
-                              : eState == State::ForeignPatch ? "foreignpatch"
-                                                              : "waiting";
+    // The words for the page, where they are not the phone's.
+    Status PageStatus() const {
         Status tNow = MakeStatus();
         if (tNow.eState == State::ForeignPatch) {
             SayForeignPatch(&tNow);
+        } else if (tNow.eState == State::ModFound) {
+            tNow.sNote += (tNow.sNote.empty() ? "" : "\n") + std::string(kNameOnPhone);
         }
+        return tNow;
+    }
+
+    std::string StatusJson() {
+        const Status tNow = PageStatus();
+        const bool bCopying = eState == State::Copying || eState == State::ModCopying;
         std::string sFiles;
         for (int i = 0; i < kFileCount; i++) {
             sFiles += std::string(i ? "," : "") + "{\"name\":" + Json(kFiles[i].szName) +
@@ -897,10 +1148,10 @@ struct Server::Impl {
                       ",\"optional\":" + (kFiles[i].bOptional ? "true" : "false") +
                       ",\"have\":" + (aHave[i] ? "true" : "false") + ",\"size\":" + std::to_string(aHaveSize[i]) + "}";
         }
-        const bool bFinal = eState == State::Missing || eState == State::BadFile;
-        return std::string("{\"state\":\"") + szState + "\",\"title\":" + Json(tNow.sTitle) +
-               ",\"text\":" + Json(tNow.sText) + ",\"note\":" + Json(tNow.sNote) + ",\"files\":[" + sFiles +
-               "],\"current\":" + Json(eState == State::Copying && nCurrent >= 0 ? kFiles[nCurrent].szName : "") +
+        const bool bFinal = !IsMod() && (eState == State::Missing || eState == State::BadFile);
+        return std::string("{\"state\":\"") + StateName(eState) + "\"," + JsonWords(tNow) + ",\"task\":\"" +
+               (IsMod() ? "mod" : "game") + "\",\"games\":" + sGames + ",\"files\":[" + sFiles +
+               "],\"current\":" + Json(bCopying && nCurrent >= 0 ? kFiles[nCurrent].szName : "") +
                ",\"done\":" + std::to_string(tNow.nDone) + ",\"count\":" + std::to_string(tNow.nCount) +
                ",\"bytes\":" + std::to_string(tNow.nBytes) + ",\"totalBytes\":" + std::to_string(tNow.nTotalBytes) +
                ",\"missing\":" + JsonNames(bFinal ? MissingFiles() : std::vector<int>()) +
@@ -967,24 +1218,45 @@ struct Server::Impl {
         return {200, "{\"token\":" + Json(sToken) + "}"};
     }
 
-    Answer Characters() {
+    // The game of a request, whose query keeps what is not the game. False: *ptAnswer says why.
+    bool GameOf(std::string* psQuery, RequestedGame* ptGame, Answer* ptAnswer) const {
+        std::string sId;
+        if (!TakeGame(psQuery, &sId) || !FindGame(tConfig, sId, ptGame)) {
+            *ptAnswer = {404, JsonError("game")};
+            return false;
+        }
+        return true;
+    }
+
+    Answer Characters(std::string sQuery) {
+        RequestedGame tGame;
+        Answer tAnswer;
+        if (!GameOf(&sQuery, &tGame, &tAnswer)) {
+            return tAnswer;
+        }
         std::string sList;
-        for (const Character& tOne : ListCharacters(tConfig.sSaveDir)) {
+        for (const Character& tOne : ListCharacters(tGame.sSaveDir, tGame.tLimits)) {
             sList += (sList.empty() ? "" : ",") + ("{\"name\":" + Json(tOne.sName)) +
                      ",\"class\":" + Json(tOne.sClass) + ",\"level\":" + std::to_string(tOne.nLevel) +
                      ",\"hardcore\":" + (tOne.bHardcore ? "true" : "false") +
                      ",\"modified\":" + std::to_string(tOne.nModifiedMs) + "}";
         }
-        return {200, "{\"characters\":[" + sList + "]}"};
+        const std::string sFiles = std::to_string(CountCharacters(tGame.sSaveDir));
+        return {200, "{\"characters\":[" + sList + "],\"files\":" + sFiles + "}"};
     }
 
-    Answer Backup() {
+    Answer Backup(std::string sQuery) {
+        RequestedGame tGame;
         Answer tAnswer;
-        if (!MakeBackup(tConfig.sSaveDir, kMaxBackup, &tAnswer.sBody)) {
+        if (!GameOf(&sQuery, &tGame, &tAnswer)) {
+            return tAnswer;
+        }
+        if (!MakeBackup(tGame.sSaveDir, kMaxBackup, &tAnswer.sBody, &tGame.tLabel)) {
             return {500, JsonError("backup")};
         }
         tAnswer.szType = "application/zip";
-        tAnswer.sHeaders = "Content-Disposition: attachment; filename=\"characters.zip\"\r\n";
+        tAnswer.sHeaders =
+            "Content-Disposition: attachment; filename=\"" + PlainName(tGame.tLabel.sGame) + " characters.zip\"\r\n";
         return tAnswer;
     }
 
@@ -1025,7 +1297,12 @@ struct Server::Impl {
         return nAt == sBody.size();
     }
 
-    Answer Import(const std::string& sQuery, const std::string& sBody) {
+    Answer Import(std::string sQuery, const std::string& sBody) {
+        RequestedGame tGame;
+        Answer tAnswer;
+        if (!GameOf(&sQuery, &tGame, &tAnswer)) {
+            return tAnswer;
+        }
         std::string sName, sReplace;
         std::vector<SaveFile> aFiles;
         if (!ReadQuery(sQuery, 'n', &sName, 'r', &sReplace) || (sReplace != "0" && sReplace != "1") ||
@@ -1035,9 +1312,17 @@ struct Server::Impl {
         if (!IsCharacterName(sName)) {
             return {422, JsonError("badsave")};
         }
-        switch (ImportCharacter(tConfig.sSaveDir, tConfig.sBackupDir, sName, aFiles, sReplace == "1")) {
-            case ImportResult::Saved: return {200, "{\"saved\":" + Json(sName) + ",\"kept\":false}"};
-            case ImportResult::SavedAndKept: return {200, "{\"saved\":" + Json(sName) + ",\"kept\":true}"};
+        if (!tGame.bHasLimits) {
+            return {409, std::string("{\"error\":\"playfirst\",\"text\":") + Json(kPlayModFirst) + "}"};
+        }
+        const ImportResult eResult =
+            ImportCharacter(tGame.sSaveDir, tGame.sBackupDir, sName, aFiles, sReplace == "1", tGame.tLimits);
+        switch (eResult) {
+            case ImportResult::Saved:
+            case ImportResult::SavedAndKept:
+                sGames = GamesJson(tConfig);
+                return {200, "{\"saved\":" + Json(sName) + ",\"kept\":" +
+                                 (eResult == ImportResult::SavedAndKept ? "true}" : "false}")};
             case ImportResult::Exists: return {409, JsonError("exists")};
             case ImportResult::BadSave: return {422, JsonError("badsave")};
             case ImportResult::NoSpace: return {507, JsonError("space")};
@@ -1054,11 +1339,14 @@ struct Server::Impl {
             case Route::Page: return Page();
             case Route::Pin: return TryPin(tConn.nPeer, tConn.sBody);
             case Route::Status: return {200, StatusJson()};
-            case Route::Begin: return Begin(tConn.sBody, tConn.tRequest.sQuery == "m=1");
-            case Route::Characters: return Characters();
-            case Route::Backup: return Backup();
+            case Route::Task: return SwitchTask(tConn.tRequest.sQuery);
+            case Route::Begin: return Begin(tConn.tRequest.sQuery, tConn.sBody);
+            case Route::ModBegin: return BeginMod(tConn.sBody);
+            case Route::Characters: return Characters(tConn.tRequest.sQuery);
+            case Route::Backup: return Backup(tConn.tRequest.sQuery);
             case Route::Character: return Import(tConn.tRequest.sQuery, tConn.sBody);
-            case Route::Chunk: break;
+            case Route::Chunk:
+            case Route::ModChunk: break;
         }
         return {500, JsonError("request")};
     }
@@ -1068,6 +1356,7 @@ struct Server::Impl {
     // Notes how far an upload came that ends here, so that a Wi-Fi too weak for a whole piece gets on all the same.
     void LeavePart(Connection& tConn) {
         if (tConn.tPart.IsOpen()) {
+            const auto tHold = Hold();
             tConn.tPart.Sync();
             aJobs[tConn.nFile].nGot = tConn.tPart.Offset();
             tConn.tPart.Close();
@@ -1150,7 +1439,11 @@ struct Server::Impl {
             return Refuse(tConn, 405, "request");
         }
         if (tRequest.nLength > ptRoute->nMaxBody) {
-            return Refuse(tConn, 413, "request");
+            if (ptRoute->eRoute != Route::ModBegin) {
+                return Refuse(tConn, 413, "request");
+            }
+            const std::string sText = std::string(",\"text\":") + Json(kTooManyFiles) + "}";
+            return Reply(tConn, {413, "{\"error\":\"toomany\"" + sText}, true);
         }
         if (ptRoute->bNeedsToken) {
             if (!SameSecret(tRequest.sToken, sToken)) {
@@ -1167,7 +1460,7 @@ struct Server::Impl {
         if (tRequest.bExpect && tRequest.nLength > 0) {
             Send(tConn.nFd, "HTTP/1.1 100 Continue\r\n\r\n", 25);
         }
-        if (ptRoute->eRoute == Route::Chunk) {
+        if (ptRoute->eRoute == Route::Chunk || ptRoute->eRoute == Route::ModChunk) {
             StartChunk(tConn);
         }
     }
@@ -1183,6 +1476,9 @@ struct Server::Impl {
         const int nFile = FindFile(sFile);
         if (nFile < 0) {
             return Refuse(tConn, 400, "request");
+        }
+        if (IsMod() != (tConn.ptRoute->eRoute == Route::ModChunk)) {
+            return ReplyAfterBody(tConn, {409, JsonError("task")});
         }
         Job& tJob = aJobs[nFile];
         if (!bBegun) {
@@ -1210,7 +1506,11 @@ struct Server::Impl {
         }
         nCurrent = nFile;
         tConn.nFile = nFile;
-        const PartResult eResult = tConn.tPart.Open(tConfig.sDataDir, nFile, tJob.nSize, tJob.nModifiedMs, nOffset);
+        PartResult eResult;
+        {
+            const auto tHold = Hold();
+            eResult = tConn.tPart.Open(FilesDir(), nFile, tJob.nSize, tJob.nModifiedMs, nOffset);
+        }
         if (eResult != PartResult::Ok) {
             return EndUpload(tConn, eResult);
         }
@@ -1234,7 +1534,8 @@ struct Server::Impl {
         }
         tConn.tPart.Close();
         if (eResult == PartResult::Failed) {
-            DropPart(tConfig.sDataDir, tConn.nFile);
+            const auto tHold = Hold();
+            DropPart(FilesDir(), tConn.nFile);
         }
         ReplyAfterBody(tConn, BadChunk(tConn.nFile, eResult != PartResult::Damaged));
     }
@@ -1251,7 +1552,11 @@ struct Server::Impl {
         }
         tConn.nDeadlineMs = nNow + kIdleMs;
         if (tConn.ePhase == Phase::File) {
-            const PartResult eResult = tConn.tPart.Write(pData, nSize);
+            PartResult eResult;
+            {
+                const auto tHold = Hold();
+                eResult = tConn.tPart.Write(pData, nSize);
+            }
             aJobs[tConn.nFile].nGot = tConn.tPart.Offset();
             nLastNewsMs = nLastFileMs = nNow;
             if (eResult != PartResult::Ok) {
@@ -1263,14 +1568,22 @@ struct Server::Impl {
     void EndChunk(Connection& tConn) {
         Job& tJob = aJobs[tConn.nFile];
         const bool bDone = tJob.nGot == tJob.nSize;
-        const PartResult eSynced = tConn.tPart.Sync();
+        PartResult eSynced;
+        {
+            const auto tHold = Hold();
+            eSynced = tConn.tPart.Sync();
+        }
         tJob.nGot = tConn.tPart.Offset();
         if (eSynced != PartResult::Ok) {
             return EndUpload(tConn, eSynced);
         }
         tConn.tPart.Close();
         if (bDone) {
-            const PartResult eResult = FinishPart(tConfig.sDataDir, tConn.nFile, tJob.bYes);
+            PartResult eResult;
+            {
+                const auto tHold = Hold();
+                eResult = FinishPart(FilesDir(), tConn.nFile, IsMod());
+            }
             if (eResult == PartResult::Ask) {
                 SetAside(tJob, true);
                 Settle();
@@ -1282,8 +1595,10 @@ struct Server::Impl {
                 return EndUpload(tConn, eResult);
             } else {
                 tJob.bDone = true;
-                aHave[tConn.nFile] = true;
-                aHaveSize[tConn.nFile] = tJob.nSize;
+                if (!IsMod()) {
+                    aHave[tConn.nFile] = true;
+                    aHaveSize[tConn.nFile] = tJob.nSize;
+                }
             }
             Settle();
         }
@@ -1550,7 +1865,7 @@ struct Server::Impl {
                 tNew.aSteps[1] = "Open this address in its web browser.";
                 tNew.aSteps[2] = tNew.bHaveAll ? "Type the PIN, then choose what to send or save."
                                                : "Type the PIN, then drag in your Diablo II folder.";
-                tNew.sNote = tPin.Locked() ? "Too many wrong PINs. To connect another PC, open this screen again."
+                tNew.sNote = tPin.Locked() ? kPinsUsedUp
                              : bPartsHere || (bSomeHere && !tNew.bHaveAll)
                                  ? "Some files are here already. Your PC only sends the rest."
                                  : "Waiting for your PC…";
@@ -1562,15 +1877,31 @@ struct Server::Impl {
             case State::BadFile: {
                 const std::vector<int> aBad = BadFiles();
                 const bool bUnsaved = std::any_of(aBad.begin(), aBad.end(), [&](int i) { return aJobs[i].bUnsaved; });
-                SayBad(From::Pc, aBad, bUnsaved, bSomeHere, &tNew);
+                if (IsMod()) {
+                    SayModBad(From::Pc, aBad, bUnsaved, tNew.nDone > static_cast<int>(aBad.size()), &tNew);
+                } else {
+                    SayBad(From::Pc, aBad, bUnsaved, bSomeHere, &tNew);
+                }
                 break;
             }
-            case State::NoSpace: SayNoSpace(From::Pc, nNeed, nFree, bSomeHere, &tNew); break;
+            case State::NoSpace:
+                SayNoSpace(From::Pc, nNeed, nFree, IsMod() ? tNew.nBytes > 0 : bSomeHere, &tNew);
+                break;
             case State::ForeignPatch:
                 SayForeignPatch(&tNew);
                 tNew.sNote = "Answer on your PC.";
                 break;
-            case State::ModWaiting: SayModWaiting(&tNew); break;
+            case State::ModWaiting:
+                SayModWaiting(&tNew);
+                tNew.sNote = tPin.Locked() ? kPinsUsedUp : tNew.sNote;
+                break;
+            case State::ModCopying:
+                SayModCopying(From::Pc, nCurrent, tNew.nBytes, tNew.nTotalBytes, nNow - nLastNewsMs >= kQuietMs, &tNew);
+                break;
+            case State::ModFound: SayModFound(tIncoming, &tNew); break;
+            case State::ModWindows:
+            case State::ModNotYet:
+            case State::ModNone: SayModRefused(From::Pc, tVerdict, &tNew); break;
             default:
                 tNew.sTitle = "Ready";
                 tNew.sNote = aJobs[kPatchFile].bKept ? kKeptPatch : "";
@@ -1638,20 +1969,22 @@ struct Server::Impl {
             nSince = nBackgroundMs;
         }
         // The process may have been frozen in between, so this comes before anything is served.
-        if (bBackground && (nNow - nSince >= kBackgroundMs || eState != State::Copying || nLastFileMs == 0 ||
+        const bool bCopying = eState == State::Copying || eState == State::ModCopying;
+        if (bBackground && (nNow - nSince >= kBackgroundMs || !bCopying || nLastFileMs == 0 ||
                             nNow - nLastFileMs >= kQuietMs)) {
             return false;
         }
-        if (bCancelNow && eState == State::Copying) {
+        if (bCancelNow && bCopying) {
             CancelUploads({409, JsonError("cancelled")});
             BackToWaiting();
         }
         if (bAgainNow && (eState == State::Missing || eState == State::NoSpace || eState == State::BadFile ||
-                          eState == State::ForeignPatch || eState == State::Ready)) {
+                          eState == State::ForeignPatch || eState == State::Ready || eState == State::ModWindows ||
+                          eState == State::ModNotYet || eState == State::ModNone)) {
             BackToWaiting();
         }
-        if (bTaskNow) {
-            ChangeTask(eTaskNow);
+        if (bTaskNow && ChangeTask(eTaskNow)) {
+            sGames = GamesJson(tConfig);
         }
         return true;
     }
@@ -1667,8 +2000,19 @@ struct Server::Impl {
         // Here and not in Start, whose caller draws the screen and can't wait for the disk.
         for (int i = 0; i < kFileCount && !StopAsked(); i++) {
             TidyPart(tConfig.sDataDir, i);
+            if (!tConfig.sSharedDir.empty()) {
+                const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+                TidyPart(IncomingDir(Place()), i, true);
+            }
         }
-        LookAtFiles();
+        if (!tConfig.sSharedDir.empty() && !StopAsked()) {
+            const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+            if (LookAtIncoming(Place()) == Incoming::Coming) {
+                FinishIncoming(Place());
+            }
+        }
+        BackToWaiting();
+        sGames = GamesJson(tConfig);
         Publish(MakeStatus());
         std::vector<pollfd> aPoll;
         while (!bLocked) {

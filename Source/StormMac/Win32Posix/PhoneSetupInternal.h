@@ -207,6 +207,8 @@ struct RequestedGame {
 };
 // False: no id, or no mod that is installed. Without Config::sSharedDir there is only Diablo II.
 bool FindGame(const Config& tConfig, const std::string& sId, RequestedGame* ptGame);
+// A string in JSON, with its quotes (PhoneSetupServer.cpp).
+std::string Json(const std::string& s);
 // The value of "games" in /api/status. It opens archives, so the server keeps it and asks again when a mod may have come
 // or gone: at its start, at each change of the task, and after a character came in.
 std::string GamesJson(const Config& tConfig);
