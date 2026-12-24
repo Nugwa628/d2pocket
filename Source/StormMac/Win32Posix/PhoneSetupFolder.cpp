@@ -1039,6 +1039,7 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
     int64_t nSynced = nAt;
     std::vector<char> aBuffer(kReadSize);
     PartResult eResult = PartResult::Ok;
+    bool bMixed = false;
     while (eResult == PartResult::Ok && nAt < tJob.nSize) {
         const size_t nRoom = static_cast<size_t>(std::min<int64_t>(tJob.nSize - nAt, kReadSize));
         const ssize_t nGot = nAt < 0 ? -1 : read(tFd.n, aBuffer.data(), nRoom);
@@ -1075,6 +1076,11 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
             return false;
         }
         nAt = tPart.Offset();
+        // Before the last sync: that marks the part as complete, and after a stop TidyPart would put it in place.
+        bMixed = eResult == PartResult::Ok && nAt == tJob.nSize && tBefore.Differs(Stamp(tFd.n));
+        if (bMixed) {
+            break;
+        }
         if (eResult == PartResult::Ok && (nAt == tJob.nSize || nAt - nSynced >= kSyncEvery)) {
             if (!Write(t, [&] { eResult = tPart.Sync(); })) {
                 return false;
@@ -1099,7 +1105,7 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
         return false;
     }
     tPart.Close();
-    if (eResult == PartResult::Ok && tBefore.Differs(Stamp(tFd.n))) {
+    if (bMixed) {
         // It can be half the old one and half the new one.
         if (Write(t, [&] { DropPart(sDir, nFile); })) {
             Change(t, [&] {

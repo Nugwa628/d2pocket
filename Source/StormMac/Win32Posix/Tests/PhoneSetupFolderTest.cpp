@@ -45,6 +45,18 @@ extern "C" int fdatasync(int nFd) {
     }
     return static_cast<int>(syscall(SYS_fdatasync, nFd));
 }
+// And this one: g_pfnOnReadUp is called once, when a file open for reading is looked at after its last byte was read.
+static std::function<void()> g_pfnOnReadUp;
+extern "C" int fstat(int nFd, struct stat* ptStat) noexcept {
+    const int nResult = static_cast<int>(syscall(SYS_fstat, nFd, ptStat));
+    if (nResult == 0 && g_pfnOnReadUp && S_ISREG(ptStat->st_mode) && ptStat->st_size > 0 &&
+        (fcntl(nFd, F_GETFL) & O_ACCMODE) == O_RDONLY && lseek(nFd, 0, SEEK_CUR) == ptStat->st_size) {
+        const std::function<void()> pfnNow = std::move(g_pfnOnReadUp);
+        g_pfnOnReadUp = nullptr;
+        pfnNow();
+    }
+    return nResult;
+}
 #endif
 
 namespace {
@@ -1729,6 +1741,54 @@ void TestChangedBetweenReads() {
     }
 }
 
+#if defined(__linux__)
+// The copy is stopped when all of a changed file has come and nobody has said so yet: the part is not a complete one.
+void TestChangedThenStopped() {
+    for (const bool bMod : {true, false}) {
+        ModPhone t(bMod);
+        const std::string sFile = bMod ? "patch_d2.mpq" : "d2exp.mpq";
+        const std::string sWhole = bMod ? t.New(kPatch) : t.Data("d2exp.mpq");
+        const std::string sDir = bMod ? IncomingDir(t.Place()) : t.tConfig.sDataDir;
+        const int nFile = bMod ? kPatchFile : Index("d2exp");
+        t.PutAt(sFile, MakeArchive(kBig, 4));
+        t.tConfig.eTask = bMod ? Task::AddMod : Task::Game;
+        CHECK((bMod ? t.JudgeAll() : t.Look()) && t.tCopy.Begin(t.nRun, bMod));
+        const auto tTime = fs::last_write_time(t.Card(sFile));
+        // Its head and its tables stay as they were, so that the archive looks whole.
+        std::string sMixed = MakeArchive(kBig, 4);
+        std::fill(sMixed.begin() + 5000000, sMixed.begin() + 6000000, 'x');
+        int nPieces = 0;
+        bool bStopped = false;
+        t.pfnOnFree = [&] {
+            if (nPieces++ == 3) {
+                WriteFile(t.Card(sFile), sMixed);
+                fs::last_write_time(t.Card(sFile), tTime + std::chrono::milliseconds(5));
+                g_pfnOnReadUp = [&] {
+                    bStopped = true;
+                    t.tCopy.Cancel(t.nRun);
+                };
+            }
+        };
+        t.CopyMod();
+        t.pfnOnFree = nullptr;
+        CHECK(bStopped);
+        CHECK_IS(t.State(), FolderState::Stopped);
+        t.tCopy.End();
+        Part tPart;
+        CHECK(FindPart(sDir, nFile, &tPart) && tPart.nHave == tPart.nSize && tPart.nSynced < tPart.nSize);
+        if (bMod) {
+            Server tServer;
+            CHECK(tServer.Start(t.tConfig));
+            CHECK(Soon([&] { return tServer.GetStatus().eState == State::ModWaiting; }));
+            tServer.Stop();
+            CHECK(t.LookNew() == Incoming::Coming);
+        }
+        TidyPart(sDir, nFile, bMod);
+        CHECK(!fs::exists(sWhole));
+    }
+}
+#endif
+
 // The room that a half mod takes goes to the originals when they need it, and only then.
 void TestHalfModGivesRoom() {
     const std::string sExp = MakeArchive(kBig, 6);
@@ -1905,6 +1965,9 @@ struct {
     {"ModSpace", TestModSpace},
     {"ModChanged", TestModChanged},
     {"ChangedBetweenReads", TestChangedBetweenReads},
+#if defined(__linux__)
+    {"ChangedThenStopped", TestChangedThenStopped},
+#endif
     {"HalfModGivesRoom", TestHalfModGivesRoom},
     {"ModFromOriginals", TestModFromOriginals},
     {"Words", TestWords},
