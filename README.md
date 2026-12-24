@@ -3,7 +3,7 @@
 **Diablo II: Lord of Destruction on your Android phone.** Not an emulator and not a stream: the 1.14d game itself,
 running natively, in widescreen, with touch and controller play built in.
 
-**[Download the APK](https://github.com/Nugwa628/d2pocket/releases/latest)** · [Install](#install) · [Controls](#controls) ·
+**[Download the APK](https://github.com/Nugwa628/d2pocket/releases/latest)** · [Install](#install) · [Mods](#mods) · [Controls](#controls) ·
 [What to expect](#what-to-expect) · [Build it](#build-it-yourself)
 
 ![A Sorceress casting Chain Lightning at zombies in front of the Den of Evil, with the touch buttons on both sides](docs/images/play-touch.jpg)
@@ -26,8 +26,10 @@ Diablo II with Lord of Destruction, version 1.14d.
 - **Shows you the controls.** A picture of what every button does opens the first time you are in town, and any time
   from the game menu.
 - **Gets the game from your PC over Wi-Fi.** Open a page in the PC's browser and drag your Diablo II folder in. No
-  cable, no PC program, no account.
+  cable, no PC program, no account. Files that are on the phone, an SD card or a USB stick already can be copied from there.
 - **Moves your characters too.** Back them up to the PC, or bring your old single-player ones to the phone.
+- **Saves when you leave.** A call, the Home button or another app: the character is saved and the game stands still.
+- **Plays mods made of data files,** such as Median XL 2012, beside the normal game. Each has its own characters.
 
 |Fighting with a controller|The inventory with a controller|
 |-|-|
@@ -61,15 +63,38 @@ copy the folder from your PC to the phone with a USB cable first, then pick it t
 characters in it too, D2Pocket offers to bring them over.
 
 If the folder's `Patch_D2.mpq` is not the original of 1.14d, for example because a mod replaced it, D2Pocket says so and
-asks. Your normal characters may not open with such a file.
+offers to add it as a [mod](#mods). Diablo II itself still needs the original file.
 
 ### Your characters
 
-Close the game, long-press the D2Pocket icon and choose **Files and characters**. The same PC page then lists your
-characters: download them all as a zip, or drag save files in. When a name is already taken it asks first, and keeps
-the old one as a backup on the phone.
+Choose **Files and Characters** in the game's title menu. The same PC page then lists your characters: download them all
+as a zip, or drag save files in. When a name is already taken it asks first, and keeps the old one as a backup on the
+phone. With a mod installed, the page has a list to pick whose characters you see.
 
-**Uninstalling the app deletes its characters.** Download them first.
+**Uninstalling the app deletes its characters,** those of mods too. Download them first.
+
+## Mods
+
+**What works:** mods made only of data files, which is a `patch_d2.mpq` of their own. Median XL 2012 is the one this was
+made and tested with. **What does not:** mods with their own program, such as Median XL Sigma. They need Windows, and
+D2Pocket says so before it copies anything. Mods with other archives beside the patch, or with only a loose `data`
+folder, are not supported yet.
+
+No mod is included or offered here. Download it from its makers and unpack it if it is a `.zip`. You need the normal
+Diablo II files on the phone as well.
+
+1. Choose **Mods** in the game's title menu, then **Add a mod**.
+2. From the PC: open the address, enter the PIN and drag in the mod's folder or its `patch_d2.mpq`. From the phone: tap
+   **Choose on this phone** and pick the folder or the file.
+3. Give it a name and press **Add mod**.
+
+From then on D2Pocket asks at each start what you want to play. **Mods** in the title menu takes you back to that choice.
+
+- **Each game has its own characters.** A Diablo II character can't be used in a mod, nor the other way round. Nothing you
+  do in a mod changes your Diablo II files or characters.
+- **Back up a mod's characters** in the list under **Mods**, as a zip where you choose, or on the PC page.
+- **Remove** takes the mod off the phone with its characters and their backups. It asks first and offers a backup.
+- **A newer version of a mod:** back up its characters, remove it, add the new one and bring the characters back with the PC page.
 
 ## Controls
 
@@ -119,8 +144,10 @@ This is an early version. It is for single player only.
 |Works|Not yet|
 |-|-|
 |Single player in widescreen|Cutscenes|
-|Touch, controller, mouse and keyboard|Saving by itself when Android closes the app: use Save and Exit first|
-|Game files and characters over Wi-Fi, or from a folder on the phone, an SD card or a USB stick|Mods|
+|Touch, controller, mouse and keyboard|Multiplayer|
+|Game files and characters over Wi-Fi, or from a folder on the phone, an SD card or a USB stick|Mods with their own program|
+|Saving by itself when you leave the app|Updating a mod in place|
+|Mods made only of data files||
 
 **How it was tested.** Mostly on the Android 15 emulator at a Pixel 6 Pro's screen size, and on Linux. On a real phone,
 only an earlier build has been played, briefly, on a Pixel 6 Pro. The Wi-Fi copy has not been tried on a real phone.
