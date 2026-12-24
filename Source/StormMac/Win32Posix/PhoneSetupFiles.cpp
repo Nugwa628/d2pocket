@@ -15,6 +15,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -36,6 +37,11 @@ const FileInfo kFiles[kFileCount] = {
     {"d2xvideo", "d2xvideo.mpq", "Expansion videos", true},
 };
 const char* const kPartSuffix = ".part";
+const int kPatchFile = 8;
+
+PatchId g_tOriginalPatch = {5727413, {0x53, 0x1B, 0xAD, 0x76, 0xD5, 0x20, 0xEE, 0xA8, 0xCB, 0x06, 0x01,
+                                      0xBE, 0xA5, 0xA4, 0x0E, 0x1E, 0xC5, 0x2F, 0x51, 0xFE, 0x7B, 0x94,
+                                      0xA6, 0x89, 0x2D, 0xC4, 0x83, 0xD1, 0x81, 0x70, 0xC6, 0x07}};
 
 namespace {
 
@@ -61,23 +67,6 @@ int OpenFile(const std::string& sPath, int nFlags) {
         nFd = open(sPath.c_str(), nFlags | O_CLOEXEC, 0644);
     } while (nFd < 0 && errno == EINTR);
     return nFd;
-}
-
-bool ReadAt(int nFd, int64_t nOffset, void* pData, size_t nSize) {
-    char* p = static_cast<char*>(pData);
-    while (nSize > 0) {
-        const ssize_t nGot = pread(nFd, p, nSize, static_cast<off_t>(nOffset));
-        if (nGot < 0 && errno == EINTR) {
-            continue;
-        }
-        if (nGot <= 0) {
-            return false;
-        }
-        p += nGot;
-        nOffset += nGot;
-        nSize -= static_cast<size_t>(nGot);
-    }
-    return true;
 }
 
 // EFBIG: over what the file system or a limit lets one file have, which to the player is the same thing.
@@ -123,7 +112,8 @@ std::vector<std::string> ListFolder(const std::string& sDir) {
     return aNames;
 }
 
-FileState CheckListed(const std::string& sDataDir, const std::vector<std::string>& aNames, int nFile, int64_t* pnSize) {
+// The path of kFiles[nFile] under the spelling it has; empty: not there.
+std::string FindSpelling(const std::string& sDataDir, const std::vector<std::string>& aNames, int nFile) {
     const std::string sExact = kFiles[nFile].szFile;
     const std::string* psFound = nullptr;
     for (const std::string& sName : aNames) {
@@ -131,10 +121,12 @@ FileState CheckListed(const std::string& sDataDir, const std::vector<std::string
             psFound = &sName;
         }
     }
-    if (!psFound) {
-        return FileState::Missing;
-    }
-    return CheckArchive(sDataDir + "/" + *psFound, pnSize);
+    return psFound ? sDataDir + "/" + *psFound : "";
+}
+
+FileState CheckListed(const std::string& sDataDir, const std::vector<std::string>& aNames, int nFile, int64_t* pnSize) {
+    const std::string sPath = FindSpelling(sDataDir, aNames, nFile);
+    return sPath.empty() ? FileState::Missing : CheckArchive(sPath, pnSize);
 }
 
 // An MPQ's hash table is encrypted with a key made from its name; this is that key and the format's own number series.
@@ -227,6 +219,56 @@ PartResult WriteInfo(const std::string& sDataDir, int nFile, const Part& tPart) 
 
 }  // namespace
 
+std::mutex g_tDataFolder;
+
+int64_t ClockMs() {
+    timespec tNow;
+#if defined(CLOCK_BOOTTIME)
+    clock_gettime(CLOCK_BOOTTIME, &tNow);
+#else
+    clock_gettime(CLOCK_MONOTONIC, &tNow);
+#endif
+    return static_cast<int64_t>(tNow.tv_sec) * 1000 + tNow.tv_nsec / 1000000;
+}
+
+int64_t FreeBytes(const std::string& sPath) {
+    struct statvfs tStat;
+    if (statvfs(sPath.c_str(), &tStat) != 0) {
+        return -1;
+    }
+    return static_cast<int64_t>(tStat.f_bavail) * static_cast<int64_t>(tStat.f_frsize);
+}
+
+bool ReadAt(int nFd, int64_t nOffset, void* pData, size_t nSize) {
+    char* p = static_cast<char*>(pData);
+    while (nSize > 0) {
+        const ssize_t nGot = pread(nFd, p, nSize, static_cast<off_t>(nOffset));
+        if (nGot < 0 && errno == EINTR) {
+            continue;
+        }
+        if (nGot <= 0) {
+            errno = nGot == 0 ? 0 : errno;
+            return false;
+        }
+        p += nGot;
+        nOffset += nGot;
+        nSize -= static_cast<size_t>(nGot);
+    }
+    return true;
+}
+
+bool IsInFolder(const std::string& sDataDir, int nFd) {
+    struct stat tFile, tOwn;
+    if (fstat(nFd, &tFile) != 0 || !S_ISREG(tFile.st_mode)) {
+        return false;
+    }
+    const std::vector<std::string> aNames = ListFolder(sDataDir);
+    return std::any_of(aNames.begin(), aNames.end(), [&](const std::string& sName) {
+        return stat((sDataDir + "/" + sName).c_str(), &tOwn) == 0 && tOwn.st_dev == tFile.st_dev &&
+               tOwn.st_ino == tFile.st_ino;
+    });
+}
+
 int FindFile(const std::string& sName) {
     for (int i = 0; i < kFileCount; i++) {
         if (sName.size() == strlen(kFiles[i].szName) && strcasecmp(sName.c_str(), kFiles[i].szName) == 0) {
@@ -288,6 +330,144 @@ bool HasAllFiles(const std::string& sDataDir) {
     return true;
 }
 
+// ---- the patch ----
+
+void Sha256Sum::Block(const uint8_t* p) {
+    static const uint32_t kRounds[64] = {
+        0x428A2F98, 0x71374491, 0xB5C0FBCF, 0xE9B5DBA5, 0x3956C25B, 0x59F111F1, 0x923F82A4, 0xAB1C5ED5,
+        0xD807AA98, 0x12835B01, 0x243185BE, 0x550C7DC3, 0x72BE5D74, 0x80DEB1FE, 0x9BDC06A7, 0xC19BF174,
+        0xE49B69C1, 0xEFBE4786, 0x0FC19DC6, 0x240CA1CC, 0x2DE92C6F, 0x4A7484AA, 0x5CB0A9DC, 0x76F988DA,
+        0x983E5152, 0xA831C66D, 0xB00327C8, 0xBF597FC7, 0xC6E00BF3, 0xD5A79147, 0x06CA6351, 0x14292967,
+        0x27B70A85, 0x2E1B2138, 0x4D2C6DFC, 0x53380D13, 0x650A7354, 0x766A0ABB, 0x81C2C92E, 0x92722C85,
+        0xA2BFE8A1, 0xA81A664B, 0xC24B8B70, 0xC76C51A3, 0xD192E819, 0xD6990624, 0xF40E3585, 0x106AA070,
+        0x19A4C116, 0x1E376C08, 0x2748774C, 0x34B0BCB5, 0x391C0CB3, 0x4ED8AA4A, 0x5B9CCA4F, 0x682E6FF3,
+        0x748F82EE, 0x78A5636F, 0x84C87814, 0x8CC70208, 0x90BEFFFA, 0xA4506CEB, 0xBEF9A3F7, 0xC67178F2};
+    const auto Turn = [](uint32_t n, int nBits) { return n >> nBits | n << (32 - nBits); };
+    uint32_t w[64], s[8];
+    for (int i = 0; i < 16; i++) {
+        w[i] = static_cast<uint32_t>(p[i * 4]) << 24 | static_cast<uint32_t>(p[i * 4 + 1]) << 16 |
+               static_cast<uint32_t>(p[i * 4 + 2]) << 8 | p[i * 4 + 3];
+    }
+    for (int i = 16; i < 64; i++) {
+        const uint32_t a = w[i - 15], b = w[i - 2];
+        w[i] = w[i - 16] + (Turn(a, 7) ^ Turn(a, 18) ^ a >> 3) + w[i - 7] + (Turn(b, 17) ^ Turn(b, 19) ^ b >> 10);
+    }
+    memcpy(s, m_aState, sizeof(s));
+    for (int i = 0; i < 64; i++) {
+        const uint32_t nOne = s[7] + (Turn(s[4], 6) ^ Turn(s[4], 11) ^ Turn(s[4], 25)) +
+                              ((s[4] & s[5]) ^ (~s[4] & s[6])) + kRounds[i] + w[i];
+        const uint32_t nTwo =
+            (Turn(s[0], 2) ^ Turn(s[0], 13) ^ Turn(s[0], 22)) + ((s[0] & s[1]) ^ (s[0] & s[2]) ^ (s[1] & s[2]));
+        memmove(s + 1, s, 7 * sizeof(s[0]));
+        s[4] += nOne;
+        s[0] = nOne + nTwo;
+    }
+    for (int i = 0; i < 8; i++) {
+        m_aState[i] += s[i];
+    }
+}
+
+void Sha256Sum::Add(const void* pData, size_t nSize) {
+    const uint8_t* p = static_cast<const uint8_t*>(pData);
+    while (nSize > 0) {
+        const size_t nAt = m_nSize % 64;
+        const size_t nTake = std::min(nSize, 64 - nAt);
+        memcpy(m_aRest + nAt, p, nTake);
+        m_nSize += nTake;
+        p += nTake;
+        nSize -= nTake;
+        if (m_nSize % 64 == 0) {
+            Block(m_aRest);
+        }
+    }
+}
+
+Sha256 Sha256Sum::End() {
+    const uint64_t nBits = m_nSize * 8;
+    const uint8_t aEnd[64] = {0x80};
+    Add(aEnd, 1 + (119 - m_nSize % 64) % 64);
+    uint8_t aBits[8];
+    for (int i = 0; i < 8; i++) {
+        aBits[i] = static_cast<uint8_t>(nBits >> (56 - 8 * i));
+    }
+    Add(aBits, sizeof(aBits));
+    Sha256 aHash;
+    for (size_t i = 0; i < aHash.size(); i++) {
+        aHash[i] = static_cast<uint8_t>(m_aState[i / 4] >> (24 - 8 * (i % 4)));
+    }
+    return aHash;
+}
+
+// False when it can't be read.
+static bool SumFile(const std::string& sPath, int64_t nSize, Sha256* paHash) {
+    const Fd tFd(OpenFile(sPath, O_RDONLY | O_NONBLOCK));
+    struct stat tStat;
+    if (tFd.n < 0 || fstat(tFd.n, &tStat) != 0 || !S_ISREG(tStat.st_mode) || tStat.st_size != nSize) {
+        return false;
+    }
+    Sha256Sum tSum;
+    std::vector<char> aBuffer(kMaxTail);
+    for (int64_t nAt = 0; nAt < nSize;) {
+        const size_t nPiece = static_cast<size_t>(std::min<int64_t>(kMaxTail, nSize - nAt));
+        if (!ReadAt(tFd.n, nAt, aBuffer.data(), nPiece)) {
+            return false;
+        }
+        tSum.Add(aBuffer.data(), nPiece);
+        nAt += static_cast<int64_t>(nPiece);
+    }
+    *paHash = tSum.End();
+    return true;
+}
+
+PatchKind KindOfPatch(const std::string& sPath) {
+    Sha256 aHash;
+    const bool bOriginal = SumFile(sPath, g_tOriginalPatch.nSize, &aHash) && aHash == g_tOriginalPatch.aHash;
+    return bOriginal ? PatchKind::Original : PatchKind::Foreign;
+}
+
+bool HasOriginalPatch(const std::string& sDataDir) {
+    const std::vector<std::string> aNames = ListFolder(sDataDir);
+    return std::any_of(aNames.begin(), aNames.end(), [&](const std::string& sName) {
+        const std::string sPath = sDataDir + "/" + sName;
+        return strcasecmp(sName.c_str(), kFiles[kPatchFile].szFile) == 0 && KindOfPatch(sPath) == PatchKind::Original &&
+               CheckArchive(sPath) == FileState::Whole;
+    });
+}
+
+PatchHere LookAtPatch(const std::string& sDataDir) {
+    PatchHere t;
+    const std::string sPath = FindSpelling(sDataDir, ListFolder(sDataDir), kPatchFile);
+    t.bWhole = !sPath.empty() && CheckArchive(sPath, &t.nSize) == FileState::Whole;
+    t.bInUse = t.bWhole && KindOfPatch(sPath) == PatchKind::Original;
+    t.bOriginal = t.bInUse || HasOriginalPatch(sDataDir);
+    return t;
+}
+
+// The original takes the name that the game opens first, in one step: a break leaves it under one name or the other.
+static void PutOriginalInUse(const std::string& sDataDir) {
+    const std::string sExact = FilePath(sDataDir, kPatchFile);
+    for (const std::string& sName : ListFolder(sDataDir)) {
+        const std::string sPath = sDataDir + "/" + sName;
+        if (strcasecmp(sName.c_str(), kFiles[kPatchFile].szFile) == 0 && KindOfPatch(sPath) == PatchKind::Original &&
+            CheckArchive(sPath) == FileState::Whole) {
+            if (rename(sPath.c_str(), sExact.c_str()) == 0) {
+                SyncFolder(sDataDir);
+            }
+            return;
+        }
+    }
+}
+
+PatchChoice ChoosePatch(int64_t nSize, bool bYes, const PatchHere& tHere) {
+    if (nSize == g_tOriginalPatch.nSize) {
+        return tHere.bInUse ? PatchChoice::Same : PatchChoice::Copy;
+    }
+    if (tHere.bOriginal) {
+        return PatchChoice::Keep;
+    }
+    return tHere.bWhole && tHere.nSize == nSize ? PatchChoice::Same : bYes ? PatchChoice::Copy : PatchChoice::Ask;
+}
+
 // ---- part files ----
 
 uint32_t Crc32(uint32_t nCrc, const void* pData, size_t nSize) {
@@ -345,11 +525,34 @@ bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTa
     return true;
 }
 
-PartResult FinishPart(const std::string& sDataDir, int nFile) {
+// Whether the whole part holds the same bytes as the file that is in place.
+static bool IsHereAlready(const std::string& sDataDir, int nFile) {
+    int64_t nHere = 0, nPart = 0;
+    Sha256 aHere, aPart;
+    const std::string sHere = FindSpelling(sDataDir, ListFolder(sDataDir), nFile), sPart = PartPath(sDataDir, nFile);
+    return !sHere.empty() && CheckArchive(sHere, &nHere) == FileState::Whole &&
+           CheckArchive(sPart, &nPart) == FileState::Whole && nHere == nPart && SumFile(sHere, nHere, &aHere) &&
+           SumFile(sPart, nPart, &aPart) && aHere == aPart;
+}
+
+PartResult FinishPart(const std::string& sDataDir, int nFile, bool bForeignToo) {
     const std::string sPart = PartPath(sDataDir, nFile), sWhole = FilePath(sDataDir, nFile);
     if (CheckArchive(sPart) != FileState::Whole) {
         DropPart(sDataDir, nFile);
         return PartResult::Damaged;
+    }
+    if (nFile == kPatchFile && KindOfPatch(sPart) == PatchKind::Foreign) {
+        if (HasOriginalPatch(sDataDir)) {
+            DropPart(sDataDir, nFile);
+            return PartResult::Left;
+        }
+        if (!bForeignToo && IsHereAlready(sDataDir, nFile)) {
+            DropPart(sDataDir, nFile);
+            return PartResult::Ok;
+        }
+        if (!bForeignToo) {
+            return PartResult::Ask;
+        }
     }
     {
         const Fd tFd(OpenFile(sPart, O_RDWR | O_NOFOLLOW));
@@ -391,6 +594,60 @@ void TidyPart(const std::string& sDataDir, int nFile) {
     } else if (tPart.nHave == tPart.nSize) {
         FinishPart(sDataDir, nFile);
     }
+}
+
+FilePlan PlanFile(const std::string& sDataDir, int nFile, int64_t nSize, int64_t nModifiedMs, bool bForeignToo) {
+    FilePlan tPlan;
+    PatchChoice eChoice;
+    if (nFile == kPatchFile) {
+        PatchHere tHere = LookAtPatch(sDataDir);
+        if (tHere.bOriginal && !tHere.bInUse) {
+            PutOriginalInUse(sDataDir);
+            tHere = LookAtPatch(sDataDir);
+        }
+        eChoice = ChoosePatch(nSize, bForeignToo, tHere);
+    } else {
+        int64_t nHere = 0;
+        const bool bWhole = CheckFile(sDataDir, nFile, &nHere) == FileState::Whole;
+        eChoice = bWhole && nHere == nSize ? PatchChoice::Same : PatchChoice::Copy;
+    }
+    if (eChoice == PatchChoice::Same) {
+        DropPart(sDataDir, nFile);
+        tPlan.eDo = FilePlan::Do::Skip;
+        return tPlan;
+    }
+    if (nSize < 32 || nSize > kMaxFileSize) {
+        tPlan.eDo = FilePlan::Do::Bad;
+        return tPlan;
+    }
+    if (eChoice == PatchChoice::Keep) {
+        DropPart(sDataDir, nFile);
+        tPlan.eDo = FilePlan::Do::Keep;
+        return tPlan;
+    }
+    if (eChoice == PatchChoice::Ask) {
+        tPlan.eDo = FilePlan::Do::Ask;
+        return tPlan;
+    }
+    Part tPart;
+    if (!FindPart(sDataDir, nFile, &tPart) || tPart.nSize != nSize || tPart.nModifiedMs != nModifiedMs) {
+        tPart.nHave = 0;
+    } else if (tPart.nHave == tPart.nSize) {
+        // Complete, but the phone went off before it was in place.
+        switch (FinishPart(sDataDir, nFile, bForeignToo)) {
+            case PartResult::Ok: tPlan.eDo = FilePlan::Do::Skip; return tPlan;
+            case PartResult::NotMoved: tPlan.eDo = FilePlan::Do::Unsaved; return tPlan;
+            case PartResult::Left: tPlan.eDo = FilePlan::Do::Keep; return tPlan;
+            default: break;  // also Ask: a new copy may well be the original
+        }
+        tPart.nHave = 0;
+    }
+    if (tPart.nHave == 0 || !PartTail(sDataDir, nFile, tPart.nHave, &tPlan.nTail, &tPlan.nCrc)) {
+        DropPart(sDataDir, nFile);
+        return tPlan;
+    }
+    tPlan.nOffset = tPart.nHave;
+    return tPlan;
 }
 
 void PartWriter::Close() {

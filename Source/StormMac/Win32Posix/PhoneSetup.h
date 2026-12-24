@@ -1,6 +1,7 @@
 // PhoneSetup: gets the game files from the player's PC onto the phone, over the local network, before
 // the game runs. The phone shows an address and a PIN; the PC's browser opens the address, and the page it
-// gets (PhoneSetupPage.cpp) sends the .mpq files, and characters both ways.
+// gets (PhoneSetupPage.cpp) sends the .mpq files, and characters both ways. PhoneSetupFolder.h gets them
+// from a folder on the phone instead.
 //
 // Portable C++ and POSIX sockets: no SDL, no game header, no platform call. A platform adds only the screen
 // that draws Status (Android: SetupActivity.java through PhoneSetupJni.cpp).
@@ -9,6 +10,8 @@
 //   PhoneSetupServer.cpp  the HTTP server, the PIN and the token, the state
 //   PhoneSetupSaves.cpp   the characters: list, backup, import
 //   PhoneSetupPage.cpp    the page
+//   PhoneSetupWords.cpp   the words that both ways share
+//   PhoneSetupFolder.cpp  the copy from a folder on the phone
 //
 // ---- The protocol ----
 // HTTP/1.1, Content-Length bodies only. Every answer except the page and the backup is JSON; an error is
@@ -21,7 +24,7 @@
 //                   429 {"error":"locked"}: too many wrong ones; no PIN is taken any more, only the session goes on.
 //                   A right PIN ends the session before it, whose requests then get 401.
 // (any)             401 {"error":"token"}: ask for the PIN again.
-// GET  /api/status  200 {"state":"waiting|copying|missing|ready|nospace|badfile",
+// GET  /api/status  200 {"state":"waiting|copying|missing|ready|nospace|badfile|foreignpatch",
 //                        "title":"","text":"","note":"",          what the phone shows
 //                        "files":[{"name":"d2data","label":"Game data","optional":false,"have":true,"size":n}],
 //                        "current":"d2music","done":6,"count":9,"bytes":n,"totalBytes":n,
@@ -33,12 +36,16 @@
 //                   skip: the phone has this file, whole and of this size. offset: where to go on. crc is the
 //                   CRC-32 (zlib's) of the t bytes before offset; when the page's own file differs there it
 //                   starts again at 0. 507 {"error":"space","need":n,"free":n}. 400 {"error":"request"}.
+//                   A patch_d2 that is not the original of 1.14d: {"name":"patch_d2","skip":true,"foreign":true} when
+//                   the player has to say yes to it first, or "kept":true when the phone has the original and keeps it.
+// POST /api/begin?m=1  The same list once more: the player said yes to the patch that was asked about.
 // POST /api/chunk?f=<name>&o=<offset>
 //                   Body: 1 to kMaxChunk bytes of the file from offset, which is where the part file ends, or 0 to
 //                   start again. 200 {"offset":n,"done":false}; done: that was the end, and the file is checked and
 //                   in place. 409 {"error":"offset","offset":n}: go on from there. 409 {"error":"cancelled"}: Cancel
 //                   on the phone; POST /api/begin starts again. 422 {"error":"bad"}: not a whole archive; nothing is
-//                   kept, go on with the next file. 507 {"error":"space",...}.
+//                   kept, go on with the next file. 507 {"error":"space",...}. 409 {"error":"foreign"}: all of the
+//                   patch came, and it is not the original; go on with the next file and ask the player at the end.
 //                   When the connection breaks in a body, what came in counts: begin says how far it got.
 // GET  /api/characters        200 {"characters":[{"name":"","class":"","level":n,"hardcore":false,"modified":ms}]}
 // GET  /api/backup            200 application/zip: every character's files, stored without compression
@@ -53,6 +60,7 @@
 
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -129,20 +137,24 @@ enum class State {
     BadFile,
     Ready,       // everything came
     Locked,      // too many wrong PINs: nothing listens until the next Start
+    ForeignPatch,  // the PC's Patch_D2.mpq is not the original; the player answers on the PC
 };
 
-struct Status {
-    State eState = State::Stopped;
-    bool bHaveAll = false;      // the game can start
-    // The words for this state; empty where the screen has none.
+// The words for a state; empty where the screen has none.
+struct Words {
     std::string sTitle;
     std::string sText;
     std::string sNote;          // the smaller line under it
+    std::string sCurrent;       // while copying: "Music"
+    std::string sProgress;      // while copying: "0.9 of 1.5 GB"
+};
+
+struct Status : Words {
+    State eState = State::Stopped;
+    bool bHaveAll = false;      // the game can start
     std::string aSteps[3];      // Waiting
     std::string sAddress;       // "<address>:8080"
     std::string sPin;           // "482915"; empty when no PIN is taken any more
-    std::string sCurrent;       // Copying: "Music"
-    std::string sProgress;      // Copying: "0.9 of 1.5 GB"
     int nDone = 0;              // Copying: "6 of 9 files"
     int nCount = 0;
     int64_t nBytes = 0;
@@ -160,22 +172,28 @@ struct Config {
     std::function<int64_t(const std::string&)> pfnFreeBytes;      // the space left at a path
 };
 
-// All calls are safe from any one thread; the server has a thread of its own.
+// All calls are safe from any thread; the server has one of its own. Start and Stop wait for each other and for the
+// server's thread, the others never do. What is asked for while no server runs is forgotten.
 class Server {
 public:
     Server();
     ~Server();              // stops
     bool Start(const Config& tConfig);      // a new PIN each time
+    void AskToStop();                       // returns at once; Stop or Start waits for the end of it
     void Stop();                            // returns once nothing listens
     // Out of the foreground the server stops: at once, or a minute later while files are coming in.
     void SetForeground(bool bForeground);
     void Cancel();          // from Copying to Waiting; what came in stays, to go on from
-    void SendAgain();       // from Missing, NoSpace, BadFile or Ready to Waiting
+    void SendAgain();       // from Missing, NoSpace, BadFile, ForeignPatch or Ready to Waiting
     Status GetStatus();
 
 private:
     struct Impl;
-    std::unique_ptr<Impl> m_pImpl;
+    std::shared_ptr<Impl> Get();
+
+    std::mutex m_tStartStop;        // held for all of Start and Stop
+    std::mutex m_tLock;             // m_pImpl, for a moment
+    std::shared_ptr<Impl> m_pImpl;  // whoever uses it holds on to it: Start puts a new one here
 };
 
 }  // namespace PhoneSetup

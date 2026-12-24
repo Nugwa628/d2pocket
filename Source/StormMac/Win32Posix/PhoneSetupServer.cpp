@@ -7,6 +7,7 @@
 #if !defined(_WIN32)
 
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 
 #include <arpa/inet.h>
 #include <errno.h>
@@ -20,7 +21,6 @@
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/statvfs.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -42,7 +42,6 @@ constexpr size_t kBufferSize = 65536;
 constexpr int64_t kRequestMs = 10000;  // for all of the headers, and for all of a small body
 constexpr int64_t kIdleMs = 20000;     // without a byte moving
 constexpr int64_t kLookMs = 2000;      // between looks at the network
-constexpr int64_t kQuietMs = 10000;    // no file is coming in any more
 constexpr int64_t kBackgroundMs = 60000;
 constexpr int64_t kSessionMs = 60000;  // after so long without a request or a byte, a session is not in use
 constexpr int kTickMs = 250;
@@ -51,9 +50,6 @@ constexpr int kPorts = 10;
 constexpr int kTriesPerPin = 5;
 constexpr int kTriesPerStart = 50;
 constexpr size_t kMaxTriers = 16;
-
-constexpr int64_t kSpareSpace = 200000000;  // to be left when all is there
-constexpr int64_t kLeastSpace = 20000000;   // something else is filling the phone: stop before it is full
 
 // ---- small helpers ----
 
@@ -67,25 +63,6 @@ void CloseFd(int* pnFd) {
 bool SetUpFd(int nFd) {
     const int nFlags = fcntl(nFd, F_GETFL);
     return nFlags >= 0 && fcntl(nFd, F_SETFL, nFlags | O_NONBLOCK) == 0 && fcntl(nFd, F_SETFD, FD_CLOEXEC) == 0;
-}
-
-int64_t ClockMs() {
-    timespec tNow;
-#if defined(CLOCK_BOOTTIME)
-    clock_gettime(CLOCK_BOOTTIME, &tNow);
-#else
-    clock_gettime(CLOCK_MONOTONIC, &tNow);
-#endif
-    return static_cast<int64_t>(tNow.tv_sec) * 1000 + tNow.tv_nsec / 1000000;
-}
-
-// -1 when the system does not say; then a write that fails has to tell.
-int64_t FreeBytes(const std::string& sPath) {
-    struct statvfs tStat;
-    if (statvfs(sPath.c_str(), &tStat) != 0) {
-        return -1;
-    }
-    return static_cast<int64_t>(tStat.f_bavail) * static_cast<int64_t>(tStat.f_frsize);
 }
 
 bool RandomBytes(void* pData, size_t nSize) {
@@ -189,81 +166,6 @@ std::string JsonNames(const std::vector<int>& aFiles) {
 }
 
 std::string JsonError(const char* szWord) { return std::string("{\"error\":\"") + szWord + "\"}"; }
-
-// ---- words for the player ----
-
-// "d2exp.mpq, d2xmusic.mpq and d2xtalk.mpq"
-std::string FileList(const std::vector<int>& aFiles) {
-    std::string sOut;
-    for (size_t i = 0; i < aFiles.size(); i++) {
-        sOut += i == 0 ? "" : i + 1 == aFiles.size() ? " and " : ", ";
-        sOut += kFiles[aFiles[i]].szFile;
-    }
-    return sOut;
-}
-
-enum class Round { Near, Up, Down };
-
-// "1.5 GB", or "49 MB" for less than one; the unit is left out for "0.9 of 1.5 GB".
-std::string Amount(int64_t nBytes, bool bGiga, Round eRound, bool bUnit) {
-    const int64_t nStep = bGiga ? 100000000 : 1000000;
-    const int64_t nAdd = eRound == Round::Near ? nStep / 2 : eRound == Round::Up ? nStep - 1 : 0;
-    const int64_t nSteps = (std::max<int64_t>(nBytes, 0) + nAdd) / nStep;
-    std::string sOut = bGiga ? std::to_string(nSteps / 10) + "." + std::to_string(nSteps % 10) : std::to_string(nSteps);
-    return bUnit ? sOut + (bGiga ? " GB" : " MB") : sOut;
-}
-
-bool InGiga(int64_t nBytes) { return nBytes >= 1000000000; }
-
-bool FromExpansion(int nFile) {
-    const std::string sName = kFiles[nFile].szName;
-    return sName == "d2exp" || sName == "d2xmusic" || sName == "d2xtalk";
-}
-
-void SayMissing(const std::vector<int>& aMissing, bool bFoundNone, bool bSomeHere, Status* ptStatus) {
-    const bool bOne = aMissing.size() == 1;
-    if (bFoundNone) {
-        ptStatus->sTitle = "No Diablo II files found";
-        ptStatus->sText =
-            "That folder has none of the game's files, so it may be the wrong one. Look for the folder with "
-            "d2data.mpq in it.";
-        ptStatus->sNote = bSomeHere ? "The files that came before are saved." : "";
-        return;
-    }
-    const auto nExpansion = std::count_if(aMissing.begin(), aMissing.end(), FromExpansion);
-    ptStatus->sTitle = bOne ? "One file is missing" : std::to_string(aMissing.size()) + " files are missing";
-    ptStatus->sText = "Your folder has no " + FileList(aMissing) + ". ";
-    if (nExpansion > 0) {
-        ptStatus->sText += bOne                                                  ? "That file comes"
-                           : nExpansion == static_cast<int64_t>(aMissing.size()) ? "Those files come"
-                                                                                 : "Some of them come";
-        ptStatus->sText += " with Lord of Destruction, so the expansion may not be installed on your PC.";
-    } else {
-        ptStatus->sText += "Diablo II may not be fully installed on your PC, or this is not its main folder.";
-    }
-    if (bSomeHere) {
-        ptStatus->sNote = bOne ? "The other files are saved. You only need to send this one."
-                               : "The other files are saved. You only need to send these.";
-    }
-}
-
-void SayBad(const std::vector<int>& aBad, bool bUnsaved, bool bSomeHere, Status* ptStatus) {
-    const bool bOne = aBad.size() == 1;
-    const std::string sFiles = FileList(aBad);
-    const std::string sAgain =
-        bOne ? " Send it again. If it happens again, " : " Send them again. If it happens again, ";
-    if (bUnsaved) {
-        ptStatus->sTitle = bOne ? "One file was not saved" : std::to_string(aBad.size()) + " files were not saved";
-        ptStatus->sText = "This phone could not save " + sFiles + "." + sAgain + "restart the phone.";
-    } else {
-        ptStatus->sTitle = bOne ? "One file is damaged" : std::to_string(aBad.size()) + " files are damaged";
-        ptStatus->sText =
-            sFiles +
-            (bOne ? " is damaged or not a whole Diablo II file." : " are damaged or not whole Diablo II files.") +
-            sAgain + "repair or reinstall Diablo II on your PC.";
-    }
-    ptStatus->sNote = bSomeHere ? "The other files are saved." : "";
-}
 
 // ---- the PIN ----
 
@@ -668,17 +570,18 @@ int ParseRequest(const char* pData, size_t nHead, Request* ptRequest) {
 struct Server::Impl {
     using Phase = Connection::Phase;
 
-    // Shared with the caller's thread, under tLock.
+    // Shared with the callers' threads, under tLock.
     std::mutex tLock;
     Status tStatus;
+    bool bRunning = false;     // from Start to Stop, also when the server's thread has ended by itself
     bool bStop = false;
     bool bCancel = false;
     bool bSendAgain = false;
     bool bForeground = true;
     int64_t nBackgroundMs = 0;
 
-    int aWake[2] = {-1, -1};
-    std::thread tThread;
+    int aWake[2] = {-1, -1};   // written to under tLock while bRunning; closed when the server's thread is gone
+    std::thread tThread;       // only for Start and Stop
     Config tConfig;
 
     // All below belongs to the server's thread, and to Start before there is one.
@@ -705,6 +608,10 @@ struct Server::Impl {
         bool bDone = false;
         bool bBad = false;
         bool bUnsaved = false;  // bad because the phone could not write it
+        // The patch: one that waits for a yes, or gave way to the phone's own, is not declared as far as a copy goes.
+        bool bAsk = false;
+        bool bKept = false;
+        bool bYes = false;
         int64_t nSize = 0;
         int64_t nModifiedMs = 0;
         int64_t nGot = 0;
@@ -714,6 +621,9 @@ struct Server::Impl {
     bool bBegun = false;      // chunks are welcome
     bool bFoundNone = false;  // the folder held none of the files
     bool bPartsHere = false;
+    // The patch that the player was asked about: a yes is for this one alone.
+    int64_t nAskedSize = -1;
+    int64_t nAskedModifiedMs = 0;
     int nCurrent = -1;
     int64_t nNeed = 0;
     int64_t nFree = 0;
@@ -776,7 +686,7 @@ struct Server::Impl {
     std::vector<int> MissingFiles() const {
         std::vector<int> aFiles;
         for (int i = 0; i < kFileCount; i++) {
-            if (!kFiles[i].bOptional && !aHave[i] && !aJobs[i].bBad) {
+            if (!kFiles[i].bOptional && !aHave[i] && !aJobs[i].bBad && !aJobs[i].bAsk) {
                 aFiles.push_back(i);
             }
         }
@@ -800,7 +710,10 @@ struct Server::Impl {
             }
         }
         LookAtFiles();
-        eState = !BadFiles().empty() ? State::BadFile : !MissingFiles().empty() ? State::Missing : State::Ready;
+        eState = !BadFiles().empty()       ? State::BadFile
+                 : aJobs[kPatchFile].bAsk  ? State::ForeignPatch
+                 : !MissingFiles().empty() ? State::Missing
+                                           : State::Ready;
         if (eState == State::Ready) {
             DropUndeclaredParts();
         }
@@ -808,7 +721,7 @@ struct Server::Impl {
 
     void DropUndeclaredParts() {
         for (int i = 0; i < kFileCount; i++) {
-            if (!aJobs[i].bDeclared) {
+            if (!aJobs[i].bDeclared && !aJobs[i].bAsk) {
                 DropPart(tConfig.sDataDir, i);
             }
         }
@@ -843,47 +756,36 @@ struct Server::Impl {
         return bUnsaved ? Answer{500, JsonError("write")} : Answer{422, JsonError("bad")};
     }
 
+    void SetAside(Job& tJob, bool bAsk) {
+        tJob.bDeclared = false;
+        tJob.bAsk = bAsk;
+        tJob.bKept = !bAsk;
+        if (bAsk) {
+            nAskedSize = tJob.nSize;
+            nAskedModifiedMs = tJob.nModifiedMs;
+        }
+    }
+
     // Decides for one declared file where to go on, and says so.
     std::string BeginFile(int nFile) {
         Job& tJob = aJobs[nFile];
         const std::string sName = "{\"name\":" + Json(kFiles[nFile].szName);
-        const std::string sSkip = sName + ",\"skip\":true}";
-        if (aHave[nFile] && aHaveSize[nFile] == tJob.nSize) {
-            DropPart(tConfig.sDataDir, nFile);
-            tJob.bDone = true;
-            tJob.nGot = tJob.nSize;
-            return sSkip;
+        const FilePlan tPlan = PlanFile(tConfig.sDataDir, nFile, tJob.nSize, tJob.nModifiedMs, tJob.bYes);
+        if (tPlan.eDo == FilePlan::Do::Ask || tPlan.eDo == FilePlan::Do::Keep) {
+            SetAside(tJob, tPlan.eDo == FilePlan::Do::Ask);
+            return sName + ",\"skip\":true," + (tJob.bAsk ? "\"foreign\":true}" : "\"kept\":true}");
         }
-        // No archive has such a size: it is bad without being sent.
-        if (tJob.nSize < 32 || tJob.nSize > kMaxFileSize) {
-            tJob.bBad = true;
-            tJob.nSize = 0;
-            return sSkip;
+        if (tPlan.eDo == FilePlan::Do::Copy) {
+            tJob.nGot = tPlan.nOffset;
+            return sName + ",\"skip\":false,\"offset\":" + std::to_string(tJob.nGot) +
+                   ",\"tail\":" + std::to_string(tPlan.nTail) + ",\"crc\":" + std::to_string(tPlan.nCrc) + "}";
         }
-        Part tPart;
-        int nTail = 0;
-        uint32_t nCrc = 0;
-        if (!FindPart(tConfig.sDataDir, nFile, &tPart) || tPart.nSize != tJob.nSize ||
-            tPart.nModifiedMs != tJob.nModifiedMs) {
-            tPart.nHave = 0;
-        } else if (tPart.nHave == tPart.nSize) {
-            // Complete, but the phone went off before it was in place.
-            const PartResult eResult = FinishPart(tConfig.sDataDir, nFile);
-            if (eResult == PartResult::Ok || eResult == PartResult::NotMoved) {
-                tJob.bDone = eResult == PartResult::Ok;
-                tJob.bBad = tJob.bUnsaved = !tJob.bDone;
-                tJob.nGot = tJob.nSize;
-                return sSkip;
-            }
-            tPart.nHave = 0;
-        }
-        if (tPart.nHave == 0 || !PartTail(tConfig.sDataDir, nFile, tPart.nHave, &nTail, &nCrc)) {
-            DropPart(tConfig.sDataDir, nFile);
-            tPart.nHave = 0;
-        }
-        tJob.nGot = tPart.nHave;
-        return sName + ",\"skip\":false,\"offset\":" + std::to_string(tJob.nGot) +
-               ",\"tail\":" + std::to_string(nTail) + ",\"crc\":" + std::to_string(nCrc) + "}";
+        tJob.bDone = tPlan.eDo == FilePlan::Do::Skip;
+        tJob.bBad = !tJob.bDone;
+        tJob.bUnsaved = tPlan.eDo == FilePlan::Do::Unsaved;
+        tJob.nSize = tPlan.eDo == FilePlan::Do::Bad ? 0 : tJob.nSize;
+        tJob.nGot = tJob.nSize;
+        return sName + ",\"skip\":true}";
     }
 
     static bool ParseBegin(const std::string& sBody, Job (&aNew)[kFileCount]) {
@@ -913,13 +815,15 @@ struct Server::Impl {
         return true;
     }
 
-    Answer Begin(const std::string& sBody) {
+    Answer Begin(const std::string& sBody, bool bYes) {
         Job aNew[kFileCount];
         if (!ParseBegin(sBody, aNew)) {
             return {400, JsonError("request")};
         }
         // An upload still open is one whose connection broke without a word: the PC would not begin again otherwise.
         CloseUploads(-1);
+        Job& tPatch = aNew[kPatchFile];
+        tPatch.bYes = bYes && tPatch.nSize == nAskedSize && tPatch.nModifiedMs == nAskedModifiedMs;
         LookAtFiles();
         nLastNewsMs = nNow;
         nCurrent = -1;
@@ -933,7 +837,7 @@ struct Server::Impl {
             }
             aJobs[i] = aNew[i];
             sFiles += (sFiles.empty() ? "" : ",") + BeginFile(i);
-            if (!aJobs[i].bDone && !aJobs[i].bBad) {
+            if (aJobs[i].bDeclared && !aJobs[i].bDone && !aJobs[i].bBad) {
                 nCurrent = nCurrent < 0 ? i : nCurrent;
             }
         }
@@ -961,8 +865,12 @@ struct Server::Impl {
                               : eState == State::Ready   ? "ready"
                               : eState == State::NoSpace ? "nospace"
                               : eState == State::BadFile ? "badfile"
-                                                         : "waiting";
-        const Status tNow = MakeStatus();
+                              : eState == State::ForeignPatch ? "foreignpatch"
+                                                              : "waiting";
+        Status tNow = MakeStatus();
+        if (tNow.eState == State::ForeignPatch) {
+            SayForeignPatch(&tNow);
+        }
         std::string sFiles;
         for (int i = 0; i < kFileCount; i++) {
             sFiles += std::string(i ? "," : "") + "{\"name\":" + Json(kFiles[i].szName) +
@@ -1127,7 +1035,7 @@ struct Server::Impl {
             case Route::Page: return Page();
             case Route::Pin: return TryPin(tConn.nPeer, tConn.sBody);
             case Route::Status: return {200, StatusJson()};
-            case Route::Begin: return Begin(tConn.sBody);
+            case Route::Begin: return Begin(tConn.sBody, tConn.tRequest.sQuery == "m=1");
             case Route::Characters: return Characters();
             case Route::Backup: return Backup();
             case Route::Character: return Import(tConn.tRequest.sQuery, tConn.sBody);
@@ -1264,6 +1172,9 @@ struct Server::Impl {
         if (tJob.bBad) {
             return ReplyAfterBody(tConn, {422, JsonError("bad")});
         }
+        if (tJob.bAsk) {
+            return ReplyAfterBody(tConn, {409, JsonError("foreign")});
+        }
         if (!tJob.bDeclared) {
             return Refuse(tConn, 400, "request");
         }
@@ -1340,13 +1251,21 @@ struct Server::Impl {
         }
         tConn.tPart.Close();
         if (bDone) {
-            const PartResult eResult = FinishPart(tConfig.sDataDir, tConn.nFile);
-            if (eResult != PartResult::Ok) {
-                return EndUpload(tConn, eResult);
+            const PartResult eResult = FinishPart(tConfig.sDataDir, tConn.nFile, tJob.bYes);
+            if (eResult == PartResult::Ask) {
+                SetAside(tJob, true);
+                Settle();
+                return Reply(tConn, {409, JsonError("foreign")});
             }
-            tJob.bDone = true;
-            aHave[tConn.nFile] = true;
-            aHaveSize[tConn.nFile] = tJob.nSize;
+            if (eResult == PartResult::Left) {
+                SetAside(tJob, false);
+            } else if (eResult != PartResult::Ok) {
+                return EndUpload(tConn, eResult);
+            } else {
+                tJob.bDone = true;
+                aHave[tConn.nFile] = true;
+                aHaveSize[tConn.nFile] = tJob.nSize;
+            }
             Settle();
         }
         Reply(tConn,
@@ -1614,31 +1533,25 @@ struct Server::Impl {
                                  ? "Some files are here already. Your PC only sends the rest."
                                  : "Waiting for your PC…";
                 break;
-            case State::Copying: {
-                const bool bGiga = InGiga(tNew.nTotalBytes);
-                const bool bQuiet = nNow - nLastNewsMs >= kQuietMs;
-                tNew.sTitle = "Copying from your PC";
-                tNew.sNote = bQuiet ? "Waiting for your PC…" : "Keep this screen open until it is done.";
-                tNew.sCurrent = nCurrent >= 0 ? kFiles[nCurrent].szLabel : "";
-                tNew.sProgress = Amount(tNew.nBytes, bGiga, Round::Near, false) + " of " +
-                                 Amount(tNew.nTotalBytes, bGiga, Round::Near, true);
+            case State::Copying:
+                SayCopying(From::Pc, nCurrent, tNew.nBytes, tNew.nTotalBytes, nNow - nLastNewsMs >= kQuietMs, &tNew);
                 break;
-            }
-            case State::Missing: SayMissing(MissingFiles(), bFoundNone, bSomeHere, &tNew); break;
+            case State::Missing: SayMissing(From::Pc, MissingFiles(), bFoundNone, bSomeHere, &tNew); break;
             case State::BadFile: {
                 const std::vector<int> aBad = BadFiles();
                 const bool bUnsaved = std::any_of(aBad.begin(), aBad.end(), [&](int i) { return aJobs[i].bUnsaved; });
-                SayBad(aBad, bUnsaved, bSomeHere, &tNew);
+                SayBad(From::Pc, aBad, bUnsaved, bSomeHere, &tNew);
                 break;
             }
-            case State::NoSpace:
-                tNew.sTitle = "Not enough space";
-                tNew.sText = "The files need " + Amount(nNeed, InGiga(nNeed), Round::Up, true) +
-                             " and this phone has " + Amount(nFree, InGiga(nFree), Round::Down, true) +
-                             " free. Delete something you don't need, then send them again.";
-                tNew.sNote = bSomeHere ? "What came in already is saved." : "";
+            case State::NoSpace: SayNoSpace(From::Pc, nNeed, nFree, bSomeHere, &tNew); break;
+            case State::ForeignPatch:
+                SayForeignPatch(&tNew);
+                tNew.sNote = "Answer on your PC.";
                 break;
-            default: tNew.sTitle = "Ready"; break;
+            default:
+                tNew.sTitle = "Ready";
+                tNew.sNote = aJobs[kPatchFile].bKept ? kKeptPatch : "";
+                break;
         }
         return tNew;
     }
@@ -1654,6 +1567,31 @@ struct Server::Impl {
     void Publish(const Status& tNew) {
         const std::lock_guard<std::mutex> tGuard(tLock);
         tStatus = tNew;
+    }
+
+    // Changes what the server's thread is to do, and wakes it.
+    template <class F>
+    void Tell(F pfnChange) {
+        const std::lock_guard<std::mutex> tGuard(tLock);
+        if (bRunning) {
+            pfnChange();
+            Wake();
+        }
+    }
+
+    // Returns once the server's thread is gone. Only one caller at a time.
+    void End() {
+        if (!tThread.joinable()) {
+            return;
+        }
+        Tell([this] { bStop = true; });
+        tThread.join();
+        {
+            const std::lock_guard<std::mutex> tGuard(tLock);
+            bRunning = false;
+            CloseWake();
+        }
+        Publish(StoppedStatus(HaveAll()));
     }
 
     // ---- the thread ----
@@ -1683,7 +1621,7 @@ struct Server::Impl {
             BackToWaiting();
         }
         if (bAgainNow && (eState == State::Missing || eState == State::NoSpace || eState == State::BadFile ||
-                          eState == State::Ready)) {
+                          eState == State::ForeignPatch || eState == State::Ready)) {
             BackToWaiting();
         }
         return true;
@@ -1695,6 +1633,8 @@ struct Server::Impl {
     }
 
     void Serve() {
+        // The folder copy has been ended by now: waits for its last write, on this thread.
+        { const std::lock_guard<std::mutex> tGuard(g_tDataFolder); }
         // Here and not in Start, whose caller draws the screen and can't wait for the disk.
         for (int i = 0; i < kFileCount && !StopAsked(); i++) {
             TidyPart(tConfig.sDataDir, i);
@@ -1763,10 +1703,20 @@ Server::Server() : m_pImpl(new Impl) {}
 
 Server::~Server() { Stop(); }
 
+std::shared_ptr<Server::Impl> Server::Get() {
+    const std::lock_guard<std::mutex> tGuard(m_tLock);
+    return m_pImpl;
+}
+
 bool Server::Start(const Config& tConfig) {
-    Stop();
-    m_pImpl.reset(new Impl);
-    Impl& t = *m_pImpl;
+    const std::lock_guard<std::mutex> tStarting(m_tStartStop);
+    Get()->End();
+    const std::shared_ptr<Impl> pNew = std::make_shared<Impl>();
+    {
+        const std::lock_guard<std::mutex> tGuard(m_tLock);
+        m_pImpl = pNew;
+    }
+    Impl& t = *pNew;
     t.tConfig = tConfig;
     if (pipe(t.aWake) != 0) {
         t.aWake[0] = t.aWake[1] = -1;
@@ -1787,66 +1737,45 @@ bool Server::Start(const Config& tConfig) {
         t.Publish(Impl::StoppedStatus(t.HaveAll()));
         return false;
     }
+    const std::lock_guard<std::mutex> tGuard(t.tLock);
+    t.bRunning = true;
     return true;
 }
 
+void Server::AskToStop() {
+    const auto pImpl = Get();
+    pImpl->Tell([&] { pImpl->bStop = true; });
+}
+
 void Server::Stop() {
-    Impl& t = *m_pImpl;
-    if (!t.tThread.joinable()) {
-        return;
-    }
-    {
-        const std::lock_guard<std::mutex> tGuard(t.tLock);
-        t.bStop = true;
-    }
-    t.Wake();
-    t.tThread.join();
-    t.CloseWake();
-    t.Publish(Impl::StoppedStatus(t.HaveAll()));
+    const std::lock_guard<std::mutex> tStopping(m_tStartStop);
+    Get()->End();
 }
 
 void Server::SetForeground(bool bForeground) {
-    Impl& t = *m_pImpl;
-    if (!t.tThread.joinable()) {
-        return;
-    }
-    {
-        const std::lock_guard<std::mutex> tGuard(t.tLock);
-        if (t.bForeground && !bForeground) {
-            t.nBackgroundMs = t.Now();
+    const auto pImpl = Get();
+    pImpl->Tell([&] {
+        if (pImpl->bForeground && !bForeground) {
+            pImpl->nBackgroundMs = pImpl->Now();
         }
-        t.bForeground = bForeground;
-    }
-    t.Wake();
+        pImpl->bForeground = bForeground;
+    });
 }
 
 void Server::Cancel() {
-    Impl& t = *m_pImpl;
-    if (!t.tThread.joinable()) {
-        return;
-    }
-    {
-        const std::lock_guard<std::mutex> tGuard(t.tLock);
-        t.bCancel = true;
-    }
-    t.Wake();
+    const auto pImpl = Get();
+    pImpl->Tell([&] { pImpl->bCancel = true; });
 }
 
 void Server::SendAgain() {
-    Impl& t = *m_pImpl;
-    if (!t.tThread.joinable()) {
-        return;
-    }
-    {
-        const std::lock_guard<std::mutex> tGuard(t.tLock);
-        t.bSendAgain = true;
-    }
-    t.Wake();
+    const auto pImpl = Get();
+    pImpl->Tell([&] { pImpl->bSendAgain = true; });
 }
 
 Status Server::GetStatus() {
-    const std::lock_guard<std::mutex> tGuard(m_pImpl->tLock);
-    return m_pImpl->tStatus;
+    const auto pImpl = Get();
+    const std::lock_guard<std::mutex> tGuard(pImpl->tLock);
+    return pImpl->tStatus;
 }
 
 }  // namespace PhoneSetup

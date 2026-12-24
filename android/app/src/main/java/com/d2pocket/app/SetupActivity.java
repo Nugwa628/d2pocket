@@ -1,12 +1,14 @@
 package com.d2pocket.app;
 
 import android.app.Activity;
+import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
@@ -35,23 +37,26 @@ import java.util.List;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** The screen that gets the game files from the player's PC: it draws PhoneSetup's status and runs its server. */
+/** The screen that gets the game files: from the player's PC, or from a folder on the phone (FolderPages). */
 public class SetupActivity extends Activity {
     private static final int BACKGROUND = 0xFF0D0A08;
     private static final int CARD = 0xFF1A130D;
     private static final int TITLE = 0xFFFFE8AB;
-    private static final int TEXT = 0xFFEDDEBA;
-    private static final int DIM = 0xFFB9A57E;
+    static final int TEXT = 0xFFEDDEBA;
+    static final int DIM = 0xFFB9A57E;
     private static final int CODE = 0xFFFFF3D0;
     private static final int BAR = 0xFFC9AB70;
     private static final int BAR_EMPTY = 0xFF2B2118;
-    private static final int WRONG = 0xFFFF9B7A;
+    static final int WRONG = 0xFFFF9B7A;
 
     private static final long POLL_MS = 250;
+    private static final int PICK_FOLDER = 1;
+    private static final int NOTE_LETTERS = 12;    // room for a note beside the buttons; with less it goes to the words
+    private static final int SCROLL_HEIGHT = 130;  // and the words at least this under a title that stays
     private static final Pattern FILE_NAME = Pattern.compile("\\w+\\.mpq", Pattern.CASE_INSENSITIVE);
 
-    /** STATUS shows the server's state; the others lie over it until the player goes back. */
-    private enum Page { STATUS, STOP_COPYING, COPY_YOURSELF, ALL_HERE }
+    /** STATUS shows the server's state and STOP_COPYING lies over it; in FOLDER the server is stopped. */
+    private enum Page { STATUS, STOP_COPYING, FOLDER }
 
     // The newest one: an older one that is still being destroyed must not stop its server.
     private static SetupActivity sCurrent;
@@ -65,16 +70,20 @@ public class SetupActivity extends Activity {
         }
     };
 
-    private String mDataDir;
+    private final FolderPages mFolder = new FolderPages(this);
     private Page mPage = Page.STATUS;
     private PhoneSetup.Status mStatus;
-    private List<PhoneSetup.GameFile> mFiles;
-    private boolean mChecked;  // the player asked: say what is wrong with mFiles
+    private boolean mVisible;
+    private Uri mPicked;  // waits for the game to be closed
 
     private LinearLayout mRoot;
     private ScrollView mScroll;
     private LinearLayout mBody;
     private LinearLayout mBottom;
+    private TextView mTitle;
+    private TextView mNote;
+    private int mFitWidth;
+    private int mFitHeight;
     private String mShown = "";
     private TextView mCurrent;
     private TextView mCount;
@@ -92,9 +101,8 @@ public class SetupActivity extends Activity {
         sCurrent = this;
         AppSupport.exportStoragePaths(this);
         PhoneSetup.loadLibraries();
-        mDataDir = AppSupport.dataDir(this);
-        if (savedInstanceState != null) {
-            mPage = Page.values()[savedInstanceState.getInt("page")];
+        if (savedInstanceState != null && savedInstanceState.getBoolean("folder")) {
+            mPage = Page.FOLDER;
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -111,6 +119,11 @@ public class SetupActivity extends Activity {
             return insets;
         });
         setMargins(null);
+        mRoot.addOnLayoutChangeListener((view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+            if (!mShown.isEmpty() && (roomWidth() != mFitWidth || roomHeight() != mFitHeight)) {
+                mHandler.post(this::showAgain);
+            }
+        });
         setContentView(mRoot);
         AppSupport.applyImmersiveFullscreen(getWindow());
     }
@@ -118,7 +131,7 @@ public class SetupActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        outState.putInt("page", mPage.ordinal());
+        outState.putBoolean("folder", mPage == Page.FOLDER);
     }
 
     @Override
@@ -128,8 +141,19 @@ public class SetupActivity extends Activity {
     }
 
     @Override
+    protected void onActivityResult(int request, int result, Intent data) {
+        super.onActivityResult(request, result, data);
+        if (request == PICK_FOLDER && result == RESULT_OK && data != null && data.getData() != null) {
+            mPicked = data.getData();
+            FolderJob.takeGrant(this, mPicked);
+            enter();
+        }
+    }
+
+    @Override
     protected void onStart() {
         super.onStart();
+        mVisible = true;
         mShowFocus = hasController();
         enter();
     }
@@ -137,6 +161,7 @@ public class SetupActivity extends Activity {
     @Override
     protected void onStop() {
         super.onStop();
+        mVisible = false;
         mHandler.removeCallbacks(mPoll);
         if (mStatus != null && !isFinishing() && !isChangingConfigurations()) {
             PhoneSetup.setForeground(false);
@@ -166,6 +191,20 @@ public class SetupActivity extends Activity {
             showGameIsOpen();
             return;
         }
+        if (mPicked != null) {
+            Uri picked = mPicked;
+            mPicked = null;
+            FolderJob.choose(this, picked);
+        }
+        if (mPage == Page.FOLDER || FolderJob.current() != null) {
+            openFolder();
+            return;
+        }
+        FolderJob.releaseGrants(this);
+        if (PhoneSetup.isStopping()) {
+            enterOnceStopped();
+            return;
+        }
         PhoneSetup.setForeground(true);
         String state = PhoneSetup.status().state;
         if (state.equals(PhoneSetup.STOPPED) || state.equals(PhoneSetup.LOCKED)) {
@@ -174,19 +213,44 @@ public class SetupActivity extends Activity {
         mPoll.run();
     }
 
-    private void startServer() {
-        String save = new File(getFilesDir(), "Diablo II/Save").getAbsolutePath();
-        String backup = new File(getFilesDir(), "Diablo II/Save backup").getAbsolutePath();
-        PhoneSetup.start(mDataDir, save, backup);
+    /** A server can still be saving a file; until it has ended there is no new one. */
+    private void enterOnceStopped() {
+        for (SetupButton button : mButtons) {
+            button.setClickable(false);
+        }
+        mButtons.clear();
+        mStatus = null;
+        mHandler.postDelayed(mPoll, POLL_MS);
+        new Thread(() -> {
+            PhoneSetup.stopAndWait();
+            mHandler.post(() -> {
+                if (mVisible && !isFinishing()) {
+                    enter();
+                }
+            });
+        }, "stop").start();
     }
 
-    /** Stops the server and lets the game in, at once: onDestroy can come much later. */
+    private void startServer() {
+        PhoneSetup.startServer(AppSupport.dataDir(this), saveDir(this), backupDir(this));
+    }
+
+    static String saveDir(Context context) {
+        return new File(context.getFilesDir(), "Diablo II/Save").getAbsolutePath();
+    }
+
+    static String backupDir(Context context) {
+        return new File(context.getFilesDir(), "Diablo II/Save backup").getAbsolutePath();
+    }
+
+    /** Stops what writes files and lets the game in, at once: onDestroy can come much later. */
     private void close() {
         mHandler.removeCallbacks(mPoll);
-        if (mStatus != null) {
-            PhoneSetup.stop();
-            mStatus = null;
-        }
+        mStatus = null;
+        FolderJob.end(this);
+        PhoneSetup.stopSoon();
+        PhoneSetup.stopAndWait();
+        PhoneSetup.folderEnd();
         OpenLock.release();
     }
 
@@ -195,7 +259,7 @@ public class SetupActivity extends Activity {
         finish();
     }
 
-    private void play() {
+    void play() {
         close();
         startActivity(new Intent(this, D2PocketActivity.class).putExtras(getIntent()));
         finish();
@@ -206,8 +270,37 @@ public class SetupActivity extends Activity {
         showStatus();
     }
 
+    private void openFolder() {
+        PhoneSetup.stopSoon();
+        mStatus = null;
+        mPage = Page.FOLDER;
+        mHandler.removeCallbacks(mPoll);
+        mPoll.run();
+    }
+
+    /** From the folder's pages back to the PC's. */
+    void openPc() {
+        FolderJob.end(this);
+        mPage = Page.STATUS;
+        enter();
+    }
+
+    /** False when the phone has no app for it. */
+    boolean pickFolder() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        intent.putExtra("android.content.extra.SHOW_ADVANCED", true);  // before Android 10 it hides the phone's storage
+        try {
+            startActivityForResult(intent, PICK_FOLDER);
+            return true;
+        } catch (ActivityNotFoundException e) {
+            return false;
+        }
+    }
+
     private void goBack() {
-        if (mPage != Page.STATUS) {
+        if (mPage == Page.FOLDER) {
+            mFolder.goBack();
+        } else if (mPage != Page.STATUS) {
             goTo(Page.STATUS);
         } else if (mStatus != null && mStatus.state.equals(PhoneSetup.COPYING)) {
             goTo(Page.STOP_COPYING);
@@ -216,55 +309,55 @@ public class SetupActivity extends Activity {
         }
     }
 
-    private void openCopyYourself() {
-        mFiles = null;
-        mChecked = false;
-        goTo(Page.COPY_YOURSELF);
-    }
-
-    private void checkFiles() {
-        mFiles = PhoneSetup.checkFiles(mDataDir);
-        mChecked = true;
-        goTo(PhoneSetup.hasAllFiles(mDataDir) ? Page.ALL_HERE : Page.COPY_YOURSELF);
-    }
-
     // ---- the screens ----
 
+    /** Draws the page anew though its words are the same. */
+    private void showAgain() {
+        mShown = "";
+        if (mPage == Page.FOLDER || mStatus != null) {
+            showStatus();
+        } else {
+            showGameIsOpen();
+        }
+    }
+
     private void showStatus() {
+        if (mPage == Page.FOLDER) {
+            mFolder.show();
+            return;
+        }
+        if (PhoneSetup.isStopping()) {
+            if (begin(getString(R.string.setup_one_moment))) {
+                end();
+            }
+            return;
+        }
         mStatus = PhoneSetup.status();
         boolean copying = mStatus.state.equals(PhoneSetup.COPYING);
-        // Files from the PC win over the pages about doing it by hand; an answered question goes away.
-        if (copying ? mPage != Page.STOP_COPYING : mPage == Page.STOP_COPYING) {
-            mPage = Page.STATUS;
+        if (!copying) {
+            mPage = Page.STATUS;  // the question went away
         }
-        switch (mPage) {
-            case STOP_COPYING:
-                showStopCopying();
-                break;
-            case COPY_YOURSELF:
-                showCopyYourself();
-                break;
-            case ALL_HERE:
-                showAllHere();
-                break;
-            default:
-                if (copying) {
-                    showCopying();
-                } else if (mStatus.state.equals(PhoneSetup.WAITING)) {
-                    showWaiting();
-                } else {
-                    showMessage();
-                }
+        if (mPage == Page.STOP_COPYING) {
+            showStopCopying(R.string.setup_stop_text, () -> {
+                PhoneSetup.cancel();
+                goTo(Page.STATUS);
+            }, () -> goTo(Page.STATUS));
+        } else if (copying) {
+            showCopying(mStatus, PhoneSetup::cancel);
+        } else if (mStatus.state.equals(PhoneSetup.WAITING)) {
+            showWaiting();
+        } else {
+            showMessage();
         }
     }
 
     private void showWaiting() {
         if (!begin(mStatus.title, String.join("\n", mStatus.steps), mStatus.note, mStatus.address, mStatus.pin,
-                String.valueOf(mStatus.haveAll))) {
+                String.valueOf(mStatus.haveAll), getString(fromPhoneWords()))) {
             return;
         }
-        LinearLayout columns = columns();
-        columns.addView(steps(mStatus.steps), weighted(1));
+        LinearLayout columns = columns(false);  // the address must not go out of sight
+        addColumn(columns, steps(mStatus.steps), 1);
 
         LinearLayout card = card();
         card.addView(text(getString(R.string.setup_address), 14, DIM));
@@ -275,15 +368,18 @@ public class SetupActivity extends Activity {
             pin.setContentDescription(String.join(" ", mStatus.pin.split("")));
             card.addView(pin, matchWrap(2));
         }
-        columns.addView(card, cardParams());
+        addColumn(columns, card, 1.15f);
 
         addNote(mStatus.note);
-        addPlayOrFilesHere();
+        addFromPhone();
+        if (mStatus.haveAll) {
+            addButton(R.string.setup_play, true, this::play);
+        }
         end();
     }
 
-    private void showCopying() {
-        if (begin(mStatus.title, mStatus.note)) {
+    void showCopying(PhoneSetup.Status status, Runnable cancel) {
+        if (begin(status.title, status.note)) {
             LinearLayout row = new LinearLayout(this);
             mCurrent = text("", 17, TEXT);
             row.addView(mCurrent, weighted(1));
@@ -295,64 +391,45 @@ public class SetupActivity extends Activity {
             ((LinearLayout.LayoutParams) mBar.getLayoutParams()).topMargin = dp(10);
             mAmount = text("", 15, DIM);
             mBody.addView(mAmount, matchWrap(10));
-            addNote(mStatus.note);
-            addButton(R.string.setup_cancel, false, PhoneSetup::cancel);
+            addNote(status.note);
+            addButton(R.string.setup_cancel, false, cancel);
             end();
         }
-        setTextIfNew(mCurrent, mStatus.current);
-        setTextIfNew(mCount, getString(R.string.setup_count, mStatus.done, mStatus.count));
-        setTextIfNew(mAmount, mStatus.progress);
-        mBar.setPart(mStatus.totalBytes > 0 ? (float) mStatus.bytes / mStatus.totalBytes : 0);
+        setTextIfNew(mCurrent, status.current);
+        setTextIfNew(mCount, getString(R.string.setup_count, status.done, status.count));
+        setTextIfNew(mAmount, status.progress);
+        mBar.setPart(status.totalBytes > 0 ? (float) status.bytes / status.totalBytes : 0);
     }
 
     /** Every state that has only words and buttons. */
     private void showMessage() {
         String state = mStatus.state;
-        if (!begin(mStatus.title, state, mStatus.text, mStatus.note, String.valueOf(mStatus.haveAll))) {
+        if (!begin(mStatus.title, state, mStatus.text, mStatus.note, String.valueOf(mStatus.haveAll),
+                getString(fromPhoneWords()))) {
             return;
         }
         addText(mStatus.text);
-        if (!mStatus.note.isEmpty()) {
-            mBody.addView(text(mStatus.note, 15, DIM), matchWrap(10));
+        addDim(mStatus.note);
+        if (!state.equals(PhoneSetup.READY)) {
+            addFromPhone();
         }
-        if (state.equals(PhoneSetup.READY)) {
-            addSpace();
+        if (state.equals(PhoneSetup.READY) || (state.equals(PhoneSetup.NO_NETWORK) && mStatus.haveAll)) {
             addButton(R.string.setup_play, true, this::play);
         } else if (state.equals(PhoneSetup.LOCKED) || state.equals(PhoneSetup.STOPPED)) {
-            addSpace();
             addButton(R.string.setup_start_again, true, this::startServer);
-        } else if (state.equals(PhoneSetup.NO_NETWORK)) {
-            addSpace();
-            addPlayOrFilesHere();
-        } else {
-            addButton(R.string.setup_files_here, false, this::openCopyYourself);
-            addSpace();
+        } else if (!state.equals(PhoneSetup.NO_NETWORK)) {
             addButton(R.string.setup_send_again, true, PhoneSetup::sendAgain);
         }
         end();
     }
 
-    private void showStopCopying() {
+    void showStopCopying(int text, Runnable stop, Runnable keep) {
         if (!begin(getString(R.string.setup_stop_title))) {
             return;
         }
-        addText(getString(R.string.setup_stop_text));
-        addButton(R.string.setup_stop, false, () -> {
-            PhoneSetup.cancel();
-            goTo(Page.STATUS);
-        });
-        addSpace();
-        addButton(R.string.setup_keep_copying, true, () -> goTo(Page.STATUS));
-        end();
-    }
-
-    private void showAllHere() {
-        if (!begin(getString(R.string.setup_all_here_title))) {
-            return;
-        }
-        addText(getString(R.string.setup_all_here_text));
-        addSpace();
-        addButton(R.string.setup_play, true, this::play);
+        addText(getString(text));
+        addButton(R.string.setup_stop, false, stop);
+        addButton(R.string.setup_keep_copying, true, keep);
         end();
     }
 
@@ -362,85 +439,14 @@ public class SetupActivity extends Activity {
             return;
         }
         addText(getString(R.string.setup_game_open_text));
-        addSpace();
         addButton(R.string.setup_try_again, true, this::enter);
         end();
-    }
-
-    private void showCopyYourself() {
-        if (mFiles == null) {
-            mFiles = PhoneSetup.checkFiles(mDataDir);
-        }
-        StringBuilder states = new StringBuilder(String.valueOf(mChecked));
-        for (PhoneSetup.GameFile file : mFiles) {
-            states.append(' ').append(file.state);
-        }
-        if (!begin(getString(R.string.setup_copy_title), states.toString())) {
-            return;
-        }
-        LinearLayout columns = columns();
-        columns.addView(steps(new String[] {
-            getString(R.string.setup_copy_step1),
-            getString(R.string.setup_copy_step2, getPackageName()),
-            getString(R.string.setup_copy_step3),
-        }), weighted(1));
-
-        List<String> needed = new ArrayList<>();
-        List<String> optional = new ArrayList<>();
-        List<String> missing = new ArrayList<>();
-        List<String> damaged = new ArrayList<>();
-        for (PhoneSetup.GameFile file : mFiles) {
-            if (file.optional) {
-                optional.add(file.name);
-                continue;
-            }
-            needed.add(file.name);
-            if (file.isDamaged()) {
-                damaged.add(file.name);
-            } else if (!file.isWhole()) {
-                missing.add(file.name);
-            }
-        }
-        LinearLayout card = card();
-        if (mChecked) {
-            addNames(card, R.string.setup_missing, missing);
-            addNames(card, R.string.setup_damaged, damaged);
-        } else {
-            addNames(card, 0, needed);
-            String videos = getString(R.string.setup_copy_optional, String.join(", ", optional));
-            card.addView(text(videos, 13, DIM), matchWrap(8));
-        }
-        LinearLayout.LayoutParams params = weighted(0.95f);
-        params.setMarginStart(dp(22));
-        columns.addView(card, params);
-
-        addButton(R.string.setup_back, false, () -> goTo(Page.STATUS));
-        TextView note = addNote(getString(mChecked ? R.string.setup_copy_rest : R.string.setup_copy_note));
-        ((LinearLayout.LayoutParams) note.getLayoutParams()).setMarginStart(dp(16));
-        addButton(R.string.setup_check_again, true, this::checkFiles);
-        end();
-    }
-
-    /** File names, two in a row, under a heading if there is one. */
-    private void addNames(LinearLayout card, int heading, List<String> names) {
-        if (heading != 0 && !names.isEmpty()) {
-            card.addView(text(getString(heading), 14, WRONG), matchWrap(card.getChildCount() > 0 ? 8 : 0));
-        }
-        for (int i = 0; i < names.size(); i += 2) {
-            LinearLayout row = new LinearLayout(this);
-            for (int k = i; k < i + 2; k++) {
-                TextView name = text(k < names.size() ? names.get(k) : "", 13, CODE);
-                name.setTypeface(Typeface.MONOSPACE);
-                row.addView(name, weighted(1));
-            }
-            card.addView(row, matchWrap(3));
-        }
     }
 
     // ---- the parts ----
 
     /** Clears the screen for these words; false when they are what it shows already. */
-    private boolean begin(String title, String... rest) {
+    boolean begin(String title, String... rest) {
         String shown = mPage + "\n" + title + "\n" + String.join("\n", rest);
         if (shown.equals(mShown)) {
             return false;
@@ -448,13 +454,14 @@ public class SetupActivity extends Activity {
         mShown = shown;
         mKeyDown = 0;
         mButtons.clear();
+        mNote = null;
         mRoot.removeAllViews();
 
-        TextView titleView = text(title, 23, TITLE);
-        titleView.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
-        mRoot.addView(titleView);
+        mTitle = text(title, 23, TITLE);
+        mTitle.setTypeface(Typeface.create("sans-serif-medium", Typeface.NORMAL));
+        mRoot.addView(mTitle);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            titleView.setAccessibilityHeading(true);
+            mTitle.setAccessibilityHeading(true);
             mRoot.setAccessibilityPaneTitle(title);  // a screen reader reads it out when it changes
         }
 
@@ -470,7 +477,7 @@ public class SetupActivity extends Activity {
         mRoot.addView(mScroll, params);
 
         mBottom = new LinearLayout(this);
-        mBottom.setGravity(Gravity.CENTER_VERTICAL);
+        mBottom.setOrientation(LinearLayout.VERTICAL);
         mBottom.setMinimumHeight(dp(56));
         // The ring's room lies outside the margins, so that the buttons line up with the text.
         LinearLayout.LayoutParams bottom = matchWrap(0);
@@ -480,12 +487,79 @@ public class SetupActivity extends Activity {
         return true;
     }
 
-    private void end() {
+    void end() {
+        layOutButtons();
         mFocus = mButtons.size() - 1;  // the main button is always the last
         drawFocus();
     }
 
-    private void addText(String words) {
+    /** One row if there is room; else the note goes to the words, and the buttons take as many rows as they need. */
+    private void layOutButtons() {
+        mFitWidth = roomWidth();
+        mFitHeight = roomHeight();
+        int room = mFitWidth + 2 * SetupButton.margin(this);
+        List<List<SetupButton>> rows = new ArrayList<>();
+        int used = room;
+        for (SetupButton button : mButtons) {
+            button.measure(0, 0);
+            if (used + button.getMeasuredWidth() > room) {
+                rows.add(new ArrayList<>());
+                used = 0;
+            }
+            rows.get(rows.size() - 1).add(button);
+            used += button.getMeasuredWidth();
+        }
+        boolean noteFits = mNote != null && rows.size() == 1
+                && room - used >= Math.min(textWidth(mNote), NOTE_LETTERS * sp(16)) + dp(21);
+        if (mNote != null && !noteFits) {
+            mBody.addView(mNote, matchWrap(10));
+        }
+        int height = 0;
+        for (int i = 0; i < rows.size(); i++) {
+            LinearLayout row = new LinearLayout(this);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setBaselineAligned(false);
+            if (noteFits) {
+                LinearLayout.LayoutParams params = weighted(1);
+                params.setMarginStart(SetupButton.margin(this));
+                params.setMarginEnd(dp(16));
+                row.addView(mNote, params);
+            }
+            List<SetupButton> buttons = rows.get(i);
+            for (int k = 0; k < buttons.size(); k++) {
+                if (!noteFits && i == rows.size() - 1 && k == buttons.size() - 1) {
+                    row.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 1));
+                }
+                row.addView(buttons.get(k));
+            }
+            mBottom.addView(row, matchWrap(0));
+            row.measure(View.MeasureSpec.makeMeasureSpec(room, View.MeasureSpec.EXACTLY), 0);
+            height += row.getMeasuredHeight();
+        }
+        mTitle.measure(View.MeasureSpec.makeMeasureSpec(mFitWidth, View.MeasureSpec.EXACTLY), 0);
+        if (mFitHeight - height - mTitle.getMeasuredHeight() - dp(16) < dp(SCROLL_HEIGHT)) {
+            mRoot.removeView(mTitle);
+            LinearLayout.LayoutParams params = matchWrap(0);
+            params.bottomMargin = dp(10);
+            mBody.addView(mTitle, 0, params);
+        }
+    }
+
+    private static int textWidth(TextView view) {
+        return (int) Math.ceil(view.getPaint().measureText(view.getText().toString()));
+    }
+
+    private int roomWidth() {
+        int width = mRoot.getWidth() > 0 ? mRoot.getWidth() : getResources().getDisplayMetrics().widthPixels;
+        return width - mRoot.getPaddingLeft() - mRoot.getPaddingRight();
+    }
+
+    private int roomHeight() {
+        int height = mRoot.getHeight() > 0 ? mRoot.getHeight() : getResources().getDisplayMetrics().heightPixels;
+        return height - mRoot.getPaddingTop() - mRoot.getPaddingBottom();
+    }
+
+    void addText(String words) {
         TextView view = text("", 17, TEXT);
         SpannableString marked = new SpannableString(words);
         Matcher names = FILE_NAME.matcher(words);
@@ -496,43 +570,62 @@ public class SetupActivity extends Activity {
         mBody.addView(view, matchWrap(0));
     }
 
-    private TextView addNote(String words) {
-        TextView view = text(words, 15, DIM);
-        LinearLayout.LayoutParams params = weighted(1);
-        params.setMarginStart(SetupButton.margin(this));
-        params.setMarginEnd(dp(16));
-        mBottom.addView(view, params);
-        return view;
-    }
-
-    private void addSpace() {
-        mBottom.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 1));
-    }
-
-    private void addButton(int text, boolean main, Runnable action) {
-        SetupButton button = new SetupButton(this, getString(text), main);
-        button.setOnClickListener(view -> action.run());
-        mButtons.add(button);
-        mBottom.addView(button);
-    }
-
-    private void addPlayOrFilesHere() {
-        if (mStatus.haveAll) {
-            addButton(R.string.setup_play, true, this::play);
-        } else {
-            addButton(R.string.setup_files_here, false, this::openCopyYourself);
+    /** Smaller words under the others. */
+    void addDim(String words) {
+        if (!words.isEmpty()) {
+            mBody.addView(text(words, 15, DIM), matchWrap(10));
         }
     }
 
-    private LinearLayout columns() {
+    /** The line beside the buttons. */
+    void addNote(String words) {
+        if (!words.isEmpty()) {
+            mNote = text(words, 15, DIM);
+        }
+    }
+
+    void addButton(int text, boolean main, Runnable action) {
+        addButton(getString(text), main, action);
+    }
+
+    void addButton(String text, boolean main, Runnable action) {
+        SetupButton button = new SetupButton(this, text, main);
+        button.setOnClickListener(view -> action.run());
+        mButtons.add(button);
+    }
+
+    private void addFromPhone() {
+        addButton(fromPhoneWords(), false, this::openFolder);
+    }
+
+    private int fromPhoneWords() {
+        return FolderJob.record(this) != null ? R.string.setup_from_phone_go_on : R.string.setup_from_phone;
+    }
+
+    /** Side by side; one under the other where they may be and large letters leave too little room. */
+    LinearLayout columns(boolean canStack) {
         LinearLayout columns = new LinearLayout(this);
         columns.setGravity(Gravity.CENTER_VERTICAL);
         columns.setBaselineAligned(false);
+        if (canStack && roomWidth() < 25 * sp(16)) {
+            columns.setOrientation(LinearLayout.VERTICAL);
+        }
         mBody.addView(columns, matchWrap(0));
         return columns;
     }
 
-    private View steps(String[] steps) {
+    void addColumn(LinearLayout columns, View column, float weight) {
+        boolean first = columns.getChildCount() == 0;
+        if (columns.getOrientation() == LinearLayout.VERTICAL) {
+            columns.addView(column, matchWrap(first ? 0 : 14));
+            return;
+        }
+        LinearLayout.LayoutParams params = weighted(weight);
+        params.setMarginStart(first ? 0 : dp(22));
+        columns.addView(column, params);
+    }
+
+    View steps(String[] steps) {
         LinearLayout list = new LinearLayout(this);
         list.setOrientation(LinearLayout.VERTICAL);
         for (int i = 0; i < steps.length; i++) {
@@ -544,7 +637,7 @@ public class SetupActivity extends Activity {
         return list;
     }
 
-    private LinearLayout card() {
+    LinearLayout card() {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
         card.setPadding(dp(18), dp(12), dp(18), dp(12));
@@ -555,13 +648,7 @@ public class SetupActivity extends Activity {
         return card;
     }
 
-    private LinearLayout.LayoutParams cardParams() {
-        LinearLayout.LayoutParams params = weighted(1.15f);
-        params.setMarginStart(dp(22));
-        return params;
-    }
-
-    private TextView text(String words, int size, int color) {
+    TextView text(String words, int size, int color) {
         TextView view = new TextView(this);
         view.setText(words);
         view.setTextSize(TypedValue.COMPLEX_UNIT_SP, size);
@@ -611,7 +698,7 @@ public class SetupActivity extends Activity {
         return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
     }
 
-    private LinearLayout.LayoutParams matchWrap(int topMargin) {
+    LinearLayout.LayoutParams matchWrap(int topMargin) {
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         params.topMargin = dp(topMargin);

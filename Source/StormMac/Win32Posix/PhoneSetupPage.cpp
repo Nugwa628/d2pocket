@@ -52,6 +52,7 @@ button {
 }
 button.main { background: var(--main); border-color: var(--main); color: var(--on-main); font-weight: 600; }
 #pin-send, #stop-go, #done-more { margin-top: 8px; }
+#view-patch button { margin: 8px 8px 0 0; }
 button:disabled { opacity: .55; cursor: default; }
 button:focus-visible, input:focus-visible { outline: 3px solid var(--bar); outline-offset: 2px; }
 .drop {
@@ -138,6 +139,14 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
     <h1 id="stop-title" tabindex="-1"></h1>
     <p id="stop-text"></p>
     <button id="stop-go" class="main" type="button"></button>
+</section>
+
+<section id="view-patch" hidden>
+    <h1 id="patch-title" tabindex="-1"></h1>
+    <p id="patch-text"></p>
+    <p id="patch-note" class="dim"></p>
+    <button id="patch-use" type="button">Use it anyway</button>
+    <button id="patch-other" class="main" type="button">Choose another folder</button>
 </section>
 
 <section id="view-done" hidden>
@@ -252,7 +261,7 @@ function sendChunk(name, offset, blob, isLast, onProgress) {
 
 // ---- Views ----
 
-const views = ["pin", "choose", "send", "stop", "done"];
+const views = ["pin", "choose", "send", "stop", "patch", "done"];
 let view = "";
 
 function show(name) {
@@ -388,13 +397,30 @@ const hasAll = () => files.every((file) => file.optional || file.have);
 const fileName = (name) => name + ".mpq";
 
 function showStatus(status, note = "") {
-    put("done-note", note);
+    put("done-note", [status.note, note].filter(Boolean).join(" "));
     if (status.state === "ready") return show("done");
-    const told = ["missing", "badfile", "nospace"].includes(status.state);
+    // Without the files at hand, after a reload, a patch in question can only be chosen again.
+    const told = ["missing", "badfile", "nospace", "foreignpatch"].includes(status.state);
     showChoose(told ? status : {
         text: hasAll() ? "Your phone has all the files it needs. You can send them again, or add the videos." :
             status.state === "copying" ? "Choose the folder again to go on where it stopped." : "",
     }, note);
+}
+
+// The patch is not the original: the player decides, for this one alone.
+function askPatch(run, status) {
+    put("patch-title", status.title);
+    put("patch-text", status.text);
+    put("patch-note", status.note);
+    $("patch-use").onclick = () => {
+        run.patchToo = true;
+        send(run);
+    };
+    $("patch-other").onclick = () => {
+        job = null;
+        showChoose({});
+    };
+    show("patch");
 }
 
 function showChoose(words, note = "", warn = "") {
@@ -599,7 +625,8 @@ async function attempt(run) {
             const file = run.files.get(name);
             return name + " " + file.size + " " + Math.floor(file.lastModified) + "\n";
         }).join("");
-        const { status, answer } = await request("POST", "/api/begin", list, "json", kSettleMs);
+        const { status, answer } = await request("POST", run.patchToo ? "/api/begin?m=1" : "/api/begin", list,
+            "json", kSettleMs);
         if (status === 507) return noSpace(run, answer);
         if (status >= 500) return false;
         if (status !== 200 || !Array.isArray(answer.files)) throw new Failure("refused");
@@ -609,17 +636,25 @@ async function attempt(run) {
             const plan = plans.get(name) || {};
             return [name, plan.skip ? run.files.get(name).size : plan.offset || 0];
         }));
-        run.finished = new Set(names.filter((name) => (plans.get(name) || {}).skip));
-        for (const name of names) {
-            if (run.finished.has(name)) continue;
+        // A patch that is asked about, or that the phone has a better one of, is not sent and does not count.
+        run.aside = new Set(names.filter((name) => (plans.get(name) || {}).foreign || (plans.get(name) || {}).kept));
+        run.finished = new Set(names.filter((name) => !run.aside.has(name) && (plans.get(name) || {}).skip));
+        // The patch goes last: once it is asked about, no break in another file can make this send it again.
+        const isPatch = (name) => name === "patch_d2";
+        for (const name of [...names.filter((name) => !isPatch(name)), ...names.filter(isPatch)]) {
+            if (run.finished.has(name) || run.aside.has(name)) continue;
             const outcome = await sendFile(run, name, plans.get(name) || {});
             if (outcome === "cancelled") return stopped(run);
             if (outcome.space) return noSpace(run, outcome.space);
         }
         const last = await readStatus();
         put("send-lost", "");
-        job = null;
         run.active = false;
+        if (last.state === "foreignpatch") {
+            askPatch(run, last);
+            return true;
+        }
+        job = null;
         showStatus(last, run.notes.join(" "));
         return true;
     } catch (error) {
@@ -665,6 +700,11 @@ async function sendFile(run, name, plan) {
             }
             if (next === offset || !(next >= 0 && next < file.size)) throw new Failure("lost");
             offset = next;
+        } else if (status === 409 && answer.error === "foreign") {
+            run.failures = 0;
+            run.aside.add(name);
+            progress(run, name, 0);
+            return "foreign";
         } else if (status === 409) {
             return "cancelled";
         } else if (status === 422 || (status === 500 && answer.error === "write")) {
@@ -701,13 +741,15 @@ function progress(run, name, bytes) {
     run.sent.set(name, bytes);
     let sum = 0, total = 0;
     for (const [each, file] of run.files) {
+        if (run.aside.has(each)) continue;
         total += file.size;
         sum += run.bad.has(each) ? file.size : run.sent.get(each) || 0;
     }
     const label = (files.find((file) => file.name === name) || {}).label || fileName(name);
     const percent = total ? Math.floor(100 * sum / total) : 0;
     $("send-label").textContent = label;
-    $("send-count").textContent = (run.finished.size + run.bad.size) + " of " + run.files.size + " files";
+    $("send-count").textContent = (run.finished.size + run.bad.size) + " of " +
+        (run.files.size - run.aside.size) + " files";
     $("send-bytes").textContent = amount(sum, Math.round, total >= 1e9).split(" ")[0] + " of " + amount(total);
     $("send-bar").style.width = percent + "%";
     $("send-track").setAttribute("aria-valuenow", percent);

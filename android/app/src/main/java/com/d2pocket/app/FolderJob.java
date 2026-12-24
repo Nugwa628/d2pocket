@@ -1,0 +1,630 @@
+package com.d2pocket.app;
+
+import android.content.ContentResolver;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.UriPermission;
+import android.net.Uri;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.OperationCanceledException;
+import android.os.ParcelFileDescriptor;
+import android.os.SystemClock;
+
+import java.io.IOException;
+import java.util.ArrayList;
+import java.util.HashSet;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+/**
+ * Copies the game and its characters from a folder the player chose. One at a time; it lives in the process, so the
+ * screen may come and go. The UI thread makes every call and owns the fields; a thread of its own does what can wait.
+ */
+final class FolderJob {
+    /** FILES goes by PhoneSetup.folderStatus; the others come after it. */
+    enum Step { OWN_FOLDER, FILES, CHARACTERS, BRINGING, REPLACE, DONE }
+
+    enum Outcome { ADDED, REPLACED, SKIPPED, REFUSED, TOO_LARGE, UNREADABLE, NO_SPACE, FAILED }
+
+    /** What was cut off, to go on with after the app was closed. Only as good as the right to read the folder. */
+    static final class Record {
+        final Uri tree;
+        final String folder;
+        final boolean videos;
+        final boolean filesDone;  // only the characters are left
+        final boolean foreignPatch;
+        final boolean keepPatch;
+        final String keptPatch;
+
+        Record(Uri tree, String folder, boolean videos, boolean filesDone, boolean foreignPatch, boolean keepPatch,
+                String keptPatch) {
+            this.tree = tree;
+            this.folder = folder;
+            this.videos = videos;
+            this.filesDone = filesDone;
+            this.foreignPatch = foreignPatch;
+            this.keepPatch = keepPatch;
+            this.keptPatch = keptPatch;
+        }
+    }
+
+    private static final long SLOW_MS = 10000;
+
+    private static FolderJob sCurrent;
+    private static Record sRecord;
+    private static boolean sRecordRead;
+
+    private final Context mContext;
+    private final Handler mHandler = new Handler(Looper.getMainLooper());
+    private final CancellationSignal mSignal = new CancellationSignal();
+    private final Uri mTree;
+    private final FolderSource mSource;
+
+    private int mRun;
+    private Step mStep = Step.FILES;
+    private boolean mBusy;
+    private long mBusySince;
+    private String mFolder;
+    private boolean mVideos;
+    private boolean mCopying;  // the player said yes to copying
+    private boolean mOnlyCharacters;
+    private boolean mSureOfAll;
+    private boolean mForeignPatch;    // the folder's is not the game's, and the player was asked
+    private boolean mKeepPatch;       // the answer was to keep the phone's
+    private String mKeptPatch = "";   // the words about the phone's own patch, when it stayed
+    private List<String> mElsewhere = new ArrayList<>();
+    private List<FolderSource.Entry> mEntries;
+    private int[] mFiles;
+    private List<PhoneSetup.FolderSave> mSaves = new ArrayList<>();
+    private int mNextSave;
+    private final List<String> mNames = new ArrayList<>();
+    private final List<Outcome> mOutcomes = new ArrayList<>();
+
+    private FolderJob(Context context, Uri tree) {
+        mContext = context.getApplicationContext();
+        mTree = tree;
+        mSource = new FolderSource(mContext, tree);
+        mFolder = mSource.shortName();
+    }
+
+    static FolderJob current() {
+        return sCurrent;
+    }
+
+    // ---- starting and ending ----
+
+    static void choose(Context context, Uri tree) {
+        write(context, null);
+        start(context, new FolderJob(context, tree));
+    }
+
+    static void goOn(Context context) {
+        Record record = record(context);
+        FolderJob job = new FolderJob(context, record.tree);
+        job.mFolder = record.folder;
+        job.mVideos = record.videos;
+        job.mForeignPatch = record.foreignPatch;
+        job.mKeepPatch = record.keepPatch;
+        job.mKeptPatch = record.keptPatch;
+        job.mCopying = true;
+        start(context, job);
+    }
+
+    /** The same folder once more, as far as the player had said yes. */
+    void again() {
+        FolderJob job = new FolderJob(mContext, mTree);
+        job.mFolder = mFolder;
+        job.mVideos = mVideos;
+        job.mCopying = mCopying;
+        job.mForeignPatch = mForeignPatch;
+        job.mKeepPatch = mKeepPatch;
+        job.mKeptPatch = mKeptPatch;
+        start(mContext, job);
+    }
+
+    /** The only way a job starts: the PC's server and a folder must never write the same files. */
+    private static void start(Context context, FolderJob job) {
+        if (!OpenLock.tryHold(context)) {
+            throw new IllegalStateException("the game is open");
+        }
+        PhoneSetup.stopSoon();
+        if (sCurrent != null) {
+            sCurrent.stop();
+        }
+        sCurrent = job;
+        releaseGrants(context);
+        if (FolderSource.isOwn(job.mTree, context.getPackageName())) {
+            job.mStep = Step.OWN_FOLDER;
+            return;
+        }
+        job.mRun = PhoneSetup.folderStart(AppSupport.dataDir(context));
+        Record record = record(context);
+        boolean filesDone = record != null && record.filesDone;
+        if (job.mCopying && !filesDone) {
+            job.writeRecord(false);
+        }
+        job.work(() -> {
+            PhoneSetup.stopAndWait();
+            job.mSignal.throwIfCanceled();
+            job.look(filesDone);
+        });
+    }
+
+    /** Drops the job at once, whatever its thread still waits for; the record stays for going on. */
+    static void end(Context context) {
+        if (sCurrent != null) {
+            sCurrent.stop();
+            sCurrent = null;
+        }
+        releaseGrants(context);
+    }
+
+    private void stop() {
+        mSignal.cancel();
+        if (mStep != Step.OWN_FOLDER) {
+            PhoneSetup.folderCancel(mRun);
+        }
+    }
+
+    // ---- what the screen shows ----
+
+    Step step() {
+        return mStep;
+    }
+
+    /** True while the thread works: the state can still change without the player. */
+    boolean isBusy() {
+        return mBusy;
+    }
+
+    boolean isSlow() {
+        return SystemClock.elapsedRealtime() - mBusySince > SLOW_MS;
+    }
+
+    String folder() {
+        return mFolder;
+    }
+
+    List<String> characters() {
+        List<String> names = new ArrayList<>();
+        for (PhoneSetup.FolderSave save : mSaves) {
+            names.add(save.name);
+        }
+        return names;
+    }
+
+    /** The one the phone has too. */
+    String asked() {
+        return mSaves.get(mNextSave).name;
+    }
+
+    List<String> doneNames() {
+        return mNames;
+    }
+
+    List<Outcome> outcomes() {
+        return mOutcomes;
+    }
+
+    /** The characters that are still only in the folder. */
+    List<String> leftBehind() {
+        List<String> names = characters();
+        for (int i = 0; i < mNames.size(); i++) {
+            if (mOutcomes.get(i) == Outcome.ADDED || mOutcomes.get(i) == Outcome.REPLACED) {
+                names.remove(mNames.get(i));
+            }
+        }
+        return names;
+    }
+
+    /** Characters in other places in the folder, which nobody was asked about. */
+    List<String> elsewhere() {
+        return mElsewhere;
+    }
+
+    String keptPatch() {
+        return mKeptPatch;
+    }
+
+    /** False when there may be more in the folder than was seen, or its patch is not the game's own. */
+    boolean canFolderGo() {
+        return mSureOfAll && mElsewhere.isEmpty() && !mForeignPatch && mKeptPatch.isEmpty();
+    }
+
+    // ---- what the player says ----
+
+    void copy(boolean videos) {
+        if (mBusy) {
+            return;
+        }
+        mVideos = videos;
+        mCopying = true;
+        writeRecord(false);
+        work(this::copyFiles);
+    }
+
+    void acceptPatch() {
+        if (mBusy) {
+            return;
+        }
+        mCopying = true;
+        mForeignPatch = true;
+        mKeepPatch = false;
+        writeRecord(false);
+        work(() -> {
+            if (PhoneSetup.folderAcceptPatch(mRun)) {
+                copyFiles();
+            }
+        });
+    }
+
+    void keepPatch() {
+        if (mBusy) {
+            return;
+        }
+        mForeignPatch = true;
+        mKeepPatch = true;
+        if (mCopying) {
+            writeRecord(false);
+        }
+        work(() -> {
+            PhoneSetup.folderKeepPatch(mRun);
+            tell(() -> looked(false));
+        });
+    }
+
+    void bringCharacters() {
+        mStep = Step.BRINGING;
+        work(() -> bringOver(0, false));
+    }
+
+    /** False when characters are all the folder has: then nothing comes after them. */
+    boolean declineCharacters() {
+        write(mContext, null);
+        mStep = Step.DONE;
+        return !mOnlyCharacters;
+    }
+
+    void answerReplace(boolean replace) {
+        mStep = Step.BRINGING;
+        int save = mNextSave;
+        if (replace) {
+            work(() -> bringOver(save, true));
+        } else {
+            addOutcome(Outcome.SKIPPED);
+            work(() -> bringOver(save + 1, false));
+        }
+    }
+
+    /** The rest stays in the folder, and the record with it. One that is being saved can still come in. */
+    void stopBringing() {
+        mSignal.cancel();
+        PhoneSetup.folderCancel(mRun);
+        mBusy = false;
+        mStep = Step.DONE;
+    }
+
+    // ---- the thread ----
+
+    private void work(Runnable work) {
+        mBusy = true;
+        mBusySince = SystemClock.elapsedRealtime();
+        new Thread(() -> {
+            try {
+                work.run();
+            } catch (OperationCanceledException e) {
+                // The job was dropped, and so is what its thread had to say.
+            }
+        }, "folder").start();
+    }
+
+    private void tell(Runnable news) {
+        tellAnyway(() -> {
+            if (!mSignal.isCanceled()) {
+                news.run();
+            }
+        });
+    }
+
+    private void tellAnyway(Runnable news) {
+        mHandler.post(() -> {
+            if (sCurrent == this) {
+                news.run();
+            }
+        });
+    }
+
+    private void look(boolean filesDone) {
+        FolderSource.Listing listing;
+        try {
+            String name = mSource.name(mSignal);
+            tell(() -> mFolder = name);
+            listing = mSource.list(mSignal);
+        } catch (IOException e) {
+            PhoneSetup.folderUnreadable(mRun);
+            tell(this::filesSettled);
+            return;
+        }
+        List<FolderSource.Entry> entries = listing.files;
+        int count = entries.size();
+        String[] dirs = new String[count];
+        int[] depths = new int[count];
+        String[] names = new String[count];
+        long[] sizes = new long[count];
+        long[] modified = new long[count];
+        for (int i = 0; i < count; i++) {
+            FolderSource.Entry entry = entries.get(i);
+            dirs[i] = entry.dir;
+            depths[i] = entry.depth;
+            names[i] = entry.name;
+            sizes[i] = entry.size;
+            modified[i] = entry.modified;
+        }
+        if (!PhoneSetup.folderLook(mRun, dirs, depths, names, sizes, modified, listing.unread)) {
+            return;
+        }
+        int[] files = PhoneSetup.folderFiles(mRun);
+        for (int file = 0; file < files.length; file++) {
+            if (files[file] < 0 || sizes[files[file]] > 0) {
+                continue;
+            }
+            long size = mSource.findSize(entries.get(files[file]), mSignal);
+            mSignal.throwIfCanceled();
+            if (size == 0 && file < PhoneSetup.NEEDED_FILES) {
+                PhoneSetup.folderUnreadable(mRun);
+                break;
+            }
+            PhoneSetup.folderSetSize(mRun, file, size);
+        }
+        List<PhoneSetup.FolderSave> saves = PhoneSetup.folderSaves(mRun);
+        List<String> elsewhere = findElsewhere(entries, saves);
+        if (mKeepPatch && PhoneSetup.folderStatus().canKeepPatch) {
+            PhoneSetup.folderKeepPatch(mRun);
+        }
+        tell(() -> {
+            mEntries = entries;
+            mFiles = files;
+            mSaves = saves;
+            mSureOfAll = !listing.unread && !listing.cut;
+            mElsewhere = elsewhere;
+            looked(filesDone);
+        });
+    }
+
+    private void looked(boolean filesDone) {
+        PhoneSetup.FolderStatus status = PhoneSetup.folderStatus();
+        boolean found = status.state.equals(PhoneSetup.FOUND);
+        boolean nothingToAsk = status.copyCount == 0 && status.videoBytes == 0;
+        if (found && filesDone && !mSaves.isEmpty()) {
+            offerCharacters();
+        } else if (found && (mCopying || nothingToAsk)) {
+            work(this::copyFiles);
+        } else {
+            filesSettled();
+        }
+    }
+
+    private void copyFiles() {
+        if (PhoneSetup.folderBegin(mRun, mVideos)) {
+            int file;
+            while ((file = PhoneSetup.folderNext(mRun)) >= 0) {
+                if (!copyFile(file)) {
+                    break;
+                }
+            }
+        }
+        tell(this::filesSettled);
+    }
+
+    /** False when the run is over. */
+    private boolean copyFile(int file) {
+        ParcelFileDescriptor source = null;
+        int copy;
+        try {
+            source = mSource.open(mEntries.get(mFiles[file]), mSignal);
+            // The provider may drop the file once ours is closed, so that stays open and a second one is given away.
+            copy = source.dup().detachFd();
+        } catch (IOException e) {
+            close(source);
+            PhoneSetup.folderCantOpen(mRun, file);
+            return true;
+        }
+        boolean goOn = PhoneSetup.folderCopy(mRun, file, copy);
+        close(source);
+        return goOn;
+    }
+
+    private static void close(ParcelFileDescriptor file) {
+        try {
+            if (file != null) {
+                file.close();
+            }
+        } catch (IOException e) {
+            // Only read from: what was copied has been checked by then.
+        }
+    }
+
+    /** Each .d2s that is not one of the characters on offer, by name. */
+    private static List<String> findElsewhere(List<FolderSource.Entry> entries, List<PhoneSetup.FolderSave> saves) {
+        Set<Integer> offered = new HashSet<>();
+        for (PhoneSetup.FolderSave save : saves) {
+            for (int entry : save.entries) {
+                offered.add(entry);
+            }
+        }
+        Set<String> names = new LinkedHashSet<>();
+        for (int i = 0; i < entries.size(); i++) {
+            String name = entries.get(i).name;
+            if (name.toLowerCase(Locale.ROOT).endsWith(".d2s") && !offered.contains(i)) {
+                names.add(name.substring(0, name.length() - 4));
+            }
+        }
+        return new ArrayList<>(names);
+    }
+
+    private void bringOver(int first, boolean replaceFirst) {
+        for (int i = first; i < mSaves.size(); i++) {
+            Outcome outcome = bringOne(mSaves.get(i), replaceFirst && i == first);
+            int save = i;
+            if (outcome == null) {
+                tell(() -> {
+                    mBusy = false;
+                    mNextSave = save;
+                    mStep = Step.REPLACE;
+                });
+                return;
+            }
+            tellAnyway(() -> {
+                mNextSave = save;
+                addOutcome(outcome);
+            });
+        }
+        tell(() -> {
+            mBusy = false;
+            mStep = Step.DONE;
+            write(mContext, null);
+        });
+    }
+
+    /** Null when the phone has one of this name, and the player has to say which one stays. */
+    private Outcome bringOne(PhoneSetup.FolderSave save, boolean replace) {
+        byte[][] data = new byte[save.types.length][];
+        int left = PhoneSetup.MAX_CHARACTER_BYTES;
+        try {
+            for (int i = 0; i < data.length; i++) {
+                data[i] = mSource.read(mEntries.get(save.entries[i]), left, mSignal);
+                if (data[i] == null) {
+                    return Outcome.TOO_LARGE;
+                }
+                left -= data[i].length;
+            }
+        } catch (IOException e) {
+            mSignal.throwIfCanceled();
+            return Outcome.UNREADABLE;
+        }
+        mSignal.throwIfCanceled();
+        String result = PhoneSetup.folderImport(mRun, SetupActivity.saveDir(mContext),
+                SetupActivity.backupDir(mContext), save.name, save.types, data, replace);
+        switch (result) {
+            case "saved": return Outcome.ADDED;
+            case "kept": return Outcome.REPLACED;
+            case "exists": return null;
+            case "badsave": return Outcome.REFUSED;
+            case "nospace": return Outcome.NO_SPACE;
+            case "stale": throw new OperationCanceledException();
+            default: return Outcome.FAILED;
+        }
+    }
+
+    // ---- between the steps ----
+
+    private void filesSettled() {
+        mBusy = false;
+        PhoneSetup.FolderStatus status = PhoneSetup.folderStatus();
+        String state = status.state;
+        boolean ready = state.equals(PhoneSetup.READY);
+        if (ready && status.keptPatch) {
+            mKeptPatch = status.note;
+        }
+        mOnlyCharacters = state.equals(PhoneSetup.NO_GAME);
+        if ((ready || mOnlyCharacters) && !mSaves.isEmpty()) {
+            offerCharacters();
+        } else if (ready) {
+            write(mContext, null);
+            mStep = Step.DONE;
+        } else if (mCopying && (state.equals(PhoneSetup.BAD_FILE) || state.equals(PhoneSetup.MISSING))) {
+            write(mContext, null);
+        }
+    }
+
+    private void offerCharacters() {
+        mBusy = false;
+        mStep = Step.CHARACTERS;
+        if (!mOnlyCharacters) {
+            writeRecord(true);
+        }
+    }
+
+    private void addOutcome(Outcome outcome) {
+        mNames.add(mSaves.get(mNextSave).name);
+        mOutcomes.add(outcome);
+    }
+
+    // ---- the record and the right to read the folder ----
+
+    static Record record(Context context) {
+        if (!sRecordRead) {
+            sRecordRead = true;
+            SharedPreferences saved = prefs(context);
+            String tree = saved.getString("tree", null);
+            // A backup can bring the record to a phone that has no such folder.
+            if (tree != null && hasGrant(context, Uri.parse(tree))) {
+                sRecord = new Record(Uri.parse(tree), saved.getString("folder", ""),
+                        saved.getBoolean("videos", false), saved.getBoolean("filesDone", false),
+                        saved.getBoolean("foreignPatch", false), saved.getBoolean("keepPatch", false),
+                        saved.getString("keptPatch", ""));
+            }
+        }
+        return sRecord;
+    }
+
+    private void writeRecord(boolean filesDone) {
+        if (hasGrant(mContext, mTree)) {
+            write(mContext, new Record(mTree, mFolder, mVideos, filesDone, mForeignPatch, mKeepPatch,
+                    mKeptPatch));
+        }
+    }
+
+    private static void write(Context context, Record record) {
+        sRecord = record;
+        sRecordRead = true;
+        SharedPreferences.Editor editor = prefs(context).edit().clear();
+        if (record != null) {
+            editor.putString("tree", record.tree.toString()).putString("folder", record.folder)
+                    .putBoolean("videos", record.videos).putBoolean("filesDone", record.filesDone)
+                    .putBoolean("foreignPatch", record.foreignPatch)
+                    .putBoolean("keepPatch", record.keepPatch).putString("keptPatch", record.keptPatch);
+        }
+        editor.commit();
+    }
+
+    private static SharedPreferences prefs(Context context) {
+        return context.getSharedPreferences("folder", Context.MODE_PRIVATE);
+    }
+
+    static void takeGrant(Context context, Uri tree) {
+        try {
+            context.getContentResolver().takePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (SecurityException e) {
+            // It lasts only as long as the screen then: enough to copy, not to go on after the app was closed.
+        }
+    }
+
+    private static boolean hasGrant(Context context, Uri tree) {
+        for (UriPermission grant : context.getContentResolver().getPersistedUriPermissions()) {
+            if (grant.isReadPermission() && grant.getUri().equals(tree)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Every one but the job's and the record's. */
+    static void releaseGrants(Context context) {
+        ContentResolver resolver = context.getContentResolver();
+        Record record = record(context);
+        for (UriPermission grant : resolver.getPersistedUriPermissions()) {
+            Uri tree = grant.getUri();
+            boolean jobs = sCurrent != null && sCurrent.mTree.equals(tree);
+            boolean records = record != null && record.tree.equals(tree);
+            if (grant.isReadPermission() && !jobs && !records) {
+                resolver.releasePersistableUriPermission(tree, Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            }
+        }
+    }
+}

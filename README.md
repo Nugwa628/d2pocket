@@ -55,8 +55,13 @@ About 1.5 GB is copied. If the connection drops, it continues where it stopped. 
 0.5 GB, and D2Pocket does not play them yet. Use a Wi-Fi you trust: the transfer is protected by the PIN but not
 encrypted.
 
-**Without Wi-Fi,** copy the files by USB into `Android/data/com.d2pocket.app/files`. "Files are already on this phone"
-lists which ones.
+**Are the files on the phone already,** or on an SD card or USB stick? Choose **Copy from this phone** and pick your
+Diablo II folder. The files are copied, so you need the space for both until you delete the originals. Without Wi-Fi,
+copy the folder from your PC to the phone with a USB cable first, then pick it the same way. If the folder has your
+characters in it too, D2Pocket offers to bring them over.
+
+If the folder's `Patch_D2.mpq` is not the original of 1.14d, for example because a mod replaced it, D2Pocket says so and
+asks. Your normal characters may not open with such a file.
 
 ### Your characters
 
@@ -115,8 +120,7 @@ This is an early version. It is for single player only.
 |-|-|
 |Single player in widescreen|Cutscenes|
 |Touch, controller, mouse and keyboard|Saving by itself when Android closes the app: use Save and Exit first|
-|Game files and characters over Wi-Fi|Picking the game folder on the phone itself|
-||Mods|
+|Game files and characters over Wi-Fi, or from a folder on the phone, an SD card or a USB stick|Mods|
 
 **How it was tested.** Mostly on the Android 15 emulator at a Pixel 6 Pro's screen size, and on Linux. On a real phone,
 only an earlier build has been played, briefly, on a Pixel 6 Pro. The Wi-Fi copy has not been tried on a real phone.

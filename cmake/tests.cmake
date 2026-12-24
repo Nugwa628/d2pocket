@@ -73,17 +73,30 @@ function(d2_add_layer_tests)
             "${_setup_dir}/PhoneSetupServer.cpp"
             "${_setup_dir}/PhoneSetupFiles.cpp"
             "${_setup_dir}/PhoneSetupPage.cpp"
-            "${_setup_dir}/PhoneSetupSaves.cpp")
+            "${_setup_dir}/PhoneSetupSaves.cpp"
+            "${_setup_dir}/PhoneSetupWords.cpp")
         if(EXISTS "${_setup_dir}/Tests/PhoneSetupSavesTest.cpp")
             target_sources(d2_phone_setup_test PRIVATE "${_setup_dir}/Tests/PhoneSetupSavesTest.cpp")
             target_compile_definitions(d2_phone_setup_test PRIVATE D2_PHONE_SETUP_SAVES_TEST=1)
         endif()
         d2_win32posix_setup(d2_phone_setup_test)
         target_link_libraries(d2_phone_setup_test PRIVATE Threads::Threads)
+        # d2_phone_setup_folder_test  getting them from a folder on the phone (PhoneSetupFolder.h).
+        add_executable(d2_phone_setup_folder_test EXCLUDE_FROM_ALL
+            "${_setup_dir}/Tests/PhoneSetupFolderTest.cpp"
+            "${_setup_dir}/PhoneSetupFolder.cpp"
+            "${_setup_dir}/PhoneSetupServer.cpp"
+            "${_setup_dir}/PhoneSetupFiles.cpp"
+            "${_setup_dir}/PhoneSetupPage.cpp"
+            "${_setup_dir}/PhoneSetupSaves.cpp"
+            "${_setup_dir}/PhoneSetupWords.cpp")
+        d2_win32posix_setup(d2_phone_setup_folder_test)
+        target_link_libraries(d2_phone_setup_folder_test PRIVATE Threads::Threads)
     endif()
     foreach(_t d2_win32posix_test d2_win32posix_crt_test d2_mpqdir_test d2_smem_test d2_fogmem_test
                d2_scomp_test d2_unicode_format_test d2_sockets_test d2_directsound_test d2_uni_test
-               d2_user_test d2_pad_test d2_phone_setup_test)
+               d2_user_test d2_pad_test d2_phone_setup_test
+               d2_phone_setup_folder_test)
         if(TARGET ${_t})
             d2_add_test(${_t} ${_t})
         endif()

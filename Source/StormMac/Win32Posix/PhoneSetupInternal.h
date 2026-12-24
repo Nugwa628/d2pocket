@@ -1,11 +1,81 @@
-// What the units of the PC setup share with each other and with Tests/PhoneSetupTest.cpp; PhoneSetup.h has the rest.
+// What the units of PhoneSetup share with each other and with their tests; PhoneSetup.h has the rest.
 #pragma once
 
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
 
 #include <stddef.h>
 
+#include <array>
+#include <mutex>
+
 namespace PhoneSetup {
+
+constexpr int64_t kSpareSpace = 200000000;  // to be left when all is there
+constexpr int64_t kLeastSpace = 20000000;   // something else is filling the phone: stop before it is full
+constexpr int64_t kQuietMs = 10000;         // no file is coming in any more
+
+// ---- small helpers (PhoneSetupFiles.cpp) ----
+
+// A clock that runs while the phone sleeps.
+int64_t ClockMs();
+// -1 when the system does not say; then a write that fails has to tell.
+int64_t FreeBytes(const std::string& sPath);
+// All nSize bytes. False at the end of the file, with errno 0, or on an error.
+bool ReadAt(int nFd, int64_t nOffset, void* pData, size_t nSize);
+
+// The folder copy holds this for each step that writes; whoever has ended it takes it once, to wait for the last one.
+extern std::mutex g_tDataFolder;
+// Whether nFd is one of the folder's own files, under any name.
+bool IsInFolder(const std::string& sDataDir, int nFd);
+
+// ---- the patch (PhoneSetupFiles.cpp) ----
+// Patch_D2.mpq as Diablo II 1.14d has it is the original; a mod's, or an older one, is foreign. The player may take a
+// foreign one, but it never replaces the original on the phone.
+
+using Sha256 = std::array<uint8_t, 32>;
+class Sha256Sum {
+public:
+    void Add(const void* pData, size_t nSize);
+    Sha256 End();
+
+private:
+    void Block(const uint8_t* p);
+
+    uint32_t m_aState[8] = {0x6A09E667, 0xBB67AE85, 0x3C6EF372, 0xA54FF53A,
+                            0x510E527F, 0x9B05688C, 0x1F83D9AB, 0x5BE0CD19};
+    uint8_t m_aRest[64] = {};
+    uint64_t m_nSize = 0;
+};
+
+struct PatchId {
+    int64_t nSize;
+    Sha256 aHash;
+};
+// The tests put a small stand-in here.
+extern PatchId g_tOriginalPatch;
+extern const int kPatchFile;  // its index in kFiles
+
+enum class PatchKind { Original, Foreign };
+PatchKind KindOfPatch(const std::string& sPath);
+// Whether the folder has the original, whole, under any spelling.
+bool HasOriginalPatch(const std::string& sDataDir);
+
+enum class PatchChoice {
+    Same,     // it is here
+    Copy,
+    Keep,     // the phone's original stays, and this one is left out
+    Ask,      // only with the player's yes
+};
+// The phone's own patch. Where there are two spellings of the name, the game opens only one of them.
+struct PatchHere {
+    bool bWhole = false;     // the one the game opens
+    int64_t nSize = 0;       // of that one
+    bool bInUse = false;     // that one is the original
+    bool bOriginal = false;  // the original is there, under any spelling
+};
+PatchHere LookAtPatch(const std::string& sDataDir);
+// What to do about a patch of nSize.
+PatchChoice ChoosePatch(int64_t nSize, bool bYes, const PatchHere& tHere);
 
 // ---- part files (PhoneSetupFiles.cpp) ----
 // "d2data.mpq.part" is as much of the file as came in; "d2data.mpq.part.info" beside it holds the size and the
@@ -27,12 +97,35 @@ bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTa
 uint32_t Crc32(uint32_t nCrc, const void* pData, size_t nSize);
 
 // NotMoved: the part is whole and on the disk, but could not take the file's place. It is kept.
-enum class PartResult { Ok, Damaged, Full, Failed, NotMoved };
+// Ask: the same for a patch that is not the original. Left: such a one was removed, as the original is here.
+enum class PartResult { Ok, Damaged, Full, Failed, NotMoved, Ask, Left };
 // Checks a part that is complete and puts it in place of the file. One that is damaged or can't be synced is removed.
-PartResult FinishPart(const std::string& sDataDir, int nFile);
+// bForeignToo: the player said yes to a patch that is not the original.
+PartResult FinishPart(const std::string& sDataDir, int nFile, bool bForeignToo = false);
 // Once before anything goes on with it: cuts the part back to what was synced, finishes one that is complete, and
 // removes one that nobody will go on with.
 void TidyPart(const std::string& sDataDir, int nFile);
+
+// What there is to do about a file of this size and time.
+struct FilePlan {
+    enum class Do {
+        Skip,     // it is here
+        Bad,      // no archive has such a size
+        Unsaved,  // all of it came, but it could not be put in place
+        Copy,     // from nOffset on
+        Ask,      // a patch that is not the original: only with the player's yes
+        Keep,     // such a one, and the phone keeps its original
+    };
+    Do eDo = Do::Copy;
+    int64_t nOffset = 0;
+    // The CRC-32 of the nTail bytes before nOffset: where the source differs there, start again at 0.
+    int nTail = 0;
+    uint32_t nCrc = 0;
+};
+// Drops a part that is of no use, and puts one that is complete in place. Of a patch that turned out not to be the
+// original, nothing is used without the yes: the file on the other side can be another one by now, or have been
+// misread. An original that the game does not open for its spelling is put where it does.
+FilePlan PlanFile(const std::string& sDataDir, int nFile, int64_t nSize, int64_t nModifiedMs, bool bForeignToo = false);
 
 class PartWriter {
 public:

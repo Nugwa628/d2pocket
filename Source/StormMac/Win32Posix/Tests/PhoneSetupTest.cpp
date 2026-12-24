@@ -204,6 +204,27 @@ std::string MakeArchive(size_t nSize, unsigned nSeed, uint32_t nBlockIndex = 0xF
     return s;
 }
 
+// ---- the patch ----
+
+// Stands in for the original of 1.14d.
+std::string OriginalPatch() { return MakeArchive(2000, 1); }
+Sha256 Sum(const std::string& s) {
+    Sha256Sum tSum;
+    tSum.Add(s.data(), s.size());
+    return tSum.End();
+}
+std::string OneByteOff() {
+    std::string s = OriginalPatch();
+    s[1000] = static_cast<char>(s[1000] ^ 1);
+    return s;
+}
+// Another stand-in, for as long as this lives.
+struct OtherOriginal {
+    PatchId tBefore = g_tOriginalPatch;
+    explicit OtherOriginal(const std::string& s) { g_tOriginalPatch = {static_cast<int64_t>(s.size()), Sum(s)}; }
+    ~OtherOriginal() { g_tOriginalPatch = tBefore; }
+};
+
 // What the server notes beside a part file.
 std::string Info(int64_t nSize, int nModified, int64_t nSynced) {
     return std::to_string(nSize) + " " + std::to_string(nModified) + " " + std::to_string(nSynced) + "\n";
@@ -836,6 +857,7 @@ void TestBegin() {
 }
 
 void TestCopy() {
+    const OtherOriginal tOriginal(MakeArchive(13000, 8));
     Phone t;
     t.Enter();
     std::string sBegin;
@@ -1070,8 +1092,9 @@ void TestPowerLoss() {
 // Start and Stop are called where the screen is drawn: neither waits for more than one file's sync.
 void TestSlowDisk() {
 #if defined(__linux__)
-    Phone t(false);
     const std::string sFile = MakeArchive(3000, 1);
+    const OtherOriginal tOriginal(sFile);
+    Phone t(false);
     for (const FileInfo& tFile : kFiles) {
         WriteFile(t.Data(tFile.szFile) + ".part", sFile);
         WriteFile(t.Data(tFile.szFile) + ".part.info", Info(3000, 7, 3000));
@@ -1599,6 +1622,78 @@ int Threads() {
 #endif
 }
 
+// Asking doesn't wait for a slow step, and Stop still waits for all of it.
+void TestAskToStop() {
+#if defined(__linux__)
+    const std::string sFile = MakeArchive(3000, 1);
+    Phone t(false);
+    WriteFile(t.Data("d2data.mpq.part"), sFile);
+    WriteFile(t.Data("d2data.mpq.part.info"), Info(3000, 7, 3000));
+    t.tServer.AskToStop();
+    const auto Took = [](const std::function<void()>& pfnDo) {
+        const auto tStart = std::chrono::steady_clock::now();
+        pfnDo();
+        return std::chrono::duration<double>(std::chrono::steady_clock::now() - tStart).count();
+    };
+    g_nSyncMs = 600;
+    CHECK(t.tServer.Start(t.tConfig));
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    CHECK(Took([&] { t.tServer.AskToStop(); }) < 0.1);
+    CHECK(Took([&] { t.tServer.AskToStop(); }) < 0.1);
+    CHECK(t.tServer.GetStatus().eState != State::Stopped);
+    CHECK(Took([&] { t.tServer.Stop(); }) > 0.2);
+    CHECK(t.tServer.GetStatus().eState == State::Stopped);
+    g_nSyncMs = 0;
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(Soon([&] { return t.tServer.GetStatus().eState == State::Waiting; }));
+#endif
+}
+
+// The phone's screen and its worker at the same time; ThreadSanitizer tells more than the checks.
+void TestCallsBesideStop() {
+    Phone t(false);
+    t.PutAll();
+    std::atomic<bool> bDone{false};
+    std::atomic<int> nCalls{0};
+    std::vector<std::thread> aThreads;
+    for (int i = 0; i < 2; i++) {
+        aThreads.emplace_back([&] {
+            while (!bDone) {
+                t.tServer.SetForeground(false);
+                t.tServer.Cancel();
+                t.tServer.SendAgain();
+                t.tServer.SetForeground(true);
+                t.tServer.AskToStop();
+                nCalls += !t.tServer.GetStatus().sTitle.empty();
+            }
+        });
+    }
+    aThreads.emplace_back([&] {
+        while (!bDone) {
+            t.tServer.Stop();
+            std::this_thread::sleep_for(std::chrono::milliseconds(3));
+        }
+    });
+    for (int i = 0; i < 100; i++) {
+        CHECK(t.tServer.Start(t.tConfig));
+        std::this_thread::sleep_for(std::chrono::milliseconds(i % 3));
+        if (i % 2) {
+            t.tServer.Stop();
+            CHECK(t.tServer.GetStatus().eState != State::Waiting);
+        }
+    }
+    bDone = true;
+    for (std::thread& tThread : aThreads) {
+        tThread.join();
+    }
+    CHECK(nCalls > 0);
+    // And it still works.
+    CHECK(t.tServer.Start(t.tConfig));
+    CHECK(t.Is(State::Waiting));
+    t.tServer.AskToStop();
+    CHECK(t.Is(State::Stopped));
+}
+
 void TestStop() {
     // The lowest of several counts: a thread that has been joined can still be listed for a moment.
     std::thread([] {}).join();
@@ -1766,6 +1861,134 @@ void TestCharacterBodies() {
     CHECK(Names(t.tConfig.sSaveDir).empty());
 }
 
+std::string PatchChunk(Phone& t, size_t nOffset, const std::string& s) { return t.Chunk("patch_d2", nOffset, s).sBody; }
+
+// What the program ships with; main puts the stand-in in its place.
+PatchId g_tShippedPatch;
+
+void TestShippedPatch() {
+    std::string s;
+    for (const uint8_t n : g_tShippedPatch.aHash) {
+        s += "0123456789abcdef"[n >> 4];
+        s += "0123456789abcdef"[n & 15];
+    }
+    CHECK_IS(g_tShippedPatch.nSize, 5727413);
+    CHECK_IS(s, "531bad76d520eea8cb0601bea5a40e1ec52f51fe7b94a6892dc483d18170c607");
+}
+
+// A whole part that was not the original is sent again without the yes: the file there can be a good one by now.
+void TestPatchBadCopy() {
+    for (const char* szTime : {" 7", " 0"}) {
+        Phone t;
+        t.PutAll();
+        unlink(t.Data("Patch_D2.mpq").c_str());
+        t.Enter();
+        const std::string sLine = "patch_d2 2000" + std::string(szTime) + "\n";
+        const std::string sAnew =
+            "{\"files\":[{\"name\":\"patch_d2\",\"skip\":false,\"offset\":0,\"tail\":0,\"crc\":0}]}";
+        CHECK_IS(t.Send("/api/begin", sLine).sBody, sAnew);
+        CHECK_IS(PatchChunk(t, 0, OneByteOff()), "{\"error\":\"foreign\"}");
+        CHECK(Exists(t.Data("Patch_D2.mpq.part")));
+        CHECK_IS(t.Send("/api/begin", sLine).sBody, sAnew);
+        CHECK_IS(PatchChunk(t, 0, OriginalPatch()), "{\"offset\":2000,\"done\":true}");
+        CHECK(t.Is(State::Ready) && ReadFile(t.Data("Patch_D2.mpq")) == OriginalPatch());
+    }
+}
+
+void TestPatch() {
+    const char* const szPart = "Patch_D2.mpq.part";
+    const std::string sKeep = "{\"files\":[{\"name\":\"patch_d2\",\"skip\":true,\"kept\":true}]}";
+    const std::string sAsk = "{\"files\":[{\"name\":\"patch_d2\",\"skip\":true,\"foreign\":true}]}";
+    const std::string sForeign = MakeArchive(9000, 2), sLine = "patch_d2 9000 7\n";
+    {
+        Phone t;
+        t.PutAll();
+        unlink(t.Data("Patch_D2.mpq").c_str());
+        t.Enter();
+        CHECK_IS(t.Send("/api/begin", sLine).sBody, sAsk);
+        CHECK(t.Is(State::ForeignPatch));
+        Status s = t.tServer.GetStatus();
+        CHECK_IS(s.sTitle, "This patch file is not the original");
+        CHECK_IS(s.sNote, "Answer on your PC.");
+        CHECK(!s.bHaveAll && s.nCount == 0);
+        const std::string sStatus = t.Get("/api/status").sBody;
+        CHECK(Has(sStatus, "\"state\":\"foreignpatch\""));
+        CHECK(Has(sStatus, "The original is in a Diablo II 1.14d folder"));
+        CHECK_IS(PatchChunk(t, 0, sForeign), "{\"error\":\"foreign\"}");
+        CHECK(!Exists(t.Data(szPart)));
+        // The yes is for the one that was asked about.
+        CHECK_IS(t.Send("/api/begin?m=1", "patch_d2 9001 7\n").sBody, sAsk);
+        CHECK_IS(t.Send("/api/begin?m=1", sLine).sBody, sAsk);
+        CHECK_IS(t.Send("/api/begin?m=1", "patch_d2 9000 8\n").sBody, sAsk);
+        CHECK_IS(t.Send("/api/begin?m=1", sLine).sBody, sAsk);
+        CHECK(Has(t.Send("/api/begin?m=1", sLine).sBody, "\"skip\":false"));
+        CHECK_IS(PatchChunk(t, 0, sForeign.substr(0, 5000)), "{\"offset\":5000,\"done\":false}");
+        // Without it the same file is a question again, and so it is after a kill.
+        CHECK_IS(t.Send("/api/begin", sLine).sBody, sAsk);
+        CHECK(t.tServer.Start(t.tConfig));
+        t.sToken.clear();
+        t.Enter();
+        CHECK_IS(t.Send("/api/begin?m=1", sLine).sBody, sAsk);
+        CHECK(Has(t.Send("/api/begin?m=1", sLine).sBody, "\"offset\":5000"));
+        CHECK_IS(PatchChunk(t, 5000, sForeign.substr(5000)), "{\"offset\":9000,\"done\":true}");
+        CHECK(t.Is(State::Ready));
+        CHECK(ReadFile(t.Data("Patch_D2.mpq")) == sForeign && t.tServer.GetStatus().sNote.empty());
+        CHECK_IS(t.Send("/api/begin", sLine).sBody, "{\"files\":[{\"name\":\"patch_d2\",\"skip\":true}]}");
+        // The original takes its place without a question.
+        CHECK(Has(t.Send("/api/begin", t.Line("patch_d2", OriginalPatch())).sBody, "\"skip\":false"));
+        CHECK_IS(PatchChunk(t, 0, OriginalPatch()), "{\"offset\":2000,\"done\":true}");
+        CHECK(t.Is(State::Ready) && ReadFile(t.Data("Patch_D2.mpq")) == OriginalPatch());
+        // And stays.
+        for (const char* sz : {"/api/begin", "/api/begin?m=1", "/api/begin?m=1"}) {
+            WriteFile(t.Data(szPart), sForeign);
+            WriteFile(t.Data("Patch_D2.mpq.part.info"), Info(9000, 7, 9000));
+            CHECK_IS(t.Send(sz, sLine).sBody, sKeep);
+            CHECK(t.Is(State::Ready));
+            CHECK_IS(t.tServer.GetStatus().sNote,
+                     "The Patch_D2.mpq in that folder is not the original, so the one on this phone was kept.");
+            CHECK(!Exists(t.Data(szPart)) && ReadFile(t.Data("Patch_D2.mpq")) == OriginalPatch());
+        }
+        CHECK_IS(t.Send("/api/begin", t.Line("patch_d2", OriginalPatch())).nCode, 200);
+        CHECK(Soon([&] { return t.tServer.GetStatus().sNote.empty(); }));
+    }
+    // One byte off: only all of it tells.
+    Phone t;
+    t.PutAll();
+    unlink(t.Data("Patch_D2.mpq").c_str());
+    t.Enter();
+    const std::string sOff = OneByteOff(), sOffLine = t.Line("patch_d2", sOff);
+    CHECK(Has(t.Send("/api/begin", sOffLine).sBody, "\"skip\":false"));
+    const Reply r = t.Chunk("patch_d2", 0, sOff);
+    CHECK_IS(r.nCode, 409);
+    CHECK_IS(r.sBody, "{\"error\":\"foreign\"}");
+    CHECK(t.Is(State::ForeignPatch) && !Exists(t.Data("Patch_D2.mpq")) && ReadFile(t.Data(szPart)) == sOff);
+    CHECK(t.tServer.Start(t.tConfig));
+    t.sToken.clear();
+    t.Enter();
+    CHECK(!Exists(t.Data("Patch_D2.mpq")));
+    CHECK(Has(t.Send("/api/begin", sOffLine).sBody, "\"skip\":false,\"offset\":0"));
+    CHECK_IS(PatchChunk(t, 0, sOff), "{\"error\":\"foreign\"}");
+    // The other files go on beside the question, and what is missing is told after it.
+    const std::string sNew = MakeArchive(3000, 4);
+    CHECK_IS(t.Send("/api/begin", sOffLine + t.Line("d2exp", sNew)).nCode, 200);
+    CHECK_IS(PatchChunk(t, 0, sOff), "{\"error\":\"foreign\"}");
+    CHECK(t.tServer.GetStatus().eState == State::Copying);
+    CHECK_IS(t.Chunk("d2exp", 0, sNew).nCode, 200);
+    CHECK(t.Is(State::ForeignPatch));
+    unlink(t.Data("d2sfx.mpq").c_str());
+    CHECK_IS(t.Send("/api/begin?m=1", sOffLine).nCode, 200);
+    CHECK(t.Is(State::Missing) && ReadFile(t.Data("Patch_D2.mpq")) == sOff);
+    // Another folder without a patch, and back to waiting from the phone.
+    unlink(t.Data("Patch_D2.mpq").c_str());
+    CHECK_IS(t.Send("/api/begin", sLine).sBody, sAsk);
+    CHECK_IS(t.Send("/api/begin", t.Line("d2exp", sNew)).nCode, 200);
+    CHECK(t.Is(State::Missing));
+    CHECK_IS(t.Send("/api/begin", sLine).sBody, sAsk);
+    CHECK(t.Is(State::ForeignPatch));
+    t.tServer.SendAgain();
+    CHECK(t.Is(State::Waiting));
+}
+
 struct {
     const char* szName;
     void (*pfnTest)();
@@ -1795,16 +2018,23 @@ struct {
     {"Connections", TestConnections},
     {"Times", TestTimes},
     {"Http", TestHttp},
+    {"AskToStop", TestAskToStop},
+    {"CallsBesideStop", TestCallsBesideStop},
     {"Stop", TestStop},
     {"Background", TestBackground},
     {"Network", TestNetwork},
     {"CharacterBodies", TestCharacterBodies},
+    {"Patch", TestPatch},
+    {"PatchBadCopy", TestPatchBadCopy},
+    {"ShippedPatch", TestShippedPatch},
 };
 
 }  // namespace
 
 int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IOLBF, 0);
+    g_tShippedPatch = g_tOriginalPatch;
+    g_tOriginalPatch = {static_cast<int64_t>(OriginalPatch().size()), Sum(OriginalPatch())};
     for (const auto& tTest : kTests) {
         bool bRun = argc < 2;
         for (int i = 1; i < argc; i++) {
