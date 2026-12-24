@@ -1574,12 +1574,35 @@ static bool HasCharacter(const std::string& sSaveDir, const std::string& sName) 
     return false;
 }
 
+// What is under this name, by file name. False when that can't be told.
+static bool ReadCharacter(const std::string& sSaveDir, const std::string& sName, std::map<std::string, std::string>* paFiles) {
+    DIR* pDir = opendir(sSaveDir.c_str());
+    if (!pDir) {
+        return errno == ENOENT;
+    }
+    bool bOk = true;
+    errno = 0;
+    while (const dirent* pEntry = readdir(pDir)) {
+        const std::string sFile = pEntry->d_name;
+        if (SameText(sFile, sName + ".d2s")) {
+            bOk = ReadSmallFile(sSaveDir + "/" + sFile, &(*paFiles)[sFile]) && bOk;
+        }
+        errno = 0;
+    }
+    bOk = errno == 0 && bOk;
+    closedir(pDir);
+    return bOk;
+}
+
 ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, const std::string& sName,
                             const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits) {
     const std::string sSaveDir = GameSaveDir(tPlace, sId);
     if (sSaveDir.empty()) {
         return ImportResult::Failed;
     }
+    const std::vector<MovedCharacter> aMoved = ReadMoved(tPlace, sId);
+    std::map<std::string, std::string> aBefore, aAfter;
+    const bool bKnown = ReadCharacter(sSaveDir, sName, &aBefore);
     // One that is there and not to be replaced stays: nothing is written then.
     if (!sId.empty() && (bReplace || !HasCharacter(sSaveDir, sName))) {
         for (const SaveFile& t : aFiles) {
@@ -1588,7 +1611,16 @@ ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, cons
             }
         }
     }
-    return ImportCharacter(sSaveDir, GameBackupDir(tPlace, sId), sName, aFiles, bReplace, tLimits);
+    const ImportResult eResult = ImportCharacter(sSaveDir, GameBackupDir(tPlace, sId), sName, aFiles, bReplace, tLimits);
+    if (eResult != ImportResult::Saved && eResult != ImportResult::SavedAndKept && bKnown &&
+        ReadCharacter(sSaveDir, sName, &aAfter) && aAfter == aBefore) {
+        for (const MovedCharacter& t : aMoved) {
+            if (t.bOpened && SameText(t.sName, sName)) {
+                (void)MarkOpened(tPlace, sId, t.sName, t.nCrc);  // where that fails it only has to be opened again
+            }
+        }
+    }
+    return eResult;
 }
 
 }  // namespace PhoneSetup

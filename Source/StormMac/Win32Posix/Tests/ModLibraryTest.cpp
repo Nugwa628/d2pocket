@@ -1287,8 +1287,37 @@ void TestForgetOpened() {
         CHECK(MergeMoved(t.t, "median", {{"Hero", nCopied, true, MovedHow::Brought}}));
         fs::remove(GameSaveDir(t.t, "median") + "/Hero.d2s");
         CHECK(Import(t, sOther, false) == ImportResult::Saved && !IsOpened(t));
+        CHECK(MergeMoved(t.t, "median", {{"Hero", nCopied, true, MovedHow::Brought}}));
+        CHECK(Import(t, "broken", true) == ImportResult::BadSave && IsOpened(t));
         CHECK(ImportIntoGame(t.t, "", "Hero", {{"d2s", sOther}}, false, SaveLimits()) == ImportResult::Saved);
         CHECK(ImportIntoGame(t.t, "..", "Hero", {{"d2s", sOther}}, false, SaveLimits()) == ImportResult::Failed);
+    }
+    // A failed import that was undone gives Opened back; where the undoing failed too, it stays away.
+    for (const bool bHere : {true, false}) {
+        int nBack = 0, nAway = 0;
+        for (const int nFaults : {1, 100000}) {
+            for (int i = 1; i <= 40; i++) {
+                Place t;
+                Prepare(t);
+                const std::string sFile = GameSaveDir(t.t, "median") + "/Hero.d2s", sWas = TestSave::Make({"Hero", 150});
+                if (!bHere) {
+                    fs::remove(sFile);
+                }
+                g_nStep = 0;
+                g_nFaultAt = i;
+                g_nFaults = nFaults;
+                g_bCrash = false;
+                g_pfnSaveFault = Fault;
+                const ImportResult eResult = Import(t, sOther, true);
+                g_pfnSaveFault = nullptr;
+                const bool bSaved = eResult == ImportResult::Saved || eResult == ImportResult::SavedAndKept;
+                const bool bSame = bHere ? ReadFile(sFile) == sWas : !fs::exists(sFile);
+                const std::string sStep = "undone, step " + std::to_string(i) + ", how " + std::to_string(nFaults);
+                CHECK_FOR(IsOpened(t) == (!bSaved && bSame), sStep);
+                (IsOpened(t) ? nBack : nAway)++;
+            }
+        }
+        CHECK(nBack > 3 && nAway > 3);
     }
     AtEachStep("import over", false, Prepare, [&](const Place& t) {
         g_pfnSaveFault = Fault;

@@ -300,7 +300,8 @@ bool ForgetOpened(const ModPlace& tPlace, const std::string& sId, const std::str
 // brought over any more. False when it is still there.
 bool DropMoved(const ModPlace& tPlace, const std::string& sId);
 // WRITES. ImportCharacter into the folders of the game sId, with ForgetOpened before it: for every import but the one of
-// characters from the separate app, which writes its lines itself.
+// characters from the separate app, which writes its lines itself. When it fails and the .d2s is what it was, bOpened
+// comes back.
 ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, const std::string& sName,
                             const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits);
 
