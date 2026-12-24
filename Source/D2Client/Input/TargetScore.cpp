@@ -73,14 +73,18 @@ SkillKind ClassifySkill(const SkillFlags& tFlags) {
     if (tFlags.bAura) {
         return kSkillAura;
     }
+    // A left skill for friends is an attack, as Holy Bolt is, unless it needs a pet to work at all or is allowed in town, where nothing can be attacked.
+    const bool bNotAttack = !tFlags.bLeftSkill || tFlags.bInTown || (tFlags.bTargetPet && tFlags.bTargetableOnly);
+    // Before the warp, which can also lead to a pet.
+    if ((tFlags.bTargetPet || tFlags.bTargetAlly) && bNotAttack) {
+        return kSkillOnTarget;
+    }
     // Teleport; Dragon Flight warps too, but to an enemy, and is a left skill.
     if ((tFlags.bWarp && !tFlags.bLeftSkill) || tFlags.nSkillId == kLeapId || tFlags.nSkillId == kWhirlwindId) {
         return kSkillOpenGround;
     }
-    // Holy Bolt takes allies too but is a left skill, an attack; Kick takes items but is a melee attack.
-    const bool bNeedsFriend = (tFlags.bTargetPet || tFlags.bTargetAlly) && !tFlags.bLeftSkill;
-    // Attract without a target would have the game take the nearest monster, also one that it does not work on.
-    if (tFlags.nSkillId == kAttractId || tFlags.bTargetCorpse || bNeedsFriend || (tFlags.bTargetItem && tFlags.nRange == 0)) {
+    // Attract without a target would have the game take the nearest monster, also one that it does not work on; Kick takes items but is a melee attack.
+    if (tFlags.nSkillId == kAttractId || tFlags.bTargetCorpse || (tFlags.bTargetItem && tFlags.nRange == 0)) {
         return kSkillOnTarget;
     }
     // Bone Prison and Taunt do nothing without a unit, though one of them looks like a ground spell.

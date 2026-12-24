@@ -1464,6 +1464,21 @@ Result StepSkill(Run& r) {
     return r.nTicks > 100 ? kFailed : kRunning;
 }
 
+// kinds: what every skill of the table is to the pad, with the weapon now worn.
+Result StepKinds(Run&) {
+    const int nSkills = D2Common::ITEMS::Items::sgptDataTable->nTxtSkillsCount;
+    for (int i = 0; i < nSkills; i++) {
+        D2SkillStrc tSkill = {};
+        tSkill.pRecord = D2Common::Skills::GetLine((eD2Skills)i);
+        tSkill.nOwnerGUID = -1;
+        SkillInfo tInfo;
+        DescribeSkill(Player(), &tSkill, &tInfo);
+        fprintf(stderr, "PadKind %d: kind %d, targets 0x%x, range %d, %s hand, town %d, summon %d\n", i, (int)tInfo.eKind, (unsigned)tInfo.nTargets,
+                tInfo.nRangeTiles, tInfo.bLeftHand ? "left" : "right", tInfo.bInTown, tInfo.bSummons);
+    }
+    return nSkills ? kPassed : kFailed;
+}
+
 // hotkey N ID [left]: slot N, 1 to 16, as assigning it from the right (or left) skill list does.
 Result StepHotkey(Run& r) {
     const int nSlot = r.nArg[0] - 1;
@@ -2687,7 +2702,7 @@ constexpr StepEntry kSteps[] = {
     {"npc", StepNpc},   {"object", StepObject}, {"cancel", StepCancel},   {"press", StepPress},   {"wait", StepWait},
     {"moor", StepMoor}, {"harrogath", StepHarrogath}, {"spawn", StepSpawn},   {"aim", StepAim},         {"target", StepTarget}, {"hold", StepHold},
     {"hit", StepHit},   {"within", StepWithin}, {"finditem", StepFindItem}, {"findnpc", StepFindNpc},
-    {"hero", StepHero}, {"skill", StepSkill},   {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
+    {"hero", StepHero}, {"skill", StepSkill},   {"kinds", StepKinds}, {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
     {"dummy", StepDummy}, {"corpse", StepCorpse}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
     {"trace", StepTrace}, {"escmenu", StepEscMenu}, {"asksave", StepAskSave}, {"background", StepEnterBackground}, {"item", StepItem},   {"boss", StepDummy},
 };

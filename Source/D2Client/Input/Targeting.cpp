@@ -42,6 +42,8 @@ constexpr int kMaxCandidates = 256;
 // What stops the character and its missiles, as the interaction code tests it: a wall or a closed door.
 constexpr int32_t kBlocking = COLLIDE_WALL | COLLIDE_DOOR;
 constexpr float kTurn = 6.2831853f;
+// The skill table's cltstfunc for CltStFuncCheckTargetIsPetWithFlag, the start of Unsummon and of a mod's skills used on a pet.
+constexpr int kStartsOnPet = 3;
 
 struct CandidateList {
     Candidate aCandidates[kMaxCandidates];
@@ -112,8 +114,8 @@ bool IsUsableCorpse(int nSelectProc, D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
     return false;
 }
 
-// Unsummon refuses the mercenary, ravens, traps and hydras, as CltStFuncCheckTargetIsPetWithFlag tests it.
-bool CanBeUnsummoned(D2UnitStrc* pPet) {
+// Such a skill refuses the mercenary, ravens, traps and hydras.
+bool CanStartOnPet(D2UnitStrc* pPet) {
     const auto* pTables = D2Common::ITEMS::Items::sgptDataTable;
     const int nPetType = GAME::RosterPets::GetSkillId(UnitGetId(pPet));
     return nPetType >= 0 && nPetType < pTables->nTxtPetTypeSize && pTables->pTxtPetType[nPetType].aFlagBytes[0] & Fog::BitBuffer::gadwBitMasks[3];
@@ -303,6 +305,7 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
     const bool bEnemies = tSkill.nTargets & kTargetEnemy && !IsInTown(pPlayer);
     const D2SkillsTxt* pRecord = D2Common::Skills::GetLine(static_cast<eD2Skills>(tSkill.nSkillId));
     const int nSelectProc = tSkill.nTargets & kTargetCorpse && pRecord ? pRecord->SelectProc : 0;
+    const bool bStartsOnPet = pRecord && pRecord->cltstfunc == kStartsOnPet;
     CandidateList tList;
     ListCandidates(pPlayer, tSkill.nRangeTiles, &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) {
         if (bEnemies && IsEnemy(pPlayer, pUnit) && (tSkill.nSkillId != SKILL_Attract || CanBeAttracted(pUnit))) {
@@ -315,7 +318,7 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
         }
         pCandidate->eRank = kRankOther;
         return IsUsableCorpse(nSelectProc, pPlayer, pUnit) ||
-               (IsFriend(tSkill.nTargets, pPlayer, pUnit) && (tSkill.nSkillId != SKILL_Unsummon || CanBeUnsummoned(pUnit))) ||
+               (IsFriend(tSkill.nTargets, pPlayer, pUnit) && (!bStartsOnPet || CanStartOnPet(pUnit))) ||
                (tSkill.nTargets & kTargetItem && IsUsableItem(tSkill.nSkillId, pUnit));
     });
 
