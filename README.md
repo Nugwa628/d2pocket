@@ -86,9 +86,9 @@ The touch buttons hide while a controller or a mouse is in use.
 
 ### Change it
 
-The game menu has two extra lines. **Controls** shows what every button does now. **Change buttons** is where you
-change them, and where you switch the button hints, automatic gold pickup, item names (always, or only while the
-button is held) and the touch buttons with their size and opacity.
+**Controls** in the game menu shows what every button does now. **Change buttons**, on that page and with a controller
+also in the menu, is where you change them. The switches for the button hints, automatic gold pickup, item names (always,
+or only while the button is held) and the touch buttons with their size and opacity are there too.
 
 A mouse and keyboard work as in the original game, with gold pickup and item names on for them too.
 
