@@ -64,7 +64,7 @@ void TestButtonBitsMask() {
         kPadA, kPadB, kPadX, kPadY, kPadLB, kPadRB, kPadLT, kPadRT,
         kPadView, kPadMenu, kPadL3, kPadR3, kPadUp, kPadDown, kPadLeft, kPadRight,
     };
-    for (int i = 0; i < 16; ++i) {
+    for (int i = 0; i < (int)(sizeof(aeButtons) / sizeof(aeButtons[0])); ++i) {
         PAD_CHECK(ButtonBit(aeButtons[i]) == (1u << i));
     }
 

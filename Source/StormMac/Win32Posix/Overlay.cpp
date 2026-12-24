@@ -254,7 +254,7 @@ bool UseRenderer(SDL_Renderer* pRenderer) {
     SDL_SetPointerProperty(nProperties, kAtlasProperty, s_tAtlas.pTexture);
     for (int i = 0; i < kMaxQuads; i++) {
         const int anQuad[6] = {0, 1, 2, 0, 2, 3};
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < (int)(sizeof(anQuad) / sizeof(anQuad[0])); k++) {
             s_anIndices[i * 6 + k] = i * 4 + anQuad[k];
         }
     }
@@ -1093,11 +1093,11 @@ void CutName(const char* sz, int nLength, float fCap, float fMost, char (&szOut)
         }
         char szTry[kNameBytes];
         memcpy(szTry, sz, (size_t)nBytes);
-        memcpy(szTry + nBytes, ".", 2);
+        memcpy(szTry + nBytes, ".", sizeof("."));
         if (TextWidth(szTry, fCap) > fMost) {
             break;
         }
-        memcpy(szOut, szTry, (size_t)nBytes + 2);
+        memcpy(szOut, szTry, (size_t)nBytes + sizeof("."));
     }
 }
 

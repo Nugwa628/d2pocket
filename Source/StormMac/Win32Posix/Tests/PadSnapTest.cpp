@@ -81,7 +81,7 @@ void CheckAllPairsReachable(const SnapItem* pItems, int nItems) {
             float fX, fY;
             StandOn(pItems, nItems, nCur, &fX, &fY);
             PAD_CHECK(SnapItemAt(pItems, nItems, fX, fY) == nCur);
-            for (int d = 0; d < 4; ++d) {
+            for (int d = 0; d < (int)(sizeof(kDirs) / sizeof(kDirs[0])); ++d) {
                 const int nNext = FindSnap(pItems, nItems, fX, fY, kDirs[d]);
                 if (nNext >= 0 && nNext < nItems && !abVisited[nNext]) {
                     abVisited[nNext] = true;
@@ -280,10 +280,10 @@ void TestRegularGrid() {
         for (int c = 0; c < kCols; ++c) {
             const int nIdx = r * kCols + c;
             const PadRect& rc = aGrid[nIdx].rc;
-            for (int o = 0; o < 5; ++o) {
+            for (int o = 0; o < (int)(sizeof(afOffX) / sizeof(afOffX[0])); ++o) {
                 const float fX = static_cast<float>(rc.nLeft) + afOffX[o] * static_cast<float>(kCell);
                 const float fY = static_cast<float>(rc.nTop) + afOffY[o] * static_cast<float>(kCell);
-                for (int d = 0; d < 4; ++d) {
+                for (int d = 0; d < (int)(sizeof(kDr) / sizeof(kDr[0])); ++d) {
                     const int nNr = r + kDr[d];
                     const int nNc = c + kDc[d];
                     const int nWant = (nNr >= 0 && nNr < kRows && nNc >= 0 && nNc < kCols) ? (nNr * kCols + nNc) : -1;

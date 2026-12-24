@@ -1747,7 +1747,7 @@ constexpr struct {
 // An item's code without the spaces that pad it to four.
 void CodeOf(D2UnitStrc* pItem, char* szCode) {
     const D2ItemsTxt* pLine = D2Common::DATATBLS::ItemTbls::ItemsGetLine(UnitGetClass(pItem));
-    memcpy(szCode, pLine ? (const char*)&pLine->dwCode : "?   ", 4);
+    memcpy(szCode, pLine ? (const char*)&pLine->dwCode : "?   ", sizeof(pLine->dwCode));
     szCode[4] = 0;
     szCode[strcspn(szCode, " ")] = 0;
 }
@@ -1800,7 +1800,7 @@ enum Placed { kPlaced, kNoRoom, kNoSuchItem };
 // bSockets: with as many empty sockets as it takes.
 Placed Give(const ServerPlayer& tServer, const char* szCode, const char* szWhere, bool bWorn, bool bSockets) {
     uint32_t nCode = 0x20202020;  // four spaces: a code is padded with them
-    memcpy(&nCode, szCode, strnlen(szCode, 4));
+    memcpy(&nCode, szCode, strnlen(szCode, sizeof(nCode)));
     int nClass = -1;
     D2Common::DATATBLS::ItemTbls::ConvertItemCodeToClassIdAndGetItemsTxtLine(nCode, &nClass);
     int nPage = -1;
@@ -2121,13 +2121,13 @@ void TracePacket(D2UnitStrc* pUnit, const char* pBytes, uint32_t nSize) {
     const Point tFrom = PlaceOf(pUnit);
     if (pPacket->cShape == 'p' && nSize >= 5) {
         uint16_t aAt[2];
-        memcpy(aAt, pBytes + 1, 4);
+        memcpy(aAt, pBytes + 1, sizeof(aAt));
         char szWhere[48];
         Where(szWhere, sizeof(szWhere), tFrom, {aAt[0], aAt[1]});
         snprintf(szText, sizeof(szText), " %d,%d: %s", aAt[0], aAt[1], szWhere);
     } else if (pPacket->cShape == 'u' && nSize >= 9) {
         uint32_t aUnit[2];
-        memcpy(aUnit, pBytes + 1, 8);
+        memcpy(aUnit, pBytes + 1, sizeof(aUnit));
         D2UnitStrc* pTarget = aUnit[0] <= UNIT_MONSTER ? UNIT::CUnit::UnitGetFromId(aUnit[1], (eD2UnitType)aUnit[0]) : nullptr;
         char szWhere[48] = "";
         if (pTarget) {
@@ -2136,11 +2136,11 @@ void TracePacket(D2UnitStrc* pUnit, const char* pBytes, uint32_t nSize) {
         snprintf(szText, sizeof(szText), " type %u id %u%s%s", aUnit[0], aUnit[1], pTarget ? ": " : "", szWhere);
     } else if (pPacket->cShape == 's' && nSize >= 9) {
         uint32_t aSkill[2];
-        memcpy(aSkill, pBytes + 1, 8);
+        memcpy(aSkill, pBytes + 1, sizeof(aSkill));
         snprintf(szText, sizeof(szText), " %s skill %u, item %d", aSkill[0] >> 31 ? "left" : "right", aSkill[0] & 0x7fffffff, (int)aSkill[1]);
     } else if (pPacket->cShape == 'h' && nSize >= 9) {
         uint32_t nArg;
-        memcpy(&nArg, pBytes + 1, 4);
+        memcpy(&nArg, pBytes + 1, sizeof(nArg));
         snprintf(szText, sizeof(szText), " slot %u skill %d", (nArg >> 16) + 1, (nArg & 0x7fff) == 0x7fff ? -1 : (int)(nArg & 0x7fff));
     }
     Trace("packet %s%s", pPacket->szName, szText);
@@ -2605,7 +2605,7 @@ const StepEntry* StartStep() {
         Log("%d steps failed, %d not possible here", nFailed, nNotHere);
         return nullptr;
     }
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < (int)(sizeof(g_tRun.nArg) / sizeof(g_tRun.nArg[0])); i++) {
         g_tRun.nArg[i] = (int)fArg[i];
     }
     g_tRun.nArgs = nRead - 1;

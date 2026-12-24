@@ -57,7 +57,7 @@ constexpr const char* kCrossWords[4] = {"up", "left", "right", "down"};
 
 CrossNames ReadCross(const Settings& tSettings, Layer eLayer) {
     CrossNames tCross;
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < (int)(sizeof(tCross.aCommands) / sizeof(tCross.aCommands[0])); i++) {
         tCross.aCommands[i] = FindBinding(tSettings, kContextGame, {kCrossOrder[i], eLayer});
     }
     return tCross;
@@ -68,7 +68,7 @@ bool HasFour(const CrossNames& tCross, Command eFirst, char* szOrder, size_t nSi
     szOrder[0] = 0;
     for (int n = 0; n < 4; n++) {
         int nAt = -1;
-        for (int i = 0; i < 4; i++) {
+        for (int i = 0; i < (int)(sizeof(tCross.aCommands) / sizeof(tCross.aCommands[0])); i++) {
             if (tCross.aCommands[i] == eFirst + n) {
                 nAt = i;
             }
@@ -870,14 +870,14 @@ int ListCombos(const Settings& tSettings, Combo* pCombos, int nMax) {
     ComboList tList = {pCombos, nMax, 0};
     constexpr Layer kLayers[] = {kLayerSecond, kLayerLabels};
     PadButton aHolders[2];
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < (int)(sizeof(aHolders) / sizeof(aHolders[0])); i++) {
         aHolders[i] = FirstBinding(tSettings, HolderOf(kLayers[i]), kLayerBase).eButton;
         if (aHolders[i] != kPadNone) {
             AddCrossCombo(tSettings, kLayers[i], aHolders[i], &tList);
             AddSkillCombo(tSettings, kLayers[i], aHolders[i], &tList);
         }
     }
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < (int)(sizeof(aHolders) / sizeof(aHolders[0])); i++) {
         if (aHolders[i] != kPadNone) {
             AddSingleCombos(tSettings, kLayers[i], aHolders[i], &tList);
         }

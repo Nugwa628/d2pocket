@@ -176,7 +176,7 @@ std::string MakeArchive(size_t nSize, unsigned nSeed, uint32_t nBlockIndex = 0xF
         c = static_cast<char>(nNext >> 16);
     }
     const uint32_t nHashAt = static_cast<uint32_t>(nSize - 512);
-    memcpy(&s[0], "MPQ\x1a", 4);
+    memcpy(&s[0], "MPQ\x1a", sizeof("MPQ\x1a") - 1);
     Put32(&s, 4, 32);
     Put32(&s, 8, static_cast<uint32_t>(nSize));
     Put32(&s, 12, 3u << 16);

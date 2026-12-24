@@ -263,7 +263,7 @@ struct PadLogic {
     }
 
     void ClearRepeats() {
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < (int)(sizeof(atRepeats) / sizeof(atRepeats[0])); ++i) {
             atRepeats[i] = {};
         }
     }
@@ -380,7 +380,7 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
 
     const uint64_t nDelayMs = tSettings.nRepeatDelayMs;
     const uint64_t nIntervalMs = tSettings.nRepeatIntervalMs;
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < (int)(sizeof(kMenuDirections) / sizeof(kMenuDirections[0])); ++i) {
         const uint64_t nBit = CommandBit(kMenuDirections[i]);
         const bool bNow = (nDown & nBit) != 0u;
         const bool bWas = (nPrevDown & nBit) != 0u;

@@ -342,7 +342,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     // Compute right-thumb cluster relative offsets around the main button.
     float fMaxRight = fBigR;
     float fMaxBottom = fBigR;
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < (int)(sizeof(kSkillAnglesDeg) / sizeof(kSkillAnglesDeg[0])); ++i) {
         const float fRad = kSkillAnglesDeg[i] * kDegToRad;
         const float fDx = cosf(fRad) * fArcR;
         const float fDy = sinf(fRad) * fArcR;
@@ -360,7 +360,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     TouchControl aCluster[7];
     auto BuildCluster = [&](float fY) {
         aCluster[0] = MakeControl(kIdMain, kTouchCircle, kCmdInteract, fBigX, fY, fBigR, fBigR, "Act");
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (int)(sizeof(kSkillAnglesDeg) / sizeof(kSkillAnglesDeg[0])); ++i) {
             const float fRad = kSkillAnglesDeg[i] * kDegToRad;
             aCluster[1 + i] = MakeControl(kSkillIds[i], kTouchCircle, kSkillCmds[i], fBigX + cosf(fRad) * fArcR,
                                           fY + sinf(fRad) * fArcR, fSkillR, fSkillR, kSkillLabels[i]);
@@ -373,10 +373,10 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     if (tForb.bHasBottom) {
         float fLift = 0.0f;
         const float fClear = 0.5f * fPx;
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < (int)(sizeof(aCluster) / sizeof(aCluster[0])); ++i) {
             const RectF rc = ControlRect(aCluster[i]);
             const RectF aBottom[3] = {tForb.rcBottomBar, tForb.rcLeftGlobe, tForb.rcRightGlobe};
-            for (int z = 0; z < 3; ++z) {
+            for (int z = 0; z < (int)(sizeof(aBottom) / sizeof(aBottom[0])); ++z) {
                 if (rc.fLeft < aBottom[z].fRight && rc.fRight > aBottom[z].fLeft && rc.fBottom > aBottom[z].fTop - fClear) {
                     const float fNeed = rc.fBottom - (aBottom[z].fTop - fClear);
                     if (fNeed > fLift) {
@@ -392,7 +392,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     }
 
     int nCount = 0;
-    for (int i = 0; i < 7; ++i) {
+    for (int i = 0; i < (int)(sizeof(aCluster) / sizeof(aCluster[0])); ++i) {
         pOut[nCount++] = aCluster[i];
     }
 
@@ -416,7 +416,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     BarColumn tBar;
     if (bColumn) {
         const float fColX = rcInner.fLeft + 0.5f * fLeftBarW;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (int)(sizeof(kUtilIds) / sizeof(kUtilIds[0])); ++i) {
             pOut[nCount++] = MakeControl(kUtilIds[i], kTouchBar, kUtilCmds[i], fColX,
                                          rcInner.fTop + fUtilHalfH + (float)i * (fUtilH + fGap), fUtilHalfW,
                                          fUtilHalfH, kUtilLabels[i]);
@@ -424,7 +424,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     } else if (bGrid) {
         const float fGridW = 2.0f * fUtilW + fGap;
         const float fStartX = rcInner.fLeft + 0.5f * (fLeftBarW - fGridW) + fUtilHalfW;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (int)(sizeof(kUtilIds) / sizeof(kUtilIds[0])); ++i) {
             const int nRow = i / 2;
             const int nCol = i % 2;
             pOut[nCount++] = MakeControl(kUtilIds[i], kTouchBar, kUtilCmds[i],
@@ -435,14 +435,14 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     } else if (RectValid(rcPic) &&
                FitBarColumn({rcBounds.fLeft, rcInner.fTop, rcPic.fLeft, kBarColumnMaxYFrac * (float)tLayout.nWindowHeight}, 5,
                             fUtilW, fUtilH, fGap, 1.05f * fMinGap, tLayout.fPixelsPerMm, &tBar)) {
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (int)(sizeof(kUtilIds) / sizeof(kUtilIds[0])); ++i) {
             pOut[nCount++] = MakeControl(kUtilIds[i], kTouchBar, kUtilCmds[i], tBar.fX,
                                          tBar.fTop + tBar.fHalfH + (float)i * tBar.fPitch, tBar.fHalfW, tBar.fHalfH,
                                          kUtilLabels[i]);
         }
     } else {
         const float fRowY = rcInner.fTop + fUtilHalfH;
-        for (int i = 0; i < 5; ++i) {
+        for (int i = 0; i < (int)(sizeof(kUtilIds) / sizeof(kUtilIds[0])); ++i) {
             pOut[nCount++] = MakeControl(kUtilIds[i], kTouchBar, kUtilCmds[i],
                                          rcInner.fLeft + fUtilHalfW + (float)i * (fUtilW + fGap), fRowY, fUtilHalfW,
                                          fUtilHalfH, kUtilLabels[i]);
@@ -483,7 +483,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     if (fRightBarW >= fBeltW) {
         const float fColX = (fRightBarW >= 2.0f * fBeltW + fGap) ? (fRightBarLeft + 0.5f * fRightBarW)
                                                                  : (rcInner.fRight - fBeltHalfW);
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < (int)(sizeof(aBelt) / sizeof(aBelt[0])); ++i) {
             aBelt[i] = MakeControl(kBeltIds[i], kTouchBar, kBeltCmds[i], fColX,
                                    rcInner.fTop + fBeltHalfH + (float)i * (fBeltH + fBeltGap), fBeltHalfW, fBeltHalfH,
                                    kBeltLabels[i]);
@@ -496,7 +496,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     if (!bBeltPlaced && fRightBarW >= 2.0f * fBeltW + fGap) {
         const float fGridW = 2.0f * fBeltW + fGap;
         const float fStartX = fRightBarLeft + 0.5f * (fRightBarW - fGridW) + fBeltHalfW;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < (int)(sizeof(aBelt) / sizeof(aBelt[0])); ++i) {
             const int nRow = i / 2;
             const int nCol = i % 2;
             aBelt[i] = MakeControl(kBeltIds[i], kTouchBar, kBeltCmds[i],
@@ -512,7 +512,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
     if (!bBeltPlaced && RectValid(rcPic)) {
         // Down to the highest button of the cluster that reaches into the bar.
         float fBottom = rcInner.fBottom;
-        for (int i = 0; i < 7; ++i) {
+        for (int i = 0; i < (int)(sizeof(aCluster) / sizeof(aCluster[0])); ++i) {
             const RectF rc = ControlRect(aCluster[i]);
             if (rc.fRight > rcPic.fRight) {
                 fBottom = fminf(fBottom, rc.fTop - 1.05f * fMinGap);
@@ -520,7 +520,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
         }
         if (FitBarColumn({rcPic.fRight, rcInner.fTop, rcBounds.fRight, fBottom}, 4, fBeltW, fBeltH, fBeltGap, 1.05f * fMinGap,
                          tLayout.fPixelsPerMm, &tBar)) {
-            for (int i = 0; i < 4; ++i) {
+            for (int i = 0; i < (int)(sizeof(aBelt) / sizeof(aBelt[0])); ++i) {
                 aBelt[i] = MakeControl(kBeltIds[i], kTouchBar, kBeltCmds[i], tBar.fX,
                                        tBar.fTop + tBar.fHalfH + (float)i * tBar.fPitch, tBar.fHalfW, tBar.fHalfH,
                                        kBeltLabels[i]);
@@ -531,7 +531,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
 
     if (!bBeltPlaced) {
         const float fRowY = rcInner.fTop + fBeltHalfH;
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < (int)(sizeof(aBelt) / sizeof(aBelt[0])); ++i) {
             aBelt[i] = MakeControl(kBeltIds[i], kTouchBar, kBeltCmds[i],
                                    rcInner.fRight - fBeltHalfW - (float)(3 - i) * (fBeltW + fGap), fRowY, fBeltHalfW,
                                    fBeltHalfH, kBeltLabels[i]);
@@ -539,7 +539,7 @@ static bool TryLayoutGame(const TouchLayout& tLayout, const RectF& rcBounds, con
         bBeltPlaced = true;
     }
 
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < (int)(sizeof(aBelt) / sizeof(aBelt[0])); ++i) {
         pOut[nCount++] = aBelt[i];
     }
 
@@ -662,7 +662,7 @@ static bool TryLayoutMenu(const TouchLayout& tLayout, const RectF& rcBounds, con
         const RectF aBottom[3] = {tForb.rcBottomBar, tForb.rcLeftGlobe, tForb.rcRightGlobe};
         const float fClear = 0.5f * fPx;
         float fLift = 0.0f;
-        for (int z = 0; z < 3; ++z) {
+        for (int z = 0; z < (int)(sizeof(aBottom) / sizeof(aBottom[0])); ++z) {
             if (rc.fLeft < aBottom[z].fRight && rc.fRight > aBottom[z].fLeft && rc.fBottom > aBottom[z].fTop - fClear) {
                 const float fNeed = rc.fBottom - (aBottom[z].fTop - fClear);
                 if (fNeed > fLift) {

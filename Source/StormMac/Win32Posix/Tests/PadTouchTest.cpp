@@ -196,7 +196,7 @@ static void TestLayoutTable() {
     static const float kScales[3] = {0.7f, 1.0f, 1.5f};
 
     for (size_t r = 0; r < sizeof(kRows) / sizeof(kRows[0]); ++r) {
-        for (int s = 0; s < 3; ++s) {
+        for (int s = 0; s < (int)(sizeof(kScales) / sizeof(kScales[0])); ++s) {
             TouchLayout tL = {};
             tL.nWindowWidth = kRows[r].nW;
             tL.nWindowHeight = kRows[r].nH;
