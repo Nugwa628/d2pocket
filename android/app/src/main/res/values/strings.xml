@@ -8,6 +8,7 @@
     <string name="setup_count">%1$d of %2$d files</string>
 
     <string name="setup_play">Play</string>
+    <string name="setup_ok">OK</string>
     <string name="setup_cancel">Cancel</string>
     <string name="setup_back">Back</string>
     <string name="setup_send_again">Send again</string>
@@ -92,4 +93,53 @@
 
     <string name="folder_and">%1$s and %2$s</string>
     <string name="folder_more">%1$d more</string>
+
+    <string name="mods_title">Mods</string>
+    <string name="mods_add">Add a mod</string>
+    <string name="mods_from_phone">Choose on this phone</string>
+    <plurals name="mods_characters">
+        <item quantity="one">%1$d character</item>
+        <item quantity="other">%1$d characters</item>
+    </plurals>
+    <string name="mods_no_characters">No characters yet</string>
+
+    <string name="mods_choose_title">What do you want to play?</string>
+    <string name="mods_choose_note">Each one has its own characters.</string>
+    <string name="mods_expansion">Lord of Destruction</string>
+    <string name="mods_played_last">Played last</string>
+    <string name="mods_did_not_start">It did not reach its menu last time</string>
+    <string name="mods_not_started_title">The game was not started</string>
+    <string name="mods_not_started_text">There may be no space left on this phone. Delete something you don’t need, then try again.</string>
+
+    <string name="mods_none">You have no mods.</string>
+    <string name="mods_row">%1$s, %2$s</string>
+    <string name="mods_files_missing">Its files are missing. Add the mod again.</string>
+    <string name="mods_back_up">Back up characters</string>
+    <string name="mods_remove">Remove</string>
+    <string name="mods_button_of">%1$s: %2$s</string>
+
+    <string name="mods_pick_text">Choose the mod’s folder, or only its patch_d2.mpq.</string>
+    <string name="mods_pick_note">Android can’t open the whole Download folder. For a mod that lies loose there, choose patch_d2.mpq. Android’s own screen needs a touch.</string>
+    <string name="mods_pick_file">Choose patch_d2.mpq</string>
+    <string name="mods_no_picker">This phone has no app to choose a file or folder with.</string>
+
+    <string name="mods_name">Name</string>
+    <string name="mods_add_this">Add mod</string>
+    <string name="mods_not_added">The mod was not added</string>
+
+    <string name="mods_remove_title">Remove %1$s?</string>
+    <plurals name="mods_remove_text">
+        <item quantity="one">Its character and its old copies on this phone are deleted too.</item>
+        <item quantity="other">Its %1$d characters and their old copies on this phone are deleted too.</item>
+    </plurals>
+    <string name="mods_remove_none">It has no characters. Old copies of characters are deleted too.</string>
+    <string name="mods_back_up_first">Back up characters first</string>
+    <string name="mods_backed_up_first">The characters are backed up.</string>
+    <string name="mods_not_removed_title">Not everything was removed</string>
+    <string name="mods_not_removed_text">Restart the phone, then try again.</string>
+    <string name="mods_backup_file">%1$s characters %2$s.zip</string>
+    <string name="mods_backed_up_title">Characters backed up</string>
+    <string name="mods_backed_up_text">You can bring them back with your PC, under “Files and characters”.</string>
+    <string name="mods_not_backed_up_title">The characters were not backed up</string>
+    <string name="mods_not_backed_up_text">The file could not be written. Nothing was deleted. Try another place.</string>
 </resources>

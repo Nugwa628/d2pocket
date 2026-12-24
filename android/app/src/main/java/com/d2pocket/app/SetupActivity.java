@@ -6,6 +6,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -34,13 +35,25 @@ import android.widget.TextView;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.function.BiConsumer;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** The screen that gets the game files: from the player's PC, or from a folder on the phone (FolderPages). */
+/**
+ * The screen outside the game: it gets the files from the player's PC, or from a folder on the phone (FolderPages), and
+ * has the mods and the choice of the game (ModPages).
+ */
 public class SetupActivity extends Activity {
+    /** The page to open with. The launcher's shortcut has none: it is for the files. */
+    static final String EXTRA_PAGE = "com.d2pocket.app.PAGE";
+    static final String PAGE_ANY = "any";  // what it shows already, or what is needed first
+    static final String PAGE_FILES = "files";
+    static final String PAGE_CHOOSE = "choose";
+    static final String PAGE_MODS = "mods";
+
     private static final int BACKGROUND = 0xFF0D0A08;
-    private static final int CARD = 0xFF1A130D;
+    static final int CARD = 0xFF1A130D;
     private static final int TITLE = 0xFFFFE8AB;
     static final int TEXT = 0xFFEDDEBA;
     static final int DIM = 0xFFB9A57E;
@@ -53,26 +66,47 @@ public class SetupActivity extends Activity {
     private static final int PICK_FOLDER = 1;
     private static final int PICK_MOD_FOLDER = 2;
     private static final int PICK_MOD_FILE = 3;
+    private static final int PICK_BACKUP = 4;
     private static final int NOTE_LETTERS = 12;    // room for a note beside the buttons; with less it goes to the words
     private static final int SCROLL_HEIGHT = 130;  // and the words at least this under a title that stays
     private static final Pattern FILE_NAME = Pattern.compile("\\w+\\.mpq", Pattern.CASE_INSENSITIVE);
 
     /** STATUS shows the server's state and STOP_COPYING lies over it; in FOLDER the server is stopped. */
-    private enum Page { STATUS, STOP_COPYING, FOLDER }
+    private enum Page { STATUS, STOP_COPYING, FOLDER, MODS }
+
+    /** What the controller's focus can be on. draw gets whether it is, and whether to show the ring. */
+    private static final class Item {
+        final View view;
+        final BiConsumer<Boolean, Boolean> draw;
+
+        Item(View view, BiConsumer<Boolean, Boolean> draw) {
+            this.view = view;
+            this.draw = draw;
+        }
+    }
 
     // The newest one: an older one that is still being destroyed must not stop its server.
     private static SetupActivity sCurrent;
+
+    // One at a time and in the process: the screen can go while it works, and the lock stays until it is done.
+    private static boolean sWorking;
+    private static boolean sEndAfterWork;
+    private static boolean sTidied;  // since the lock was taken
 
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mPoll = new Runnable() {
         @Override
         public void run() {
+            mHandler.postDelayed(this, POLL_MS);  // first: what is shown may end the polling
             showStatus();
-            mHandler.postDelayed(this, POLL_MS);
         }
     };
 
     private final FolderPages mFolder = new FolderPages(this);
+    private final ModPages mMods = new ModPages(this);
+    private String mOpen;     // a page of the intent, until the lock is there
+    private boolean mMod;     // the server's task: a mod
+    private boolean mAsking;  // the server has yet to take that task from here; else it can change on the PC
     private Page mPage = Page.STATUS;
     private PhoneSetup.Status mStatus;
     private boolean mVisible;
@@ -93,7 +127,8 @@ public class SetupActivity extends Activity {
     private TextView mAmount;
     private Bar mBar;
 
-    private final List<SetupButton> mButtons = new ArrayList<>();
+    private final List<SetupButton> mButtons = new ArrayList<>();  // at the bottom
+    private final List<Item> mItems = new ArrayList<>();  // those in the page, then the buttons
     private int mFocus;
     private boolean mShowFocus;
     private int mKeyDown;
@@ -104,8 +139,12 @@ public class SetupActivity extends Activity {
         sCurrent = this;
         AppSupport.exportStoragePaths(this);
         PhoneSetup.loadLibraries();
-        if (savedInstanceState != null && savedInstanceState.getBoolean("folder")) {
-            mPage = Page.FOLDER;
+        if (savedInstanceState == null) {
+            mOpen = getIntent().getStringExtra(EXTRA_PAGE);
+        } else {
+            mPage = Page.valueOf(savedInstanceState.getString("page"));
+            mMod = savedInstanceState.getBoolean("mod");
+            mMods.restore(savedInstanceState);
         }
 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -134,23 +173,34 @@ public class SetupActivity extends Activity {
     @Override
     protected void onSaveInstanceState(Bundle outState) {
         super.onSaveInstanceState(outState);
-        outState.putBoolean("folder", mPage == Page.FOLDER);
+        outState.putString("page", (mPage == Page.STOP_COPYING ? Page.STATUS : mPage).name());
+        outState.putBoolean("mod", mMod);
+        mMods.save(outState);
     }
 
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
         setIntent(intent);
+        String page = intent.getStringExtra(EXTRA_PAGE);
+        if (page != null) {
+            mOpen = page;
+        } else if (mPage == Page.MODS && mMods.isChoice()) {
+            mOpen = PAGE_FILES;
+        }
+        enter();
     }
 
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request >= PICK_FOLDER && request <= PICK_MOD_FILE && result == RESULT_OK && data != null
+        if (request >= PICK_FOLDER && request <= PICK_BACKUP && result == RESULT_OK && data != null
                 && data.getData() != null) {
             mPicked = data.getData();
             mPickedFor = request;
-            FolderJob.takeGrant(this, mPicked);
+            if (request != PICK_BACKUP) {
+                FolderJob.takeGrant(this, mPicked);
+            }
             enter();
         }
     }
@@ -189,16 +239,40 @@ public class SetupActivity extends Activity {
         }
     }
 
-    private void enter() {
+    void enter() {
+        if (!mVisible || isFinishing()) {
+            return;
+        }
         mHandler.removeCallbacks(mPoll);
         if (!OpenLock.tryHold(this)) {
             mStatus = null;
             showGameIsOpen();
             return;
         }
+        sEndAfterWork = false;
+        if (sWorking) {
+            waitInPlace();
+            return;
+        }
+        if (!sTidied) {
+            String dataDir = AppSupport.dataDir(this);
+            String sharedDir = AppSupport.sharedDir(this);
+            work(() -> {
+                PhoneSetup.modTidy(dataDir, sharedDir);
+                return true;
+            }, (screen, tidied) -> {
+                sTidied = tidied;
+                screen.enter();
+            });
+            return;
+        }
         if (mPicked != null) {
             Uri picked = mPicked;
             mPicked = null;
+            if (mPickedFor == PICK_BACKUP) {
+                mMods.backUpTo(picked);
+                return;
+            }
             if (mPickedFor == PICK_FOLDER) {
                 FolderJob.choose(this, picked);
             } else {
@@ -210,6 +284,28 @@ public class SetupActivity extends Activity {
             return;
         }
         FolderJob.releaseGrants(this);
+        if (mOpen != null) {
+            String open = mOpen;
+            mOpen = null;
+            if (open.equals(PAGE_CHOOSE) || open.equals(PAGE_MODS)) {
+                mMods.openFromGame(open.equals(PAGE_MODS));
+                return;
+            }
+            if (open.equals(PAGE_FILES)) {
+                openServer(false);
+                return;
+            }
+        }
+        if (mPage == Page.MODS) {
+            if (mMods.isWithoutServer()) {
+                PhoneSetup.stopSoon();
+                mStatus = null;
+            }
+            PhoneSetup.setForeground(true);
+            mMods.refresh();
+            mPoll.run();
+            return;
+        }
         if (PhoneSetup.isStopping()) {
             enterOnceStopped();
             return;
@@ -224,12 +320,8 @@ public class SetupActivity extends Activity {
 
     /** A server can still be saving a file; until it has ended there is no new one. */
     private void enterOnceStopped() {
-        for (SetupButton button : mButtons) {
-            button.setClickable(false);
-        }
-        mButtons.clear();
+        waitInPlace();
         mStatus = null;
-        mHandler.postDelayed(mPoll, POLL_MS);
         new Thread(() -> {
             PhoneSetup.stopAndWait();
             mHandler.post(() -> {
@@ -240,8 +332,49 @@ public class SetupActivity extends Activity {
         }, "stop").start();
     }
 
+    /** The page stays without its buttons; only when it takes longer, "One moment" comes. */
+    private void waitInPlace() {
+        for (Item item : mItems) {
+            item.view.setClickable(false);
+        }
+        mItems.clear();
+        mButtons.clear();
+        mShown = "";
+        mHandler.removeCallbacks(mPoll);
+        mHandler.postDelayed(mPoll, POLL_MS);
+    }
+
+    /** Runs what can take long for the mods. done gets the screen of that time, which can be another one, or hidden. */
+    <T> void work(Supplier<T> job, BiConsumer<SetupActivity, T> done) {
+        sWorking = true;
+        waitInPlace();
+        Handler handler = mHandler;
+        new Thread(() -> {
+            T result = job.get();
+            handler.post(() -> {
+                sWorking = false;
+                if (sEndAfterWork) {
+                    sEndAfterWork = false;
+                    endAll();
+                } else {
+                    done.accept(sCurrent, result);
+                }
+            });
+        }, "mods").start();
+    }
+
     private void startServer() {
-        PhoneSetup.startServer(AppSupport.dataDir(this), AppSupport.sharedDir(this), false);
+        mAsking = false;
+        PhoneSetup.startServer(AppSupport.dataDir(this), AppSupport.sharedDir(this), mMod);
+    }
+
+    /** The PC's page, for the originals and characters or for a mod. */
+    void openServer(boolean mod) {
+        FolderJob.end(this);
+        mPage = Page.STATUS;
+        mMod = mod;
+        mAsking = true;
+        enter();
     }
 
     static String saveDir(Context context) {
@@ -258,20 +391,50 @@ public class SetupActivity extends Activity {
         mStatus = null;
         FolderJob.end(this);
         PhoneSetup.stopSoon();
+        if (sWorking) {
+            sEndAfterWork = true;
+        } else {
+            endAll();
+        }
+    }
+
+    private static void endAll() {
         PhoneSetup.stopAndWait();
         PhoneSetup.folderEnd();
+        sTidied = false;
         OpenLock.release();
     }
 
-    private void leave() {
+    void leave() {
         close();
         finish();
     }
 
+    /** "Play": with a mod installed it asks which game. */
     void play() {
+        if (!mMods.askForGame()) {
+            start(PhoneSetup.DIABLO_2);
+        }
+    }
+
+    void start(String choice) {
+        if (!AppSupport.writeStartNext(this, choice)) {
+            mMods.sayNotStarted();
+            return;
+        }
         close();
-        startActivity(new Intent(this, D2PocketActivity.class).putExtras(getIntent()));
+        Intent game = new Intent(this, D2PocketActivity.class).putExtras(getIntent());
+        game.removeExtra(EXTRA_PAGE);
+        startActivity(game);
         finish();
+    }
+
+    ModPages mods() {
+        return mMods;
+    }
+
+    boolean isVisible() {
+        return mVisible;
     }
 
     private void goTo(Page page) {
@@ -289,9 +452,7 @@ public class SetupActivity extends Activity {
 
     /** From the folder's pages back to the PC's. */
     void openPc() {
-        FolderJob.end(this);
-        mPage = Page.STATUS;
-        enter();
+        openServer(false);
     }
 
     /** False when the phone has no app for it. */
@@ -314,7 +475,22 @@ public class SetupActivity extends Activity {
 
     /** Shows one of the pages for mods; for FolderPages too, when a folder job for a mod is at MOD_FOUND or was refused. */
     void openMods(ModPages.Page page) {
-        // A stub, W4's to fill: nothing opens a page for mods yet.
+        mMods.open(page);
+    }
+
+    /** ModPages has its page set. */
+    void showMods() {
+        mPage = Page.MODS;
+        enter();
+    }
+
+    /** Where to save a zip of this name; ModPages.backUpTo comes after it. */
+    boolean pickBackup(String name) {
+        Intent intent = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("application/zip");
+        intent.putExtra(Intent.EXTRA_TITLE, name);
+        return pick(intent, PICK_BACKUP);
     }
 
     private boolean pickTree(int request) {
@@ -333,12 +509,21 @@ public class SetupActivity extends Activity {
     }
 
     private void goBack() {
+        if (sWorking) {
+            return;
+        }
         if (mPage == Page.FOLDER) {
             mFolder.goBack();
+        } else if (mPage == Page.MODS) {
+            mMods.goBack();
         } else if (mPage != Page.STATUS) {
             goTo(Page.STATUS);
-        } else if (mStatus != null && mStatus.state.equals(PhoneSetup.COPYING)) {
+        } else if (mStatus != null && isCopying(mStatus)) {
             goTo(Page.STOP_COPYING);
+        } else if (mStatus != null && isRefused(mStatus)) {
+            PhoneSetup.sendAgain();
+        } else if (mStatus != null && mMod) {
+            mMods.leaveAdd();
         } else {
             leave();
         }
@@ -349,26 +534,55 @@ public class SetupActivity extends Activity {
     /** Draws the page anew though its words are the same. */
     private void showAgain() {
         mShown = "";
-        if (mPage == Page.FOLDER || mStatus != null || PhoneSetup.isStopping()) {
+        if (mPage == Page.FOLDER || mPage == Page.MODS || mStatus != null || PhoneSetup.isStopping() || sWorking) {
             showStatus();
         } else {
             showGameIsOpen();
         }
     }
 
+    private static boolean isCopying(PhoneSetup.Status status) {
+        return status.state.equals(PhoneSetup.COPYING) || status.state.equals(PhoneSetup.MOD_COPYING);
+    }
+
+    private static boolean isRefused(PhoneSetup.Status status) {
+        return status.state.equals(PhoneSetup.MOD_WINDOWS) || status.state.equals(PhoneSetup.MOD_NOT_YET)
+                || status.state.equals(PhoneSetup.MOD_NONE);
+    }
+
     private void showStatus() {
-        if (mPage == Page.FOLDER) {
-            mFolder.show();
-            return;
-        }
-        if (PhoneSetup.isStopping()) {
+        boolean server = mPage == Page.STATUS || mPage == Page.STOP_COPYING;
+        if (sWorking || (server && PhoneSetup.isStopping())) {
             if (begin(getString(R.string.setup_one_moment))) {
                 end();
             }
             return;
         }
+        if (mPage == Page.FOLDER) {
+            mFolder.show();
+            return;
+        }
+        if (mPage == Page.MODS) {
+            mMods.show();
+            return;
+        }
         mStatus = PhoneSetup.status();
-        boolean copying = mStatus.state.equals(PhoneSetup.COPYING);
+        if (!mStatus.state.equals(PhoneSetup.STOPPED)) {
+            if (mAsking && mStatus.mod != mMod) {
+                PhoneSetup.setTask(mMod);  // at the next look it has
+                return;
+            }
+            mAsking = false;
+            mMod = mStatus.mod;
+        }
+        if (!mMod) {
+            mMods.forgetWay();
+        }
+        if (mStatus.state.equals(PhoneSetup.MOD_FOUND)) {
+            mMods.open(ModPages.Page.FOUND);
+            return;
+        }
+        boolean copying = isCopying(mStatus);
         if (!copying) {
             mPage = Page.STATUS;  // the question went away
         }
@@ -379,7 +593,7 @@ public class SetupActivity extends Activity {
             }, () -> goTo(Page.STATUS));
         } else if (copying) {
             showCopying(mStatus, PhoneSetup::cancel);
-        } else if (mStatus.state.equals(PhoneSetup.WAITING)) {
+        } else if (mStatus.state.equals(PhoneSetup.WAITING) || mStatus.state.equals(PhoneSetup.MOD_WAITING)) {
             showWaiting();
         } else {
             showMessage();
@@ -406,9 +620,13 @@ public class SetupActivity extends Activity {
         addColumn(columns, card, 1.15f);
 
         addNote(mStatus.note);
-        addFromPhone();
-        if (mStatus.haveAll) {
-            addButton(R.string.setup_play, true, this::play);
+        if (mMod) {
+            addModButtons();
+        } else {
+            addFromPhone();
+            if (mStatus.haveAll) {
+                addPlay();
+            }
         }
         end();
     }
@@ -445,11 +663,18 @@ public class SetupActivity extends Activity {
         }
         addText(mStatus.text);
         addDim(mStatus.note);
-        if (!state.equals(PhoneSetup.READY)) {
+        if (isRefused(mStatus)) {
+            addButton(R.string.setup_ok, true, PhoneSetup::sendAgain);
+            end();
+            return;
+        }
+        if (mMod) {
+            addModButtons();
+        } else if (!state.equals(PhoneSetup.READY)) {
             addFromPhone();
         }
-        if (state.equals(PhoneSetup.READY) || (state.equals(PhoneSetup.NO_NETWORK) && mStatus.haveAll)) {
-            addButton(R.string.setup_play, true, this::play);
+        if (!mMod && (state.equals(PhoneSetup.READY) || (state.equals(PhoneSetup.NO_NETWORK) && mStatus.haveAll))) {
+            addPlay();
         } else if (state.equals(PhoneSetup.LOCKED) || state.equals(PhoneSetup.STOPPED)) {
             addButton(R.string.setup_start_again, true, this::startServer);
         } else if (!state.equals(PhoneSetup.NO_NETWORK)) {
@@ -489,6 +714,7 @@ public class SetupActivity extends Activity {
         mShown = shown;
         mKeyDown = 0;
         mButtons.clear();
+        mItems.clear();
         mNote = null;
         mRoot.removeAllViews();
 
@@ -523,9 +749,40 @@ public class SetupActivity extends Activity {
     }
 
     void end() {
+        end(null);
+    }
+
+    /** focus: what the controller starts on; null for the main button, which is always the last. */
+    void end(View focus) {
         layOutButtons();
-        mFocus = mButtons.size() - 1;  // the main button is always the last
+        for (SetupButton button : mButtons) {
+            mItems.add(new Item(button, (on, ring) -> button.setRing(ring)));
+        }
+        mFocus = mItems.size() - 1;
+        if (focus != null) {
+            focusOn(focus);
+            mRoot.post(this::showFocused);  // once it has been laid out
+        }
         drawFocus();
+    }
+
+    private void focusOn(View view) {
+        for (int i = 0; i < mItems.size(); i++) {
+            if (mItems.get(i).view == view) {
+                mFocus = i;
+            }
+        }
+    }
+
+    /** Puts the focus back on the main button. */
+    void focusMain() {
+        mFocus = mItems.size() - 1;
+        drawFocus();
+    }
+
+    /** A view of the page that the focus can go to; pressing it is a click. */
+    void addItem(View view, BiConsumer<Boolean, Boolean> draw) {
+        mItems.add(new Item(view, draw));
     }
 
     /** One row if there is room; else the note goes to the words, and the buttons take as many rows as they need. */
@@ -584,7 +841,7 @@ public class SetupActivity extends Activity {
         return (int) Math.ceil(view.getPaint().measureText(view.getText().toString()));
     }
 
-    private int roomWidth() {
+    int roomWidth() {
         int width = mRoot.getWidth() > 0 ? mRoot.getWidth() : getResources().getDisplayMetrics().widthPixels;
         return width - mRoot.getPaddingLeft() - mRoot.getPaddingRight();
     }
@@ -623,10 +880,21 @@ public class SetupActivity extends Activity {
         addButton(getString(text), main, action);
     }
 
-    void addButton(String text, boolean main, Runnable action) {
+    SetupButton addButton(String text, boolean main, Runnable action) {
         SetupButton button = new SetupButton(this, text, main);
         button.setOnClickListener(view -> action.run());
         mButtons.add(button);
+        return button;
+    }
+
+    private void addPlay() {
+        addButton(R.string.mods_add, false, () -> mMods.openAdd());
+        addButton(R.string.setup_play, true, this::play);
+    }
+
+    private void addModButtons() {
+        addButton(R.string.setup_back, false, mMods::leaveAdd);
+        addButton(R.string.mods_from_phone, false, () -> mMods.open(ModPages.Page.PICK));
     }
 
     private void addFromPhone() {
@@ -720,16 +988,20 @@ public class SetupActivity extends Activity {
         mRoot.setPadding(side, Math.max(dp(18), top + dp(8)), side, Math.max(dp(14), bottom + dp(8)));
     }
 
-    private int dp(int size) {
+    int dp(int size) {
         return Math.round(size * getResources().getDisplayMetrics().density);
     }
 
-    private int sp(int size) {
+    int sp(int size) {
         return Math.round(
                 TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, size, getResources().getDisplayMetrics()));
     }
 
-    private LinearLayout.LayoutParams weighted(float weight) {
+    void addToPage(View view, int topMargin) {
+        mBody.addView(view, matchWrap(topMargin));
+    }
+
+    LinearLayout.LayoutParams weighted(float weight) {
         return new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, weight);
     }
 
@@ -808,8 +1080,8 @@ public class SetupActivity extends Activity {
     }
 
     private void drawFocus() {
-        for (int i = 0; i < mButtons.size(); i++) {
-            mButtons.get(i).setRing(mShowFocus && i == mFocus);
+        for (int i = 0; i < mItems.size(); i++) {
+            mItems.get(i).draw.accept(i == mFocus, mShowFocus && i == mFocus);
         }
     }
 
@@ -826,6 +1098,14 @@ public class SetupActivity extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
         int key = event.getKeyCode();
+        if (mMods.isTyping()) {
+            boolean ends = key == KeyEvent.KEYCODE_BUTTON_B || key == KeyEvent.KEYCODE_ESCAPE
+                    || key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_NUMPAD_ENTER;
+            if (ends && isWholePress(event)) {
+                mMods.endTyping();
+            }
+            return ends || super.dispatchKeyEvent(event);
+        }
         switch (key) {
             case KeyEvent.KEYCODE_DPAD_LEFT:
             case KeyEvent.KEYCODE_DPAD_UP:
@@ -839,8 +1119,8 @@ public class SetupActivity extends Activity {
             case KeyEvent.KEYCODE_DPAD_CENTER:
             case KeyEvent.KEYCODE_ENTER:
             case KeyEvent.KEYCODE_NUMPAD_ENTER:
-                if (isWholePress(event) && !mButtons.isEmpty()) {
-                    mButtons.get(mFocus).performClick();
+                if (isWholePress(event) && !mItems.isEmpty()) {
+                    mItems.get(mFocus).view.performClick();
                 }
                 return true;
             case KeyEvent.KEYCODE_BUTTON_B:
@@ -871,12 +1151,56 @@ public class SetupActivity extends Activity {
     private void moveFocus(int key) {
         boolean back = key == KeyEvent.KEYCODE_DPAD_LEFT || key == KeyEvent.KEYCODE_DPAD_UP;
         boolean vertical = key == KeyEvent.KEYCODE_DPAD_UP || key == KeyEvent.KEYCODE_DPAD_DOWN;
-        if (vertical && mScroll != null && mScroll.canScrollVertically(back ? -1 : 1)) {
+        int beside = Math.max(0, Math.min(mItems.size() - 1, mFocus + (back ? -1 : 1)));
+        int next = vertical && hasItemsInPage() ? itemAbove(back) : beside;
+        boolean staysInPage = next != mFocus && next < mItems.size() - mButtons.size();
+        if (vertical && !staysInPage && mScroll != null && mScroll.canScrollVertically(back ? -1 : 1)) {
             mScroll.smoothScrollBy(0, (back ? -1 : 1) * dp(80));
         } else if (mShowFocus) {
-            mFocus = Math.max(0, Math.min(mButtons.size() - 1, mFocus + (back ? -1 : 1)));
+            mFocus = next;
         }
         mShowFocus = true;
         drawFocus();
+        if (staysInPage) {
+            showFocused();
+        }
+    }
+
+    private boolean hasItemsInPage() {
+        return mItems.size() > mButtons.size();
+    }
+
+    private void showFocused() {
+        if (mFocus >= 0 && mFocus < mItems.size() - mButtons.size()) {
+            View view = mItems.get(mFocus).view;
+            view.requestRectangleOnScreen(new Rect(0, 0, view.getWidth(), view.getHeight()));
+        }
+    }
+
+    /** The nearest item over the focus, or under it; the focus itself when there is none. */
+    private int itemAbove(boolean above) {
+        if (mItems.isEmpty()) {
+            return mFocus;
+        }
+        int[] from = middle(mItems.get(mFocus).view);
+        int half = mItems.get(mFocus).view.getHeight() / 2;
+        int nearest = mFocus;
+        long least = Long.MAX_VALUE;
+        for (int i = 0; i < mItems.size(); i++) {
+            int[] to = middle(mItems.get(i).view);
+            int down = above ? from[1] - to[1] : to[1] - from[1];
+            long far = 4L * down + Math.abs(to[0] - from[0]);
+            if (down > half && far < least) {
+                nearest = i;
+                least = far;
+            }
+        }
+        return nearest;
+    }
+
+    private static int[] middle(View view) {
+        int[] at = new int[2];
+        view.getLocationInWindow(at);
+        return new int[] {at[0] + view.getWidth() / 2, at[1] + view.getHeight() / 2};
     }
 }

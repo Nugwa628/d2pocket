@@ -15,6 +15,7 @@ public class D2PocketActivity extends SDLActivity {
     private static final int SAVE_WAIT_MS = 1500;
 
     private static boolean sCreated;
+    private static String sGame = PhoneSetup.DIABLO_2;  // what this process plays
 
     /** Asks the game to save; returns what nativeWaitSaved waits for, 0 when there is nothing to save. */
     static native int nativeAskSave();
@@ -23,7 +24,9 @@ public class D2PocketActivity extends SDLActivity {
 
     /** From the title menu's buttons, on SDL's thread, by Phone::Open (Phone.h has the numbers): 0 for the mods, 1 for the files. */
     static void openLibrary(int page) {
-        // A stub, W4's to fill: Phone::HasLibrary is false, so there are no such buttons yet.
+        D2PocketActivity activity = (D2PocketActivity) mSingleton;
+        activity.runOnUiThread(() -> activity.leaveForSetup(
+                page == 0 ? SetupActivity.PAGE_MODS : SetupActivity.PAGE_FILES));
     }
 
     @Override
@@ -46,15 +49,19 @@ public class D2PocketActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         if (sCreated) {
-            restart();
+            restart(savedInstanceState != null);
         }
         sCreated = true;
+        String choice = AppSupport.takeStartNext(this);
+        AppSupport.exportMod(choice);
+        sGame = choice != null ? choice : PhoneSetup.DIABLO_2;
         // Export app storage paths before super.onCreate() loads libmain.so so C++ .init_array
         // constructors can resolve InstallDir/HomeDir before SDL.setupJNI() initializes mActivityClass.
         AppSupport.exportStoragePaths(this);
         super.onCreate(savedInstanceState);
-        if (!mBrokenLibraries && !canPlay()) {
-            openSetup();
+        String page = mBrokenLibraries ? null : pageBeforeGame(choice);
+        if (page != null) {
+            openSetup(page);
             return;
         }
         disableFocusHighlight();
@@ -65,8 +72,14 @@ public class D2PocketActivity extends SDLActivity {
         AppSupport.applyImmersiveFullscreen(getWindow());
     }
 
-    /** SDL can't start twice in one process, and Android makes the activity again for a change the manifest can't name. */
-    private void restart() {
+    /**
+     * SDL can't start twice in one process. remade: Android makes the activity again for a change the manifest can't
+     * name, and the same game goes on; after Exit the process can be here still, and then the next start asks.
+     */
+    private void restart(boolean remade) {
+        if (remade && AppSupport.readStartNext(this) == null) {
+            AppSupport.writeStartNext(this, sGame);
+        }
         startActivity(new Intent(this, RestartActivity.class).putExtras(getIntent())
                 .putExtra(RestartActivity.EXTRA_PID, Process.myPid()));
         finishAndRemoveTask();
@@ -74,16 +87,32 @@ public class D2PocketActivity extends SDLActivity {
         Process.killProcess(Process.myPid());
     }
 
-    private boolean canPlay() {
-        return OpenLock.tryHold(this) && PhoneSetup.hasAllFiles(AppSupport.dataDir(this));
+    /** The setup page that has to come first; null when the game can start. */
+    private String pageBeforeGame(String choice) {
+        String dataDir = AppSupport.dataDir(this);
+        if (!OpenLock.tryHold(this) || !PhoneSetup.hasAllFiles(dataDir)) {
+            return SetupActivity.PAGE_ANY;
+        }
+        return PhoneSetup.mayStart(dataDir, AppSupport.sharedDir(this), choice) ? null : SetupActivity.PAGE_CHOOSE;
     }
 
     /** SDL's main has not run yet, and SDL can't start twice in one process: the next start gets a new one. */
-    private void openSetup() {
-        OpenLock.release();
-        startActivity(new Intent(this, SetupActivity.class).putExtras(getIntent()));
-        finishAndRemoveTask();
+    private void openSetup(String page) {
+        startSetup(page);
         System.exit(0);
+    }
+
+    /** From the title menu, where nothing is left to save; the process ends as in restart. */
+    private void leaveForSetup(String page) {
+        startSetup(page);
+        Process.killProcess(Process.myPid());
+    }
+
+    private void startSetup(String page) {
+        OpenLock.release();
+        startActivity(new Intent(this, SetupActivity.class).putExtras(getIntent())
+                .putExtra(SetupActivity.EXTRA_PAGE, page));
+        finishAndRemoveTask();
     }
 
     private static boolean isGameRunning() {
