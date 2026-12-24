@@ -1289,6 +1289,391 @@ void TestPatchWithOthers() {
     CHECK_IS(v.CopyAll(), FolderState::ForeignPatch);
 }
 
+// ---- a mod ----
+
+const char* const kModFolder = "My Mod";
+
+// A phone with the originals, and a folder with a mod; Add is what FolderJob.java does.
+struct ModPhone : Phone {
+    std::string sFolder = kModFolder;
+    int nRounds = 0;
+    ModVerdict tVerdict;
+
+    explicit ModPhone(bool bOriginals = true) {
+        tConfig.sSharedDir = sDir + "/shared";
+        fs::create_directory(tConfig.sSharedDir);
+        for (int i = 0; i < kFileCount && bOriginals; i++) {
+            if (!kFiles[i].bOptional) {
+                WriteFile(Data(kFiles[i].szFile), i == kPatchFile ? OriginalPatch() : Original(i));
+            }
+        }
+        tConfig.eTask = Task::AddMod;
+    }
+    static std::string Original(int i) { return MakeArchive(70000 + static_cast<size_t>(i), 1); }
+
+    ModPlace Place() const { return {tConfig.sDataDir, tConfig.sSharedDir}; }
+    std::string New(const std::string& sName) const { return IncomingDir(Place()) + "/" + sName; }
+    Incoming LookNew() const { return LookAtIncoming(Place()); }
+
+    int PutAt(const std::string& sPath, const std::string& sData, int64_t nModified = 7) {
+        const size_t nSlash = sPath.rfind('/');
+        const std::string sIn = nSlash == std::string::npos ? "" : sPath.substr(0, nSlash);
+        fs::create_directories(Card(sIn));
+        WriteFile(Card(sPath), sData);
+        const FolderEntry tNew = {sIn.empty() ? "" : "/" + sIn,
+                                  sIn.empty() ? 0 : 1 + static_cast<int>(std::count(sIn.begin(), sIn.end(), '/')),
+                                  sPath.substr(nSlash + 1), static_cast<int64_t>(sData.size()), nModified};
+        for (FolderEntry& t : aEntries) {
+            if (t.sDir == tNew.sDir && t.sName == tNew.sName) {
+                t = tNew;
+                return static_cast<int>(&t - aEntries.data());
+            }
+        }
+        aEntries.push_back(tNew);
+        return static_cast<int>(aEntries.size()) - 1;
+    }
+    std::string PathOf(int nEntry) const {
+        const FolderEntry& t = aEntries[static_cast<size_t>(nEntry)];
+        return Card(t.sDir + "/" + t.sName);
+    }
+    // To the end of the rounds: true when Begin comes next.
+    bool JudgeAll(bool bUnread = false) {
+        if (!Look(bUnread)) {
+            return false;
+        }
+        int nIni = -1;
+        std::string sIni;
+        std::vector<int> aSame;
+        for (nRounds = 1; nRounds < 20; nRounds++) {
+            tVerdict = ModVerdict();
+            if (!tCopy.Judge(nRun, sFolder, nIni, sIni, aSame, &tVerdict)) {
+                return false;
+            }
+            if (tVerdict.eDo == ModVerdict::Do::ReadIni) {
+                nIni = tVerdict.nIni;
+                sIni = ReadFile(PathOf(nIni));
+            } else if (tVerdict.eDo == ModVerdict::Do::Compare) {
+                CHECK(tCopy.Files(nRun).empty() && !tCopy.Begin(nRun, true));
+                for (const ModVerdict::Tail& t : tVerdict.aCompare) {
+                    const std::string s = ReadFile(PathOf(t.nEntry));
+                    const size_t nTail = static_cast<size_t>(t.nTail);
+                    if (s.size() >= nTail && Crc32(0, s.data() + s.size() - nTail, nTail) == t.nCrc) {
+                        aSame.push_back(t.nEntry);
+                    }
+                }
+            } else {
+                return tVerdict.eDo == ModVerdict::Do::Take;
+            }
+        }
+        CHECK(!"the rounds end");
+        return false;
+    }
+    void CopyMod() {
+        for (int nFile; (nFile = tCopy.Next(nRun)) >= 0;) {
+            const int nEntry = tCopy.Files(nRun)[static_cast<size_t>(nFile)];
+            if (!tCopy.Copy(nRun, nFile, open(PathOf(nEntry).c_str(), O_RDONLY))) {
+                return;
+            }
+        }
+    }
+    FolderState Add(bool bUnread = false) {
+        if (JudgeAll(bUnread) && tCopy.Begin(nRun, true)) {
+            CopyMod();
+        }
+        return State();
+    }
+};
+
+void TestModFolder() {
+    ModPhone t;
+    const std::string sPatch = MakeArchive(300000, 4), sBefore = ReadFile(t.Data("d2data.mpq"));
+    t.PutAt("d2data.mpq", ModPhone::Original(0));
+    t.PutAt("D2EXP.mpq", ModPhone::Original(Index("d2exp")));
+    t.PutAt("patch_d2.mpq", sPatch);
+    t.PutAt("D2SE_SETUP.ini", "[Protected]\r\nModName=Good Mod\r\n#ModDll1=x.dll\r\n");
+    t.PutAt("PlugY.dll", "x");
+    t.PutAt("Strange.dll", "x");
+    t.PutAt("Save/Bob.d2s", "x");
+    t.PutAt("data/global/excel/skills.txt", "x");
+    CHECK(t.JudgeAll());
+    // Nothing came before the verdict but the note of what will.
+    CHECK_IS(t.State(), FolderState::Looking);
+    CHECK(!fs::exists(t.New(kPatch)) && t.LookNew() == Incoming::Coming);
+    std::vector<int> aFiles = t.tCopy.Files(t.nRun);
+    CHECK(aFiles.size() == kFileCount && aFiles[static_cast<size_t>(kPatchFile)] == 2);
+    CHECK_IS(static_cast<int>(std::count(aFiles.begin(), aFiles.end(), -1)), kFileCount - 1);
+    CHECK(t.tCopy.Saves(t.nRun).empty() && !t.tCopy.KeepPatch(t.nRun) && !t.tCopy.SetSize(t.nRun, kPatchFile, 5));
+    CHECK(t.tCopy.Begin(t.nRun, true));
+    FolderStatus s = t.tCopy.GetStatus();
+    CHECK_IS(s.eState, FolderState::ModCopying);
+    CHECK_IS(s.sTitle, "Copying the mod");
+    CHECK(s.nCount == 1 && s.nTotalBytes == 300000 && s.bHaveAll);
+    t.CopyMod();
+    s = t.tCopy.GetStatus();
+    CHECK_IS(s.eState, FolderState::ModFound);
+    CHECK_IS(s.sTitle, "Mod found");
+    CHECK(s.sNote.find("Strange.dll") != std::string::npos && s.sNote.find("PlugY") == std::string::npos);
+    CHECK(s.sNote.find("data folder") != std::string::npos);
+    CHECK(ReadFile(t.New(kPatch)) == sPatch && !fs::exists(t.New("d2data.mpq")));
+    // The originals are as before, and the mod can be added.
+    CHECK(ReadFile(t.Data(kPatch)) == OriginalPatch() && ReadFile(t.Data("d2data.mpq")) == sBefore);
+    IncomingMod tMod;
+    CHECK(LookAtIncoming(t.Place(), &tMod) == Incoming::Found);
+    CHECK_IS(SuggestModName(tMod).substr(0, 8), "Good Mod");
+    std::string sId;
+    CHECK(AddMod(t.Place(), "Good Mod", &sId) == ModResult::Ok && IsInstalled(t.Place(), sId));
+}
+
+void TestModFile() {
+    // Without any original on the phone, and with this very patch among them, as 0.1.1 allowed.
+    for (const bool bInUse : {false, true}) {
+        ModPhone t(false);
+        const std::string sPatch = MakeArchive(9000, 4);
+        if (bInUse) {
+            WriteFile(t.Data(kPatch), sPatch);
+        }
+        t.sFolder = "";
+        t.PutAt("patch_d2.mpq", sPatch);
+        CHECK_IS(t.Add(), FolderState::ModFound);
+        CHECK(!t.tCopy.GetStatus().bHaveAll);
+        CHECK(ReadFile(t.New(kPatch)) == sPatch && fs::exists(t.Data(kPatch)) == bInUse);
+    }
+    ModPhone u;
+    u.sFolder = "";
+    u.PutAt("mod.zip", "x");
+    CHECK_IS(u.Add(), FolderState::ModNone);
+    CHECK_IS(u.tCopy.GetStatus().sTitle, "This is a .zip file");
+}
+
+void TestModRefused() {
+    ModPhone t;
+    t.PutAt("patch_d2.mpq", MakeArchive(9000, 4));
+    t.PutAt("D2Sigma.dll", "x");
+    CHECK_IS(t.Add(), FolderState::ModWindows);
+    CHECK(t.tCopy.GetStatus().sText.find("D2Sigma.dll") != std::string::npos);
+    CHECK(!fs::exists(IncomingDir(t.Place())) && !t.tCopy.Begin(t.nRun, true) && t.tCopy.Next(t.nRun) == -1);
+    CHECK(t.tCopy.Files(t.nRun).empty());
+    // What it needs is known, though not all of the folder could be read.
+    CHECK_IS(t.Add(true), FolderState::ModWindows);
+
+    ModPhone u;
+    u.PutAt("data/global/a.txt", "x");
+    CHECK_IS(u.Add(), FolderState::ModNotYet);
+    CHECK_IS(u.Add(true), FolderState::Unreadable);
+    // A data folder below the last level that is listed is told of without a file.
+    u.aEntries = {{"/a/b/c/Data", 0, "", 0, 0}};
+    CHECK_IS(u.Add(), FolderState::ModNotYet);
+
+    ModPhone v;
+    v.PutAt("readme.txt", "x");
+    CHECK_IS(v.Add(), FolderState::ModNone);
+    CHECK_IS(v.tCopy.GetStatus().sTitle, "No mod found in there");
+    // The whole original game is no mod.
+    for (int i = 0; i < kFileCount; i++) {
+        if (!kFiles[i].bOptional && i != kPatchFile) {
+            v.PutAt(kFiles[i].szFile, ModPhone::Original(i));
+        }
+    }
+    v.PutAt("Game.exe", "x");
+    CHECK_IS(v.Add(), FolderState::ModNone);
+    v.PutAt("patch_d2.mpq", OriginalPatch());
+    CHECK_IS(v.Add(), FolderState::ModNone);
+    CHECK(ReadFile(v.Data(kPatch)) == OriginalPatch() && !fs::exists(v.New(kPatch)));
+    // A patch whose size nobody knows.
+    ModPhone w;
+    w.PutAt("patch_d2.mpq", MakeArchive(9000, 4));
+    w.aEntries[0].nSize = 0;
+    CHECK_IS(w.Add(), FolderState::Unreadable);
+    CHECK(!fs::exists(w.New(kPatch)));
+}
+
+void TestModCompare() {
+    // Only what differs, and another one of the same size is found out by its end.
+    ModPhone t;
+    const int nSfx = Index("d2sfx"), nData = Index("d2data");
+    for (int i = 0; i < kFileCount; i++) {
+        if (!kFiles[i].bOptional && i != kPatchFile) {
+            t.PutAt(kFiles[i].szFile, ModPhone::Original(i));
+        }
+    }
+    t.PutAt("d2sfx.mpq", MakeArchive(70000 + static_cast<size_t>(nSfx), 9));
+    t.PutAt("patch_d2.mpq", MakeArchive(9000, 4));
+    CHECK_IS(t.Add(), FolderState::ModFound);
+    CHECK(t.nRounds >= 2 && fs::exists(t.New("d2sfx.mpq")) && fs::exists(t.New(kPatch)));
+    CHECK(!fs::exists(t.New("d2data.mpq")) && !fs::exists(t.New("d2exp.mpq")));
+
+    // The folder with the most is the player's own game, and the mod lies in another: a second time to compare.
+    ModPhone u;
+    for (int i = 0; i < kFileCount; i++) {
+        if (!kFiles[i].bOptional && i != kPatchFile) {
+            u.PutAt(kFiles[i].szFile, ModPhone::Original(i));
+        }
+    }
+    u.PutAt("MODS/x/d2data.mpq", ModPhone::Original(nData));
+    u.PutAt("MODS/x/d2sfx.mpq", MakeArchive(70000 + static_cast<size_t>(nSfx), 9));
+    const int nPatch = u.PutAt("MODS/x/patch_d2.mpq", MakeArchive(9000, 4));
+    CHECK_IS(u.Add(), FolderState::ModFound);
+    CHECK(u.nRounds >= 3);
+    CHECK_IS(u.tCopy.Files(u.nRun)[static_cast<size_t>(kPatchFile)], nPatch);
+    CHECK(fs::exists(u.New("d2sfx.mpq")) && !fs::exists(u.New("d2data.mpq")));
+}
+
+void TestModNames() {
+    ModPhone t;
+    t.sFolder = "My\nName=x/\tMod";
+    t.PutAt("patch_d2.mpq", MakeArchive(9000, 4));
+    t.aEntries.push_back({"", 0, "Odd\nFile=patch_d2 1 1.dll", 5, 7});
+    t.aEntries.push_back({"", 0, "", 5, 7});
+    t.aEntries.push_back({"/..", 1, "..", 5, 7});
+    t.aEntries.push_back({"", 0, "\xFF\xFE.dll", -5, -7});
+    CHECK_IS(t.Add(), FolderState::ModFound);
+    IncomingMod tMod;
+    CHECK(LookAtIncoming(t.Place(), &tMod) == Incoming::Found);
+    CHECK(tMod.aFiles.size() == 1 && tMod.aFiles[0].nSize == 9000);
+    CHECK(tMod.tNotes.sName.find('\n') == std::string::npos);
+    CHECK_IS(std::distance(fs::directory_iterator(t.sDir), fs::directory_iterator()), 5);
+}
+
+// Copies the patch until nPieces of 1 MB are written, then calls pfnThen from inside the copy.
+void CopySomeMod(ModPhone& t, int nPieces, const std::function<void()>& pfnThen) {
+    CHECK(t.JudgeAll() && t.tCopy.Begin(t.nRun, true));
+    int nLeft = nPieces;
+    t.pfnOnFree = [&] {
+        if (nLeft-- == 0) {
+            pfnThen();
+        }
+    };
+    t.CopyMod();
+    t.pfnOnFree = nullptr;
+}
+
+void TestModResume() {
+    ModPhone t;
+    const std::string sPatch = MakeArchive(kBig, 4);
+    t.PutAt("d2sfx.mpq", MakeArchive(5000, 9));
+    t.PutAt("patch_d2.mpq", sPatch);
+    const auto Break = [&] { CopySomeMod(t, 10, [&] { t.tCopy.Cancel(t.nRun); }); };
+    Break();
+    CHECK_IS(t.State(), FolderState::Stopped);
+    CHECK(fs::exists(t.New("d2sfx.mpq")) && t.LookNew() == Incoming::Coming);
+    CHECK(t.JudgeAll() && t.tCopy.Begin(t.nRun, true));
+    CHECK_IS(t.tCopy.GetStatus().nBytes, kStep + 5000);
+    t.CopyMod();
+    CHECK_IS(t.State(), FolderState::ModFound);
+    CHECK(ReadFile(t.New(kPatch)) == sPatch);
+    // The same once more has all of it.
+    CHECK(t.JudgeAll() && !t.tCopy.Begin(t.nRun, true));
+    CHECK_IS(t.State(), FolderState::ModFound);
+
+    // It is another one by now.
+    CHECK(DropIncoming(t.Place()) == ModResult::Ok);
+    Break();
+    const std::string sNewer = MakeArchive(kBig, 5);
+    t.PutAt("patch_d2.mpq", sNewer, 8);
+    CHECK(t.JudgeAll() && t.tCopy.Begin(t.nRun, true));
+    CHECK_IS(t.tCopy.GetStatus().nBytes, 0);
+    t.CopyMod();
+    CHECK_IS(t.State(), FolderState::ModFound);
+    CHECK(ReadFile(t.New(kPatch)) == sNewer);
+
+    // All was there, but the phone went off before the patch was in place.
+    CHECK(DropIncoming(t.Place()) == ModResult::Ok);
+    Break();
+    WriteFile(t.New("Patch_D2.mpq.part"), sNewer);
+    WriteFile(t.New("Patch_D2.mpq.part.info"), Info(kBig, 8, kBig));
+    CHECK(t.JudgeAll() && !t.tCopy.Begin(t.nRun, true));
+    CHECK_IS(t.State(), FolderState::ModFound);
+    CHECK(ReadFile(t.New(kPatch)) == sNewer);
+}
+
+void TestModGone() {
+    ModPhone t;
+    const std::string sPatch = MakeArchive(300000, 4);
+    t.PutAt("patch_d2.mpq", sPatch);
+    WriteFile(t.Card("patch_d2.mpq"), sPatch.substr(0, 120000));
+    CHECK_IS(t.Add(), FolderState::Unreadable);
+    CHECK_IS(fs::file_size(t.New("Patch_D2.mpq.part")), 120000u);
+    CHECK(t.JudgeAll() && t.tCopy.Begin(t.nRun, true));
+    t.tCopy.CantOpen(t.nRun, t.tCopy.Next(t.nRun));
+    CHECK_IS(t.State(), FolderState::Unreadable);
+    CHECK(t.LookNew() == Incoming::Coming);
+    WriteFile(t.Card("patch_d2.mpq"), sPatch);
+    CHECK_IS(t.Add(), FolderState::ModFound);
+    CHECK(ReadFile(t.New(kPatch)) == sPatch);
+    // A run that is over does nothing more.
+    const int nOld = t.nRun;
+    CHECK(t.Look());
+    ModVerdict tVerdict;
+    CHECK(!t.tCopy.Judge(nOld, kModFolder, -1, "", {}, &tVerdict));
+    t.tCopy.Cancel(t.nRun);
+    CHECK(!t.tCopy.Judge(t.nRun, kModFolder, -1, "", {}, &tVerdict));
+    CHECK_IS(t.State(), FolderState::Stopped);
+    // A run for the originals is never judged.
+    t.tConfig.eTask = Task::Game;
+    CHECK(t.Look() && !t.tCopy.Judge(t.nRun, kModFolder, -1, "", {}, &tVerdict));
+}
+
+void TestModBad() {
+    ModPhone t;
+    t.PutAt("patch_d2.mpq", std::string(9000, 'x'));
+    CHECK_IS(t.Add(), FolderState::BadFile);
+    CHECK(t.tCopy.GetStatus().sText.find("download the mod again") != std::string::npos);
+    CHECK(!fs::exists(t.New(kPatch)) && t.LookNew() != Incoming::Found);
+    t.PutAt("patch_d2.mpq", MakeArchive(9000, 4));
+    CHECK_IS(t.Add(), FolderState::ModFound);
+    // Something in the way of .new.
+    ModPhone u;
+    u.PutAt("patch_d2.mpq", MakeArchive(9000, 4));
+    WriteFile(u.Data("Mods"), "x");
+    CHECK_IS(u.Add(), FolderState::BadFile);
+    CHECK(u.tCopy.GetStatus().sText.find("could not save") != std::string::npos);
+    CHECK(!u.tCopy.Begin(u.nRun, true) && ReadFile(u.Data("Mods")) == "x");
+}
+
+void TestModSpace() {
+    ModPhone t;
+    const std::string sPatch = MakeArchive(kBig, 4);
+    t.PutAt("patch_d2.mpq", sPatch);
+    t.nFree = static_cast<int64_t>(kBig) + kSpareSpace - 1;
+    CHECK_IS(t.Add(), FolderState::NoSpace);
+    CHECK_IS(t.tCopy.GetStatus().sTitle, "Not enough space");
+    CHECK(!fs::exists(t.New("Patch_D2.mpq.part")));
+    t.nFree = static_cast<int64_t>(kBig) + kSpareSpace;
+    CopySomeMod(t, 3, [&] { t.nFree = kLeastSpace; });
+    CHECK_IS(t.State(), FolderState::NoSpace);
+    CHECK_IS(fs::file_size(t.New("Patch_D2.mpq.part")), 3u << 20);
+    t.nFree = 100000000000;
+    CHECK_IS(t.Add(), FolderState::ModFound);
+    CHECK(ReadFile(t.New(kPatch)) == sPatch);
+}
+
+// "Add it as a mod" on a new phone: the originals to their place, and then only the patch.
+void TestModFromOriginals() {
+    for (const std::string& sForeign : {MakeArchive(9000, 4), OneByteOff()}) {
+        const bool bBySize = sForeign.size() != OriginalPatch().size();
+        ModPhone t(false);
+        for (int i = 0; i < kFileCount; i++) {
+            t.PutAt(kFiles[i].szFile, i == kPatchFile ? sForeign : ModPhone::Original(i));
+        }
+        t.tConfig.eTask = Task::Game;
+        CHECK_IS(t.CopyAll(true), FolderState::ForeignPatch);
+        CHECK(t.IsSame("d2exp.mpq") && t.IsSame("d2xvideo.mpq") && !fs::exists(t.Data(kPatch)));
+        CHECK_IS(fs::exists(t.Data("Patch_D2.mpq.part")), !bBySize);
+        t.tConfig.eTask = Task::AddMod;
+        CHECK(t.JudgeAll());
+        CHECK_IS(static_cast<int>(t.tCopy.Files(t.nRun)[static_cast<size_t>(kPatchFile)]), kPatchFile);
+        // One that has arrived among the originals moves over and is not read again.
+        CHECK(!fs::exists(t.Data("Patch_D2.mpq.part")) && !fs::exists(t.Data("Patch_D2.mpq.part.info")));
+        CHECK_IS(t.tCopy.Begin(t.nRun, true), bBySize);
+        t.CopyMod();
+        CHECK_IS(t.State(), FolderState::ModFound);
+        CHECK(ReadFile(t.New(kPatch)) == sForeign);
+        CHECK(!fs::exists(t.New("d2exp.mpq")) && !fs::exists(t.New("d2xvideo.mpq")) && !fs::exists(t.Data(kPatch)));
+        // The setup still asks for the original.
+        CHECK(!t.tCopy.GetStatus().bHaveAll && !HasAllFiles(t.tConfig.sDataDir));
+    }
+}
+
 // ---- words ----
 
 void TestWords() {
@@ -1390,6 +1775,16 @@ struct {
     {"PatchOfSameSize", TestPatchOfSameSize},
     {"PatchKilled", TestPatchKilled},
     {"PatchWithOthers", TestPatchWithOthers},
+    {"ModFolder", TestModFolder},
+    {"ModFile", TestModFile},
+    {"ModRefused", TestModRefused},
+    {"ModCompare", TestModCompare},
+    {"ModNames", TestModNames},
+    {"ModResume", TestModResume},
+    {"ModGone", TestModGone},
+    {"ModBad", TestModBad},
+    {"ModSpace", TestModSpace},
+    {"ModFromOriginals", TestModFromOriginals},
     {"Words", TestWords},
 };
 
