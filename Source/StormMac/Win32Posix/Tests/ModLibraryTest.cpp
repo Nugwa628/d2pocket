@@ -1090,6 +1090,55 @@ void TestFaults() {
     }
 }
 
+std::string Moved(const Place& t) {
+    std::string s;
+    for (const MovedCharacter& m : ReadMoved(t.t, "median")) {
+        s += m.sName + " " + std::to_string(m.nCrc) + (m.bOpened ? " opened " : " ") + std::to_string(static_cast<int>(m.eHow)) + ";";
+    }
+    return s;
+}
+
+void TestMoved() {
+    Place t;
+    t.Leave("median", "Median");
+    const std::string sFile = GamePlayerDir(t.t, "median") + "/moved.ini";
+    CHECK(Moved(t).empty() && MarkOpened(t.t, "median", "Hero", 1) && !fs::exists(sFile));
+    CHECK(MergeMoved(t.t, "median", {}) && !fs::exists(sFile));
+    CHECK(MergeMoved(t.t, "median", {{"Hero", 0xDEADBEEF, false, MovedHow::Brought},
+                                     {"Zann", 5, false, MovedHow::WithoutMap},
+                                     {"Kept", 6, false, MovedHow::KeptBack},
+                                     {"No-1", 7, false, MovedHow::Refused}}));
+    CHECK_IS(ReadFile(sFile), "Hero=deadbeef 0 brought\nZann=00000005 0 withoutmap\nKept=00000006 0 keptback\nNo-1=00000007 0 refused\n");
+    CHECK_IS(Moved(t), "Hero 3735928559 0;Zann 5 1;Kept 6 2;No-1 7 3;");
+    // Another character of that name, and the right one under another spelling.
+    CHECK(MarkOpened(t.t, "median", "Hero", 1) && MarkOpened(t.t, "median", "Nobody", 5));
+    CHECK_IS(Moved(t), "Hero 3735928559 0;Zann 5 1;Kept 6 2;No-1 7 3;");
+    CHECK(MarkOpened(t.t, "median", "hERO", 0xDEADBEEF) && MarkOpened(t.t, "median", "Zann", 5));
+    CHECK_IS(Moved(t), "Hero 3735928559 opened 0;Zann 5 opened 1;Kept 6 2;No-1 7 3;");
+    // Only the lines of these change.
+    CHECK(MergeMoved(t.t, "median", {{"ZANN", 9, false, MovedHow::Brought}, {"New", 1, false, MovedHow::Brought}}));
+    CHECK_IS(Moved(t), "Hero 3735928559 opened 0;ZANN 9 0;Kept 6 2;No-1 7 3;New 1 0;");
+    const std::string sBefore = ReadFile(sFile);
+    CHECK(!MergeMoved(t.t, "median", {{"a=b", 1, false, MovedHow::Brought}}) && !MergeMoved(t.t, "..", {}));
+    CHECK(!MergeMoved(t.t, "removed", {{"Hero", 1, false, MovedHow::Brought}}) && !fs::exists(t.t.sSharedDir + "/Mods/removed"));
+    CHECK_IS(ReadFile(sFile), sBefore);
+    // Lines that make no sense, or a second one of a name, are left out.
+    WriteFile(sFile, "Good=0000000a 1 brought\nA=0000000A 1 brought\nB=0000000a 2 brought\nC=0000000a 1 \nD=0000000a 1 x\nE=\n"
+                     "F=0000000a1 brought\nG=0000000 1 brought\n../x=0000000a 1 brought\ngood=0000000b 0 brought\nH=0000000a 1 brought");
+    CHECK_IS(Moved(t), "Good 10 opened 0;");
+
+    // Broken off at each step: the old lines or the new ones.
+    const std::string sOld = "Hero=00000001 0 brought\nZann=00000002 1 brought\n", sNew = "Hero=00000001 1 brought\nZann=00000002 1 brought\n";
+    AtEachStep("mark", false, [&](const Place& tNew) {
+        WriteFile(GamePlayerDir(tNew.t, "median") + "/moved.ini", sOld);
+    }, [](const Place& tNew) { MarkOpened(tNew.t, "median", "Hero", 1); }, [&](const Place& tNew, const std::string& sStep) {
+        const std::string sNow = ReadFile(GamePlayerDir(tNew.t, "median") + "/moved.ini");
+        CHECK_FOR(sNow == sOld || sNow == sNew, sStep);
+        CHECK_FOR(MarkOpened(tNew.t, "median", "Hero", 1) && ReadFile(GamePlayerDir(tNew.t, "median") + "/moved.ini") == sNew, sStep);
+        CHECK_FOR(!HasLeftovers(tNew), sStep);
+    });
+}
+
 void TestTails() {
     Place t;
     const int nFile = FindFile("d2exp");
@@ -1212,6 +1261,7 @@ const struct {
     {"Commit", TestCommit},
     {"Tidy", TestTidy},
     {"Faults", TestFaults},
+    {"Moved", TestMoved},
     {"Tails", TestTails},
     {"TidyPart", TestTidyPart},
     {"Words", TestWords},

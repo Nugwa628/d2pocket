@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <map>
 
 int PhoneSetupSavesTests();
@@ -533,6 +534,32 @@ void TestLinks() {
     CHECK(ListCharacters(g_sSaves).empty() && MakeBackup(g_sSaves, 1 << 20, &sZip) && sZip.size() == 22);
 }
 
+// The files in a zip, with every number in it looked at.
+Files Unzip(const std::string& sZip) {
+    size_t nEnd = sZip.size() < 22 ? 0 : sZip.size() - 22;
+    CHECK(sZip.size() > 22 && Get(sZip, nEnd, 4) == 0x06054B50);
+    size_t nAt = Get(sZip, nEnd + 16, 4);
+    CHECK(nAt + Get(sZip, nEnd + 12, 4) == nEnd);
+    Files aOut;
+    while (nAt + 46 <= nEnd && Get(sZip, nAt, 4) == 0x02014B50) {
+        size_t nSize = Get(sZip, nAt + 24, 4);
+        size_t nName = Get(sZip, nAt + 28, 2);
+        size_t nLocal = Get(sZip, nAt + 42, 4);
+        std::string sName = sZip.substr(nAt + 46, nName);
+        CHECK(Get(sZip, nLocal, 4) == 0x04034B50 && sZip.substr(nLocal + 30, nName) == sName);
+        CHECK(sZip.compare(nLocal + 4, 26, sZip, nAt + 6, 26) == 0 && Get(sZip, nAt + 20, 4) == nSize);
+        aOut[sName] = sZip.substr(nLocal + 30 + nName, nSize);
+        if (sName == "Hero.key") {
+            CHECK(Get(sZip, nAt + 16, 4) == 0xCBF43926);
+            CHECK(Get(sZip, nAt + 12, 2) == (13 << 11 | 14 << 5 | 8));
+            CHECK(Get(sZip, nAt + 14, 2) == (46 << 9 | 12 << 5 | 24));
+        }
+        nAt += 46 + nName;
+    }
+    CHECK(nAt == nEnd && Get(sZip, nEnd + 10, 2) == aOut.size() && Get(sZip, nEnd + 8, 2) == aOut.size());
+    return aOut;
+}
+
 void TestBackup() {
     std::string sZip = "x";
     Fresh();
@@ -559,30 +586,28 @@ void TestBackup() {
     aTimes[0].tv_sec = aTimes[1].tv_sec = mktime(&tTime);
     CHECK(utimensat(AT_FDCWD, (g_sSaves + "/Hero.key").c_str(), aTimes, 0) == 0);
     CHECK(MakeBackup(g_sSaves, 1 << 20, &sZip));
-    size_t nEnd = sZip.size() < 22 ? 0 : sZip.size() - 22;
-    CHECK(sZip.size() > 22 && Get(sZip, nEnd, 4) == 0x06054B50 && Get(sZip, nEnd + 10, 2) == aIn.size());
-    size_t nAt = Get(sZip, nEnd + 16, 4);
-    CHECK(nAt + Get(sZip, nEnd + 12, 4) == nEnd);
-    Files aOut;
-    while (nAt + 46 <= nEnd && Get(sZip, nAt, 4) == 0x02014B50) {
-        size_t nSize = Get(sZip, nAt + 24, 4);
-        size_t nName = Get(sZip, nAt + 28, 2);
-        size_t nLocal = Get(sZip, nAt + 42, 4);
-        std::string sName = sZip.substr(nAt + 46, nName);
-        CHECK(Get(sZip, nLocal, 4) == 0x04034B50 && sZip.substr(nLocal + 30, nName) == sName);
-        CHECK(sZip.compare(nLocal + 4, 26, sZip, nAt + 6, 26) == 0 && Get(sZip, nAt + 20, 4) == nSize);
-        aOut[sName] = sZip.substr(nLocal + 30 + nName, nSize);
-        if (sName == "Hero.key") {
-            CHECK(Get(sZip, nAt + 16, 4) == 0xCBF43926);
-            CHECK(Get(sZip, nAt + 12, 2) == (13 << 11 | 14 << 5 | 8));
-            CHECK(Get(sZip, nAt + 14, 2) == (46 << 9 | 12 << 5 | 24));
-        }
-        nAt += 46 + nName;
-    }
-    CHECK(nAt == nEnd && aOut == aIn);
+    CHECK(Unzip(sZip) == aIn);
     std::string sSame;
     CHECK(MakeBackup(g_sSaves, (int64_t)sZip.size(), &sSame) && sSame == sZip);
     CHECK(!MakeBackup(g_sSaves, (int64_t)sZip.size() - 1, &sSame) && sSame.empty());
+
+    // The label comes last, and has every file with its size and CRC-32. The damaged character counts.
+    const BackupLabel tLabel = {kBackupApp, "Méd ian", std::string(64, 'a')};
+    CHECK(MakeBackup(g_sSaves, 1 << 20, &sZip, &tLabel));
+    Files aLabelled = Unzip(sZip);
+    const std::string sText = aLabelled[kBackupLabelFile];
+    CHECK_FOR(sText.find("App=com.d2pocket.app\nGame=Méd ian\nPatchSha=" + std::string(64, 'a') +
+                         "\nCharacters=2\nFile=Ab.D2S 7 ") == 0, sText);
+    CHECK_FOR(sText.find("\nFile=Hero.key 9 cbf43926\n") != std::string::npos, sText);
+    CHECK_FOR(sText.find("\nFile=Hero.ma0 0 00000000\n") != std::string::npos, sText);
+    CHECK_FOR(std::count(sText.begin(), sText.end(), '\n') == 4 + (long)aIn.size() && sText.back() == '\n', sText);
+    CHECK(sZip.rfind(kBackupLabelFile) + strlen(kBackupLabelFile) + 22 == sZip.size());
+    aLabelled.erase(kBackupLabelFile);
+    CHECK(aLabelled == aIn);
+    CHECK(MakeBackup(g_sSaves, (int64_t)sZip.size(), &sSame, &tLabel) && sSame.size() == sZip.size());
+    CHECK(!MakeBackup(g_sSaves, (int64_t)sZip.size() - 1, &sSame, &tLabel) && sSame.empty());
+    Fresh();
+    CHECK(MakeBackup(g_sSaves, 1 << 20, &sZip, &tLabel) && Unzip(sZip).size() == 1);
 }
 
 // ---- cut off, and out of space, at every step ----

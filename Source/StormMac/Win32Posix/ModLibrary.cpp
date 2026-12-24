@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
@@ -1403,16 +1404,78 @@ void TidyMods(const ModPlace& tPlace) {
     }
 }
 
-// ---- stubs, W1's to fill ----
+// ---- characters from the separate app ----
 
-std::vector<MovedCharacter> ReadMoved(const ModPlace& /*tPlace*/, const std::string& /*sId*/) { return {}; }
+static const char* const kMovedHow[] = {"brought", "withoutmap", "keptback", "refused"};
 
-bool MergeMoved(const ModPlace& /*tPlace*/, const std::string& /*sId*/, const std::vector<MovedCharacter>& /*aMoved*/) {
-    return false;
+static std::string MovedPath(const ModPlace& tPlace, const std::string& sId) {
+    return GamePlayerDir(tPlace, sId) + "/moved.ini";
 }
 
-bool MarkOpened(const ModPlace& /*tPlace*/, const std::string& /*sId*/, const std::string& /*sName*/, uint32_t /*nCrc*/) {
-    return true;
+static std::vector<MovedCharacter>::iterator FindMoved(std::vector<MovedCharacter>* paMoved, const std::string& sName) {
+    return std::find_if(paMoved->begin(), paMoved->end(), [&](const MovedCharacter& t) { return SameText(t.sName, sName); });
+}
+
+static bool WriteMoved(const ModPlace& tPlace, const std::string& sId, const std::vector<MovedCharacter>& aMoved) {
+    std::string s;
+    for (const MovedCharacter& t : aMoved) {
+        char szCrc[16];
+        snprintf(szCrc, sizeof(szCrc), "%08x", t.nCrc);
+        s += t.sName + "=" + szCrc + (t.bOpened ? " 1 " : " 0 ") + kMovedHow[static_cast<int>(t.eHow)] + "\n";
+    }
+    return WriteSmallFile(MovedPath(tPlace, sId), s);
+}
+
+// A line that makes no sense is left out: its character then counts as never brought over, and is offered again.
+std::vector<MovedCharacter> ReadMoved(const ModPlace& tPlace, const std::string& sId) {
+    std::vector<MovedCharacter> aMoved;
+    std::string sText, sKey, sValue;
+    if (!IsModId(sId) || !ReadSmallFile(MovedPath(tPlace, sId), &sText)) {
+        return aMoved;
+    }
+    for (size_t nAt = 0; NextValue(sText, &nAt, &sKey, &sValue);) {
+        const std::string sHow = sValue.size() > 11 ? sValue.substr(11) : "";
+        const auto pHow = std::find(std::begin(kMovedHow), std::end(kMovedHow), sHow);
+        if (!IsCharacterName(sKey) || pHow == std::end(kMovedHow) ||
+            sValue.find_first_not_of("0123456789abcdef") != 8 || sValue[8] != ' ' || (sValue[9] != '0' && sValue[9] != '1') ||
+            sValue[10] != ' ' || FindMoved(&aMoved, sKey) != aMoved.end()) {
+            continue;
+        }
+        MovedCharacter t;
+        t.sName = sKey;
+        t.nCrc = static_cast<uint32_t>(strtoul(sValue.substr(0, 8).c_str(), nullptr, 16));
+        t.bOpened = sValue[9] == '1';
+        t.eHow = static_cast<MovedHow>(pHow - std::begin(kMovedHow));
+        aMoved.push_back(t);
+    }
+    return aMoved;
+}
+
+bool MergeMoved(const ModPlace& tPlace, const std::string& sId, const std::vector<MovedCharacter>& aMoved) {
+    if (!IsModId(sId) || !std::all_of(aMoved.begin(), aMoved.end(),
+                                      [](const MovedCharacter& t) { return IsCharacterName(t.sName); })) {
+        return false;
+    }
+    std::vector<MovedCharacter> aAll = ReadMoved(tPlace, sId);
+    for (const MovedCharacter& t : aMoved) {
+        const auto it = FindMoved(&aAll, t.sName);
+        if (it == aAll.end()) {
+            aAll.push_back(t);
+        } else {
+            *it = t;
+        }
+    }
+    return aMoved.empty() || WriteMoved(tPlace, sId, aAll);
+}
+
+bool MarkOpened(const ModPlace& tPlace, const std::string& sId, const std::string& sName, uint32_t nCrc) {
+    std::vector<MovedCharacter> aAll = ReadMoved(tPlace, sId);
+    const auto it = FindMoved(&aAll, sName);
+    if (it == aAll.end() || it->nCrc != nCrc || it->bOpened) {
+        return true;
+    }
+    it->bOpened = true;
+    return WriteMoved(tPlace, sId, aAll);
 }
 
 }  // namespace PhoneSetup

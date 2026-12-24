@@ -539,8 +539,7 @@ std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLim
     return aCharacters;
 }
 
-// W1: the label is not written yet.
-bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* /*ptLabel*/) {
+bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel) {
     psZip->clear();
     std::vector<Entry> aEntries;
     Fd tDir(OpenFolder(sSaveDir));
@@ -551,34 +550,31 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
     nMaxBytes = std::min<int64_t>(nMaxBytes, 0xFFFFFFFF);
     int64_t nTotal = 22;
     uint32_t nCount = 0;
+    int nCharacters = 0;
     std::string sOut;
     std::string sCentral;
-    for (const Entry& tEntry : aEntries) {
-        struct stat tStat;
-        if (fstatat(tDir.Get(), tEntry.sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) != 0) {
-            return false;
-        }
-        if (!S_ISREG(tStat.st_mode)) {
-            continue;
-        }
-        nTotal += 30 + 46 + 2 * (int64_t)tEntry.sFile.size();
-        std::string sData;
-        if (nTotal > nMaxBytes || nCount == 0xFFFF ||
-            !ReadRegular(tDir.Get(), tEntry.sFile, nMaxBytes - nTotal, &sData, &tStat)) {
-            return false;
-        }
-        nTotal += (int64_t)sData.size();
+    std::string sFiles;  // the label's lines
+    // How much a file of this name may hold; less than 0: there is no room for it.
+    const auto RoomFor = [&](const std::string& sFile) {
+        return nCount == 0xFFFF ? -1 : nMaxBytes - nTotal - 30 - 46 - 2 * (int64_t)sFile.size();
+    };
+    const auto Add = [&](const std::string& sFile, const std::string& sData, time_t nTime) {
+        nTotal += 30 + 46 + 2 * (int64_t)sFile.size() + (int64_t)sData.size();
         nCount++;
+        const uint32_t nCrc = Crc32(sData);
+        char szLine[32];
+        snprintf(szLine, sizeof(szLine), " %u %08x\n", (unsigned)sData.size(), nCrc);
+        sFiles += "File=" + sFile + szLine;
 
         std::string sCommon;  // what the local and the central header both hold
         Put(&sCommon, 10, 2);
         Put(&sCommon, 0, 2);
         Put(&sCommon, 0, 2);
-        Put(&sCommon, DosTime(tStat.st_mtime), 4);
-        Put(&sCommon, Crc32(sData), 4);
+        Put(&sCommon, DosTime(nTime), 4);
+        Put(&sCommon, nCrc, 4);
         Put(&sCommon, (uint32_t)sData.size(), 4);
         Put(&sCommon, (uint32_t)sData.size(), 4);
-        Put(&sCommon, (uint32_t)tEntry.sFile.size(), 2);
+        Put(&sCommon, (uint32_t)sFile.size(), 2);
         Put(&sCommon, 0, 2);
 
         Put(&sCentral, 0x02014B50, 4);
@@ -589,10 +585,34 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
         Put(&sCentral, 0, 2);
         Put(&sCentral, (uint32_t)0100644 << 16, 4);
         Put(&sCentral, (uint32_t)sOut.size(), 4);
-        sCentral += tEntry.sFile;
+        sCentral += sFile;
 
         Put(&sOut, 0x04034B50, 4);
-        sOut += sCommon + tEntry.sFile + sData;
+        sOut += sCommon + sFile + sData;
+    };
+    for (const Entry& tEntry : aEntries) {
+        struct stat tStat;
+        if (fstatat(tDir.Get(), tEntry.sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) != 0) {
+            return false;
+        }
+        if (!S_ISREG(tStat.st_mode)) {
+            continue;
+        }
+        std::string sData;
+        const int64_t nRoom = RoomFor(tEntry.sFile);
+        if (nRoom < 0 || !ReadRegular(tDir.Get(), tEntry.sFile, nRoom, &sData, &tStat)) {
+            return false;
+        }
+        Add(tEntry.sFile, sData, tStat.st_mtime);
+        nCharacters += tEntry.nType == kD2s;
+    }
+    if (ptLabel) {
+        const std::string sText = "App=" + ptLabel->sApp + "\nGame=" + ptLabel->sGame + "\nPatchSha=" + ptLabel->sPatchSha +
+                                  "\nCharacters=" + std::to_string(nCharacters) + "\n" + sFiles;
+        if (RoomFor(kBackupLabelFile) < (int64_t)sText.size()) {
+            return false;
+        }
+        Add(kBackupLabelFile, sText, time(nullptr));
     }
     if (nTotal > nMaxBytes) {
         return false;
