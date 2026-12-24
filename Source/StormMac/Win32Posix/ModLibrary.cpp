@@ -16,6 +16,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -132,6 +133,56 @@ std::vector<std::string> ListFolder(const std::string& sDir) {
     }
     std::sort(asNames.begin(), asNames.end());
     return asNames;
+}
+
+bool MakeFolder(const std::string& sDir) {
+    if (IsFolder(sDir)) {
+        return true;
+    }
+    const size_t nSlash = sDir.find_last_of('/');
+    const std::string sParent = nSlash == std::string::npos ? "" : sDir.substr(0, nSlash);
+    if ((!sParent.empty() && !MakeFolder(sParent)) || !MayChange() || mkdir(sDir.c_str(), 0777) != 0) {
+        return false;
+    }
+    SyncFolder(sParent);
+    return true;
+}
+
+// A file, or a folder with all that is in it. A link is removed, not followed. True when nothing is left.
+bool RemoveAt(int nDir, const std::string& sName) {
+    struct stat tStat;
+    if (fstatat(nDir, sName.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) != 0) {
+        return errno == ENOENT;
+    }
+    if (!S_ISDIR(tStat.st_mode)) {
+        return MayChange() && unlinkat(nDir, sName.c_str(), 0) == 0;
+    }
+    const int nFd = openat(nDir, sName.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    DIR* pDir = nFd >= 0 ? fdopendir(nFd) : nullptr;
+    if (!pDir) {
+        if (nFd >= 0) {
+            close(nFd);
+        }
+        return false;
+    }
+    std::vector<std::string> asNames;
+    while (const dirent* pEntry = readdir(pDir)) {
+        if (strcmp(pEntry->d_name, ".") != 0 && strcmp(pEntry->d_name, "..") != 0) {
+            asNames.push_back(pEntry->d_name);
+        }
+    }
+    bool bGone = true;
+    for (const std::string& sOne : asNames) {
+        bGone = RemoveAt(dirfd(pDir), sOne) && bGone;
+    }
+    closedir(pDir);
+    return bGone && MayChange() && unlinkat(nDir, sName.c_str(), AT_REMOVEDIR) == 0;
+}
+
+bool RemoveTree(const std::string& sPath) { return RemoveAt(AT_FDCWD, sPath); }
+
+bool Rename(const std::string& sFrom, const std::string& sTo) {
+    return MayChange() && rename(sFrom.c_str(), sTo.c_str()) == 0;
 }
 
 std::string DataMods(const ModPlace& tPlace) { return tPlace.sDataDir + "/" + kModsFolder; }
@@ -869,23 +920,490 @@ std::string MakeModId(const ModPlace& tPlace, const std::string& sName) {
     return sId;
 }
 
-// ---- stubs, W1's to fill ---- with them no mod can be added
+// ---- a mod that is coming in ----
 
-Incoming LookAtIncoming(const ModPlace& /*tPlace*/, IncomingMod* /*ptMod*/) { return Incoming::None; }
+namespace {
 
-ModResult StartIncoming(const ModPlace& /*tPlace*/, const IncomingMod& /*tMod*/) { return ModResult::Failed; }
+constexpr const char* kGone = ".gone-";
+constexpr int64_t kStaleSeconds = 7 * 24 * 3600;
+constexpr size_t kMaxFileName = 260;
 
-ModResult FinishIncoming(const ModPlace& /*tPlace*/) { return ModResult::NotThere; }
-
-ModResult DropIncoming(const ModPlace& /*tPlace*/) { return ModResult::NotThere; }
-
-ModResult AddMod(const ModPlace& /*tPlace*/, const std::string& /*sName*/, std::string* /*psId*/) {
-    return ModResult::NotThere;
+ModResult ErrorOf(int nError) {
+    return nError == ENOSPC || nError == EDQUOT || nError == EFBIG ? ModResult::Full : ModResult::Failed;
 }
 
-bool RemoveMod(const ModPlace& /*tPlace*/, const std::string& /*sId*/) { return false; }
+// kFiles[nFile] in the folder, whole and of this size.
+bool IsWhole(const std::string& sDir, int nFile, int64_t nSize) {
+    int64_t nHere = 0;
+    return CheckFile(sDir, nFile, &nHere) == FileState::Whole && nHere == nSize;
+}
 
-void TidyMods(const ModPlace& /*tPlace*/) {}
+bool IsThere(const std::string& sDir, int nFile) { return CheckFile(sDir, nFile) != FileState::Missing; }
+
+// Under every spelling.
+bool RemoveArchive(const std::string& sDir, int nFile) {
+    bool bGone = true;
+    for (const std::string& sName : ListFolder(sDir)) {
+        if (SameText(sName, kFiles[nFile].szFile)) {
+            bGone = RemoveTree(sDir + "/" + sName) && bGone;
+        }
+    }
+    return bGone;
+}
+
+// Puts one that is whole in the place of whatever has its name there.
+bool MoveArchive(const std::string& sFrom, const std::string& sTo, int nFile) {
+    for (const std::string& sName : ListFolder(sFrom)) {
+        if (SameText(sName, kFiles[nFile].szFile)) {
+            return RemoveArchive(sTo, nFile) && Rename(sFrom + "/" + sName, sTo + "/" + kFiles[nFile].szFile);
+        }
+    }
+    errno = ENOENT;
+    return false;
+}
+
+// Out of the way in one step, to be deleted at leisure. *psGone is its new path.
+bool MoveAway(const std::string& sMods, const std::string& sName, const std::string& sTag, std::string* psGone) {
+    int i = 1;
+    do {
+        *psGone = sMods + "/" + kGone + sTag + "-" + std::to_string(i++);
+    } while (Exists(*psGone));
+    if (!Rename(sMods + "/" + sName, *psGone)) {
+        return false;
+    }
+    SyncFolder(sMods);
+    return true;
+}
+
+// What can't be deleted now goes with TidyMods.
+bool DropNew(const ModPlace& tPlace) {
+    std::string sGone;
+    if (!MoveAway(DataMods(tPlace), ".new", "new", &sGone)) {
+        return false;
+    }
+    RemoveTree(sGone);
+    return true;
+}
+
+bool ReadSource(const ModPlace& tPlace, IncomingMod* ptMod) {
+    std::string sText, sKey, sValue;
+    if (!ReadSmallFile(IncomingDir(tPlace) + "/source", &sText)) {
+        return false;
+    }
+    IncomingMod t;
+    std::set<int> aFiles;
+    for (size_t nAt = 0; NextValue(sText, &nAt, &sKey, &sValue);) {
+        if (sKey == "Name") {
+            t.tNotes.sName = sValue;
+        } else if (sKey == "Unknown") {
+            t.tNotes.asUnknown.push_back(sValue);
+        } else if (sKey == "DataLeftOut") {
+            t.tNotes.bDataLeftOut = sValue == "1";
+        } else if (sKey == "PatchSha") {
+            t.sPatchSha = IsHash(sValue) ? sValue : "";
+        } else if (sKey == "File") {
+            const size_t nFirst = sValue.find(' '), nLast = sValue.rfind(' ');
+            IncomingMod::File tFile;
+            tFile.nFile = FindFile(sValue.substr(0, nFirst));
+            const std::string sTime = sValue.substr(nLast + 1);
+            const bool bBefore1970 = sTime[0] == '-';
+            if (tFile.nFile < 0 || nFirst == nLast || !aFiles.insert(tFile.nFile).second ||
+                !ParseSize(sValue.substr(nFirst + 1, nLast - nFirst - 1), &tFile.nSize) ||
+                !ParseSize(sTime.substr(bBefore1970), &tFile.nModifiedMs)) {
+                return false;
+            }
+            tFile.nModifiedMs = bBefore1970 ? -tFile.nModifiedMs : tFile.nModifiedMs;
+            t.aFiles.push_back(tFile);
+        }
+    }
+    if (t.aFiles.empty()) {
+        return false;
+    }
+    *ptMod = t;
+    return true;
+}
+
+bool WriteSource(const ModPlace& tPlace, const IncomingMod& tMod) {
+    std::string s = "Name=" + CleanName(tMod.tNotes.sName, kMaxFileName) + "\n";
+    for (const std::string& sUnknown : tMod.tNotes.asUnknown) {
+        s += "Unknown=" + CleanName(sUnknown, kMaxFileName) + "\n";
+    }
+    s += std::string("DataLeftOut=") + (tMod.tNotes.bDataLeftOut ? "1" : "0") + "\nPatchSha=" + tMod.sPatchSha + "\n";
+    for (const IncomingMod::File& t : tMod.aFiles) {
+        s += std::string("File=") + kFiles[t.nFile].szName + " " + std::to_string(t.nSize) + " " +
+             std::to_string(t.nModifiedMs) + "\n";
+    }
+    return WriteSmallFile(IncomingDir(tPlace) + "/source", s);
+}
+
+// .new/commit: "Id=" and the text of the coming mod.ini.
+bool ReadCommit(const ModPlace& tPlace, std::string* psId, ModIni* ptIni) {
+    std::string sText, sKey, sValue, sId;
+    if (!ReadSmallFile(IncomingDir(tPlace) + "/commit", &sText) || !ParseModIni(sText, ptIni)) {
+        return false;
+    }
+    for (size_t nAt = 0; NextValue(sText, &nAt, &sKey, &sValue);) {
+        sId = sKey == "Id" ? sValue : sId;
+    }
+    *psId = sId;
+    return IsModId(sId);
+}
+
+bool HasPatch(const IncomingMod& tMod) {
+    return std::any_of(tMod.aFiles.begin(), tMod.aFiles.end(),
+                       [](const IncomingMod::File& t) { return t.nFile == kPatchFile; });
+}
+
+// The files that did not come through whole have to come again, and the hash has to be taken again.
+ModResult DropDamaged(const ModPlace& tPlace, const std::vector<int>& aBad) {
+    IncomingMod tMod;
+    if (ReadSource(tPlace, &tMod) && !tMod.sPatchSha.empty()) {
+        tMod.sPatchSha.clear();
+        if (!WriteSource(tPlace, tMod)) {
+            return ErrorOf(errno);
+        }
+    }
+    for (const int nFile : aBad) {
+        if (!RemoveArchive(IncomingDir(tPlace), nFile)) {
+            return ErrorOf(errno);
+        }
+    }
+    return ModResult::Damaged;
+}
+
+// Ok when all are there and whole; NotThere when one is missing.
+ModResult CheckIncoming(const ModPlace& tPlace, const IncomingMod& tMod) {
+    std::vector<int> aBad;
+    bool bMissing = false;
+    for (const IncomingMod::File& t : tMod.aFiles) {
+        if (!IsThere(IncomingDir(tPlace), t.nFile)) {
+            bMissing = true;
+        } else if (!IsWhole(IncomingDir(tPlace), t.nFile, t.nSize)) {
+            aBad.push_back(t.nFile);
+        }
+    }
+    return !aBad.empty() ? DropDamaged(tPlace, aBad) : bMissing ? ModResult::NotThere : ModResult::Ok;
+}
+
+bool HashFile(const std::string& sPath, std::string* psSha, Sha256* paHash) {
+    const int nFd = open(sPath.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    struct stat tStat;
+    bool bOk = nFd >= 0 && fstat(nFd, &tStat) == 0;
+    Sha256Sum tSum;
+    std::vector<char> aBuffer(1 << 18);
+    for (int64_t nAt = 0; bOk && nAt < tStat.st_size;) {
+        const size_t nPiece = static_cast<size_t>(std::min<int64_t>(static_cast<int64_t>(aBuffer.size()), tStat.st_size - nAt));
+        bOk = ReadAt(nFd, nAt, aBuffer.data(), nPiece);
+        tSum.Add(aBuffer.data(), nPiece);
+        nAt += static_cast<int64_t>(nPiece);
+    }
+    if (nFd >= 0) {
+        close(nFd);
+    }
+    *paHash = tSum.End();
+    psSha->clear();
+    for (const uint8_t n : *paHash) {
+        *psSha += {"0123456789abcdef"[n >> 4], "0123456789abcdef"[n & 15]};
+    }
+    return bOk;
+}
+
+}  // namespace
+
+Incoming LookAtIncoming(const ModPlace& tPlace, IncomingMod* ptMod) {
+    IncomingMod tMod;
+    std::string sId;
+    ModIni tIni;
+    const bool bSource = ReadSource(tPlace, &tMod);
+    Incoming eIncoming = Incoming::Coming;
+    if (ReadCommit(tPlace, &sId, &tIni)) {
+        eIncoming = Incoming::Adding;
+        if (!bSource) {
+            tMod.tNotes.sName = tIni.sName;
+            tMod.sPatchSha = tIni.sPatchSha;
+            for (const ModIni::Archive& t : tIni.aArchives) {
+                tMod.aFiles.push_back({t.nFile, t.nSize, 0});
+            }
+        }
+    } else if (!bSource) {
+        return Incoming::None;
+    } else if ((!HasPatch(tMod) || !tMod.sPatchSha.empty()) &&
+               std::all_of(tMod.aFiles.begin(), tMod.aFiles.end(), [&](const IncomingMod::File& t) {
+                   return IsWhole(IncomingDir(tPlace), t.nFile, t.nSize);
+               })) {
+        eIncoming = Incoming::Found;
+    }
+    if (ptMod) {
+        *ptMod = tMod;
+    }
+    return eIncoming;
+}
+
+ModResult StartIncoming(const ModPlace& tPlace, const IncomingMod& tMod) {
+    IncomingMod tOld;
+    const Incoming eOld = LookAtIncoming(tPlace, &tOld);
+    if (eOld == Incoming::Adding) {
+        return ModResult::NotThere;
+    }
+    const auto Files = [](const IncomingMod& t) {
+        std::set<std::array<int64_t, 3>> a;
+        for (const IncomingMod::File& tFile : t.aFiles) {
+            a.insert({tFile.nFile, tFile.nSize, tFile.nModifiedMs});
+        }
+        return a;
+    };
+    IncomingMod tNew = tMod;
+    tNew.sPatchSha = eOld == Incoming::Found ? tOld.sPatchSha : "";
+    if (eOld == Incoming::None || Files(tOld) != Files(tNew)) {
+        tNew.sPatchSha.clear();
+        if ((Exists(IncomingDir(tPlace)) && !DropNew(tPlace)) || !MakeFolder(IncomingDir(tPlace))) {
+            return ErrorOf(errno);
+        }
+    }
+    return WriteSource(tPlace, tNew) ? ModResult::Ok : ErrorOf(errno);
+}
+
+ModResult FinishIncoming(const ModPlace& tPlace) {
+    IncomingMod tMod;
+    const Incoming eIncoming = LookAtIncoming(tPlace, &tMod);
+    if (eIncoming != Incoming::Coming && eIncoming != Incoming::Found) {
+        return ModResult::NotThere;
+    }
+    const ModResult eCheck = CheckIncoming(tPlace, tMod);
+    if (eCheck != ModResult::Ok || !HasPatch(tMod)) {
+        return eCheck;
+    }
+    const std::string sPatch = IncomingDir(tPlace) + "/" + kFiles[kPatchFile].szFile;
+    Sha256 aHash;
+    std::string sSha;
+    if (!HashFile(sPatch, &sSha, &aHash)) {
+        return ModResult::Failed;
+    }
+    if (aHash != g_tOriginalPatch.aHash) {
+        const bool bKnown = tMod.sPatchSha == sSha;
+        tMod.sPatchSha = sSha;
+        return bKnown || WriteSource(tPlace, tMod) ? ModResult::Ok : ErrorOf(errno);
+    }
+    tMod.sPatchSha.clear();
+    tMod.aFiles.erase(std::remove_if(tMod.aFiles.begin(), tMod.aFiles.end(),
+                                     [](const IncomingMod::File& t) { return t.nFile == kPatchFile; }),
+                      tMod.aFiles.end());
+    if (std::all_of(tMod.aFiles.begin(), tMod.aFiles.end(),
+                    [](const IncomingMod::File& t) { return kFiles[t.nFile].bOptional; })) {
+        return DropNew(tPlace) ? ModResult::NothingLeft : ErrorOf(errno);
+    }
+    return WriteSource(tPlace, tMod) && RemoveArchive(IncomingDir(tPlace), kPatchFile) ? ModResult::Ok : ErrorOf(errno);
+}
+
+ModResult DropIncoming(const ModPlace& tPlace) {
+    if (LookAtIncoming(tPlace) != Incoming::Found) {
+        return ModResult::NotThere;
+    }
+    return DropNew(tPlace) ? ModResult::Ok : ErrorOf(errno);
+}
+
+// ---- adding and removing ----
+
+namespace {
+
+bool IsOneFolder(const ModPlace& tPlace) {
+    struct stat tData, tShared;
+    return tPlace.sDataDir == tPlace.sSharedDir ||
+           (stat(tPlace.sDataDir.c_str(), &tData) == 0 && stat(tPlace.sSharedDir.c_str(), &tShared) == 0 &&
+            tData.st_dev == tShared.st_dev && tData.st_ino == tShared.st_ino);
+}
+
+// An archive can't be used any more: those that were moved go back to .new, and Save is not touched.
+ModResult UndoCommit(const ModPlace& tPlace, const std::string& sId, const ModIni& tIni, const std::vector<int>& aBad) {
+    const std::string sNew = IncomingDir(tPlace), sDir = GameDataDir(tPlace, sId);
+    for (const ModIni::Archive& t : tIni.aArchives) {
+        if (!IsThere(sNew, t.nFile) && IsWhole(sDir, t.nFile, t.nSize) && !MoveArchive(sDir, sNew, t.nFile)) {
+            return ErrorOf(errno);
+        }
+    }
+    SyncFolder(sNew);
+    if (!RemoveTree(sNew + "/commit")) {
+        return ErrorOf(errno);
+    }
+    SyncFolder(sNew);
+    for (const int nFile : aBad) {
+        RemoveArchive(sDir, nFile);
+    }
+    return DropDamaged(tPlace, aBad);
+}
+
+// Any number of times, from wherever the last one was cut off. mod.ini comes last: with it the mod is there.
+ModResult FinishCommit(const ModPlace& tPlace, const std::string& sId, const ModIni& tIni) {
+    const std::string sNew = IncomingDir(tPlace), sDir = GameDataDir(tPlace, sId);
+    ModIni tHere;
+    if (!IsInstalled(tPlace, sId) || !ReadModIni(tPlace, sId, &tHere) || ModIniText(tHere) != ModIniText(tIni)) {
+        std::vector<int> aBad;
+        std::set<int> aListed;
+        for (const ModIni::Archive& t : tIni.aArchives) {
+            aListed.insert(t.nFile);
+            if (!IsWhole(IsThere(sNew, t.nFile) ? sNew : sDir, t.nFile, t.nSize)) {
+                aBad.push_back(t.nFile);
+            }
+        }
+        if (!aBad.empty()) {
+            return UndoCommit(tPlace, sId, tIni, aBad);
+        }
+        if (!MakeFolder(sDir) || !MakeFolder(GamePlayerDir(tPlace, sId)) || !RemoveTree(sDir + "/mod.ini")) {
+            return ErrorOf(errno);
+        }
+        SyncFolder(sDir);
+        for (int i = 0; i < kFileCount; i++) {
+            const bool bOk = !aListed.count(i) ? RemoveArchive(sDir, i) : !IsThere(sNew, i) || MoveArchive(sNew, sDir, i);
+            if (!bOk) {
+                return ErrorOf(errno);
+            }
+        }
+        SyncFolder(sDir);
+        SyncFolder(sNew);
+        ModState tState;
+        tState.sName = tIni.sName;
+        if (!WriteModState(tPlace, sId, tState) || !WriteSmallFile(sDir + "/mod.ini", ModIniText(tIni))) {
+            return ErrorOf(errno);
+        }
+    }
+    DropNew(tPlace);
+    return ModResult::Ok;
+}
+
+// The two halves apart: one rename puts the archives and mod.ini in place.
+ModResult AddApart(const ModPlace& tPlace, const std::string& sId, const ModIni& tIni) {
+    const std::string sNew = IncomingDir(tPlace), sDir = GameDataDir(tPlace, sId), sPlayer = GamePlayerDir(tPlace, sId);
+    for (const std::string& sName : ListFolder(sNew)) {
+        const bool bListed = std::any_of(tIni.aArchives.begin(), tIni.aArchives.end(), [&](const ModIni::Archive& t) {
+            return SameText(sName, kFiles[t.nFile].szFile);
+        });
+        if (!bListed && sName != "source" && !RemoveTree(sNew + "/" + sName)) {
+            return ErrorOf(errno);
+        }
+    }
+    if (!WriteSmallFile(sNew + "/mod.ini", ModIniText(tIni))) {
+        return ErrorOf(errno);
+    }
+    const bool bNewHalf = !Exists(sPlayer);
+    ModState tState;
+    tState.sName = tIni.sName;
+    std::string sGone;
+    if (!MakeFolder(sPlayer) || !WriteModState(tPlace, sId, tState) ||
+        (Exists(sDir) && !MoveAway(DataMods(tPlace), sId, sId, &sGone)) || !Rename(sNew, sDir)) {
+        const int nError = errno;
+        if (bNewHalf) {
+            unlink((sPlayer + "/state.ini").c_str());
+            rmdir(sPlayer.c_str());
+        }
+        return ErrorOf(nError);
+    }
+    SyncFolder(DataMods(tPlace));
+    RemoveTree(sDir + "/source");
+    if (!sGone.empty()) {
+        RemoveTree(sGone);
+    }
+    return ModResult::Ok;
+}
+
+}  // namespace
+
+ModResult AddMod(const ModPlace& tPlace, const std::string& sName, std::string* psId) {
+    std::string sId;
+    ModIni tIni;
+    ModResult eResult;
+    if (ReadCommit(tPlace, &sId, &tIni)) {
+        eResult = FinishCommit(tPlace, sId, tIni);
+    } else {
+        IncomingMod tMod;
+        if (!ReadSource(tPlace, &tMod) || (HasPatch(tMod) && tMod.sPatchSha.empty())) {
+            return ModResult::NotThere;
+        }
+        eResult = CheckIncoming(tPlace, tMod);
+        if (eResult != ModResult::Ok) {
+            return eResult;
+        }
+        if (CheckModName(tPlace, sName) != ModName::Ok) {
+            return ModResult::BadName;
+        }
+        tIni.sName = Trimmed(sName);
+        tIni.sPatchSha = tMod.sPatchSha;
+        for (const IncomingMod::File& t : tMod.aFiles) {
+            tIni.aArchives.push_back({t.nFile, t.nSize});
+        }
+        // One of that name whose files are missing gets them back, and keeps its characters.
+        for (const GameInfo& t : ListGames(tPlace)) {
+            if (sId.empty() && !t.bInstalled && SameText(t.sName, tIni.sName)) {
+                sId = t.sId;
+            }
+        }
+        sId = sId.empty() ? MakeModId(tPlace, tIni.sName) : sId;
+        // A folder with characters in it is never moved, wherever it is.
+        if (!IsOneFolder(tPlace) && !Exists(GameDataDir(tPlace, sId) + "/Save")) {
+            eResult = AddApart(tPlace, sId, tIni);
+        } else if (!WriteSmallFile(IncomingDir(tPlace) + "/commit", "Id=" + sId + "\n" + ModIniText(tIni))) {
+            eResult = ErrorOf(errno);
+        } else {
+            eResult = FinishCommit(tPlace, sId, tIni);
+        }
+    }
+    if (eResult == ModResult::Ok) {
+        *psId = sId;
+    }
+    return eResult;
+}
+
+bool RemoveMod(const ModPlace& tPlace, const std::string& sId) {
+    std::string sAdding;
+    ModIni tIni;
+    if (!IsModId(sId) || (ReadCommit(tPlace, &sAdding, &tIni) && sAdding == sId && !DropNew(tPlace))) {
+        return false;
+    }
+    // The archives first: a break after them leaves the characters where they are, and the list shows them.
+    std::vector<std::string> asGone;
+    bool bOk = true;
+    for (const std::string& sMods : {DataMods(tPlace), SharedMods(tPlace)}) {
+        std::string sGone;
+        if (bOk && Exists(sMods + "/" + sId)) {
+            bOk = MoveAway(sMods, sId, sId, &sGone);
+            if (bOk) {
+                asGone.push_back(sGone);
+            }
+        }
+    }
+    for (const std::string& sGone : asGone) {
+        bOk = RemoveTree(sGone) && bOk;
+    }
+    return bOk;
+}
+
+void TidyMods(const ModPlace& tPlace) {
+    std::string sId;
+    ModIni tIni;
+    if (ReadCommit(tPlace, &sId, &tIni)) {
+        FinishCommit(tPlace, sId, tIni);
+    }
+    for (const std::string& sMods : {DataMods(tPlace), SharedMods(tPlace)}) {
+        for (const std::string& sName : ListFolder(sMods)) {
+            if (sName.compare(0, strlen(kGone), kGone) == 0) {
+                RemoveTree(sMods + "/" + sName);
+            }
+        }
+    }
+    const std::string sNew = IncomingDir(tPlace);
+    struct stat tStat;
+    if (lstat(sNew.c_str(), &tStat) != 0 || LookAtIncoming(tPlace) == Incoming::Adding) {
+        return;
+    }
+    time_t nLast = tStat.st_mtime;
+    for (const std::string& sName : ListFolder(sNew)) {
+        nLast = lstat((sNew + "/" + sName).c_str(), &tStat) == 0 ? std::max(nLast, tStat.st_mtime) : nLast;
+    }
+    if (time(nullptr) - nLast > kStaleSeconds) {
+        DropNew(tPlace);
+    }
+}
+
+// ---- stubs, W1's to fill ----
 
 std::vector<MovedCharacter> ReadMoved(const ModPlace& /*tPlace*/, const std::string& /*sId*/) { return {}; }
 

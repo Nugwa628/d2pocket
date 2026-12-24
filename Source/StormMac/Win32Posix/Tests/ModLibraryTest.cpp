@@ -4,16 +4,28 @@
 #include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 #include "Source/StormMac/Win32Posix/Tests/TestArchive.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <iterator>
 #include <map>
 #include <set>
 #include <utility>
+
+#include <errno.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+namespace PhoneSetup {
+extern int (*g_pfnModFault)();
+}
 
 using namespace PhoneSetup;
 namespace fs = std::filesystem;
@@ -582,6 +594,502 @@ void TestSetupIni() {
     CHECK(With(sJunk + "\nModUseD2Mod=1").eDo == Do::Windows);
 }
 
+// ---- adding and removing ----
+
+const std::string kPatch = TestArchive::Make(3000, 21), kExp = TestArchive::Make(2500, 22);
+
+std::string Sha(const std::string& s) {
+    Sha256Sum tSum;
+    tSum.Add(s.data(), s.size());
+    std::string sOut;
+    for (const uint8_t n : tSum.End()) {
+        char sz[3];
+        snprintf(sz, sizeof(sz), "%02x", n);
+        sOut += sz;
+    }
+    return sOut;
+}
+
+IncomingMod SomeMod(bool bExp = true) {
+    IncomingMod tMod;
+    tMod.aFiles = {{kPatchFile, static_cast<int64_t>(kPatch.size()), 7}};
+    if (bExp) {
+        tMod.aFiles.push_back({FindFile("d2exp"), static_cast<int64_t>(kExp.size()), -8});
+    }
+    tMod.tNotes.sName = "Some mod";
+    tMod.tNotes.asUnknown = {"a.dll", "b.dll"};
+    tMod.tNotes.bDataLeftOut = true;
+    return tMod;
+}
+
+void Send(const Place& t, int nFile, const std::string& sData, int64_t nTime) {
+    PartWriter tWriter;
+    CHECK(tWriter.Open(IncomingDir(t.t), nFile, static_cast<int64_t>(sData.size()), nTime, 0) == PartResult::Ok);
+    CHECK(tWriter.Write(sData.data(), sData.size()) == PartResult::Ok && tWriter.Sync() == PartResult::Ok);
+    CHECK(FinishPart(IncomingDir(t.t), nFile, true) == PartResult::Ok);
+}
+
+// .new as it is when "Mod found" shows.
+void Find(const Place& t) {
+    CHECK(StartIncoming(t.t, SomeMod()) == ModResult::Ok && LookAtIncoming(t.t) == Incoming::Coming);
+    Send(t, kPatchFile, kPatch, 7);
+    Send(t, FindFile("d2exp"), kExp, -8);
+    CHECK(FinishIncoming(t.t) == ModResult::Ok && LookAtIncoming(t.t) == Incoming::Found);
+}
+
+std::map<std::string, std::string> Contents(const std::string& sDir) {
+    std::map<std::string, std::string> a;
+    if (fs::exists(sDir)) {
+        for (const auto& tEntry : fs::recursive_directory_iterator(sDir)) {
+            a[tEntry.path().string()] = tEntry.is_regular_file() ? ReadFile(tEntry.path().string()) : "";
+        }
+    }
+    return a;
+}
+
+std::string Games(const Place& t) {
+    std::string s;
+    for (const GameInfo& g : ListGames(t.t)) {
+        s += g.sId + (g.bInstalled ? "+" : "-") + std::to_string(g.nCharacters) + " ";
+    }
+    return s;
+}
+
+bool HasLeftovers(const Place& t) {
+    const std::string sTree = t.Tree();
+    return sTree.find("/.gone-") != std::string::npos || sTree.find("/.new") != std::string::npos ||
+           sTree.find("/source") != std::string::npos || sTree.find("/commit") != std::string::npos ||
+           sTree.find(".new\n") != std::string::npos;
+}
+
+void TestIncoming() {
+    Place t;
+    CHECK(StartIncoming(t.t, IncomingMod()) != ModResult::Ok || LookAtIncoming(t.t) == Incoming::None);
+    CHECK(FinishIncoming(t.t) == ModResult::NotThere);
+    CHECK(StartIncoming(t.t, SomeMod()) == ModResult::Ok);
+    IncomingMod tMod;
+    CHECK(LookAtIncoming(t.t, &tMod) == Incoming::Coming && tMod.aFiles.size() == 2 && tMod.sPatchSha.empty());
+    CHECK(tMod.aFiles[1].nModifiedMs == -8 && tMod.aFiles[1].nSize == 2500 && tMod.tNotes.bDataLeftOut);
+    CHECK(tMod.tNotes.sName == "Some mod" && Join(tMod.tNotes.asUnknown) == "a.dll; b.dll");
+    std::string sId;
+    CHECK(FinishIncoming(t.t) == ModResult::NotThere && DropIncoming(t.t) == ModResult::NotThere);
+    CHECK(AddMod(t.t, "x", &sId) == ModResult::NotThere);
+    Send(t, kPatchFile, kPatch, 7);
+    CHECK(FinishIncoming(t.t) == ModResult::NotThere);
+    // The same mod again goes on; what came in stays, and so does a part.
+    WriteFile(IncomingDir(t.t) + "/d2exp.mpq.part", "x");
+    CHECK(StartIncoming(t.t, SomeMod()) == ModResult::Ok);
+    CHECK(fs::exists(IncomingDir(t.t) + "/d2exp.mpq.part") && fs::exists(IncomingDir(t.t) + "/Patch_D2.mpq"));
+    Send(t, FindFile("d2exp"), kExp, -8);
+    CHECK(LookAtIncoming(t.t) == Incoming::Coming);  // the hash is not taken yet
+    CHECK(AddMod(t.t, "x", &sId) == ModResult::NotThere);
+    CHECK(FinishIncoming(t.t) == ModResult::Ok && LookAtIncoming(t.t, &tMod) == Incoming::Found);
+    CHECK_IS(tMod.sPatchSha, Sha(kPatch));
+    CHECK(StartIncoming(t.t, SomeMod()) == ModResult::Ok && LookAtIncoming(t.t) == Incoming::Found);
+    // Another one takes its place.
+    CHECK(StartIncoming(t.t, SomeMod(false)) == ModResult::Ok && LookAtIncoming(t.t) == Incoming::Coming);
+    CHECK(!fs::exists(IncomingDir(t.t) + "/Patch_D2.mpq"));
+    Send(t, kPatchFile, kPatch, 7);
+    CHECK(FinishIncoming(t.t) == ModResult::Ok);
+    // One that is damaged goes, and has to come again.
+    WriteFile(IncomingDir(t.t) + "/Patch_D2.mpq", kPatch.substr(0, 2000));
+    CHECK(LookAtIncoming(t.t) == Incoming::Coming && FinishIncoming(t.t) == ModResult::Damaged);
+    CHECK(!fs::exists(IncomingDir(t.t) + "/Patch_D2.mpq") && LookAtIncoming(t.t, &tMod) == Incoming::Coming);
+    CHECK(tMod.sPatchSha.empty());
+    Send(t, kPatchFile, kPatch, 7);
+    CHECK(LookAtIncoming(t.t) == Incoming::Coming && FinishIncoming(t.t) == ModResult::Ok);
+    CHECK(DropIncoming(t.t) == ModResult::Ok && LookAtIncoming(t.t) == Incoming::None && !HasLeftovers(t));
+
+    // The patch is the original after all: it is struck, and without anything else nothing is left.
+    const PatchId tOriginal = g_tOriginalPatch;
+    Sha256Sum tSum;
+    tSum.Add(kPatch.data(), kPatch.size());
+    g_tOriginalPatch = {static_cast<int64_t>(kPatch.size()), tSum.End()};
+    CHECK(StartIncoming(t.t, SomeMod()) == ModResult::Ok);
+    Send(t, kPatchFile, kPatch, 7);
+    Send(t, FindFile("d2exp"), kExp, -8);
+    CHECK(FinishIncoming(t.t) == ModResult::Ok && LookAtIncoming(t.t, &tMod) == Incoming::Found);
+    CHECK(tMod.aFiles.size() == 1 && tMod.sPatchSha.empty() && !fs::exists(IncomingDir(t.t) + "/Patch_D2.mpq"));
+    CHECK(AddMod(t.t, "Exp", &sId) == ModResult::Ok && sId == "exp" && IsInstalled(t.t, "exp"));
+    IncomingMod tVideo = SomeMod(false);
+    tVideo.aFiles.push_back({FindFile("d2video"), 2500, 1});
+    CHECK(StartIncoming(t.t, tVideo) == ModResult::Ok);
+    Send(t, kPatchFile, kPatch, 7);
+    Send(t, FindFile("d2video"), kExp, 1);
+    CHECK(FinishIncoming(t.t) == ModResult::NothingLeft && LookAtIncoming(t.t) == Incoming::None);
+    CHECK(!HasLeftovers(t));
+    g_tOriginalPatch = tOriginal;
+
+    // A source that makes no sense is none.
+    for (const std::string& s : {std::string(), std::string("Name=x\n"), std::string("File=d2exp 5\n"), std::string("File=\n"),
+                                 std::string("File=../x 5 5\n"), std::string("File=d2exp 5 5\nFile=d2exp 5 5\n"),
+                                 std::string("File=d2exp -5 5\n"), std::string("File=d2exp 5 x\n"), std::string("File=d2exp 5 5")}) {
+        WriteFile(IncomingDir(t.t) + "/source", s);
+        CHECK_FOR(LookAtIncoming(t.t) == Incoming::None && AddMod(t.t, "x", &sId) == ModResult::NotThere, s);
+    }
+}
+
+void TestAdd() {
+    for (const bool bOne : {false, true}) {
+        const std::string sFor = bOne ? "one folder" : "two halves";
+        Place t(bOne);
+        WriteFile(GameSaveDir(t.t, "") + "/Mine.d2s", "vanilla");
+        Find(t);
+        WriteFile(IncomingDir(t.t) + "/stray", "x");
+        std::string sId = "as it was";
+        CHECK_FOR(AddMod(t.t, " ", &sId) == ModResult::BadName && sId == "as it was", sFor);
+        CHECK_FOR(LookAtIncoming(t.t) == Incoming::Found, sFor);
+        CHECK_FOR(AddMod(t.t, "  Some Mod! ", &sId) == ModResult::Ok, sFor);
+        CHECK_IS(sId, "some-mod");
+        CHECK_FOR(!HasLeftovers(t) && LookAtIncoming(t.t) == Incoming::None, sFor);
+        ModIni tIni;
+        ModState tState;
+        CHECK_FOR(ReadModIni(t.t, sId, &tIni) && tIni.sName == "Some Mod!" && tIni.sPatchSha == Sha(kPatch), sFor);
+        CHECK_FOR(ReadModState(t.t, sId, &tState) && tState.sName == "Some Mod!" && !tState.bHasLimits, sFor);
+        CHECK_FOR(ReadFile(GameDataDir(t.t, sId) + "/Patch_D2.mpq") == kPatch, sFor);
+        CHECK_FOR(ReadFile(GameDataDir(t.t, sId) + "/d2exp.mpq") == kExp, sFor);
+        CHECK_IS(Games(t), "+1 some-mod+0 ");
+
+        // Another name with the same id, and the same name.
+        Find(t);
+        CHECK_FOR(AddMod(t.t, "some mod!", &sId) == ModResult::BadName, sFor);
+        CHECK_FOR(AddMod(t.t, "some mod", &sId) == ModResult::Ok && sId == "some-mod-2", sFor);
+
+        // The files are gone and the characters are here: the same name takes them over, without the old limits.
+        for (const auto& tEntry : fs::directory_iterator(GameDataDir(t.t, "some-mod"))) {
+            if (tEntry.path().extension() == ".mpq") {
+                fs::remove(tEntry.path());
+            }
+        }
+        const std::string sHalf = GamePlayerDir(t.t, "some-mod");
+        WriteFile(sHalf + "/Save/Hero.d2s", "hero");
+        WriteFile(sHalf + "/Save backup/Hero 1/Hero.d2s", "old hero");
+        WriteFile(sHalf + "/default.key", "keys");
+        WriteFile(GameDataDir(t.t, "some-mod") + "/PATCH_D2.MPQ", "an old one");
+        WriteFile(GameDataDir(t.t, "some-mod") + "/d2sfx.mpq", kExp);
+        tState.bHasLimits = true;
+        CHECK_FOR(WriteModState(t.t, "some-mod", tState), sFor);
+        Find(t);
+        CHECK_FOR(AddMod(t.t, "SOME MOD!", &sId) == ModResult::Ok && sId == "some-mod" && IsInstalled(t.t, sId), sFor);
+        CHECK_FOR(ReadModState(t.t, sId, &tState) && tState.sName == "SOME MOD!" && !tState.bHasLimits, sFor);
+        CHECK_FOR(!fs::exists(GameDataDir(t.t, sId) + "/PATCH_D2.MPQ") && !fs::exists(GameDataDir(t.t, sId) + "/d2sfx.mpq"), sFor);
+        CHECK_FOR(ReadFile(sHalf + "/Save/Hero.d2s") == "hero" && ReadFile(sHalf + "/default.key") == "keys", sFor);
+        CHECK_FOR(ReadFile(sHalf + "/Save backup/Hero 1/Hero.d2s") == "old hero" && !HasLeftovers(t), sFor);
+
+        // Removed with everything, and nothing beside it. Links are not followed.
+        WriteFile(t.sDir + "/outside/keep", "x");
+        fs::create_directory_symlink(t.sDir + "/outside", sHalf + "/Save/link");
+        fs::create_symlink(t.sDir + "/outside/keep", GameDataDir(t.t, sId) + "/link");
+        CHECK_FOR(!RemoveMod(t.t, "") && !RemoveMod(t.t, "..") && RemoveMod(t.t, "never-there"), sFor);
+        CHECK_IS(Games(t), "+1 some-mod-2+0 some-mod+1 ");
+        CHECK_FOR(RemoveMod(t.t, "some-mod"), sFor);
+        CHECK_IS(Games(t), "+1 some-mod-2+0 ");
+        CHECK_FOR(!HasLeftovers(t) && ReadFile(t.sDir + "/outside/keep") == "x", sFor);
+        CHECK_FOR(!fs::exists(sHalf) && ReadFile(GameSaveDir(t.t, "") + "/Mine.d2s") == "vanilla", sFor);
+
+        // A folder nobody knows is left alone, also when its id is what the name gives.
+        WriteFile(t.t.sDataDir + "/Mods/other/x", "x");
+        Find(t);
+        CHECK_FOR(AddMod(t.t, "other", &sId) == ModResult::Ok && sId == "other-2", sFor);
+        CHECK_FOR(ReadFile(t.t.sDataDir + "/Mods/other/x") == "x", sFor);
+
+        // An archive that is damaged between "Mod found" and "Add mod".
+        Find(t);
+        WriteFile(IncomingDir(t.t) + "/d2exp.mpq", "damaged");
+        CHECK_FOR(AddMod(t.t, "new", &sId) == ModResult::Damaged && LookAtIncoming(t.t) == Incoming::Coming, sFor);
+        CHECK_FOR(!fs::exists(IncomingDir(t.t) + "/d2exp.mpq") && fs::exists(IncomingDir(t.t) + "/Patch_D2.mpq"), sFor);
+        Send(t, FindFile("d2exp"), kExp, -8);
+        CHECK_FOR(FinishIncoming(t.t) == ModResult::Ok && AddMod(t.t, "new", &sId) == ModResult::Ok && sId == "new", sFor);
+    }
+}
+
+// The folders were one before and are two now: the characters beside the archives stay where they are.
+void TestAddBesideSave() {
+    Place t;
+    t.Leave("mine", "Mine", 0);
+    WriteFile(GameDataDir(t.t, "mine") + "/Save/Hero.d2s", "hero");
+    Find(t);
+    std::string sId;
+    CHECK(AddMod(t.t, "Mine", &sId) == ModResult::Ok && sId == "mine" && IsInstalled(t.t, "mine") && !HasLeftovers(t));
+    CHECK_IS(ReadFile(GameDataDir(t.t, "mine") + "/Save/Hero.d2s"), "hero");
+}
+
+// A commit cut off after nMoved archives, with one of them damaged since, or cut short itself.
+void TestCommit() {
+    for (const int nMoved : {0, 1, 2}) {
+        for (const int nBad : {-1, 0, 1}) {
+            for (const bool bTidy : {false, true}) {
+                const std::string sFor = std::to_string(nMoved) + " " + std::to_string(nBad) + (bTidy ? " tidy" : " add");
+                Place t(true);
+                t.Leave("mine", "Mine", 2);
+                const auto aSaves = Contents(GameSaveDir(t.t, "mine"));
+                Find(t);
+                ModIni tIni;
+                tIni.sName = "Mine";
+                tIni.aArchives = {{kPatchFile, 3000}, {FindFile("d2exp"), 2500}};
+                tIni.sPatchSha = Sha(kPatch);
+                WriteFile(IncomingDir(t.t) + "/commit", "Id=mine\n" + ModIniText(tIni));
+                const char* const aszFiles[] = {"/Patch_D2.mpq", "/d2exp.mpq"};
+                for (int i = 0; i < nMoved; i++) {
+                    fs::rename(IncomingDir(t.t) + aszFiles[i], GameDataDir(t.t, "mine") + aszFiles[i]);
+                }
+                if (nBad >= 0) {
+                    WriteFile((nBad < nMoved ? GameDataDir(t.t, "mine") : IncomingDir(t.t)) + aszFiles[nBad], "damaged");
+                }
+                CHECK_FOR(LookAtIncoming(t.t) == Incoming::Adding && DropIncoming(t.t) == ModResult::NotThere, sFor);
+                CHECK_FOR(StartIncoming(t.t, SomeMod(false)) == ModResult::NotThere, sFor);
+                std::string sId;
+                if (bTidy) {
+                    TidyMods(t.t);
+                } else {
+                    CHECK_FOR(AddMod(t.t, "", &sId) == (nBad < 0 ? ModResult::Ok : ModResult::Damaged), sFor);
+                }
+                CHECK_FOR(Contents(GameSaveDir(t.t, "mine")) == aSaves, sFor);
+                if (nBad >= 0) {
+                    IncomingMod tMod;
+                    CHECK_FOR(LookAtIncoming(t.t, &tMod) == Incoming::Coming && tMod.sPatchSha.empty(), sFor);
+                    CHECK_FOR(ReadFile(IncomingDir(t.t) + aszFiles[1 - nBad]) == (nBad ? kPatch : kExp), sFor);
+                    CHECK_FOR(!fs::exists(IncomingDir(t.t) + aszFiles[nBad]) && !IsInstalled(t.t, "mine"), sFor);
+                    CHECK_FOR(!fs::exists(GameDataDir(t.t, "mine") + aszFiles[nBad]), sFor);
+                    Send(t, tMod.aFiles[static_cast<size_t>(nBad)].nFile, nBad ? kExp : kPatch, nBad ? -8 : 7);
+                    CHECK_FOR(FinishIncoming(t.t) == ModResult::Ok && AddMod(t.t, "mine", &sId) == ModResult::Ok, sFor);
+                    CHECK_FOR(sId == "mine", sFor);
+                }
+                CHECK_FOR(IsInstalled(t.t, "mine") && !HasLeftovers(t), sFor);
+                CHECK_FOR(Contents(GameSaveDir(t.t, "mine")) == aSaves, sFor);
+            }
+        }
+    }
+    // One that was cut short does not count: "Mod found" is offered again.
+    Place t(true);
+    Find(t);
+    WriteFile(IncomingDir(t.t) + "/commit", "Id=mine\nVersion=1\nName=Mi");
+    TidyMods(t.t);
+    std::string sId;
+    CHECK(LookAtIncoming(t.t) == Incoming::Found && AddMod(t.t, "Mine", &sId) == ModResult::Ok && sId == "mine");
+    // Removed while its adding was cut off: it does not come back.
+    Find(t);
+    ModIni tIni;
+    CHECK(ReadModIni(t.t, "mine", &tIni));
+    WriteFile(IncomingDir(t.t) + "/commit", "Id=mine\n" + ModIniText(tIni));
+    CHECK(RemoveMod(t.t, "mine"));
+    TidyMods(t.t);
+    CHECK_IS(Games(t), "+0 ");
+    CHECK(!HasLeftovers(t));
+}
+
+void TestTidy() {
+    for (const bool bOne : {false, true}) {
+        Place t(bOne);
+        Find(t);
+        for (const std::string& sHalf : {t.t.sDataDir, t.t.sSharedDir}) {
+            WriteFile(sHalf + "/Mods/.gone-x-1/Save/a", "x");
+            WriteFile(sHalf + "/Mods/unknown/a", "x");
+        }
+        const auto Age = [&](const std::string& sName, int nDays) {
+            struct timespec aTimes[2] = {};
+            aTimes[0].tv_sec = aTimes[1].tv_sec = time(nullptr) - nDays * 24 * 3600 - 60;
+            CHECK(utimensat(AT_FDCWD, (IncomingDir(t.t) + sName).c_str(), aTimes, 0) == 0);
+        };
+        for (const char* sz : {"", "/source", "/Patch_D2.mpq"}) {
+            Age(sz, 8);
+        }
+        Age("/d2exp.mpq", 6);
+        TidyMods(t.t);
+        CHECK(LookAtIncoming(t.t) == Incoming::Found && t.Tree().find(".gone-") == std::string::npos);
+        CHECK(fs::exists(t.t.sDataDir + "/Mods/unknown/a") && fs::exists(t.t.sSharedDir + "/Mods/unknown/a"));
+        Age("/d2exp.mpq", 8);
+        TidyMods(t.t);
+        CHECK(LookAtIncoming(t.t) == Incoming::None && !HasLeftovers(t));
+    }
+}
+
+// ---- cut off, and out of space, at every step ----
+
+int g_nStep, g_nFaultAt, g_nFaults;
+bool g_bCrash;
+
+int Fault() {
+    g_nStep++;
+    if (g_nFaultAt == 0 || g_nStep < g_nFaultAt || g_nStep >= g_nFaultAt + g_nFaults) {
+        return 0;
+    }
+    if (g_bCrash) {
+        _exit(9);
+    }
+    return ENOSPC;
+}
+
+// Runs Do on what Prepare makes, broken off at each step in turn: by a crash, by one refusal of the disk, and by a disk
+// that takes nothing from there on. Look gets the place right after it, and says whether all is well.
+void AtEachStep(const std::string& sFor, bool bOne, const std::function<void(const Place&)>& Prepare,
+                const std::function<void(const Place&)>& Run, const std::function<void(const Place&, const std::string&)>& Look) {
+    int nSteps = 0;
+    {
+        Place t(bOne);
+        Prepare(t);
+        g_nStep = g_nFaultAt = 0;
+        g_pfnModFault = Fault;
+        Run(t);
+        g_pfnModFault = nullptr;
+        nSteps = g_nStep;
+    }
+    CHECK_FOR(nSteps > 3, sFor);
+    for (int i = 1; i <= nSteps; i++) {
+        for (const int nHow : {0, 1, 100000}) {
+            const std::string sStep = sFor + (bOne ? ", one folder" : "") + ", step " + std::to_string(i) + ", how " + std::to_string(nHow);
+            Place t(bOne);
+            Prepare(t);
+            g_nStep = 0;
+            g_nFaultAt = i;
+            g_bCrash = nHow == 0;
+            g_nFaults = nHow == 0 ? 1 : nHow;
+            g_pfnModFault = Fault;
+            if (g_bCrash) {
+                fflush(stdout);
+                const pid_t nChild = fork();
+                if (nChild == 0) {
+                    Run(t);
+                    _exit(0);
+                }
+                int nStatus = 0;
+                CHECK_FOR(nChild > 0 && waitpid(nChild, &nStatus, 0) == nChild && WEXITSTATUS(nStatus) == 9, sStep);
+            } else {
+                Run(t);
+            }
+            g_pfnModFault = nullptr;
+            Look(t, sStep);
+        }
+    }
+}
+
+const std::map<std::string, std::string> kSaves = {{"Hero.d2s", "hero"}, {"Hero.key", "keys"}, {"Dir/Old.d2s", "old"}};
+
+void PutSaves(const Place& t, const std::string& sId) {
+    for (const auto& tSave : kSaves) {
+        WriteFile(GameSaveDir(t.t, sId) + "/" + tSave.first, tSave.second);
+    }
+}
+
+bool SavesAreWhole(const Place& t, const std::string& sId) {
+    return std::all_of(kSaves.begin(), kSaves.end(), [&](const auto& tSave) {
+        return ReadFile(GameSaveDir(t.t, sId) + "/" + tSave.first) == tSave.second;
+    });
+}
+
+void TestFaults() {
+    for (const bool bOne : {false, true}) {
+        // Added new, and taken over with characters and what is left of the old archives.
+        for (const bool bOver : {false, true}) {
+            const auto Prepare = [&](const Place& t) {
+                PutSaves(t, "");
+                if (bOver) {
+                    PutSaves(t, "mine");
+                    ModState tState;
+                    tState.sName = "Mine";
+                    CHECK(WriteModState(t.t, "mine", tState));
+                    WriteFile(GameDataDir(t.t, "mine") + "/patch_d2.mpq", kExp);
+                    WriteFile(GameDataDir(t.t, "mine") + "/d2sfx.mpq", kExp);
+                    WriteFile(GameDataDir(t.t, "mine") + "/mod.ini", "broken");
+                }
+                Find(t);
+            };
+            const auto Run = [](const Place& t) {
+                std::string sId;
+                AddMod(t.t, "Mine", &sId);
+            };
+            const auto Look = [&](const Place& t, const std::string& sStep) {
+                const auto Saves = [&] { return SavesAreWhole(t, "") && (!bOver || SavesAreWhole(t, "mine")); };
+                CHECK_FOR(Saves(), sStep);
+                const Incoming eIncoming = LookAtIncoming(t.t);
+                const bool bIn = IsInstalled(t.t, "mine");
+                CHECK_FOR(bIn || eIncoming == Incoming::Found || (bOne && eIncoming == Incoming::Adding), sStep);
+                CHECK_FOR(!bIn || eIncoming == Incoming::None || (bOne && eIncoming == Incoming::Adding), sStep);
+                const std::string sGames = Games(t);
+                CHECK_FOR(sGames == "+1 " || sGames == (bOver ? "+1 mine-1 " : "+1 mine-0 ") ||
+                              sGames == (bOver ? "+1 mine+1 " : "+1 mine+0 "), sStep + ": " + sGames);
+                TidyMods(t.t);
+                CHECK_FOR(Saves(), sStep);
+                std::string sId = "mine";
+                if (!IsInstalled(t.t, "mine")) {
+                    CHECK_FOR(LookAtIncoming(t.t) == Incoming::Found, sStep);
+                    CHECK_FOR(AddMod(t.t, "Mine", &sId) == ModResult::Ok, sStep);
+                }
+                // Cut off between the new half's folder and its state.ini, an empty folder keeps the id.
+                const bool bEmpty = !bOne && !bOver && sGames == "+1 " && sId == "mine-2";
+                CHECK_FOR((sId == "mine" || bEmpty) && IsInstalled(t.t, sId) && !fs::exists(IncomingDir(t.t)), sStep);
+                CHECK_FOR(ReadFile(GameDataDir(t.t, sId) + "/Patch_D2.mpq") == kPatch, sStep);
+                CHECK_FOR(ReadFile(GameDataDir(t.t, sId) + "/d2exp.mpq") == kExp, sStep);
+                CHECK_FOR(Saves() && Games(t) == "+1 " + sId + (bOver ? "+1 " : "+0 "), sStep);
+                CHECK_FOR(t.Tree().find(".gone-") == std::string::npos, sStep);
+            };
+            AtEachStep(bOver ? "take over" : "add", bOne, Prepare, Run, Look);
+        }
+
+        // Removed: whole with its characters, or its characters alone, or gone. Never the others.
+        const auto PrepareTwo = [&](const Place& t) {
+            Place& tHere = const_cast<Place&>(t);
+            for (const char* sz : {"mine", "other"}) {
+                tHere.Install(sz, sz);
+                PutSaves(t, sz);
+                ModState tState;
+                tState.sName = sz;
+                CHECK(WriteModState(t.t, sz, tState));
+            }
+            PutSaves(t, "");
+        };
+        AtEachStep("remove", bOne, PrepareTwo, [](const Place& t) { RemoveMod(t.t, "mine"); },
+                   [&](const Place& t, const std::string& sStep) {
+                       const std::string sGames = Games(t);
+                       const bool bHere = sGames != "+1 other+1 ";
+                       CHECK_FOR(!bHere || (SavesAreWhole(t, "mine") &&
+                                            (sGames == "+1 mine+1 other+1 " || (!bOne && sGames == "+1 mine-1 other+1 "))),
+                                 sStep + ": " + sGames);
+                       TidyMods(t.t);
+                       CHECK_FOR(Games(t) == sGames && SavesAreWhole(t, "") && SavesAreWhole(t, "other"), sStep);
+                       CHECK_FOR(!bHere || SavesAreWhole(t, "mine"), sStep);
+                       CHECK_FOR(!HasLeftovers(t) && IsInstalled(t.t, "other"), sStep);
+                       CHECK_FOR(RemoveMod(t.t, "mine") && Games(t) == "+1 other+1 ", sStep);
+                       CHECK_FOR(!fs::exists(GamePlayerDir(t.t, "mine")) && !fs::exists(GameDataDir(t.t, "mine")), sStep);
+                   });
+
+        // Another mod sent over one that was found.
+        AtEachStep("replace", bOne, Find, [](const Place& t) { StartIncoming(t.t, SomeMod(false)); },
+                   [&](const Place& t, const std::string& sStep) {
+                       IncomingMod tMod;
+                       const Incoming e = LookAtIncoming(t.t, &tMod);
+                       CHECK_FOR(e == Incoming::Found ? tMod.aFiles.size() == 2 : e == Incoming::None || tMod.aFiles.size() == 1,
+                                 sStep);
+                       TidyMods(t.t);
+                       CHECK_FOR(StartIncoming(t.t, SomeMod(false)) == ModResult::Ok, sStep);
+                       CHECK_FOR(LookAtIncoming(t.t) == Incoming::Coming, sStep);
+                   });
+
+        // A damaged archive while an adding is finished.
+        const auto PrepareBad = [&](const Place& t) {
+            PutSaves(t, "mine");
+            Find(t);
+            ModIni tIni;
+            tIni.sName = "Mine";
+            tIni.aArchives = {{kPatchFile, 3000}, {FindFile("d2exp"), 2500}};
+            tIni.sPatchSha = Sha(kPatch);
+            WriteFile(IncomingDir(t.t) + "/commit", "Id=mine\n" + ModIniText(tIni));
+            fs::create_directories(GameDataDir(t.t, "mine"));
+            fs::rename(IncomingDir(t.t) + "/Patch_D2.mpq", GameDataDir(t.t, "mine") + "/Patch_D2.mpq");
+            WriteFile(IncomingDir(t.t) + "/d2exp.mpq", "damaged");
+        };
+        AtEachStep("undo", bOne, PrepareBad, [](const Place& t) { TidyMods(t.t); },
+                   [&](const Place& t, const std::string& sStep) {
+                       CHECK_FOR(SavesAreWhole(t, "mine") && !IsInstalled(t.t, "mine"), sStep);
+                       TidyMods(t.t);
+                       CHECK_FOR(LookAtIncoming(t.t) == Incoming::Coming && SavesAreWhole(t, "mine"), sStep);
+                       CHECK_FOR(ReadFile(IncomingDir(t.t) + "/Patch_D2.mpq") == kPatch, sStep);
+                       Send(t, FindFile("d2exp"), kExp, -8);
+                       CHECK_FOR(FinishIncoming(t.t) == ModResult::Ok && LookAtIncoming(t.t) == Incoming::Found, sStep);
+                   });
+    }
+}
+
 void TestTails() {
     Place t;
     const int nFile = FindFile("d2exp");
@@ -698,6 +1206,12 @@ const struct {
     {"Limits", TestLimits},
     {"Judge", TestJudge},
     {"SetupIni", TestSetupIni},
+    {"Incoming", TestIncoming},
+    {"Add", TestAdd},
+    {"AddBesideSave", TestAddBesideSave},
+    {"Commit", TestCommit},
+    {"Tidy", TestTidy},
+    {"Faults", TestFaults},
     {"Tails", TestTails},
     {"TidyPart", TestTidyPart},
     {"Words", TestWords},
