@@ -47,8 +47,6 @@ const char* const kOldSuffix = ".d2pold";
 const char* const kClasses[] = {"Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin"};
 constexpr uint32_t kClassCount = 7;
 
-constexpr uint32_t kClassSkills = 30;
-
 bool IsLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
 
@@ -103,7 +101,7 @@ bool ReadSaveHeader(const std::string& sData, const std::string& sName, const Sa
         ptHeader->nClass = U8(sData, 0x28);
         ptHeader->nLevel = (int)U8(sData, 0x2B);
         // A character that never played is a header and no more.
-        bool bWhole = (nStatus & 1) ? sData.size() == 0x14F : U8(sData, 0x2A) == kClassSkills;
+        bool bWhole = (nStatus & 1) ? sData.size() == 0x14F : U8(sData, 0x2A) == tLimits.nClassSkills;
         if (!bWhole || !SkillsAreSafe(sData, tLimits)) {
             return false;
         }

@@ -385,14 +385,16 @@ void TestLimits() {
     tMod.nSkillCount = 700;
     tMod.nMaxLevel = 105;
     tMod.aMapCells = {{1600, 50, 14, 16}};
-    const std::string sNew = MakeD2s("Hero");
+    tMod.nClassSkills = 31;
+    const std::string sNew = Change(MakeD2s("Hero"), 0x2A, 31, 1);
     struct {
         std::string sWhat;
         std::string sInside, sOutside;
         std::string sMapInside, sMapOutside;
     } const aCases[] = {
         {"skill 614", Change(sNew, 0x38, 614, 2), Change(sNew, 0x38, 700, 2), "", ""},
-        {"level 105", MakeD2s("Hero", 1, 105), MakeD2s("Hero", 1, 106), "", ""},
+        {"level 105", Change(sNew, 0x2B, 105, 1), Change(sNew, 0x2B, 106, 1), "", ""},
+        {"31 skills in a class", sNew, MakeD2s("Hero"), "", ""},
         {"floor 1599", sNew, sNew, MakeCell(1599), MakeCell(1600)},
         {"town 49 in Lut Gholein", sNew, sNew, MakeCell(49, 27, 3, 1), MakeCell(50, 27, 3, 1)},
         {"town 13 in the Fortress", sNew, sNew, MakeCell(13, 77, 3, 2), MakeCell(14, 77, 3, 2)},
@@ -414,7 +416,7 @@ void TestLimits() {
         CHECK_FOR(Try(t.sInside, t.sMapInside, tMod) == ImportResult::Saved, t.sWhat);
     }
     Fresh();
-    WriteFile(g_sSaves + "/Hero.d2s", MakeD2s("Hero", 1, 105));
+    WriteFile(g_sSaves + "/Hero.d2s", Change(sNew, 0x2B, 105, 1));
     CHECK(ListCharacters(g_sSaves).empty() && ListCharacters(g_sSaves, tMod).size() == 1);
 }
 

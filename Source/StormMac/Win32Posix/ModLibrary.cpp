@@ -18,8 +18,12 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <set>
 
 namespace PhoneSetup {
+
+// For the test: asked before each change on the disk; an errno other than 0 makes that change fail.
+int (*g_pfnModFault)() = nullptr;
 
 namespace {
 
@@ -42,6 +46,148 @@ bool ReadSmallFile(const std::string& sPath, std::string* psText) {
     }
     close(nFd);
     return bOk;
+}
+
+bool MayChange() {
+    const int nError = g_pfnModFault ? g_pfnModFault() : 0;
+    if (nError != 0) {
+        errno = nError;
+    }
+    return nError == 0;
+}
+
+// Not every file system syncs a folder; one that does not has no better way either.
+void SyncFolder(const std::string& sDir) {
+    const int nFd = MayChange() ? open(sDir.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+    if (nFd >= 0) {
+        fsync(nFd);
+        close(nFd);
+    }
+}
+
+bool WriteAndSync(int nFd, const std::string& sText) {
+    for (size_t nAt = 0; nAt < sText.size();) {
+        const ssize_t n = MayChange() ? write(nFd, sText.data() + nAt, sText.size() - nAt) : -1;
+        if (n < 0 && errno == EINTR) {
+            continue;
+        }
+        if (n <= 0) {
+            return false;
+        }
+        nAt += static_cast<size_t>(n);
+    }
+    return MayChange() && fsync(nFd) == 0;
+}
+
+// By way of a second file, so that a break leaves the old one or the new one. False, with errno: the old one is there.
+bool WriteSmallFile(const std::string& sPath, const std::string& sText) {
+    const std::string sNew = sPath + ".new";
+    if (sText.size() > static_cast<size_t>(kMaxSmallFile)) {
+        errno = EFBIG;
+        return false;
+    }
+    unlink(sNew.c_str());
+    const int nFd = MayChange() ? open(sNew.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0644) : -1;
+    if (nFd < 0) {
+        return false;
+    }
+    bool bOk = WriteAndSync(nFd, sText);
+    int nError = errno;
+    close(nFd);
+    if (bOk) {
+        bOk = MayChange() && rename(sNew.c_str(), sPath.c_str()) == 0;
+        nError = errno;
+    }
+    if (!bOk) {
+        unlink(sNew.c_str());
+        errno = nError;
+        return false;
+    }
+    SyncFolder(sPath.substr(0, sPath.find_last_of('/')));
+    return true;
+}
+
+bool Exists(const std::string& sPath) {
+    struct stat tStat;
+    return lstat(sPath.c_str(), &tStat) == 0;
+}
+
+bool IsFolder(const std::string& sPath) {
+    struct stat tStat;
+    return stat(sPath.c_str(), &tStat) == 0 && S_ISDIR(tStat.st_mode);
+}
+
+std::vector<std::string> ListFolder(const std::string& sDir) {
+    std::vector<std::string> asNames;
+    if (DIR* pDir = opendir(sDir.c_str())) {
+        while (const dirent* pEntry = readdir(pDir)) {
+            if (strcmp(pEntry->d_name, ".") != 0 && strcmp(pEntry->d_name, "..") != 0) {
+                asNames.push_back(pEntry->d_name);
+            }
+        }
+        closedir(pDir);
+    }
+    std::sort(asNames.begin(), asNames.end());
+    return asNames;
+}
+
+std::string DataMods(const ModPlace& tPlace) { return tPlace.sDataDir + "/" + kModsFolder; }
+std::string SharedMods(const ModPlace& tPlace) { return tPlace.sSharedDir + "/" + kModsFolder; }
+
+bool SameText(const std::string& a, const std::string& b) {
+    return a.size() == b.size() && strcasecmp(a.c_str(), b.c_str()) == 0;
+}
+
+// The next character of UTF-8, or -1 for a byte that is none, which is passed over.
+int32_t NextLetter(const std::string& s, size_t* pnAt) {
+    const auto Byte = [&](size_t n) { return n < s.size() ? static_cast<uint8_t>(s[n]) : 0; };
+    const uint8_t nFirst = Byte((*pnAt)++);
+    const int nMore = nFirst < 0x80 ? 0 : nFirst >> 5 == 6 ? 1 : nFirst >> 4 == 14 ? 2 : nFirst >> 3 == 30 ? 3 : -1;
+    if (nMore <= 0) {
+        return nMore == 0 ? nFirst : -1;
+    }
+    int32_t nLetter = nFirst & (0x3F >> nMore);
+    for (int i = 0; i < nMore; i++) {
+        const uint8_t nByte = Byte(*pnAt + static_cast<size_t>(i));
+        if (nByte >> 6 != 2) {
+            return -1;
+        }
+        nLetter = nLetter << 6 | (nByte & 0x3F);
+    }
+    const int32_t nLeast = nMore == 1 ? 0x80 : nMore == 2 ? 0x800 : 0x10000;
+    if (nLetter < nLeast || nLetter > 0x10FFFF || (nLetter >= 0xD800 && nLetter < 0xE000)) {
+        return -1;
+    }
+    *pnAt += static_cast<size_t>(nMore);
+    return nLetter;
+}
+
+bool IsControl(int32_t nLetter) {
+    return nLetter < 0x20 || (nLetter >= 0x7F && nLetter < 0xA0) || nLetter == 0x2028 || nLetter == 0x2029;
+}
+
+std::string Trimmed(const std::string& s) {
+    const size_t nFirst = s.find_first_not_of(" \t\r\n");
+    return nFirst == std::string::npos ? "" : s.substr(nFirst, s.find_last_not_of(" \t\r\n") + 1 - nFirst);
+}
+
+// A name from outside, made into UTF-8 without control characters and at most nMax characters long. A byte that is no
+// UTF-8 is taken for Latin-1, as D2SE_SETUP.ini has it.
+std::string CleanName(const std::string& s, size_t nMax) {
+    std::string sOut;
+    size_t nCount = 0;
+    const std::string sIn = Trimmed(s);
+    for (size_t nAt = 0; nAt < sIn.size() && nCount < nMax; nCount++) {
+        const size_t nFrom = nAt;
+        const int32_t nLetter = NextLetter(sIn, &nAt);
+        const uint8_t nByte = static_cast<uint8_t>(sIn[nFrom]);
+        if (nLetter < 0 && nByte >= 0xA0) {
+            sOut += {static_cast<char>(0xC0 | nByte >> 6), static_cast<char>(0x80 | (nByte & 0x3F))};
+        } else {
+            sOut += IsControl(nLetter) ? " " : sIn.substr(nFrom, nAt - nFrom);
+        }
+    }
+    return Trimmed(sOut);
 }
 
 // The next line of the form "Key=value"; others are passed over. False at the end, and at a line that was cut off.
@@ -69,6 +215,30 @@ bool ParseSize(const std::string& s, int64_t* pn) {
     *pn = 0;
     for (const char c : s) {
         *pn = *pn * 10 + (c - '0');
+    }
+    return true;
+}
+
+// The game keeps skills and pictures in 15 bits.
+bool ParseLimit(const std::string& s, int64_t nLeast, int64_t* pn) {
+    int64_t n;
+    if (!ParseSize(s, &n) || n < nLeast || n > 0x7FFF) {
+        return false;
+    }
+    *pn = n;
+    return true;
+}
+
+bool ParseCells(const std::string& s, std::array<uint32_t, 4>* paCells) {
+    size_t nAt = 0;
+    for (size_t i = 0; i < 4; i++) {
+        const size_t nEnd = i < 3 ? s.find(',', nAt) : s.size();
+        int64_t n;
+        if (nEnd == std::string::npos || !ParseLimit(s.substr(nAt, nEnd - nAt), 0, &n)) {
+            return false;
+        }
+        (*paCells)[i] = static_cast<uint32_t>(n);
+        nAt = nEnd + 1;
     }
     return true;
 }
@@ -157,7 +327,144 @@ bool ReadModIni(const ModPlace& tPlace, const std::string& sId, ModIni* ptIni) {
     return IsModId(sId) && ReadSmallFile(GameDataDir(tPlace, sId) + "/mod.ini", &sText) && ParseModIni(sText, ptIni);
 }
 
+bool ReadModState(const ModPlace& tPlace, const std::string& sId, ModState* ptState) {
+    *ptState = ModState();
+    std::string sText, sKey, sValue;
+    if (!IsModId(sId) || !ReadSmallFile(GamePlayerDir(tPlace, sId) + "/state.ini", &sText)) {
+        return false;
+    }
+    ModState t;
+    bool bName = false, bStarting = false;
+    int64_t nSkills = 0, nLevel = 0, nClassSkills = 0;
+    bool bCells = false;
+    for (size_t nAt = 0; NextValue(sText, &nAt, &sKey, &sValue);) {
+        if (sKey == "Name") {
+            bName = true;
+            t.sName = sValue;
+        } else if (sKey == "Starting") {
+            bStarting = sValue == "0" || sValue == "1";
+            t.bStarting = sValue == "1";
+        } else if (sKey == "SkillCount") {
+            ParseLimit(sValue, 1, &nSkills);
+        } else if (sKey == "MapCells") {
+            bCells = ParseCells(sValue, &t.tLimits.aMapCells);
+        } else if (sKey == "MaxLevel") {
+            ParseLimit(sValue, 1, &nLevel);
+        } else if (sKey == "ClassSkills") {
+            ParseLimit(sValue, 1, &nClassSkills);
+        }
+    }
+    if (!bName || !bStarting) {
+        return false;
+    }
+    t.bHasLimits = nSkills > 0 && bCells && nLevel > 0 && nLevel <= 255 && nClassSkills > 0 && nClassSkills <= 255;
+    if (t.bHasLimits) {
+        t.tLimits.nSkillCount = static_cast<uint32_t>(nSkills);
+        t.tLimits.nMaxLevel = static_cast<int>(nLevel);
+        t.tLimits.nClassSkills = static_cast<uint32_t>(nClassSkills);
+    } else {
+        t.tLimits = SaveLimits();
+    }
+    *ptState = t;
+    return true;
+}
+
+bool WriteModState(const ModPlace& tPlace, const std::string& sId, const ModState& tState) {
+    if (!IsModId(sId) || tState.sName.find('\n') != std::string::npos) {
+        return false;
+    }
+    std::string s = "Name=" + tState.sName + "\nStarting=" + (tState.bStarting ? "1" : "0") + "\n";
+    if (tState.bHasLimits) {
+        const SaveLimits& t = tState.tLimits;
+        s += "SkillCount=" + std::to_string(t.nSkillCount) + "\nMapCells=" + std::to_string(t.aMapCells[0]) + "," +
+             std::to_string(t.aMapCells[1]) + "," + std::to_string(t.aMapCells[2]) + "," +
+             std::to_string(t.aMapCells[3]) + "\nMaxLevel=" + std::to_string(t.nMaxLevel) +
+             "\nClassSkills=" + std::to_string(t.nClassSkills) + "\n";
+    }
+    return WriteSmallFile(GamePlayerDir(tPlace, sId) + "/state.ini", s);
+}
+
+// The choice that games.ini names, or "".
+static std::string ReadPlayed(const ModPlace& tPlace) {
+    std::string sText, sKey, sValue, sLast;
+    if (ReadSmallFile(SharedMods(tPlace) + "/games.ini", &sText)) {
+        for (size_t nAt = 0; NextValue(sText, &nAt, &sKey, &sValue);) {
+            if (sKey == "Last") {
+                sLast = sValue == kDiablo2Choice || IsModId(sValue) ? sValue : "";
+            }
+        }
+    }
+    return sLast;
+}
+
+bool NotePlayed(const ModPlace& tPlace, const std::string& sId) {
+    if (!sId.empty() && !IsModId(sId)) {
+        return false;
+    }
+    const std::string sChoice = sId.empty() ? kDiablo2Choice : sId;
+    return !IsFolder(SharedMods(tPlace)) || ReadPlayed(tPlace) == sChoice ||
+           WriteSmallFile(SharedMods(tPlace) + "/games.ini", "Last=" + sChoice + "\n");
+}
+
 // ---- the list ----
+
+// The ids that have a folder in either half, in order.
+static std::set<std::string> ModFolders(const ModPlace& tPlace) {
+    std::set<std::string> asIds;
+    for (const std::string& sMods : {DataMods(tPlace), SharedMods(tPlace)}) {
+        for (const std::string& sName : ListFolder(sMods)) {
+            if (IsModId(sName) && IsFolder(sMods + "/" + sName)) {
+                asIds.insert(sName);
+            }
+        }
+    }
+    return asIds;
+}
+
+// The player's name for it; the id when no file has it any more.
+static std::string NameOf(const ModPlace& tPlace, const std::string& sId) {
+    ModIni tIni;
+    ModState tState;
+    if (ReadModIni(tPlace, sId, &tIni)) {
+        return tIni.sName;
+    }
+    return ReadModState(tPlace, sId, &tState) && !tState.sName.empty() ? tState.sName : sId;
+}
+
+std::vector<GameInfo> ListGames(const ModPlace& tPlace) {
+    const std::string sLast = ReadPlayed(tPlace);
+    GameInfo tDiablo;
+    tDiablo.sName = "Diablo II";
+    tDiablo.nCharacters = CountCharacters(GameSaveDir(tPlace, ""));
+    tDiablo.bPlayedLast = sLast == kDiablo2Choice;
+    std::vector<GameInfo> aGames = {tDiablo};
+    for (const std::string& sId : ModFolders(tPlace)) {
+        GameInfo t;
+        ModState tState;
+        ModIni tIni;
+        const bool bState = ReadModState(tPlace, sId, &tState);
+        t.sId = sId;
+        t.bInstalled = IsInstalled(tPlace, sId);
+        t.nCharacters = CountCharacters(GameSaveDir(tPlace, sId));
+        if (!t.bInstalled && !bState && t.nCharacters == 0) {
+            continue;
+        }
+        t.sName = NameOf(tPlace, sId);
+        if (t.bInstalled && ReadModIni(tPlace, sId, &tIni)) {
+            t.sPatchSha = tIni.sPatchSha;
+            for (const ModIni::Archive& tOne : tIni.aArchives) {
+                t.nBytes += tOne.nSize;
+            }
+        }
+        t.bStarting = tState.bStarting;
+        t.bPlayedLast = sLast == sId;
+        aGames.push_back(t);
+    }
+    std::stable_sort(aGames.begin() + 1, aGames.end(), [](const GameInfo& a, const GameInfo& b) {
+        return strcasecmp(a.sName.c_str(), b.sName.c_str()) < 0;
+    });
+    return aGames;
+}
 
 int CountCharacters(const std::string& sSaveDir) {
     int nCount = 0;
@@ -190,6 +497,52 @@ bool MayStart(const ModPlace& tPlace, const std::string& sChoice) {
                         [](const GameInfo& t) { return !t.sId.empty() && t.bInstalled; });
 }
 
+// ---- known patches and limits ----
+
+const KnownPatch* FindKnownPatch(const std::string& sSha) {
+    // skills.txt has 1038 rows and the row MaxLvl of experience.txt says 120; the map's pictures are the originals' own.
+    static const KnownPatch kKnown[] = {
+        {"5a9da6ea9aa0cf229a011407a1ece89f56652fb7079c4328ffb4e6b7696b1f9b",
+         "Median XL 2012",
+         {1038, {{1499, 40, 4, 6}}, 120, 30}},
+    };
+    for (const KnownPatch& t : kKnown) {
+        if (sSha == t.szSha) {
+            return &t;
+        }
+    }
+    return nullptr;
+}
+
+bool LimitsOf(const ModPlace& tPlace, const std::string& sId, SaveLimits* ptLimits) {
+    *ptLimits = SaveLimits();
+    if (sId.empty()) {
+        return true;
+    }
+    ModIni tIni;
+    if (ReadModIni(tPlace, sId, &tIni)) {
+        if (const KnownPatch* ptKnown = FindKnownPatch(tIni.sPatchSha)) {
+            *ptLimits = ptKnown->tLimits;
+            return true;
+        }
+    }
+    ModState tState;
+    if (!ReadModState(tPlace, sId, &tState) || !tState.bHasLimits) {
+        return false;
+    }
+    *ptLimits = tState.tLimits;
+    return true;
+}
+
+BackupLabel LabelOf(const ModPlace& tPlace, const std::string& sId) {
+    if (sId.empty()) {
+        return {kBackupApp, "Diablo II", ""};
+    }
+    ModIni tIni;
+    ReadModIni(tPlace, sId, &tIni);
+    return {kBackupApp, NameOf(tPlace, sId), tIni.sPatchSha};
+}
+
 OriginalsHere LookAtOriginals(const std::string& sDataDir) {
     OriginalsHere aHere;
     for (int i = 0; i < kFileCount; i++) {
@@ -199,32 +552,60 @@ OriginalsHere LookAtOriginals(const std::string& sDataDir) {
     return aHere;
 }
 
-// ---- stubs, W1's to fill ---- with them there are no mods, none can be added, and nothing is written
+// ---- the name ----
 
-bool ReadModState(const ModPlace& /*tPlace*/, const std::string& /*sId*/, ModState* ptState) {
-    *ptState = ModState();
-    return false;
+ModName CheckModName(const ModPlace& tPlace, const std::string& sName) {
+    const std::string sTrimmed = Trimmed(sName);
+    size_t nCount = 0;
+    if (sTrimmed.empty()) {
+        return ModName::Empty;
+    }
+    for (size_t nAt = 0; nAt < sTrimmed.size(); nCount++) {
+        if (IsControl(NextLetter(sTrimmed, &nAt))) {
+            return ModName::BadLetter;
+        }
+    }
+    if (nCount > kMaxModName) {
+        return ModName::TooLong;
+    }
+    for (const std::string& sId : ModFolders(tPlace)) {
+        if (SameText(NameOf(tPlace, sId), sTrimmed) && IsInstalled(tPlace, sId)) {
+            return ModName::Taken;
+        }
+    }
+    return ModName::Ok;
 }
 
-bool WriteModState(const ModPlace& /*tPlace*/, const std::string& /*sId*/, const ModState& /*tState*/) { return false; }
-
-bool NotePlayed(const ModPlace& /*tPlace*/, const std::string& /*sId*/) { return true; }
-
-std::vector<GameInfo> ListGames(const ModPlace& tPlace) {
-    GameInfo tDiablo;
-    tDiablo.sName = "Diablo II";
-    tDiablo.nCharacters = CountCharacters(GameSaveDir(tPlace, ""));
-    return {tDiablo};
+std::string SuggestModName(const IncomingMod& tMod) {
+    const KnownPatch* ptKnown = FindKnownPatch(tMod.sPatchSha);
+    const std::string sName = CleanName(ptKnown ? ptKnown->szName : tMod.tNotes.sName, kMaxModName);
+    return sName.empty() ? "My mod" : sName;
 }
 
-const KnownPatch* FindKnownPatch(const std::string& /*sSha*/) { return nullptr; }
-
-bool LimitsOf(const ModPlace& /*tPlace*/, const std::string& sId, SaveLimits* ptLimits) {
-    *ptLimits = SaveLimits();
-    return sId.empty();
+std::string MakeModId(const ModPlace& tPlace, const std::string& sName) {
+    std::string sBase;
+    for (const char c : sName) {
+        const char cLow = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+        if ((cLow >= 'a' && cLow <= 'z') || (cLow >= '0' && cLow <= '9')) {
+            sBase += cLow;
+        } else if (!sBase.empty() && sBase.back() != '-') {
+            sBase += '-';
+        }
+    }
+    const auto Cut = [&](size_t nMax) {
+        std::string s = sBase.substr(0, nMax);
+        s.resize(s.find_last_not_of('-') + 1);
+        return s.empty() ? std::string("mod") : s;
+    };
+    std::string sId = Cut(kMaxModId);
+    for (int i = 2; Exists(DataMods(tPlace) + "/" + sId) || Exists(SharedMods(tPlace) + "/" + sId); i++) {
+        const std::string sEnd = "-" + std::to_string(i);
+        sId = Cut(kMaxModId - sEnd.size()) + sEnd;
+    }
+    return sId;
 }
 
-BackupLabel LabelOf(const ModPlace& /*tPlace*/, const std::string& /*sId*/) { return {kBackupApp, "Diablo II", ""}; }
+// ---- stubs, W1's to fill ---- with them no mod can be added
 
 ModVerdict JudgeMod(const ModSource& /*tSource*/, const std::vector<int>& /*aSame*/, const OriginalsHere& /*aHere*/) {
     return ModVerdict();
@@ -237,14 +618,6 @@ ModResult StartIncoming(const ModPlace& /*tPlace*/, const IncomingMod& /*tMod*/)
 ModResult FinishIncoming(const ModPlace& /*tPlace*/) { return ModResult::NotThere; }
 
 ModResult DropIncoming(const ModPlace& /*tPlace*/) { return ModResult::NotThere; }
-
-ModName CheckModName(const ModPlace& /*tPlace*/, const std::string& sName) {
-    return sName.empty() ? ModName::Empty : ModName::Ok;
-}
-
-std::string SuggestModName(const IncomingMod& tMod) { return tMod.tNotes.sName.empty() ? "My mod" : tMod.tNotes.sName; }
-
-std::string MakeModId(const ModPlace& /*tPlace*/, const std::string& /*sName*/) { return "mod"; }
 
 ModResult AddMod(const ModPlace& /*tPlace*/, const std::string& /*sName*/, std::string* /*psId*/) {
     return ModResult::NotThere;
