@@ -2,7 +2,7 @@
 // that was refused, and what a mod's state.ini and moved.ini record (ModLibrary.h). For D2Launch, D2Client and D2Game,
 // so with no header of the host's in it.
 //
-// Every call but NoteLoading is for the game's main thread. All of them return at once and none fails: what can't be
+// Every call but NoteNew and NoteLoading is for the game's main thread. All of them return at once and none fails: what can't be
 // written is left out. The Note calls that write do so for a mod alone (ModId() is not empty); Diablo II's own start
 // touches no file of a mod, NotePlayed's games.ini excepted.
 #pragma once
@@ -43,9 +43,11 @@ void NoteLimits(uint32_t nSkillCount, const uint32_t (&anMapCells)[4], int nMaxL
 
 // ---- characters from the separate app ----
 
+// From where the menu writes a new character's .d2s, before it does: writes at once that no other one of this name was
+// opened (ForgetOpened). szName: without the ending.
+void NoteNew(const char* szName, const void* pData, size_t nSize);
 // From where the game reads a character's .d2s, before anything can save it; from any thread. Keeps the name and the
-// CRC-32 of these bytes for NoteOpened. szName: without the ending. For a character that never played it writes at once
-// that no other one of this name was opened (ForgetOpened).
+// CRC-32 of these bytes for NoteOpened. A character that never played goes through NoteNew too.
 void NoteLoading(const char* szName, const void* pData, size_t nSize);
 // From the first live frame in the world, Input::Frame: writes Opened=1 for what NoteLoading kept (MarkOpened), once
 // for each loading.

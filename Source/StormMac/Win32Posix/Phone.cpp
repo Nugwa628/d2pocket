@@ -200,22 +200,28 @@ void NoteLimits(uint32_t nSkillCount, const uint32_t (&anMapCells)[4], int nMaxL
     WriteState(tState);
 }
 
+void NoteNew(const char* szName, const void* pData, size_t nSize) {
+    if (Win32Posix::ModId().empty()) {
+        return;
+    }
+    Moved& tMoved = TheMoved();
+    const std::lock_guard<std::mutex> tGuard(tMoved.tLock);
+    tMoved.aForget[szName] = PhoneSetup::Crc32(0, pData, nSize);
+    WriteForgotten(tMoved);
+}
+
 void NoteLoading(const char* szName, const void* pData, size_t nSize) {
     if (Win32Posix::ModId().empty()) {
         return;
     }
-    const uint32_t nCrc = PhoneSetup::Crc32(0, pData, nSize);
     // Now, before its first save: from then on nothing tells it from the one that was brought over.
     if (IsNew(pData, nSize)) {
-        Moved& tMoved = TheMoved();
-        const std::lock_guard<std::mutex> tGuard(tMoved.tLock);
-        tMoved.aForget[szName] = nCrc;
-        WriteForgotten(tMoved);
+        NoteNew(szName, pData, nSize);
     }
     Loading& tLoading = TheLoading();
     const std::lock_guard<std::mutex> tGuard(tLoading.tLock);
     tLoading.sName = szName;
-    tLoading.nCrc = nCrc;
+    tLoading.nCrc = PhoneSetup::Crc32(0, pData, nSize);
     tLoading.bWaits = true;
 }
 

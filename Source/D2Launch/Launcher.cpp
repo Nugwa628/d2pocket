@@ -18,6 +18,9 @@
 #include "Source/D2gfx/Src/D2GFX.h"
 #endif
 #include "Source/D2Win/D2WinScrollbar.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/StormMac/Win32Posix/Phone.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -714,6 +717,7 @@ uint32_t __fastcall WriteSaveFileToD2s(char * szCharacterName) {
     sprintf(szFullFilePath, "%s%s.d2s", szSavePathBuffer, szCharacterName);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     SAVEFILE.dwChecksum = Fog::Save::CalcChecksum((uint8_t*)&SAVEFILE, 0x14f);
+    Phone::NoteNew(szCharacterName, &SAVEFILE, 0x14f);
     return Win32Posix_ReplaceFile(szFullFilePath, &SAVEFILE, 0x14f);
 #else
     HANDLE hFile = Fog::Source::SFile::CreateFileAThunk(szFullFilePath, 0x40000000, 0, (LPSECURITY_ATTRIBUTES)0x0, 2, 0x8000000, (HANDLE)0x0);

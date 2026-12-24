@@ -196,6 +196,10 @@ int NotesChild() {
     CHECK(!IsOpened());
     Phone::NoteOpened();
     CHECK(!IsOpened());
+    // Made in the menu and never read by this game, as for a game of somebody else's: noted before it is written.
+    Put(true);
+    Phone::NoteNew("hero", sNew.data(), sNew.size());
+    CHECK(!IsOpened());
     // moved.ini can't be written: it goes.
     Put(true);
     mkdir((sFile + ".new").c_str(), 0755);
@@ -210,6 +214,11 @@ int NotesChild() {
     chmod(sHome.c_str(), 0755);
     Phone::NoteMenu();
     CHECK(!IsOpened());
+    Put(true);
+    mkdir((sFile + ".new").c_str(), 0755);
+    Phone::NoteNew("Hero", sNew.data(), sNew.size());
+    CHECK(access(sFile.c_str(), F_OK) != 0);
+    rmdir((sFile + ".new").c_str());
     // One that came over before it was ever played.
     CHECK(MergeMoved(tPlace, "median", {{"Hero", Crc32(0, sNew.data(), sNew.size()), false, MovedHow::Brought}}));
     Load(sNew);
