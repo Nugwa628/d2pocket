@@ -233,7 +233,18 @@ final class FolderJob {
 
     /** False when there may be more in the folder than was seen, or its patch is not the game's own. */
     boolean canFolderGo() {
-        return mSureOfAll && mElsewhere.isEmpty() && !mForeignPatch && mKeptPatch.isEmpty();
+        return mSureOfAll && mElsewhere.isEmpty() && !mForeignPatch && mKeptPatch.isEmpty() && mSource.isOnStorage();
+    }
+
+    /** The name of the folder the game files lie in: the chosen one, or one in it. */
+    String gameFolder() {
+        for (int file : mFiles) {
+            String dir = file < 0 ? "" : mEntries.get(file).dir;
+            if (!dir.isEmpty()) {
+                return dir.substring(dir.lastIndexOf('/') + 1);
+            }
+        }
+        return mFolder;
     }
 
     // ---- what the player says ----

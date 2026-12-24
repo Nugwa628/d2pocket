@@ -314,7 +314,7 @@ public class SetupActivity extends Activity {
     /** Draws the page anew though its words are the same. */
     private void showAgain() {
         mShown = "";
-        if (mPage == Page.FOLDER || mStatus != null) {
+        if (mPage == Page.FOLDER || mStatus != null || PhoneSetup.isStopping()) {
             showStatus();
         } else {
             showGameIsOpen();

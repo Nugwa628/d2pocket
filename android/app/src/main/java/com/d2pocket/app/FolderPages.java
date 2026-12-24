@@ -320,7 +320,7 @@ final class FolderPages {
         mScreen.end();
     }
 
-    /** That the folder can go, but only when nothing in it would be lost. */
+    /** That the files can go, but only when nothing would be lost. Never the folder: it can hold other things. */
     private String lastHint(FolderJob job, PhoneSetup.FolderStatus status) {
         List<String> left = new ArrayList<>(job.leftBehind());
         if (status.videoBytes > 0) {
@@ -330,7 +330,7 @@ final class FolderPages {
             return mScreen.getString(R.string.folder_only_there, String.join(", ", left));
         }
         boolean canGo = job.canFolderGo() && status.folderBytes > 0;
-        return canGo ? mScreen.getString(R.string.folder_delete_hint, size(status.folderBytes)) : "";
+        return canGo ? mScreen.getString(R.string.folder_delete_hint, job.gameFolder(), size(status.folderBytes)) : "";
     }
 
     private static int wordsFor(FolderJob.Outcome outcome) {

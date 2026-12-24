@@ -75,6 +75,11 @@ final class FolderSource {
         return PHONE_STORAGE.equals(tree.getAuthority()) && isIn(id, ANDROID_FOLDER + "/data/" + packageName);
     }
 
+    /** On the phone, a card or a stick. Another app's folder could be this app's own in disguise. */
+    boolean isOnStorage() {
+        return PHONE_STORAGE.equals(mTree.getAuthority());
+    }
+
     private static boolean isIn(String id, String folder) {
         return id.regionMatches(true, 0, folder, 0, folder.length())
                 && (id.length() == folder.length() || id.charAt(folder.length()) == '/');
@@ -104,7 +109,7 @@ final class FolderSource {
         int left = MAX_ENTRIES;
         while (!folders.isEmpty()) {
             Entry folder = folders.remove();
-            if (PHONE_STORAGE.equals(mTree.getAuthority()) && isIn(folder.id, ANDROID_FOLDER)) {
+            if (isOnStorage() && isIn(folder.id, ANDROID_FOLDER)) {
                 listing.cut = true;
                 continue;
             }
@@ -140,6 +145,7 @@ final class FolderSource {
     private void readFolder(Entry folder, List<Entry> subfolders, List<Entry> files, CancellationSignal signal)
             throws IOException {
         Uri uri = DocumentsContract.buildChildDocumentsUriUsingTree(mTree, folder.id);
+        boolean waited = false;  // after one that never answered, the next still gets a wait of its own
         while (true) {
             try (Cursor cursor = mResolver.query(uri, COLUMNS, null, null, null, signal)) {
                 if (cursor == null) {
@@ -151,10 +157,11 @@ final class FolderSource {
                 }
                 if (extras.getBoolean(DocumentsContract.EXTRA_LOADING)) {
                     // For the chosen folder itself the player decides how long to wait.
-                    if (folder.depth > 0 && SystemClock.elapsedRealtime() - mLastAnswer > GIVE_UP_MS) {
+                    if (folder.depth > 0 && waited && SystemClock.elapsedRealtime() - mLastAnswer > GIVE_UP_MS) {
                         throw new IOException("still loading");
                     }
                     waitForNews(cursor, signal);
+                    waited = true;
                     continue;
                 }
                 while (cursor.moveToNext()) {
