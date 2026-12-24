@@ -62,7 +62,7 @@ public:
     };
     // WRITES: one that is here with the same bytes counts as brought over, and gets its line. Looks at the phone anew.
     std::vector<Character> Look();
-    // The all-clear: only for an answer to "Check again", from a zip read just now, and what Look says of it.
+    // The all-clear: only for an answer to "Check old app", from a zip read just now, and what Look says of it.
     static bool MayGo(const std::vector<Character>& aCharacters);
 
     enum class Brought {

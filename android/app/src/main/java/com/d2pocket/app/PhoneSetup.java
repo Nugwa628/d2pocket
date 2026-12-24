@@ -124,18 +124,38 @@ final class PhoneSetup {
         String text;  // what went wrong
     }
 
-    /** A line of moved.ini: a character from the separate app. */
-    static final class Moved {
-        static final String BROUGHT = "brought";
-        static final String WITHOUT_MAP = "withoutmap";
-        static final String KEPT_BACK = "keptback";
-        static final String REFUSED = "refused";
-
-        String name;
-        long crc;        // of the .d2s in the other app
-        boolean opened;  // it was in the world here
-        String how;
+    /** What moved.ini says of a mod that characters of the separate app can belong to. */
+    static final class MoveSummary {
+        String id;
+        int moved;      // 0: nothing was ever brought over
+        int opened;     // of these; nothing here is enough for the all-clear
+        List<String> toOpen = new ArrayList<>();
     }
+
+    /** A character of the separate app. */
+    static final class MoveCharacter {
+        String name;
+        String state;     // CharacterMove::State: "works", "notopened", ...
+        boolean mapLost;
+        boolean offered;  // it can be brought over
+        long savedThere;  // seconds since 1970; 0: not known, or there is none
+        long savedHere;
+    }
+
+    static final class MoveLook {
+        boolean mayGo;  // the all-clear
+        List<MoveCharacter> characters = new ArrayList<>();
+    }
+
+    static final String MOVE_OK = "ok";
+    static final String MOVE_BROKEN = "broken";
+    static final String MOVE_OTHER_PATCH = "otherpatch";
+    static final String MOVE_NO_CHARACTERS = "nocharacters";
+    static final String MOVE_WHOLE = "whole";
+    static final String MOVE_WITHOUT_MAP = "withoutmap";
+    static final String MOVE_EXISTS = "exists";
+    static final String MOVE_REFUSED = "refused";
+    static final String MOVE_NO_SPACE = "nospace";
 
     private enum Server { OFF, RUNNING, STOPPING }
 
@@ -441,49 +461,72 @@ final class PhoneSetup {
      */
     static native long[] backUp(String dataDir, String sharedDir, String id, int fd);
 
-    // ---- characters from the separate app, into an installed mod; workers ----
+    // ---- characters from the separate app, into an installed mod ----
+    // Workers, one at a time, with the server and any folder job stopped before.
 
-    /** folderImport without a folder job: the same words, without "stale", and "playfirst" before the mod was played. */
-    static native String modImport(String dataDir, String sharedDir, String id, String name, String[] types,
-            byte[][] data, boolean replace);
-
-    static List<Moved> modMoved(String dataDir, String sharedDir, String id) {
-        List<Moved> moved = new ArrayList<>();
+    /** Of each installed mod that they can belong to. */
+    static List<MoveSummary> moveSummaries(String dataDir, String sharedDir) {
+        List<MoveSummary> all = new ArrayList<>();
         try {
-            JSONArray json = new JSONArray(text(modMovedJson(dataDir, sharedDir, id)));
+            JSONArray json = new JSONArray(text(moveSummariesJson(dataDir, sharedDir)));
             for (int i = 0; i < json.length(); i++) {
-                Moved one = new Moved();
-                one.name = json.getJSONObject(i).getString("name");
-                one.crc = json.getJSONObject(i).getLong("crc");
-                one.opened = json.getJSONObject(i).getBoolean("opened");
-                one.how = json.getJSONObject(i).getString("how");
-                moved.add(one);
+                MoveSummary one = new MoveSummary();
+                one.id = json.getJSONObject(i).getString("id");
+                one.moved = json.getJSONObject(i).getInt("moved");
+                one.opened = json.getJSONObject(i).getInt("opened");
+                JSONArray names = json.getJSONObject(i).getJSONArray("toOpen");
+                for (int k = 0; k < names.length(); k++) {
+                    one.toOpen.add(names.getString(k));
+                }
+                all.add(one);
             }
-            return moved;
+            return all;
         } catch (JSONException e) {
             throw new IllegalStateException(e);
         }
     }
 
-    private static native byte[] modMovedJson(String dataDir, String sharedDir, String id);
+    private static native byte[] moveSummariesJson(String dataDir, String sharedDir);
 
-    /** Writes these lines over those of the same names and keeps the others. False: moved.ini is as it was. */
-    static boolean modMergeMoved(String dataDir, String sharedDir, String id, List<Moved> moved) {
-        String[] names = new String[moved.size()];
-        long[] crcs = new long[moved.size()];
-        boolean[] opened = new boolean[moved.size()];
-        String[] how = new String[moved.size()];
-        for (int i = 0; i < names.length; i++) {
-            names[i] = moved.get(i).name;
-            crcs[i] = moved.get(i).crc;
-            opened[i] = moved.get(i).opened;
-            how[i] = moved.get(i).how;
+    /**
+     * Takes in the zip that the app of this package handed over: MOVE_OK, or why not, and then there is none. The calls
+     * below are for what was taken in last, until moveEnd. fd stays the caller's to close.
+     */
+    static native String moveRead(String dataDir, String sharedDir, String id, String app, int fd);
+
+    static MoveLook moveLook() {
+        try {
+            JSONObject json = new JSONObject(text(moveLookJson()));
+            MoveLook look = new MoveLook();
+            look.mayGo = json.getBoolean("mayGo");
+            JSONArray all = json.getJSONArray("characters");
+            for (int i = 0; i < all.length(); i++) {
+                JSONObject from = all.getJSONObject(i);
+                MoveCharacter one = new MoveCharacter();
+                one.name = from.getString("name");
+                one.state = from.getString("state");
+                one.mapLost = from.getBoolean("mapLost");
+                one.offered = from.getBoolean("offered");
+                one.savedThere = from.getLong("savedThere");
+                one.savedHere = from.getLong("savedHere");
+                look.characters.add(one);
+            }
+            return look;
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
         }
-        return modMergeMoved(dataDir, sharedDir, id, names, crcs, opened, how);
     }
 
-    private static native boolean modMergeMoved(String dataDir, String sharedDir, String id, String[] names,
-            long[] crcs, boolean[] opened, String[] how);
+    private static native byte[] moveLookJson();
+
+    /** MOVE_WHOLE or another word; after MOVE_EXISTS it comes again with replace, or moveKeep. */
+    static native String moveBring(String name, boolean replace);
+
+    /** False: it could not be noted. */
+    static native boolean moveKeep(String name);
+
+    /** Not a worker's: lets go of the zip. */
+    static native void moveEnd();
 
     private static String text(byte[] utf8) {
         return new String(utf8, StandardCharsets.UTF_8);

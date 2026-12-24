@@ -18,6 +18,7 @@
 
 #include <algorithm>
 
+#include "Source/StormMac/Win32Posix/CharacterMove.h"
 #include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupFolder.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
@@ -37,6 +38,12 @@ Server& TheServer() {
 FolderCopy& TheFolder() {
     static FolderCopy* s_pFolder = new FolderCopy;
     return *s_pFolder;
+}
+
+// Never destroyed: a worker can still be bringing one over when the process exits.
+CharacterMove& TheMove() {
+    static CharacterMove* s_pMove = new CharacterMove;
+    return *s_pMove;
 }
 
 // Not by GetStringUTFChars: Java's own form of UTF-8 writes some characters of file names in another way.
@@ -165,8 +172,45 @@ const char* StateName(Incoming eIncoming) {
     return "none";
 }
 
-// By MovedHow.
-const char* const kHowNames[] = {"brought", "withoutmap", "keptback", "refused"};
+const char* ResultName(CharacterMove::ReadResult eResult) {
+    switch (eResult) {
+    case CharacterMove::ReadResult::Ok: return "ok";
+    case CharacterMove::ReadResult::Broken: return "broken";
+    case CharacterMove::ReadResult::TooLarge: return "toolarge";
+    case CharacterMove::ReadResult::OtherPatch: return "otherpatch";
+    case CharacterMove::ReadResult::NoCharacters: return "nocharacters";
+    case CharacterMove::ReadResult::NotThere: return "notthere";
+    }
+    return "broken";
+}
+
+const char* ResultName(CharacterMove::Brought eBrought) {
+    switch (eBrought) {
+    case CharacterMove::Brought::Whole: return "whole";
+    case CharacterMove::Brought::WithoutMap: return "withoutmap";
+    case CharacterMove::Brought::Exists: return "exists";
+    case CharacterMove::Brought::Refused: return "refused";
+    case CharacterMove::Brought::NoSpace: return "nospace";
+    case CharacterMove::Brought::Failed: return "failed";
+    }
+    return "failed";
+}
+
+const char* StateName(CharacterMove::State eState) {
+    switch (eState) {
+    case CharacterMove::State::Works: return "works";
+    case CharacterMove::State::NotOpened: return "notopened";
+    case CharacterMove::State::KeptBack: return "keptback";
+    case CharacterMove::State::Refused: return "refused";
+    case CharacterMove::State::NotHere: return "nothere";
+    case CharacterMove::State::Another: return "another";
+    case CharacterMove::State::Older: return "older";
+    case CharacterMove::State::Unreadable: return "unreadable";
+    case CharacterMove::State::PlayedThere: return "playedthere";
+    case CharacterMove::State::New: return "new";
+    }
+    return "new";
+}
 
 const char* Bool(bool b) { return b ? "true" : "false"; }
 
@@ -547,59 +591,60 @@ JNIEXPORT jlongArray JNICALL Java_com_d2pocket_app_PhoneSetup_backUp(JNIEnv* pEn
 
 // ---- characters from the separate app ----
 
-JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_modImport(JNIEnv* pEnv, jclass, jstring sDataDir,
-                                                                    jstring sSharedDir, jstring sId, jstring sName,
-                                                                    jobjectArray aTypes, jobjectArray aData,
-                                                                    jboolean bReplace) {
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_moveSummariesJson(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                               jstring sSharedDir) {
     const ModPlace tPlace = ToPlace(pEnv, sDataDir, sSharedDir);
-    const std::string sMod = ToString(pEnv, sId);
-    SaveLimits tLimits;
-    if (!IsInstalled(tPlace, sMod)) {
-        return pEnv->NewStringUTF("failed");
-    }
-    if (!LimitsOf(tPlace, sMod, &tLimits)) {
-        return pEnv->NewStringUTF("playfirst");
-    }
-    const std::vector<SaveFile> aFiles = ToSaveFiles(pEnv, aTypes, aData);
-    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
-    return pEnv->NewStringUTF(ResultName(ImportCharacter(GameSaveDir(tPlace, sMod), GameBackupDir(tPlace, sMod),
-                                                         ToString(pEnv, sName), aFiles, bReplace, tLimits)));
-}
-
-JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modMovedJson(JNIEnv* pEnv, jclass, jstring sDataDir,
-                                                                          jstring sSharedDir, jstring sId) {
     std::string s;
-    for (const MovedCharacter& t : ReadMoved(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId))) {
-        s += (s.empty() ? "" : ",") + ("{\"name\":" + Quote(t.sName)) + ",\"crc\":" + std::to_string(t.nCrc) +
-             ",\"opened\":" + Bool(t.bOpened) + ",\"how\":\"" + kHowNames[(int)t.eHow] + "\"}";
+    for (const GameInfo& tGame : ListGames(tPlace)) {
+        if (!TakesSeparateApp(tGame)) {
+            continue;
+        }
+        const MovedSummary t = SummaryOf(tPlace, tGame.sId);
+        std::string sNames;
+        for (const std::string& sName : t.asToOpen) {
+            sNames += (sNames.empty() ? "" : ",") + Quote(sName);
+        }
+        s += (s.empty() ? "" : ",") + ("{\"id\":" + Quote(tGame.sId)) + ",\"moved\":" + std::to_string(t.nMoved) +
+             ",\"opened\":" + std::to_string(t.nOpened) + ",\"toOpen\":[" + sNames + "]}";
     }
     return ToBytes(pEnv, "[" + s + "]");
 }
 
-JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_modMergeMoved(JNIEnv* pEnv, jclass, jstring sDataDir,
-                                                                         jstring sSharedDir, jstring sId,
-                                                                         jobjectArray asNames, jlongArray aCrcs,
-                                                                         jbooleanArray abOpened,
-                                                                         jobjectArray asHow) {
-    const jsize nCount = std::min({pEnv->GetArrayLength(asNames), pEnv->GetArrayLength(aCrcs),
-                                   pEnv->GetArrayLength(abOpened), pEnv->GetArrayLength(asHow)});
-    std::vector<jlong> anCrcs((size_t)nCount);
-    std::vector<jboolean> aOpened((size_t)nCount);
-    pEnv->GetLongArrayRegion(aCrcs, 0, nCount, anCrcs.data());
-    pEnv->GetBooleanArrayRegion(abOpened, 0, nCount, aOpened.data());
-    std::vector<MovedCharacter> aMoved;
-    for (jsize i = 0; i < nCount; i++) {
-        const std::string sHow = ItemString(pEnv, asHow, i);
-        const auto pHow = std::find(std::begin(kHowNames), std::end(kHowNames), sHow);
-        if (pHow == std::end(kHowNames)) {
-            return false;
-        }
-        aMoved.push_back({ItemString(pEnv, asNames, i), (uint32_t)anCrcs[(size_t)i], aOpened[(size_t)i] != 0,
-                          (MovedHow)(pHow - std::begin(kHowNames))});
-    }
-    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
-    return MergeMoved(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId), aMoved);
+JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_moveRead(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                   jstring sSharedDir, jstring sId, jstring sApp,
+                                                                   jint nFd) {
+    return pEnv->NewStringUTF(ResultName(TheMove().Read(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId),
+                                                        ToString(pEnv, sApp), nFd)));
 }
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_moveLookJson(JNIEnv* pEnv, jclass) {
+    std::vector<CharacterMove::Character> aCharacters;
+    {
+        const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+        aCharacters = TheMove().Look();
+    }
+    std::string s;
+    for (const CharacterMove::Character& t : aCharacters) {
+        s += (s.empty() ? "" : ",") + ("{\"name\":" + Quote(t.sName)) + ",\"state\":\"" + StateName(t.eState) +
+             "\",\"mapLost\":" + Bool(t.bMapLost) + ",\"offered\":" + Bool(t.IsOffered()) +
+             ",\"savedThere\":" + std::to_string(t.nSavedThere) + ",\"savedHere\":" + std::to_string(t.nSavedHere) + "}";
+    }
+    return ToBytes(pEnv, std::string("{\"mayGo\":") + Bool(CharacterMove::MayGo(aCharacters)) + ",\"characters\":[" + s +
+                             "]}");
+}
+
+JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_moveBring(JNIEnv* pEnv, jclass, jstring sName,
+                                                                    jboolean bReplace) {
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    return pEnv->NewStringUTF(ResultName(TheMove().Bring(ToString(pEnv, sName), bReplace)));
+}
+
+JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_moveKeep(JNIEnv* pEnv, jclass, jstring sName) {
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    return TheMove().Keep(ToString(pEnv, sName));
+}
+
+JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_moveEnd(JNIEnv*, jclass) { TheMove() = CharacterMove(); }
 
 }  // extern "C"
 

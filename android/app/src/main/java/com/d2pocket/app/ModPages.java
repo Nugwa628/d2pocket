@@ -2,6 +2,7 @@ package com.d2pocket.app;
 
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.res.Resources;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -16,6 +17,7 @@ import android.text.Spanned;
 import android.text.TextWatcher;
 import android.text.style.AbsoluteSizeSpan;
 import android.text.style.ForegroundColorSpan;
+import android.text.format.DateFormat;
 import android.text.style.TypefaceSpan;
 import android.util.Log;
 import android.util.TypedValue;
@@ -37,6 +39,7 @@ import java.io.InputStream;
 import java.time.LocalDate;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Date;
 import java.util.List;
 import java.util.zip.CRC32;
 
@@ -45,8 +48,10 @@ final class ModPages {
     /**
      * PICK asks for a folder or a file on the phone. FOUND asks for the name of the mod that came in
      * (PhoneSetup.modIncoming). REFUSED shows a folder job's words, or others that end with OK.
+     * The last three are for characters from the separate app (CharacterMove): bring them over, one that exists, and
+     * the answer to "Check old app".
      */
-    enum Page { CHOOSE, MODS, ADD, PICK, FOUND, REFUSED, REMOVE }
+    enum Page { CHOOSE, MODS, ADD, PICK, FOUND, REFUSED, REMOVE, OFFER, REPLACE, CHECKED }
 
     /** Where Back leads from adding a mod. */
     private enum Way { FILES, MODS, GAME }
@@ -64,6 +69,7 @@ final class ModPages {
     private Way mWay = Way.FILES;
     private String mGame;          // to be removed or backed up; on CHOOSE the one that was just added
     private boolean mBackedUp;
+    private boolean mCheck;        // what the separate app is asked for: to check again, not to bring over
     private boolean mNoPicker;
     private String mName;          // as typed so far; null: the suggestion
     private String mProblem = "";  // what adding it said
@@ -73,6 +79,7 @@ final class ModPages {
     private Page mNext = Page.ADD;
 
     private List<PhoneSetup.Game> mGames;     // read anew each time a page opens
+    private CharacterMove.Info mInfo;         // for the list, with it
     private PhoneSetup.Incoming mIncoming;
     private NameField mField;
     private boolean mTyping;
@@ -86,6 +93,7 @@ final class ModPages {
         state.putString("modsWay", mWay.name());
         state.putString("modsGame", mGame);
         state.putBoolean("modsBackedUp", mBackedUp);
+        state.putBoolean("modsCheck", mCheck);
         state.putString("modsName", mName);
         state.putString("modsProblem", mProblem);
         state.putString("modsTitle", mTitle);
@@ -106,6 +114,7 @@ final class ModPages {
         mWay = way;
         mGame = state.getString("modsGame");
         mBackedUp = state.getBoolean("modsBackedUp");
+        mCheck = state.getBoolean("modsCheck");
         mName = state.getString("modsName");
         mProblem = state.getString("modsProblem", "");
         mTitle = state.getString("modsTitle", "");
@@ -206,11 +215,20 @@ final class ModPages {
 
     /** On the others a PC may go on. */
     boolean isWithoutServer() {
-        return mPage == Page.CHOOSE || mPage == Page.MODS || mPage == Page.REMOVE;
+        return mPage == Page.CHOOSE || mPage == Page.MODS || mPage == Page.REMOVE || mPage == Page.OFFER
+                || mPage == Page.REPLACE || mPage == Page.CHECKED;
+    }
+
+    /** The screen went out of sight. The other app can be played now, so what was checked is old. */
+    void hide() {
+        if (mPage == Page.CHECKED) {
+            CharacterMove.end();
+        }
     }
 
     void refresh() {
         mGames = null;
+        mInfo = null;
         mIncoming = null;
     }
 
@@ -226,9 +244,12 @@ final class ModPages {
                 open(Page.ADD);
                 break;
             case REFUSED:
+            case OFFER:
                 goOn();
                 break;
             case REMOVE:
+            case REPLACE:
+            case CHECKED:
                 go(Page.MODS);
                 break;
             default:
@@ -239,6 +260,9 @@ final class ModPages {
     private void go(Page page) {
         FolderJob.end(mScreen);
         endTyping();
+        if (page != Page.REPLACE && page != Page.CHECKED) {
+            CharacterMove.end();
+        }
         mPage = page;
         mNoPicker = false;
         refresh();
@@ -255,7 +279,11 @@ final class ModPages {
     }
 
     private void goOn() {
-        open(mNext);
+        if (mNext == Page.CHOOSE && !PhoneSetup.hasAllFiles(dataDir())) {
+            mScreen.openServer(false);
+        } else {
+            open(mNext);
+        }
     }
 
     private void leaveList() {
@@ -333,6 +361,15 @@ final class ModPages {
                 break;
             case REMOVE:
                 showRemove();
+                break;
+            case OFFER:
+                showOffer();
+                break;
+            case REPLACE:
+                showReplace();
+                break;
+            case CHECKED:
+                showChecked();
                 break;
             default:
                 throw new IllegalStateException("the server's page");
@@ -413,6 +450,16 @@ final class ModPages {
     }
 
     private void showMods() {
+        if (mInfo == null) {
+            Context app = mScreen.getApplicationContext();
+            String dataDir = dataDir();
+            String sharedDir = sharedDir();
+            mScreen.work(() -> CharacterMove.look(app, dataDir, sharedDir), (screen, info) -> {
+                screen.mods().mInfo = info;
+                screen.showNow();
+            });
+            return;
+        }
         if (!begin(R.string.mods_title)) {
             return;
         }
@@ -436,6 +483,7 @@ final class ModPages {
     private View row(PhoneSetup.Game game) {
         LinearLayout words = new LinearLayout(mScreen);
         words.setOrientation(LinearLayout.VERTICAL);
+        words.setPaddingRelative(0, 0, mScreen.dp(10), 0);
         words.addView(mScreen.text(game.name, 18, NAME));
         if (game.installed) {
             words.addView(mScreen.text(mScreen.getString(R.string.mods_row, characters(game), game.size), 15,
@@ -446,6 +494,24 @@ final class ModPages {
                     mScreen.matchWrap(2));
         }
         List<SetupButton> buttons = new ArrayList<>();
+        PhoneSetup.MoveSummary summary = mInfo.app ? mInfo.mods.get(game.id) : null;
+        if (summary != null) {
+            boolean check = summary.moved > 0;
+            if (check) {
+                String opened = res().getQuantityString(R.plurals.move_opened, summary.moved, summary.opened, summary.moved);
+                if (!summary.toOpen.isEmpty()) {
+                    opened += " " + mScreen.getString(R.string.move_to_open, all(summary.toOpen));
+                }
+                int next = summary.opened == summary.moved ? R.string.move_all_opened : R.string.move_keep_app;
+                words.addView(mScreen.text(opened, 15, SetupActivity.TEXT), mScreen.matchWrap(6));
+                words.addView(mScreen.text(mScreen.getString(next), 15, SetupActivity.DIM),
+                        mScreen.matchWrap(2));
+            }
+            buttons.add(rowButton(check ? R.string.move_check : R.string.move_bring, game, () -> {
+                mGame = game.id;
+                askApp(check, Page.MODS);
+            }));
+        }
         if (game.characters > 0) {
             buttons.add(rowButton(R.string.mods_back_up, game, () -> backUp(game)));
         }
@@ -591,15 +657,25 @@ final class ModPages {
         if (!PhoneSetup.modNameProblem(dataDir, sharedDir, name).isEmpty()) {
             return;
         }
-        mScreen.work(() -> PhoneSetup.modAdd(dataDir, sharedDir, name), (screen, added) -> screen.mods().added(added));
+        Context app = mScreen.getApplicationContext();
+        CharacterMove.Info info = new CharacterMove.Info();
+        mScreen.work(() -> {
+            PhoneSetup.Added added = PhoneSetup.modAdd(dataDir, sharedDir, name);
+            info.take(CharacterMove.look(app, dataDir, sharedDir));
+            return added;
+        }, (screen, added) -> screen.mods().added(added, info));
     }
 
-    private void added(PhoneSetup.Added added) {
-        if (added.ok && PhoneSetup.hasAllFiles(dataDir())) {
+    private void added(PhoneSetup.Added added, CharacterMove.Info info) {
+        if (added.ok) {
             mGame = added.id;
-            go(Page.CHOOSE);
-        } else if (added.ok) {
-            mScreen.openServer(false);
+            mNext = Page.CHOOSE;
+            PhoneSetup.MoveSummary summary = info.app ? info.mods.get(added.id) : null;
+            if (summary != null && summary.moved == 0) {
+                go(Page.OFFER);
+            } else {
+                goOn();
+            }
         } else if (hasIncoming()) {
             mProblem = added.text;
             go(Page.FOUND);
@@ -623,6 +699,210 @@ final class ModPages {
         mScreen.addDim(mNote);
         mScreen.addButton(R.string.setup_ok, true, this::goOn);
         mScreen.end();
+    }
+
+    // ---- characters from the separate app ----
+
+    private void showOffer() {
+        if (!begin(R.string.folder_characters_title)) {
+            return;
+        }
+        mScreen.addText(mScreen.getString(R.string.move_offer));
+        mScreen.addDim(mScreen.getString(R.string.move_stay_there));
+        mScreen.addButton(R.string.folder_not_now, false, this::goOn);
+        mScreen.addButton(R.string.folder_bring, true, () -> askApp(false, mNext));
+        mScreen.end();
+    }
+
+    /** next: where it goes on afterwards. The answer comes to moveAnswer or moveFrom. */
+    private void askApp(boolean check, Page next) {
+        mCheck = check;
+        mNext = next;
+        if (!mScreen.askApp()) {
+            say(mScreen.getString(R.string.move_failed_title), mScreen.getString(R.string.move_not_found), "", next);
+        }
+    }
+
+    /** The separate app gave nothing. */
+    void moveAnswer(int answer) {
+        if (answer == SetupActivity.RESULT_CANCELED || answer == CharacterMove.GAME_OPEN) {
+            goOn();
+        } else if (answer == CharacterMove.NO_CHARACTERS) {
+            sayNoCharacters();
+        } else {
+            say(mScreen.getString(R.string.move_failed_title), mScreen.getString(R.string.move_failed_text), "", mNext);
+        }
+    }
+
+    private void sayNoCharacters() {
+        say(mScreen.getString(R.string.folder_done_title), mScreen.getString(R.string.move_no_characters), "", mNext);
+    }
+
+    void moveFrom(Uri zip) {
+        Context app = mScreen.getApplicationContext();
+        String dataDir = dataDir();
+        String sharedDir = sharedDir();
+        String id = mGame;
+        boolean check = mCheck;
+        PhoneSetup.stopSoon();
+        mScreen.work(() -> {
+            String result = CharacterMove.read(app, zip, dataDir, sharedDir, id);
+            if (result.equals(PhoneSetup.MOVE_OK) && !check) {
+                CharacterMove.current().bringNext();
+            }
+            return result;
+        }, (screen, result) -> screen.mods().moveRead(result));
+    }
+
+    private void moveRead(String result) {
+        if (result.equals(PhoneSetup.MOVE_OK) && mCheck) {
+            go(Page.CHECKED);
+        } else if (result.equals(PhoneSetup.MOVE_OK)) {
+            brought();
+        } else if (result.equals(PhoneSetup.MOVE_NO_CHARACTERS)) {
+            sayNoCharacters();
+        } else {
+            int text = result.equals(PhoneSetup.MOVE_OTHER_PATCH) ? R.string.move_other_patch : R.string.move_failed_text;
+            say(mScreen.getString(R.string.move_failed_title), mScreen.getString(text), "", mNext);
+        }
+    }
+
+    /** After some of them: the next question, or how it went. */
+    private void brought() {
+        CharacterMove move = CharacterMove.current();
+        if (move.asked() != null) {
+            go(Page.REPLACE);
+            return;
+        }
+        List<String> lines = new ArrayList<>();
+        for (CharacterMove.Done one : move.done) {
+            lines.add(mScreen.getString(wordsFor(one), one.name));
+            if (one.how.equals(PhoneSetup.MOVE_WITHOUT_MAP)) {
+                lines.add(mScreen.getString(R.string.move_map_left, one.name));
+            }
+        }
+        for (PhoneSetup.MoveCharacter one : move.characters) {
+            if (!one.offered) {
+                lines.add(mScreen.getString(R.string.move_already_here, one.name));
+            }
+        }
+        say(mScreen.getString(R.string.folder_done_title), String.join("\n", lines),
+                mScreen.getString(R.string.move_open_each), mNext);
+    }
+
+    private static int wordsFor(CharacterMove.Done one) {
+        switch (one.how) {
+            case PhoneSetup.MOVE_WHOLE:
+            case PhoneSetup.MOVE_WITHOUT_MAP:
+                return one.replaced ? R.string.move_replaced : R.string.folder_added;
+            case CharacterMove.KEPT: return R.string.move_skipped;
+            case PhoneSetup.MOVE_REFUSED: return R.string.move_refused;
+            case PhoneSetup.MOVE_NO_SPACE: return R.string.folder_no_space;
+            default: return R.string.folder_failed;
+        }
+    }
+
+    private void showReplace() {
+        CharacterMove move = CharacterMove.current();
+        if (move == null || move.asked() == null) {
+            go(Page.MODS);  // the process was new
+            return;
+        }
+        PhoneSetup.MoveCharacter one = move.asked();
+        String title = mScreen.getString(R.string.move_replace_title, one.name);
+        String dates = dateLine(R.string.move_saved_there, one.savedThere) + dateLine(R.string.move_saved_here, one.savedHere);
+        if (!mScreen.begin(title, dates)) {
+            return;
+        }
+        mScreen.addText(mScreen.getString(R.string.move_replace_text));
+        mScreen.addDim(dates.trim());
+        mScreen.addButton(R.string.folder_replace, false, () -> answer(true));
+        mScreen.addButton(R.string.move_keep, true, () -> answer(false));
+        mScreen.end();
+    }
+
+    private String dateLine(int words, long seconds) {
+        if (seconds == 0) {
+            return "";
+        }
+        Date date = new Date(seconds * 1000);
+        return mScreen.getString(words, DateFormat.getMediumDateFormat(mScreen).format(date),
+                DateFormat.getTimeFormat(mScreen).format(date)) + "\n";
+    }
+
+    private void answer(boolean replace) {
+        CharacterMove move = CharacterMove.current();
+        bring(() -> move.answer(replace));
+    }
+
+    private void bring(Runnable part) {
+        mScreen.work(() -> {
+            part.run();
+            return true;
+        }, (screen, done) -> screen.mods().brought());
+    }
+
+    private void showChecked() {
+        CharacterMove move = CharacterMove.current();
+        if (move == null) {
+            go(Page.MODS);  // it was out of sight since
+            return;
+        }
+        List<String> lines = new ArrayList<>();
+        List<String> maps = new ArrayList<>();
+        boolean unopened = false;
+        for (PhoneSetup.MoveCharacter one : move.characters) {
+            if (one.mapLost) {
+                maps.add(mScreen.getString(R.string.move_map_lost, one.name));
+            }
+            if (!one.state.equals("works")) {
+                lines.add(mScreen.getString(wordsFor(one.state), one.name));
+            }
+            unopened |= one.state.equals("notopened");
+        }
+        int count = move.characters.size();
+        String title = mScreen.getString(move.mayGo ? R.string.move_all_work_title : R.string.move_keep_app_title);
+        String text = move.mayGo ? res().getQuantityString(R.plurals.move_all_work, count, count)
+                : String.join("\n", lines);
+        String note = move.mayGo ? String.join("\n", maps) : unopened ? mScreen.getString(R.string.move_then_check) : "";
+        if (!mScreen.begin(title, text, note)) {
+            return;
+        }
+        mScreen.addText(text);
+        mScreen.addDim(note);
+        if (move.hasOffered()) {
+            mScreen.addButton(R.string.folder_not_now, false, () -> go(Page.MODS));
+            mScreen.addButton(R.string.folder_bring, true, () -> bring(move::bringNext));
+        } else {
+            mScreen.addButton(R.string.setup_ok, true, () -> go(Page.MODS));
+        }
+        mScreen.end();
+    }
+
+    private static int wordsFor(String state) {
+        switch (state) {
+            case "notopened": return R.string.move_not_opened;
+            case "keptback": return R.string.move_kept_back;
+            case "refused": return R.string.move_was_refused;
+            case "nothere": return R.string.move_not_here;
+            case "another": return R.string.move_another;
+            case "older": return R.string.move_older;
+            case "unreadable": return R.string.move_unreadable;
+            case "playedthere": return R.string.move_played_there;
+            case "new": return R.string.move_new;
+            default: throw new IllegalArgumentException(state);
+        }
+    }
+
+    /** "Bob", "Bob and Ann", "Bob, Ann and Eve": every one of them, as each has to be opened. */
+    private String all(List<String> names) {
+        int last = names.size() - 1;
+        return last == 0 ? names.get(0) : mScreen.getString(R.string.folder_and,
+                String.join(", ", names.subList(0, last)), names.get(last));
+    }
+
+    private Resources res() {
+        return mScreen.getResources();
     }
 
     // ---- removing and backing up ----

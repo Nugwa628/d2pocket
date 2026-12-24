@@ -2,6 +2,7 @@ package com.d2pocket.app;
 
 import android.app.Activity;
 import android.content.ActivityNotFoundException;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Canvas;
@@ -68,6 +69,8 @@ public class SetupActivity extends Activity {
     private static final int PICK_MOD_FOLDER = 2;
     private static final int PICK_MOD_FILE = 3;
     private static final int PICK_BACKUP = 4;
+    private static final int ASK_APP = 5;
+    private static final int NO_ANSWER = -2;
     private static final int NOTE_LETTERS = 12;    // room for a note beside the buttons; with less it goes to the words
     private static final int SCROLL_HEIGHT = 130;  // and the words at least this under a title that stays
     private static final Pattern FILE_NAME = Pattern.compile("\\w+\\.mpq", Pattern.CASE_INSENSITIVE);
@@ -114,6 +117,7 @@ public class SetupActivity extends Activity {
     private boolean mVisible;
     private Uri mPicked;  // waits for the game to be closed
     private int mPickedFor;
+    private Integer mAnswer;  // of the separate app, like mPicked
 
     private LinearLayout mRoot;
     private ScrollView mScroll;
@@ -216,6 +220,11 @@ public class SetupActivity extends Activity {
                 FolderJob.takeGrant(this, mPicked);
             }
             enter();
+        } else if (request == ASK_APP) {
+            mPicked = result == RESULT_OK && data != null ? data.getData() : null;
+            mPickedFor = request;
+            mAnswer = mPicked != null || result != RESULT_OK ? result : NO_ANSWER;
+            enter();
         }
     }
 
@@ -232,6 +241,9 @@ public class SetupActivity extends Activity {
         super.onStop();
         mVisible = false;
         mHandler.removeCallbacks(mPoll);
+        if (mPage == Page.MODS && !sWorking && !isChangingConfigurations()) {
+            mMods.hide();
+        }
         if (mStatus != null && !isFinishing() && !isChangingConfigurations()) {
             PhoneSetup.setForeground(false);
         }
@@ -281,6 +293,18 @@ public class SetupActivity extends Activity {
                 sTidied = tidied;
                 screen.enter();
             });
+            return;
+        }
+        if (mAnswer != null) {
+            int answer = mAnswer;
+            Uri zip = mPicked;
+            mAnswer = null;
+            mPicked = null;
+            if (zip != null) {
+                mMods.moveFrom(zip);
+            } else {
+                mMods.moveAnswer(answer);
+            }
             return;
         }
         if (mPicked != null) {
@@ -377,9 +401,17 @@ public class SetupActivity extends Activity {
                     sCurrent.endAll();
                 } else {
                     done.accept(sCurrent, result);
+                    sCurrent.enterIfAsked();
                 }
             });
         }, "mods").start();
+    }
+
+    /** For what came in during the work: enter left it for later. */
+    private void enterIfAsked() {
+        if (mAnswer != null || mPicked != null || mOpen != null) {
+            enter();
+        }
     }
 
     private void startServer() {
@@ -422,6 +454,7 @@ public class SetupActivity extends Activity {
             PhoneSetup.folderEnd();
             return true;
         }, (screen, ended) -> {
+            CharacterMove.end();
             Consumer<SetupActivity> then = sThen;
             sThen = null;
             sClosing = false;
@@ -473,6 +506,13 @@ public class SetupActivity extends Activity {
 
     boolean isVisible() {
         return mVisible;
+    }
+
+    /** Not only at the next look. */
+    void showNow() {
+        if (mVisible) {
+            showStatus();
+        }
     }
 
     private void goTo(Page page) {
@@ -529,6 +569,12 @@ public class SetupActivity extends Activity {
         intent.setType("application/zip");
         intent.putExtra(Intent.EXTRA_TITLE, name);
         return pick(intent, PICK_BACKUP);
+    }
+
+    /** Asks the separate app for its characters; ModPages.moveFrom or moveAnswer comes after it. False: it is not there. */
+    boolean askApp() {
+        ComponentName app = CharacterMove.findApp(this);
+        return app != null && pick(new Intent().setComponent(app), ASK_APP);
     }
 
     private boolean pickTree(int request) {

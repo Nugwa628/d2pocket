@@ -142,4 +142,49 @@
     <string name="mods_backed_up_text">You can bring them back with your PC, under “Files and characters”.</string>
     <string name="mods_not_backed_up_title">The characters were not backed up</string>
     <string name="mods_not_backed_up_text">The file could not be written. Nothing was deleted. Try another place.</string>
+
+    <string name="move_bring">Bring characters over</string>
+    <string name="move_check">Check old app</string>
+    <string name="move_offer">You have characters in the separate Median XL app.</string>
+    <string name="move_stay_there">They stay in that app too.</string>
+    <plurals name="move_opened">
+        <item quantity="one">%1$d of %2$d character opened here.</item>
+        <item quantity="other">%1$d of %2$d characters opened here.</item>
+    </plurals>
+    <string name="move_to_open">Open %1$s once too.</string>
+    <string name="move_keep_app_title">Keep the separate Median XL app for now</string>
+    <string name="move_replace_title">%1$s is already in D2Pocket</string>
+    <string name="move_replace_text">Replace it? The one in D2Pocket is kept as a backup.</string>
+    <string name="move_keep">Keep D2Pocket’s</string>
+    <string name="move_replaced">%1$s was replaced. The old one is kept as a backup.</string>
+    <string name="move_skipped">%1$s was skipped. The one in D2Pocket stays.</string>
+    <string name="move_all_opened">Press Check old app before you remove the separate Median XL app.</string>
+    <string name="move_then_check">Open each of them once here, then press Check old app.</string>
+    <string name="move_keep_app">Keep the separate Median XL app for now.</string>
+    <string name="move_failed_title">Nothing was brought over</string>
+    <string name="move_not_found">The separate Median XL app was not found.</string>
+    <string name="move_failed_text">The characters could not be read from the separate Median XL app. There may be no space left on this phone. Try again.</string>
+    <string name="move_other_patch">The other app plays a different version of this mod.</string>
+    <string name="move_no_characters">There are no characters in the separate Median XL app.</string>
+    <string name="move_saved_there">In the separate Median XL app: saved %1$s, %2$s</string>
+    <string name="move_saved_here">In D2Pocket: saved %1$s, %2$s</string>
+    <string name="move_map_left">The map of %1$s did not come over. It can be explored again.</string>
+    <string name="move_already_here">%1$s is already here.</string>
+    <string name="move_refused">%1$s is damaged or can’t be opened by this mod, so it was refused.</string>
+    <string name="move_open_each">Open each of them once here. Keep the separate Median XL app for now.</string>
+    <string name="move_all_work_title">Everything is here</string>
+    <plurals name="move_all_work">
+        <item quantity="one">Your character works here. You no longer need the separate Median XL app. You can remove it yourself.</item>
+        <item quantity="other">All %1$d characters work here. You no longer need the separate Median XL app. You can remove it yourself.</item>
+    </plurals>
+    <string name="move_map_lost">The map of %1$s did not come over; it is lost with that app.</string>
+    <string name="move_not_opened">%1$s was not opened here yet.</string>
+    <string name="move_kept_back">%1$s: you kept D2Pocket’s.</string>
+    <string name="move_was_refused">%1$s did not come over.</string>
+    <string name="move_not_here">%1$s is no longer here.</string>
+    <string name="move_another">%1$s: another one of that name is here.</string>
+    <string name="move_older">%1$s: an older one is here.</string>
+    <string name="move_unreadable">%1$s: the one here can’t be opened.</string>
+    <string name="move_played_there">%1$s was played on in the separate app.</string>
+    <string name="move_new">%1$s was not brought over yet.</string>
 </resources>
