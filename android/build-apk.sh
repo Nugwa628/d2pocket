@@ -14,21 +14,27 @@ ABIS=("arm64-v8a" "x86_64")
 
 usage() {
     cat <<'EOF'
-Usage: build-apk.sh [--apk-only] [-h|--help]
+Usage: build-apk.sh [--release] [--apk-only] [-h|--help]
 
 Build native Android libraries (arm64-v8a, x86_64), stage jniLibs, and assemble the debug APK.
 
 Options:
-  --apk-only    Skip native CMake build and jniLibs staging; run Gradle assembleDebug only
+  --release     Assemble the release APK instead, signed with the key D2POCKET_SIGNING names (see app/build.gradle)
+  --apk-only    Skip native CMake build and jniLibs staging; run Gradle only
   -h, --help    Show this help message and exit
 EOF
 }
 
 APK_ONLY=0
+VARIANT=debug
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --apk-only)
             APK_ONLY=1
+            shift
+            ;;
+        --release)
+            VARIANT=release
             shift
             ;;
         -h|--help)
@@ -103,9 +109,13 @@ if [[ "${APK_ONLY}" -eq 0 ]]; then
     done
 fi
 
-(cd "${SCRIPT_DIR}" && export ANDROID_HOME="${ANDROID_SDK_ROOT}" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT}" && ./gradlew assembleDebug)
+(cd "${SCRIPT_DIR}" && export ANDROID_HOME="${ANDROID_SDK_ROOT}" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT}" && ./gradlew "assemble${VARIANT^}")
 
-APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/debug/app-debug.apk"
+APK_NAME="app-${VARIANT}.apk"
+if [[ "${VARIANT}" == release && -z "${D2POCKET_SIGNING:-}" ]]; then
+    APK_NAME="app-release-unsigned.apk"
+fi
+APK_PATH="${SCRIPT_DIR}/app/build/outputs/apk/${VARIANT}/${APK_NAME}"
 if [[ ! -f "${APK_PATH}" ]]; then
     echo "Error: expected APK not found: ${APK_PATH}" >&2
     exit 1
