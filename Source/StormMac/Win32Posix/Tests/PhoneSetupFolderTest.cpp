@@ -1058,7 +1058,7 @@ void TestPatchAsked() {
         CHECK(t.IsSame("d2exp.mpq") && !fs::exists(t.Data(kPatch)));
         CHECK(fs::exists(t.Data("Patch_D2.mpq.part")) == !bBySize);
         // It is asked again in each run, and there is no yes that puts it among the originals.
-        CHECK(t.Look() && !t.tCopy.AcceptPatch(t.nRun));
+        CHECK(t.Look());
         if (t.tCopy.Begin(t.nRun, false)) {
             t.CopyOn();
         }

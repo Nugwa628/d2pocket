@@ -94,8 +94,6 @@ public:
     // For a file that had no size. A video whose size stays unknown counts as not there.
     bool SetSize(int nRun, int nFile, int64_t nSize);
 
-    // Goes with PhoneSetupJni.cpp's folderAcceptPatch: there is no yes to such a patch any more.
-    bool AcceptPatch(int /*nRun*/) { return false; }
     // From ForeignPatch: the phone's stays, and the rest goes on as if the folder had none. False: the run is over, or
     // the phone has no whole one.
     bool KeepPatch(int nRun);
