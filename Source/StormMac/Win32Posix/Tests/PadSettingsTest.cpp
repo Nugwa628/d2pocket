@@ -159,6 +159,7 @@ void TestDefaults() {
     CheckDefaultBind(tSettings, kCmdMenuLeft, kPadLeft, kLayerBase);
     CheckDefaultBind(tSettings, kCmdMenuRight, kPadRight, kLayerBase);
     CheckDefaultBind(tSettings, kCmdMenuRemap, kPadView, kLayerBase);
+    CheckDefaultBind(tSettings, kCmdMenuSellDrop, kPadRT, kLayerBase);
 
     PAD_CHECK(FindBinding(tSettings, kContextGame, Binding{kPadNone, kLayerBase}) == kNoCommand);
     PAD_CHECK(FindBinding(tSettings, kContextGame, Binding{kPadA, kLayerLabels}) == kNoCommand);
@@ -479,6 +480,105 @@ void TestMissingFileAndPartialIni() {
     PAD_CHECK(!WriteSettingsFile("C:\\no_such_dir_padsettings_test\\bad.ini", tDefaults));
 }
 
+bool SameBindings(const Settings& tA, const Settings& tB, Context eContext) {
+    for (int i = 0; i < kCommandCount; ++i) {
+        for (int s = 0; s < kBindingsPerCommand; ++s) {
+            if (ContextOf(static_cast<Command>(i)) == eContext && !SameBinding(tA.aaBindings[i][s], tB.aaBindings[i][s])) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Writes tSettings as version 0.1.0 did: every key but MenuSellDrop.
+void WriteOldIni(const TempIni& tIni, const Settings& tSettings) {
+    PAD_CHECK(WriteSettingsFile(tIni.szPath, tSettings));
+    PAD_CHECK(WritePrivateProfileStringA("PadMenu", "MenuSellDrop", nullptr, tIni.szPath) != 0);
+    const std::string sText = ReadAll(Win32Posix::Path_ToPosix(tIni.szPath));
+    PAD_CHECK(sText.find("MenuSellDrop") == std::string::npos);
+    PAD_CHECK(sText.find("MenuRemap=") != std::string::npos && sText.find("Version=1\r\n") != std::string::npos);
+}
+
+std::string SellDropKey(const TempIni& tIni) {
+    char szValue[64] = {};
+    GetPrivateProfileStringA("PadMenu", "MenuSellDrop", "missing", szValue, sizeof(szValue), tIni.szPath);
+    return szValue;
+}
+
+void TestSellDropFromOldIni() {
+    const Binding tRT{kPadRT, kLayerBase};
+    const Binding tNone{};
+
+    // RT is free in the menus: the new command gets it, and the player's own changes stay.
+    {
+        TempIni tIni;
+        Settings tOld;
+        DefaultSettings(&tOld);
+        SetBinding(&tOld, kCmdSkill1, 0, Binding{kPadPaddle1, kLayerSecond});
+        SetBinding(&tOld, kCmdMenuUse, 1, Binding{kPadPaddle3, kLayerBase});
+        SetBinding(&tOld, kCmdMenuShift, 0, tNone);
+        WriteOldIni(tIni, tOld);
+        PAD_CHECK(UpgradeSettingsFile(tIni.szPath));
+        Settings tIn;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+        PAD_CHECK(SameBindings(tIn, tOld, kContextGame) && SameBindings(tIn, tOld, kContextMenu));
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSellDrop][0], tRT));
+        PAD_CHECK(tIn.aaBindings[kCmdMenuSellDrop][1].eButton == kPadNone);
+        PAD_CHECK(FindBinding(tIn, kContextGame, tRT) == kCmdSkill6);
+
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tIn));
+        PAD_CHECK(SellDropKey(tIni) == "RT");
+
+        SetBinding(&tIn, kCmdMenuSellDrop, 0, Binding{kPadR3, kLayerBase});
+        SetBinding(&tIn, kCmdMenuSellDrop, 1, Binding{kPadPaddle2, kLayerBase});
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tIn));
+        PAD_CHECK(SellDropKey(tIni) == "R3, Paddle2");
+        Settings tChanged;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tChanged) == 0);
+        PAD_CHECK(SameBindings(tChanged, tIn, kContextMenu));
+
+        SetBinding(&tIn, kCmdMenuSellDrop, 0, tNone);
+        SetBinding(&tIn, kCmdMenuSellDrop, 1, tNone);
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tIn));
+        PAD_CHECK(SellDropKey(tIni) == "None");
+        Settings tCleared;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tCleared) == 0);
+        PAD_CHECK(SameBindings(tCleared, tIn, kContextMenu));
+        PAD_CHECK(FindBinding(tCleared, kContextMenu, tRT) == kNoCommand);
+    }
+
+    // The player already has RT on another menu command, in either slot: it stays there.
+    for (int nSlot = 0; nSlot < kBindingsPerCommand; ++nSlot) {
+        TempIni tIni;
+        Settings tOld;
+        DefaultSettings(&tOld);
+        SetBinding(&tOld, kCmdMenuNextTab, nSlot, tRT);
+        WriteOldIni(tIni, tOld);
+        PAD_CHECK(UpgradeSettingsFile(tIni.szPath));
+        Settings tIn;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+        PAD_CHECK(SameBindings(tIn, tOld, kContextGame) && SameBindings(tIn, tOld, kContextMenu));
+        PAD_CHECK(FindBinding(tIn, kContextMenu, tRT) == kCmdMenuNextTab);
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSellDrop][0], tNone));
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSellDrop][1], tNone));
+
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tIn));
+        PAD_CHECK(SellDropKey(tIni) == "None");
+        Settings tAgain;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tAgain) == 0);
+        PAD_CHECK(SameBindings(tAgain, tIn, kContextGame) && SameBindings(tAgain, tIn, kContextMenu));
+
+        SetBinding(&tAgain, kCmdMenuSellDrop, 0, tRT);
+        PAD_CHECK(FindBinding(tAgain, kContextMenu, tRT) == kCmdMenuSellDrop);
+        PAD_CHECK(tAgain.aaBindings[kCmdMenuNextTab][nSlot].eButton == kPadNone);
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tAgain));
+        Settings tBound;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tBound) == 0);
+        PAD_CHECK(SameBindings(tBound, tAgain, kContextMenu));
+    }
+}
+
 // Whether the pad logic gives eCommand for one of its buttons, alone or pressed while any other one is held.
 bool CanPress(const Settings& tSettings, Command eCommand) {
     for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
@@ -506,17 +606,6 @@ bool CanPress(const Settings& tSettings, Command eCommand) {
 bool HasWayOut(const Settings& tSettings) {
     return CanPress(tSettings, kCmdEscape) && CanPress(tSettings, kCmdMenuSelect) && CanPress(tSettings, kCmdMenuBack) &&
            CanPress(tSettings, kCmdMenuRemap) && (CanPress(tSettings, kCmdMenuUp) || CanPress(tSettings, kCmdMenuDown));
-}
-
-bool SameBindings(const Settings& tA, const Settings& tB, Context eContext) {
-    for (int i = 0; i < kCommandCount; ++i) {
-        for (int s = 0; s < kBindingsPerCommand; ++s) {
-            if (ContextOf(static_cast<Command>(i)) == eContext && !SameBinding(tA.aaBindings[i][s], tB.aaBindings[i][s])) {
-                return false;
-            }
-        }
-    }
-    return true;
 }
 
 // Reads a file of szText alone; it must be complete enough to get to the settings, count no error and stay as it was.
@@ -673,6 +762,7 @@ void TestPadSettings() {
     TestUpgrade();
     TestBadValuesAndDuplicates();
     TestMissingFileAndPartialIni();
+    TestSellDropFromOldIni();
     TestNeededCommands();
     TestNeededAtRandom();
     TestLocaleIndependence();

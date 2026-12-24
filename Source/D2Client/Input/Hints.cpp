@@ -32,7 +32,7 @@ constexpr int kRowAbovePanel = 11;
 constexpr int kRowAboveBottom = 78;
 constexpr int kLabelWidth = 30;
 constexpr int kMenuLabelWidth = 54;  // a word in a frame
-constexpr int kBarLabelWidth = 36;   // LB and RB
+constexpr int kBarLabelWidth = 36;   // LB, RB and RT
 constexpr int kLetterWidth = 7;
 constexpr int kRowGap = 18;
 constexpr int kLongRowGap = 10;  // in a row with LB and RB, which is as wide as the strip
@@ -115,7 +115,7 @@ struct RowHint {
 };
 
 int LabelRoom(const RowHint& tHint) {
-    const bool bBar = tHint.eCommand == Pad::kCmdMenuPrevTab || tHint.eCommand == Pad::kCmdMenuNextTab;
+    const bool bBar = tHint.eCommand == Pad::kCmdMenuPrevTab || tHint.eCommand == Pad::kCmdMenuNextTab || tHint.eCommand == Pad::kCmdMenuSellDrop;
     return tHint.eCommand == Pad::kCmdMenuClose ? kMenuLabelWidth : bBar ? kBarLabelWidth : kLabelWidth;
 }
 
@@ -149,11 +149,17 @@ void ListMenuHints(HintList* pList) {
                                          {Pad::kCmdMenuNextTab, "Page"}};
     static constexpr RowHint kItems[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuUse, "Use"}, {Pad::kCmdMenuBack, "Close"},
                                          {Pad::kCmdMenuPrevTab, ""}, {Pad::kCmdMenuNextTab, "Page"}};
+    static constexpr RowHint kItemsDrop[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuUse, "Use"}, {Pad::kCmdMenuSellDrop, "Drop"},
+                                             {Pad::kCmdMenuBack, "Close"}};  // no room for LB and RB
     static constexpr RowHint kHeld[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuClose, "Close"}};  // B, LB and RB do nothing now
+    static constexpr RowHint kHeldDrop[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuSellDrop, "Drop"}, {Pad::kCmdMenuClose, "Close"}};
+    static constexpr RowHint kSell[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuSellDrop, "Sell"}, {Pad::kCmdMenuBack, "Back"}};
+    static constexpr RowHint kHeldSell[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuSellDrop, "Sell"}, {Pad::kCmdMenuClose, "Close"}};
     static constexpr RowHint kSkills[] = {{Pad::kCmdInteract, ""}, {Pad::kCmdSkill2, ""}, {Pad::kCmdSkill3, ""}, {Pad::kCmdSkill4, "Set skill"},
                                           {Pad::kCmdMenuClose, "Close"}};  // the skill list: B is one of the buttons that take a skill
     static constexpr RowHint kPortrait[] = {{Pad::kCmdMenuSelect, "Mercenary"}, {Pad::kCmdMenuBack, "Close"}};
     static constexpr RowHint kGive[] = {{Pad::kCmdMenuSelect, "Give"}, {Pad::kCmdMenuClose, "Close"}};
+    static constexpr RowHint kGiveDrop[] = {{Pad::kCmdMenuSelect, "Give"}, {Pad::kCmdMenuSellDrop, "Drop"}, {Pad::kCmdMenuClose, "Close"}};
     static constexpr RowHint kEsc[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuRemap, "Controls"}, {Pad::kCmdMenuBack, "Back"}};
     const auto IsOpen = [](eD2UIvars eScreen) { return UI::ui::GetUIFlag(eScreen) != 0; };
     if (IsOpen(UI_SKILLSELECT)) {
@@ -164,20 +170,30 @@ void ListMenuHints(HintList* pList) {
         ListRow(pList, kEsc, 3);
         return;
     }
+    const auto& aSellDrop = Pad::GetSettings().aaBindings[Pad::kCmdMenuSellDrop];
+    const bool bBound = aSellDrop[0].eButton != Pad::kPadNone || aSellDrop[1].eButton != Pad::kPadNone;
+    const SellDrop eSellDrop = bBound ? SellDropOffered() : kSellDropNone;
     const bool bAlone = !IsOpen(UI_NPCSHOP) && !IsOpen(UI_ESCMENU) && !UI::Dialog::GetDialogCounter() && !UI::Text::IsScrollingTextActive();
     bool bGives;
     if (bAlone && IsOnMercenary(&bGives)) {
         const bool bRefuses = Cursor::GetCursorItem() && !bGives;  // then A does nothing: only the way out
-        ListRow(pList, bRefuses ? kGive + 1 : bGives ? kGive : kPortrait, bRefuses ? 1 : 2);
+        const RowHint* pGive = eSellDrop == kSellDropDrop ? kGiveDrop : kGive;
+        const int nGive = eSellDrop == kSellDropDrop ? 3 : 2;
+        ListRow(pList, bRefuses ? pGive + 1 : bGives ? pGive : kPortrait, bRefuses ? nGive - 1 : bGives ? nGive : 2);
         return;
     }
     const bool bChest = IsOpen(UI_STASH) || IsOpen(UI_CUBE);
     if (bAlone && (bChest || IsOpen(UI_INVENTORY))) {
+        const bool bDrop = eSellDrop == kSellDropDrop;
         if (Cursor::GetCursorItem()) {
-            ListRow(pList, kHeld, 2);
+            ListRow(pList, bDrop ? kHeldDrop : kHeld, bDrop ? 3 : 2);
         } else {
-            ListRow(pList, kItems, bChest ? 3 : 5);
+            ListRow(pList, bDrop ? kItemsDrop : kItems, bDrop ? 4 : bChest ? 3 : 5);
         }
+        return;
+    }
+    if (eSellDrop == kSellDropSell) {
+        ListRow(pList, Cursor::GetCursorItem() ? kHeldSell : kSell, 3);
         return;
     }
     const bool bPages = bAlone && (IsOpen(UI_STATSCREEN) || IsOpen(UI_SKILLTREE) || IsOpen(UI_QUESTSCREEN) || IsOpen(UI_WAYPOINT));

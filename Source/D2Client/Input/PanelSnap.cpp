@@ -26,6 +26,7 @@
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
+#include "Source/D2Client/Unit/Item.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
 #include "Source/D2Common/D2UnitStrc.h"
@@ -62,6 +63,9 @@ bool s_bInBox;       // a box was open at the last step
 int s_nAmountSteps;  // of the held D-pad in the gold box
 AnswerWait s_tAnswer = {-1, 0};
 int s_nSentPlace;                    // where the item that A has sent for lay
+DropWait s_tDrop = {-1};
+ClickWait s_tClick = {-1, 0};
+int s_iGoods, s_iGoodsEnd;           // the vendor's goods in the last list
 // The item in each place of the last list, -1 for none. With an item in the hand: the one there that has a free socket for it.
 int s_anListed[Pad::kMaxSnapItems];
 SocketWait s_tSocket = {-1};
@@ -301,6 +305,8 @@ void AddShop(PanelList* pList, D2UnitStrc* pHand) {
         }
     }
     std::fill(s_anListed + iShop, s_anListed + nListed, -1);  // never to the hand
+    s_iGoods = iGoods;
+    s_iGoodsEnd = pList->nItems;
 }
 
 void AddMercenary(PanelList* pList, D2UnitStrc* pHand) {
@@ -422,6 +428,7 @@ void ListBox(PanelList* pList) {
 void ListPanels(PanelList* pList) {
     pList->nItems = 0;
     pList->iFirst = -1;
+    s_iGoods = s_iGoodsEnd = 0;
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
     if (!pPlayer || UI::ui::GetUIFlag(UI_ESCMENU)) {
         return;
@@ -614,6 +621,97 @@ void StepMercenary(Pad::Intent* pIntent, bool bBusy) {
     }
 }
 
+bool IsDeadOrDying() {
+    const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    return !pPlayer || UNIT::Player::IsPlayerDead() || UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Death ||
+           UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Dead;
+}
+
+constexpr uint64_t kPortraits = 1ull << UI_HIREABLES;  // set while the player has a pet, a mercenary or a party: no panel
+
+// Where the world shows beside the inventory a mouse can put an item down; the stash, the cube and a panel on either side leave it no place to click.
+bool IsOnlyInventory() {
+    return (OpenScreens() & ~kPortraits) == 1ull << UI_INVENTORY && UI::Path::DrawGetTypeOfBorder() == 1 && UI::Inv::PadIsInventoryMode() &&
+           !UI::npcmenu::IsShopActive();
+}
+
+bool IsOnlyTrade() {
+    constexpr uint64_t kBeside = 1ull << UI_INVENTORY | 1ull << UI_NPCMENU | kPortraits;
+    return (OpenScreens() & ~kBeside) == 1ull << UI_NPCSHOP && UI::Inv::PadIsTradeMode();
+}
+
+bool IsSellDropFree() {
+    return !IsDeadOrDying() && !IsTextOnTop() && Cursor::GetItemType() != 6 && Cursor::GetItemType() != 8;
+}
+
+struct SellDropChoice {
+    SellDrop eDoes;
+    D2UnitStrc* pItem;  // for eDoes
+    bool bRefuses;      // there is an item, but not one to sell or drop here
+};
+
+SellDropChoice ChooseFrom(const PanelList& tList, uint64_t nNowMs) {
+    D2UnitStrc* pHand = HandItem();
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY);
+    D2UnitStrc* pItem = pHand;
+    if (!pHand && iUnder >= 0 && s_anListed[iUnder] != -1 && tList.aItems[iUnder].eGroup == Pad::kSnapGrid) {
+        D2UnitStrc* pUnder = UNIT::CUnit::UnitGetFromId(s_anListed[iUnder], UNIT_ITEM);
+        pItem = pUnder && D2Common::ITEMS::Items::GetContainingInventoryPage(pUnder) == INVPAGE_INVENTORY ? pUnder : nullptr;
+    }
+    // The mark is the game's, for an item that waits for the server.
+    const bool bOnItsWay = s_tDrop.nItem != -1 || (IsHandBusy(nNowMs) && !pHand) || (pItem && UNIT::PlayerIsUnInterruptable(pItem));
+    SellDropState t = {};
+    t.bTrade = IsOnlyTrade();
+    t.bInventory = IsOnlyInventory();
+    t.bFree = !bOnItsWay && IsSellDropFree();
+    t.bItem = pItem != nullptr;
+    t.bQuest = pItem && !D2Common::ITEMS::Items::IsNotQuestOrHammerType(UnitGetClass(pItem));
+    t.bSellable = t.bTrade && UI::Inv::PadCanSell(pItem);
+    const SellDrop eDoes = ChooseSellDrop(t);
+    const bool bThere = pHand || (iUnder >= 0 && (s_anListed[iUnder] != -1 || (iUnder >= s_iGoods && iUnder < s_iGoodsEnd)));
+    return {eDoes, pItem, eDoes == kSellDropNone && bThere && !bOnItsWay && !IsTextOnTop() && !UI::ui::GetUIFlag(UI_SKILLSELECT)};
+}
+
+// Goes on with a drop that waits for its item, also under a box or the Esc menu, which end it.
+void StepPendingDrop(bool bPad, uint64_t nNowMs) {
+    D2UnitStrc* pHand = HandItem();
+    if (StepDrop(&s_tDrop, pHand ? static_cast<int>(UnitGetId(pHand)) : -1, bPad && IsOnlyInventory() && IsSellDropFree(), nNowMs) == kDropNow) {
+        UI::Inv::PadDropItem(pHand);
+    }
+}
+
+// A or X has just been used with the item in the hand or on one of the player's own, and the server has not answered yet.
+bool IsClickWaiting(const Pad::Intent& tPress, const PanelList& tList, uint64_t nNowMs) {
+    const D2UnitStrc* pHand = HandItem();
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY);
+    const bool bClick = (Pad::IsPressed(tPress, Pad::kCmdMenuSelect) || Pad::IsPressed(tPress, Pad::kCmdMenuUse)) &&
+                        (pHand || (iUnder >= 0 && s_anListed[iUnder] != -1));
+    return StepClick(&s_tClick, bClick, pHand ? static_cast<int>(UnitGetId(pHand)) : -1, nNowMs);
+}
+
+void StepSellDrop(const PanelList& tList, uint64_t nNowMs) {
+    const SellDropChoice t = ChooseFrom(tList, nNowMs);
+    if (t.eDoes == kSellDropNone) {
+        if (t.bRefuses) {
+            PlayCannot();
+        }
+        return;
+    }
+    const bool bHand = t.pItem == HandItem();
+    const int nItem = static_cast<int>(UnitGetId(t.pItem));
+    if (t.eDoes == kSellDropSell ? !UI::Inv::PadSellItem(t.pItem) : !bHand && !UI::Inv::PadLiftItem(t.pItem)) {
+        PlayCannot();
+    } else if (t.eDoes == kSellDropDrop) {
+        s_tDrop = {nItem, false, nNowMs};
+        s_tLift = {};
+        StepPendingDrop(true, nNowMs);
+    }
+}
+
 // Where an item in the hand has no place that is free: on the panel, but on nothing in it.
 void PointAtNothing() {
     const bool bRight = UI::Path::DrawGetTypeOfBorder() & 1;
@@ -731,10 +829,18 @@ bool IsOnMercenary(bool* pbGives) {
     return bOn;
 }
 
+SellDrop SellDropOffered() {
+    PanelList tList;
+    ListPanels(&tList);
+    return ChooseFrom(tList, Pad::NowMs()).eDoes;
+}
+
 void LeavePanels() {
     s_tGuard = {};
     s_tLift = {};
     s_tAnswer = {-1, 0};
+    s_tDrop = {-1};
+    s_tClick = {-1, 0};
     s_tSocket = {-1};
     s_tPlace = {};
     s_bInBox = false;
@@ -764,6 +870,7 @@ void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
 }
 
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
+    StepPendingDrop(tIntent.eDevice == Pad::kDevicePad, nNowMs);
     if (UI::ui::GetUIFlag(UI_ESCMENU) && tIntent.eDevice == Pad::kDevicePad) {
         StepEscMenu(tIntent, nNowMs);
         return;
@@ -775,7 +882,11 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     PanelList tList;
     ListPanels(&tList);
     Pad::Intent tStep = tIntent;
-    const bool bBusy = IsHandBusy(nNowMs);
+    const bool bDropping = s_tDrop.nItem != -1;
+    const bool bBusy = IsHandBusy(nNowMs) || bDropping;
+    if (bDropping) {  // nothing else is done with the item, nor the panel closed by B
+        tStep.nPressed &= ~(Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse) | Pad::CommandBit(Pad::kCmdMenuBack));
+    }
     if (bBusy && Pad::IsPressed(tStep, Pad::kCmdMenuBack) && !IsTextOnTop()) {
         tStep.nPressed &= ~Pad::CommandBit(Pad::kCmdMenuBack);
         PlayCannot();
@@ -812,8 +923,12 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     if (Pad::IsPressed(tPress, Pad::kCmdMenuSelect) && !IsTextOnTop()) {
         tPress.nPressed &= ~Pad::CommandBit(Pad::kCmdMenuBack);  // what A lifts in this step is not on its way yet
     }
+    const bool bWaits = IsClickWaiting(tPress, tList, nNowMs);
     if (tPress.nPressed) {
         Pad::StepMenu(tPress, tView, nNowMs);
+    }
+    if (!bWaits && tIntent.eDevice == Pad::kDevicePad && Pad::IsPressed(tIntent, Pad::kCmdMenuSellDrop) && !(tIntent.nPressed & kPresses)) {
+        StepSellDrop(tList, nNowMs);
     }
 }
 

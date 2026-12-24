@@ -5,6 +5,7 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include "Source/D2Client/Input/PanelLogic.h"
 #include "Source/D2Client/Input/TargetScore.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
@@ -152,6 +153,8 @@ uint64_t ScreenKey(bool bTabs = true);
 // Whether the pointer is on the mercenary's portrait beside an open panel. *pbGives: A gives the mercenary the item in the hand now; without one in the
 // hand A and X open the mercenary's inventory.
 bool IsOnMercenary(bool* pbGives);
+// What kCmdMenuSellDrop would do now, for the button and its hint.
+SellDrop SellDropOffered();
 // One frame of the menu context in a game: picks the open panel's view and runs Pad::StepMenu, or the remapping screen.
 void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs);
 // The snap items of the panels open now, at most nMax; how many.
@@ -216,6 +219,17 @@ BOOL PadGoesIntoSocket(D2UnitStrc* pItem, D2UnitStrc* pInto);
 int PadListShop(::Win32Posix::Pad::SnapItem* pItems, int nMax);
 // The open tab's nId, -1 while no shop is open.
 int PadGetShopTab();
+// Whether only the inventory's own mode is on, or a vendor's buying and selling without gambling: no cursor that sells or repairs, no transaction.
+BOOL PadIsInventoryMode();
+BOOL PadIsTradeMode();
+// Whether the vendor of the open shop buys pItem.
+BOOL PadCanSell(D2UnitStrc* pItem);
+// Sells pItem, in the hand or in the inventory, as a click on the goods or Ctrl and a click does. FALSE when it was refused and stays.
+BOOL PadSellItem(D2UnitStrc* pItem);
+// Lifts pItem from the inventory as a click does. FALSE when it stays.
+BOOL PadLiftItem(D2UnitStrc* pItem);
+// Drops pItem from the hand to the ground, as a click on the world does.
+void PadDropItem(D2UnitStrc* pItem);
 }  // namespace D2Client::UI::Inv
 
 namespace D2Client::UI::Hireables {

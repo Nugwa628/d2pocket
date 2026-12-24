@@ -637,18 +637,31 @@ void TestLayoutCreation() {
 
 using D2Client::Input::AnswerWait;
 using D2Client::Input::FindFreePlace;
+using D2Client::Input::ChooseSellDrop;
+using D2Client::Input::ClickWait;
+using D2Client::Input::DropWait;
+using D2Client::Input::kClickMs;
+using D2Client::Input::StepClick;
 using D2Client::Input::GridItem;
 using D2Client::Input::GridShape;
 using D2Client::Input::kAnswerMs;
+using D2Client::Input::kDropIdle;
+using D2Client::Input::kDropNow;
+using D2Client::Input::kDropWaits;
 using D2Client::Input::kNewPanelMs;
+using D2Client::Input::kSellDropDrop;
+using D2Client::Input::kSellDropNone;
+using D2Client::Input::kSellDropSell;
 using D2Client::Input::ListGrid;
 using D2Client::Input::ListGridPlaces;
 using D2Client::Input::PanelGuard;
 using D2Client::Input::kSocketHoldMs;
 using D2Client::Input::kSocketStickMs;
+using D2Client::Input::SellDropState;
 using D2Client::Input::SocketWait;
 using D2Client::Input::StepAmount;
 using D2Client::Input::StepAnswer;
+using D2Client::Input::StepDrop;
 using D2Client::Input::StepGuard;
 using D2Client::Input::StepSocket;
 
@@ -732,10 +745,11 @@ Intent Pushing(uint64_t nPressed, float fMoveX = 0.0f, uint64_t nDown = 0) {
 }
 
 bool Clicks(PanelGuard* pGuard, uint64_t nScreen, bool bSpends, uint64_t nNowMs) {
-    Intent t = Pushing(CommandBit(kCmdMenuSelect) | CommandBit(kCmdMenuUse) | CommandBit(kCmdMenuBack));
+    Intent t = Pushing(CommandBit(kCmdMenuSelect) | CommandBit(kCmdMenuUse) | CommandBit(kCmdMenuSellDrop) | CommandBit(kCmdMenuBack));
     StepGuard(pGuard, nScreen, bSpends, nNowMs, &t);
     PAD_CHECK(IsPressed(t, kCmdMenuBack));  // B always works
     PAD_CHECK(IsPressed(t, kCmdMenuSelect) == IsPressed(t, kCmdMenuUse));
+    PAD_CHECK(IsPressed(t, kCmdMenuSelect) == IsPressed(t, kCmdMenuSellDrop));
     return IsPressed(t, kCmdMenuSelect);
 }
 
@@ -805,6 +819,84 @@ void TestStepAmount() {
         nAmount = nNext;
     }
     PAD_CHECK(nAmount == 0);
+}
+
+// Every state: a sale only at a vendor, a drop only with the inventory alone, and never a quest item.
+void TestChooseSellDrop() {
+    int nSells = 0, nDrops = 0;
+    for (int i = 0; i < 64; i++) {
+        const SellDropState t = {(i & 1) != 0, (i & 2) != 0, (i & 4) != 0, (i & 8) != 0, (i & 16) != 0, (i & 32) != 0};
+        const bool bMay = t.bFree && t.bItem && !t.bQuest;
+        const bool bSells = bMay && t.bTrade && !t.bInventory && t.bSellable, bDrops = bMay && t.bInventory && !t.bTrade;
+        PAD_CHECK(ChooseSellDrop(t) == (bSells ? kSellDropSell : bDrops ? kSellDropDrop : kSellDropNone));
+        nSells += bSells;
+        nDrops += bDrops;
+    }
+    PAD_CHECK(nSells == 1 && nDrops == 2);  // a drop asks for no buyer
+}
+
+void TestStepDrop() {
+    DropWait t = {-1};
+    PAD_CHECK(StepDrop(&t, 7, true, 1000) == kDropIdle);  // an item in the hand alone is no drop
+    // lifted, in the hand, asked for once, gone
+    t = {7, false, 1000};
+    PAD_CHECK(StepDrop(&t, -1, true, 1000) == kDropWaits && StepDrop(&t, -1, true, 1100) == kDropWaits);
+    PAD_CHECK(StepDrop(&t, 7, true, 1200) == kDropNow);
+    PAD_CHECK(StepDrop(&t, 7, true, 1210) == kDropWaits && StepDrop(&t, 7, false, 1220) == kDropWaits);
+    PAD_CHECK(StepDrop(&t, -1, true, 1300) == kDropIdle && t.nItem == -1);
+    PAD_CHECK(StepDrop(&t, 7, true, 1400) == kDropIdle);  // picked up again it stays in the hand
+    // straight from the hand
+    t = {7, false, 2000};
+    PAD_CHECK(StepDrop(&t, 7, true, 2000) == kDropNow && StepDrop(&t, 8, true, 2010) == kDropIdle);
+    // what changed meanwhile ends it, also in the frame the item comes
+    t = {7, false, 3000};
+    PAD_CHECK(StepDrop(&t, 7, false, 3010) == kDropIdle && StepDrop(&t, 7, true, 3020) == kDropIdle);
+    t = {7, false, 3000};
+    PAD_CHECK(StepDrop(&t, -1, false, 3010) == kDropIdle && StepDrop(&t, 7, true, 3020) == kDropIdle);
+    t = {7, false, 3000};
+    PAD_CHECK(StepDrop(&t, 8, true, 3010) == kDropIdle && StepDrop(&t, 7, true, 3020) == kDropIdle);
+    // no answer in time
+    t = {7, false, 4000};
+    PAD_CHECK(StepDrop(&t, -1, true, 4000 + kAnswerMs - 1) == kDropWaits && StepDrop(&t, 7, true, 4000 + kAnswerMs) == kDropIdle);
+    t = {7, false, 5000};
+    PAD_CHECK(StepDrop(&t, 7, true, 5100) == kDropNow);
+    PAD_CHECK(StepDrop(&t, 7, true, 5100 + kAnswerMs - 1) == kDropWaits && StepDrop(&t, 7, true, 5100 + kAnswerMs) == kDropIdle);
+}
+
+void TestStepClick() {
+    ClickWait t = {-1, 0};
+    PAD_CHECK(!StepClick(&t, false, 7, 1000));  // nothing was clicked
+    // put down with A: until the hand is empty or holds what lay there
+    PAD_CHECK(StepClick(&t, true, 7, 1000) && StepClick(&t, false, 7, 1040) && !StepClick(&t, false, -1, 1080));
+    PAD_CHECK(!StepClick(&t, false, 7, 1120));
+    PAD_CHECK(StepClick(&t, true, 7, 2000) && !StepClick(&t, false, 9, 2040));
+    // refused, or never answered: not for long
+    PAD_CHECK(StepClick(&t, true, 7, 3000) && StepClick(&t, false, 7, 3000 + kClickMs - 1) && !StepClick(&t, false, 7, 3000 + kClickMs));
+}
+
+// The trigger gives one press however long it is held, and none when it is held over from the world or from panel to panel.
+void TestSellDropPress() {
+    Settings tSettings;
+    DefaultSettings(&tSettings);
+    PadLogic* pLogic = CreatePadLogic();
+    PadState tPad = {};
+    tPad.bConnected = true;
+    const auto Presses = [&](Context eContext, bool bDown, uint64_t nFromMs, uint64_t nToMs) {
+        tPad.nButtons = bDown ? ButtonBit(kPadRT) : 0u;
+        int nPresses = 0;
+        for (uint64_t nMs = nFromMs; nMs < nToMs; nMs += 20) {
+            Intent t;
+            StepPadLogic(pLogic, tPad, tSettings, eContext, nMs, &t);
+            nPresses += IsPressed(t, kCmdMenuSellDrop) ? 1 : 0;
+        }
+        return nPresses;
+    };
+    PAD_CHECK(Presses(kContextMenu, false, 0, 100) == 0);
+    PAD_CHECK(Presses(kContextMenu, true, 100, 3000) == 1);
+    PAD_CHECK(Presses(kContextMenu, false, 3000, 3100) == 0 && Presses(kContextMenu, true, 3100, 3200) == 1);
+    PAD_CHECK(Presses(kContextGame, true, 3200, 4000) == 0 && Presses(kContextMenu, true, 4000, 6000) == 0);
+    PAD_CHECK(Presses(kContextMenu, false, 6000, 6100) == 0 && Presses(kContextMenu, true, 6100, 6200) == 1);
+    DestroyPadLogic(pLogic);
 }
 
 void TestPanelGuard() {
@@ -877,5 +969,9 @@ void TestPadSnap() {
     TestStepAmount();
     TestStepSocket();
     TestAnswerWait();
+    TestChooseSellDrop();
+    TestStepDrop();
+    TestStepClick();
+    TestSellDropPress();
     TestPanelGuard();
 }

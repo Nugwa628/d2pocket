@@ -105,6 +105,80 @@ inline bool StepAnswer(AnswerWait* pWait, int nItem, uint64_t nNowMs) {
     return nItem != -1 && nNowMs - pWait->nSinceMs < kAnswerMs;
 }
 
+// ---- sell or drop ----
+
+enum SellDrop {
+    kSellDropNone,
+    kSellDropSell,
+    kSellDropDrop,
+};
+
+// What kCmdMenuSellDrop finds: the item is the one in the hand, else the player's own one under the pointer.
+struct SellDropState {
+    bool bTrade;      // a vendor's goods are open and nothing else, no gambling
+    bool bInventory;  // only the inventory is open, with the world beside it
+    bool bFree;       // no box, text, transaction or death, no cursor that uses, repairs or identifies, no item on its way
+    bool bItem;       // in the hand or in the inventory's grid
+    bool bQuest;
+    bool bSellable;   // the vendor takes it
+};
+
+inline SellDrop ChooseSellDrop(const SellDropState& t) {
+    if (!t.bFree || !t.bItem || t.bQuest || t.bTrade == t.bInventory) {
+        return kSellDropNone;
+    }
+    return t.bInventory ? kSellDropDrop : t.bSellable ? kSellDropSell : kSellDropNone;
+}
+
+// The server drops only what is in the hand, so an item is lifted first.
+struct DropWait {
+    int nItem;  // -1 for none
+    bool bSent;  // the drop is asked for, and the item is still in the hand
+    uint64_t nSinceMs;
+};
+
+enum DropStep {
+    kDropIdle,
+    kDropWaits,
+    kDropNow,  // nItem is in the hand: ask for the drop
+};
+
+// One frame of a drop. nHand: the item in the hand, -1 for none. bMay: an item may still be dropped here; else what was lifted stays in the hand.
+inline DropStep StepDrop(DropWait* pWait, int nHand, bool bMay, uint64_t nNowMs) {
+    DropWait& t = *pWait;
+    if (t.nItem == -1) {
+        return kDropIdle;
+    }
+    const bool bOther = nHand != t.nItem && (t.bSent || nHand != -1);
+    if (bOther || (!bMay && !t.bSent) || nNowMs - t.nSinceMs >= kAnswerMs) {
+        t = {-1, false, 0};
+        return kDropIdle;
+    }
+    if (t.bSent || nHand == -1) {
+        return kDropWaits;
+    }
+    t.bSent = true;
+    t.nSinceMs = nNowMs;
+    return kDropNow;
+}
+
+constexpr uint64_t kClickMs = 500;  // the longest an item waits for the server after a click on it, or with it in the hand
+
+struct ClickWait {
+    int nHand;  // the item in the hand at the click, -1 for none
+    uint64_t nUntilMs;
+};
+
+// Whether a click with or on an item still waits for its answer: the server may have put the item elsewhere, or used it up. The hand changes with the answer.
+inline bool StepClick(ClickWait* pWait, bool bClick, int nHand, uint64_t nNowMs) {
+    if (bClick) {
+        *pWait = {nHand, nNowMs + kClickMs};
+    } else if (nHand != pWait->nHand) {
+        pWait->nUntilMs = 0;
+    }
+    return nNowMs < pWait->nUntilMs;
+}
+
 // ---- a gem over a socket ----
 
 constexpr uint64_t kSocketHoldMs = 500;   // after the item came to the hand
@@ -185,7 +259,7 @@ inline bool StepGuard(PanelGuard* pGuard, uint64_t nScreen, bool bSpends, uint64
         t.nHoldUntilMs = 0;
     }
     if (nNowMs < t.nHoldUntilMs) {
-        pIntent->nPressed &= ~(Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse));
+        pIntent->nPressed &= ~(Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse) | Pad::CommandBit(Pad::kCmdMenuSellDrop));
         pIntent->nPressedOther = 0;
     }
     if (bSpends && t.bOldDpad) {

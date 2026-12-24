@@ -9349,6 +9349,70 @@ int PadListShop(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
     }
     return nCount;
 }
+
+BOOL PadIsInventoryMode() {
+    return g_nCurrentInventoryPage == 0;
+}
+
+BOOL PadIsTradeMode() {
+    return (g_nCurrentInventoryPage == 1 || g_nCurrentInventoryPage == 2) && !npcmenu::GetCurrentShopMode();
+}
+
+static D2UnitStrc* PadVendor() {
+    int nNpcGuid;
+    return npcmenu::GetInteractedUnitGuid(&nNpcGuid) ? UNIT::CUnit::UnitGetFromId(nNpcGuid, UNIT_MONSTER) : nullptr;
+}
+
+BOOL PadCanSell(D2UnitStrc* pItem) {
+    uint16_t wszCost[64] = {};
+    int nCost;
+    return pItem && PadIsTradeMode() && PadVendor() && D2Common::ITEMS::Items::CheckItemDataD2ItemFlagMonster(pItem) && npcmenu::CalcItemTransactionCost(pItem, 1, &nCost, wszCost, _countof(wszCost));
+}
+
+// As ClickItemHandler does after a click: the item under the pointer may be gone before the next move.
+static void PadForgetHover() {
+    gbInvItemUnderCursorExists = 0;
+    gbInvBodySlotUnderCursorExists = 0;
+    pItemToDescribe = 0;
+    gpInvHoveredItem = 0;
+}
+
+BOOL PadSellItem(D2UnitStrc* pItem) {
+    if (!PadCanSell(pItem)) {
+      return FALSE;
+    }
+    D2UnitStrc* pNpc = PadVendor();
+    if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(UNIT::Player::GetPlayerUnitUI()->pInventory) == pItem) {
+      if (!npcmenu::ShopAction(pNpc, pItem, 1, Cursor::GetMouseX(), Cursor::GetMouseY(), 0, 1, 0)) {
+        return FALSE;
+      }
+      Cursor::ItemSetItemOnHand(nullptr);
+      return TRUE;
+    }
+    if (UNIT::PlayerIsUnInterruptable(pItem) || !CheckActionThrottle()) {
+      return FALSE;
+    }
+    const int32_t nCost = D2Common::ITEMS::Items::CalcTransactionCostThunk(UNIT::Player::UnitGetControlUnit(), pItem, GAME::Game::GetDificulity(), npcmenu::GetQuestInfo(), UnitGetClass(pNpc), 1);
+    GAME::Msg::D2GSSendIntIntIntInt(0x33, UnitGetId(pNpc), UnitGetId(pItem), UnitGetMode(pItem), nCost);
+    UNIT::RemoveClientSide(pItem);
+    PadForgetHover();
+    return TRUE;
+}
+
+BOOL PadLiftItem(D2UnitStrc* pItem) {
+    if (!IsInteractiveMode() || UNIT::PlayerIsUnInterruptable(pItem) || !CheckActionThrottle()) {
+      return FALSE;
+    }
+    GAME::Msg::D2GSSendInt(0x19, UnitGetId(pItem));
+    DrawShopRelated = 1;
+    UNIT::RemoveClientSide(pItem);
+    PadForgetHover();
+    return TRUE;
+}
+
+void PadDropItem(D2UnitStrc* pItem) {
+    GAME::Msg::D2GSSendInt(0x17, UnitGetId(pItem));
+}
 #endif
 
 } // namespace D2Client::UI::Inv

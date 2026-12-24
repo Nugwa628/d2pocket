@@ -136,6 +136,7 @@ enum Command : uint8_t {
     kCmdMenuLeft,
     kCmdMenuRight,
     kCmdMenuRemap,  // the Controls screen, from the Esc menu only, and from there the remapping screen
+    kCmdMenuSellDrop,  // sells the item under the pointer or in the hand while a vendor trades, else drops it
     kCommandCount,
     kFirstMenuCommand = kCmdMenuSelect,
     kNoCommand = 0xFF,

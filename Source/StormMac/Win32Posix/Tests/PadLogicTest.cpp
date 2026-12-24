@@ -802,6 +802,73 @@ void TestThresholdHysteresis() {
     }
 }
 
+// Selling cannot be undone, so one pull of the trigger is one command and no other context's pull counts.
+void TestSellDropOncePerPull() {
+    Settings tSettings;
+    DefaultSettings(&tSettings);
+    const uint64_t nSellDrop = CommandBit(kCmdMenuSellDrop), nSkill6 = CommandBit(kCmdSkill6);
+    PadLogic* pLogic = CreatePadLogic();
+    PadState tState = {};
+    uint64_t nNow = 1000;
+    float fLeft = 0.0f;
+    const auto Pull = [&](float fRight, Context eContext) {
+        PadRaw tRaw = ConnectedRaw();
+        tRaw.afAxes[kAxisLeftTrigger] = fLeft;
+        tRaw.afAxes[kAxisRightTrigger] = fRight;
+        Again(tRaw, tSettings, &tState);
+        Intent tIntent = {};
+        StepPadLogic(pLogic, tState, tSettings, eContext, nNow += 16, &tIntent);
+        return tIntent;
+    };
+
+    PAD_CHECK(Pull(0.3f, kContextMenu).nPressed == 0u);
+    Intent tIntent = Pull(1.0f, kContextMenu);
+    PAD_CHECK(tIntent.nPressed == nSellDrop && tIntent.nDown == nSellDrop);
+    int nAgain = 0;
+    for (int i = 0; i < 300; ++i) {  // well past the menus' repeat delay
+        nAgain += Pull(1.0f, kContextMenu).nPressed != 0u;
+    }
+    PAD_CHECK(nAgain == 0);
+    PAD_CHECK(Pull(0.0f, kContextMenu).nReleased == nSellDrop);
+
+    PAD_CHECK(Pull(0.52f, kContextMenu).nPressed == nSellDrop);
+    for (int i = 0; i < 40; ++i) {  // trembling around the press point
+        tIntent = Pull(i & 1 ? 0.52f : 0.45f, kContextMenu);
+        PAD_CHECK(tIntent.nPressed == 0u && tIntent.nReleased == 0u && tIntent.nDown == nSellDrop);
+    }
+    PAD_CHECK(Pull(0.39f, kContextMenu).nReleased == nSellDrop);
+    PAD_CHECK(Pull(0.48f, kContextMenu).nPressed == 0u);
+    PAD_CHECK(Pull(0.52f, kContextMenu).nPressed == nSellDrop);
+    Pull(0.0f, kContextMenu);
+
+    // Held while a panel opens, then while it closes.
+    const auto Cross = [&](Context eFrom, uint64_t nFrom, Context eTo, uint64_t nTo) {
+        Pull(0.0f, eFrom);
+        PAD_CHECK(Pull(1.0f, eFrom).nPressed == nFrom);
+        tIntent = Pull(1.0f, eTo);
+        PAD_CHECK(tIntent.nReleased == nFrom && tIntent.nCancelled == nFrom);
+        PAD_CHECK(tIntent.nPressed == 0u && tIntent.nDown == 0u && tIntent.nPressedOther == 0u);
+        for (int i = 0; i < 40; ++i) {
+            tIntent = Pull(i & 1 ? 0.45f : 1.0f, eTo);
+            PAD_CHECK(tIntent.nPressed == 0u && tIntent.nDown == 0u && tIntent.nPressedOther == 0u);
+        }
+        tIntent = Pull(0.0f, eTo);
+        PAD_CHECK(tIntent.nPressed == 0u && tIntent.nReleased == 0u);
+        PAD_CHECK(Pull(1.0f, eTo).nPressed == nTo);
+        Pull(0.0f, eTo);
+    };
+    Cross(kContextGame, nSkill6, kContextMenu, nSellDrop);
+    Cross(kContextMenu, nSellDrop, kContextGame, nSkill6);
+
+    // Menus have no layers.
+    Pull(0.0f, kContextMenu);
+    fLeft = 1.0f;
+    Pull(0.0f, kContextMenu);
+    PAD_CHECK(Pull(1.0f, kContextMenu).nPressed == nSellDrop);
+
+    DestroyPadLogic(pLogic);
+}
+
 void TestHeldDirectionResistsWobble() {
     const Settings tSettings = MakeTestSettings();
     PadRaw tRaw = ConnectedRaw();
@@ -921,6 +988,7 @@ void TestPadLogic() {
     TestLabelKeyFlips();
     TestStickPressByLength();
     TestThresholdHysteresis();
+    TestSellDropOncePerPull();
     TestHeldDirectionResistsWobble();
     TestLowestPointsAtRest();
     TestButtonBitsMask();

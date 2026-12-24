@@ -71,6 +71,7 @@ constexpr CommandMeta kCommands[] = {
     {"MenuLeft", "Menu Left"},
     {"MenuRight", "Menu Right"},
     {"MenuRemap", "Remap Controls"},
+    {"MenuSellDrop", "Sell or Drop"},
 };
 static_assert(sizeof(kCommands) / sizeof(kCommands[0]) == kCommandCount, "kCommands must match Command");
 
@@ -156,6 +157,7 @@ constexpr DefaultBind kDefaultBindings[] = {
     {kCmdMenuLeft, kPadLeft, kLayerBase},
     {kCmdMenuRight, kPadRight, kLayerBase},
     {kCmdMenuRemap, kPadView, kLayerBase},
+    {kCmdMenuSellDrop, kPadRT, kLayerBase},
 };
 
 constexpr char kMissingSentinel[] = "\x01";
