@@ -12,13 +12,16 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
 #include <algorithm>
+#include <map>
 #include <set>
+#include <utility>
 
 namespace PhoneSetup {
 
@@ -552,6 +555,267 @@ OriginalsHere LookAtOriginals(const std::string& sDataDir) {
     return aHere;
 }
 
+// ---- which mods are taken ----
+
+namespace {
+
+// The programs a mod can't do without.
+const char* const kNeeded[] = {"D2Sigma.dll", "D2Mod.dll", "D2Extra.dll", "Nefex.dll"};
+// The game's own, of any version, and the two that D2GL puts in their place.
+const char* const kGamePrograms[] = {
+    "Game.exe",       "Diablo II.exe",    "Diablo II Launcher.exe", "BlizzardError.exe", "BNUpdate.exe",
+    "D2VidTst.exe",   "SystemSurvey.exe", "Uninst.exe",             "Uninstall.exe",     "D2Client.dll",
+    "D2Common.dll",   "D2Game.dll",       "D2CMP.dll",              "D2DDraw.dll",       "D2Direct3D.dll",
+    "D2Gdi.dll",      "D2gfx.dll",        "D2Glide.dll",            "D2Lang.dll",        "D2Launch.dll",
+    "D2MCPClient.dll", "D2Multi.dll",     "D2Net.dll",              "D2sound.dll",       "D2Win.dll",
+    "Bnclient.dll",   "Fog.dll",          "Storm.dll",              "binkw32.dll",       "ijl11.dll",
+    "SmackW32.dll",   "dbghelp.dll",      "glide3x.dll",            "ddraw.dll",
+};
+// PlugY, D2GL, SGD2FreeRes, BH, D2HD and D2MultiRes, whatever comes after.
+const char* const kHelpers[] = {"PlugY", "D2GL", "SGD2FreeRes", "BH.", "D2HD", "D2MultiRes"};
+constexpr size_t kMaxUnknown = 10;
+
+bool EndsWith(const std::string& s, const char* szEnd) {
+    const size_t nEnd = strlen(szEnd);
+    return s.size() >= nEnd && strcasecmp(s.c_str() + s.size() - nEnd, szEnd) == 0;
+}
+
+bool IsProgram(const std::string& sName) { return EndsWith(sName, ".dll") || EndsWith(sName, ".exe"); }
+
+bool IsNeeded(const std::string& sName) {
+    return std::any_of(std::begin(kNeeded), std::end(kNeeded), [&](const char* sz) { return SameText(sName, sz); });
+}
+
+bool IsIgnored(const std::string& sName) {
+    return std::any_of(std::begin(kGamePrograms), std::end(kGamePrograms),
+                       [&](const char* sz) { return SameText(sName, sz); }) ||
+           std::any_of(std::begin(kHelpers), std::end(kHelpers),
+                       [&](const char* sz) { return strncasecmp(sName.c_str(), sz, strlen(sz)) == 0; });
+}
+
+// One folder of what was sent; the numbers are entries of ModSource::aFiles.
+struct SentFolder {
+    std::string sDir;
+    long nDepth = 0;
+    int nArchives = 0;
+    std::array<int, kFileCount> aArchive;
+    int nIni = -1;
+    std::vector<std::string> asNeeded, asUnknown;
+    bool bData = false;
+};
+
+std::vector<SentFolder> SortFolders(const std::vector<ModFile>& aFiles, bool* pbZip) {
+    std::vector<SentFolder> aFolders;
+    std::map<std::string, size_t> aIndex;
+    for (size_t i = 0; i < aFiles.size(); i++) {
+        std::string sPath = aFiles[i].sPath;
+        const bool bFolder = !sPath.empty() && sPath.back() == '/';
+        sPath.resize(sPath.size() - bFolder);
+        const size_t nSlash = sPath.find_last_of('/');
+        const std::string sDir = nSlash == std::string::npos ? "" : sPath.substr(0, nSlash);
+        const std::string sName = sPath.substr(nSlash == std::string::npos ? 0 : nSlash + 1);
+        const auto tAdded = aIndex.emplace(sDir, aFolders.size());
+        if (tAdded.second) {
+            aFolders.emplace_back();
+            aFolders.back().sDir = sDir;
+            aFolders.back().nDepth = std::count(sPath.begin(), sPath.end(), '/');
+            aFolders.back().aArchive.fill(-1);
+        }
+        SentFolder& t = aFolders[tAdded.first->second];
+        const int nFile = EndsWith(sName, ".mpq") ? FindFile(sName.substr(0, sName.size() - 4)) : -1;
+        if (bFolder) {
+            t.bData = t.bData || SameText(sName, "data");
+        } else if (nFile >= 0 && t.aArchive[static_cast<size_t>(nFile)] < 0) {
+            t.aArchive[static_cast<size_t>(nFile)] = static_cast<int>(i);
+            t.nArchives++;
+        } else if (SameText(sName, "D2SE_SETUP.ini")) {
+            t.nIni = t.nIni < 0 ? static_cast<int>(i) : t.nIni;
+        } else if (IsProgram(sName) && !IsIgnored(sName)) {
+            (IsNeeded(sName) ? t.asNeeded : t.asUnknown).push_back(sName);
+        }
+        *pbZip = *pbZip || EndsWith(sName, ".zip");
+    }
+    std::stable_sort(aFolders.begin(), aFolders.end(), [](const SentFolder& a, const SentFolder& b) {
+        return a.nArchives != b.nArchives ? a.nArchives > b.nArchives : a.nDepth < b.nDepth;
+    });
+    return aFolders;
+}
+
+// What D2SE_SETUP.ini says of the mod.
+struct SetupIni {
+    std::string sNeeds;  // a program it asks for
+    bool bOwnArchives = false;
+    bool bOldCore = false;
+    std::string sName;
+};
+
+SetupIni ParseSetupIni(const std::string& sText) {
+    std::map<std::string, std::string> aValues;
+    for (size_t nAt = 0; nAt < sText.size();) {
+        const size_t nEnd = std::min(sText.find('\n', nAt), sText.size());
+        const std::string sLine = Trimmed(sText.substr(nAt, nEnd - nAt));
+        nAt = nEnd + 1;
+        const size_t nEquals = sLine.find('=');
+        if (nEquals != std::string::npos && sLine[0] != '#') {
+            std::string sKey = Trimmed(sLine.substr(0, nEquals));
+            std::transform(sKey.begin(), sKey.end(), sKey.begin(),
+                           [](char c) { return c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c; });
+            aValues[sKey] = Trimmed(sLine.substr(nEquals + 1));
+        }
+    }
+    const auto Value = [&](const std::string& sKey) {
+        const auto it = aValues.find(sKey);
+        return it == aValues.end() ? std::string() : it->second;
+    };
+    SetupIni t;
+    for (const char* szKey : {"moddll1", "moddll2", "moddll3"}) {
+        t.sNeeds = t.sNeeds.empty() ? CleanName(Value(szKey), 260) : t.sNeeds;
+    }
+    const std::string sOwn = CleanName(Value("d2sedllname"), 260);
+    const std::pair<const char*, std::string> aSwitches[] = {
+        {"modused2se", sOwn.empty() ? "D2SE.dll" : sOwn}, {"modused2mod", "D2Mod.dll"}, {"modused2extra", "D2Extra.dll"},
+        {"modusenefex", "Nefex.dll"},                        {"modused2seutility", "D2SEUtility.dll"},
+    };
+    for (const auto& tSwitch : aSwitches) {
+        if (t.sNeeds.empty() && Value(tSwitch.first) == "1") {
+            t.sNeeds = tSwitch.second;
+        }
+    }
+    t.bOwnArchives = !Value("modmpq1").empty() || !Value("modmpq2").empty() || !Value("modmpq3").empty();
+    const std::string sCore = Value("d2core");  // "1.09b"
+    t.bOldCore = sCore.compare(0, 2, "1.") == 0 && sCore.size() > 2 && atoi(sCore.c_str() + 2) < 10;
+    t.sName = Value("modname");
+    if (!t.sName.empty() && !Value("modmajorversion").empty()) {
+        t.sName += " " + Value("modmajorversion");
+    }
+    return t;
+}
+
+bool Has(const std::vector<int>& a, int n) { return std::find(a.begin(), a.end(), n) != a.end(); }
+
+ModVerdict Refuse(ModVerdict::Do eDo, ModVerdict::Why eWhy, const std::string& sWhat = "") {
+    ModVerdict t;
+    t.eDo = eDo;
+    t.eWhy = eWhy;
+    t.sWhat = sWhat;
+    return t;
+}
+
+}  // namespace
+
+ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, const OriginalsHere& aHere) {
+    using Do = ModVerdict::Do;
+    using Why = ModVerdict::Why;
+    bool bZip = false;
+    const std::vector<SentFolder> aFolders = SortFolders(tSource.aFiles, &bZip);
+    const auto SizeOf = [&](int nEntry) { return tSource.aFiles[static_cast<size_t>(nEntry)].nSize; };
+
+    // The first folder with something of a mod's own. One that has only a patch as large as the original comes last:
+    // that will most likely be the original, and only its hash can tell, after the copy.
+    const SentFolder *ptMod = nullptr, *ptMaybe = nullptr;
+    std::vector<ModVerdict::File> aTake, aMaybe;
+    for (const SentFolder& tFolder : aFolders) {
+        ModVerdict tAsk;
+        std::vector<ModVerdict::File> aLeft;
+        bool bSure = false, bAny = false;
+        for (int i = 0; i < kFileCount; i++) {
+            const int nEntry = tFolder.aArchive[static_cast<size_t>(i)];
+            const OriginalHere& tHere = aHere[static_cast<size_t>(i)];
+            if (nEntry < 0) {
+                continue;
+            }
+            if (i != kPatchFile && tHere.bWhole && tHere.nSize == SizeOf(nEntry)) {
+                if (Has(aSame, nEntry)) {
+                    continue;
+                }
+                if (!Has(tSource.aDifferent, nEntry)) {
+                    tAsk.aCompare.push_back({nEntry, tHere.nTail, tHere.nCrc});
+                }
+            }
+            aLeft.push_back({i, nEntry});
+            bAny = bAny || !kFiles[i].bOptional;
+            bSure = bSure || (!kFiles[i].bOptional && (i != kPatchFile || SizeOf(nEntry) != g_tOriginalPatch.nSize));
+        }
+        if (!tAsk.aCompare.empty()) {
+            tAsk.eDo = Do::Compare;
+            tAsk.eWhy = Why::None;
+            return tAsk;
+        }
+        if (bSure) {
+            ptMod = &tFolder;
+            aTake = aLeft;
+            break;
+        }
+        if (bAny && !ptMaybe) {
+            ptMaybe = &tFolder;
+            aMaybe = aLeft;
+        }
+    }
+
+    // Without one, any folder can still show what kind of mod it is.
+    const SentFolder* ptIni = ptMod ? ptMod : ptMaybe && ptMaybe->nIni >= 0 ? ptMaybe : nullptr;
+    const SentFolder* ptNeeds = ptMod;
+    if (!ptMod) {
+        for (const SentFolder& t : aFolders) {
+            ptIni = !ptIni && t.nIni >= 0 ? &t : ptIni;
+            ptNeeds = !ptNeeds && !t.asNeeded.empty() ? &t : ptNeeds;
+        }
+    }
+    SetupIni tIni;
+    if (ptIni && ptIni->nIni >= 0) {
+        if (tSource.nIni != ptIni->nIni) {
+            ModVerdict tAsk = Refuse(Do::ReadIni, Why::None);
+            tAsk.nIni = ptIni->nIni;
+            return tAsk;
+        }
+        tIni = ParseSetupIni(tSource.sIni);
+    }
+    if (!tIni.sNeeds.empty()) {
+        return Refuse(Do::Windows, Why::None, tIni.sNeeds);
+    }
+    if (ptNeeds && !ptNeeds->asNeeded.empty()) {
+        return Refuse(Do::Windows, Why::None, ptNeeds->asNeeded[0]);
+    }
+    if (tIni.bOwnArchives) {
+        return Refuse(Do::NotYet, Why::OwnArchives);
+    }
+    if (tIni.bOldCore) {
+        return Refuse(Do::NotYet, Why::OldCore);
+    }
+    if (!ptMod) {
+        ptMod = ptMaybe;
+        aTake = aMaybe;
+    }
+    if (ptMod) {
+        ModVerdict tTake = Refuse(Do::Take, Why::None);
+        const std::string sFolder = ptMod->sDir.substr(ptMod->sDir.find_last_of('/') + 1);
+        tTake.aTake = aTake;
+        tTake.tNotes.sName = CleanName(!tIni.sName.empty() ? tIni.sName : SameText(sFolder, "Diablo II") ? "" : sFolder,
+                                       kMaxModName);
+        for (const std::string& sName : ptMod->asUnknown) {
+            if (EndsWith(sName, ".dll") && tTake.tNotes.asUnknown.size() < kMaxUnknown) {
+                tTake.tNotes.asUnknown.push_back(CleanName(sName, 260));
+            }
+        }
+        tTake.tNotes.bDataLeftOut = ptMod->bData;
+        return tTake;
+    }
+    // Where there are archives, only the programs beside them count.
+    const bool bArchives = !aFolders.empty() && aFolders[0].nArchives > 0;
+    bool bData = false;
+    std::string sProgram;
+    for (const SentFolder& t : aFolders) {
+        bData = bData || t.bData;
+        if (sProgram.empty() && !t.asUnknown.empty() && (!bArchives || &t == &aFolders[0])) {
+            sProgram = t.asUnknown[0];
+        }
+    }
+    return !sProgram.empty() ? Refuse(Do::Windows, Why::None, sProgram)
+           : bData           ? Refuse(Do::NotYet, Why::OnlyData)
+           : bZip            ? Refuse(Do::Nothing, Why::Zip)
+                             : Refuse(Do::Nothing, Why::NoMod);
+}
+
 // ---- the name ----
 
 ModName CheckModName(const ModPlace& tPlace, const std::string& sName) {
@@ -606,10 +870,6 @@ std::string MakeModId(const ModPlace& tPlace, const std::string& sName) {
 }
 
 // ---- stubs, W1's to fill ---- with them no mod can be added
-
-ModVerdict JudgeMod(const ModSource& /*tSource*/, const std::vector<int>& /*aSame*/, const OriginalsHere& /*aHere*/) {
-    return ModVerdict();
-}
 
 Incoming LookAtIncoming(const ModPlace& /*tPlace*/, IncomingMod* /*ptMod*/) { return Incoming::None; }
 

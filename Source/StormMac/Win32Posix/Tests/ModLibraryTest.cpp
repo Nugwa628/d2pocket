@@ -11,6 +11,9 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <map>
+#include <set>
+#include <utility>
 
 using namespace PhoneSetup;
 namespace fs = std::filesystem;
@@ -360,6 +363,225 @@ void TestLimits() {
     CHECK(tLabel.sApp == kBackupApp && tLabel.sGame == "Median" && tLabel.sPatchSha == szMedian);
 }
 
+// Asks as a sender does. sSame: the files that are the phone's own; aRounds: what each round asked for.
+struct Judged {
+    ModVerdict t;
+    std::vector<std::string> asRounds;
+    std::string sTake;  // the paths
+};
+Judged Judge(const std::vector<std::pair<std::string, int64_t>>& aFiles, const std::set<std::string>& asSame = {},
+             const std::map<std::string, std::string>& aInis = {}, bool bOriginals = true) {
+    OriginalsHere aHere;
+    for (size_t i = 0; bOriginals && i < aHere.size(); i++) {
+        aHere[i] = {true, 1000 + static_cast<int64_t>(i), 500, 7};
+    }
+    ModSource tSource;
+    for (const auto& tFile : aFiles) {
+        tSource.aFiles.push_back({tFile.first, tFile.second, 5});
+    }
+    Judged tOut;
+    std::vector<int> aSame;
+    std::set<int> aAsked;
+    for (;;) {
+        tOut.t = JudgeMod(tSource, aSame, aHere);
+        std::string sRound;
+        if (tOut.t.eDo == ModVerdict::Do::ReadIni) {
+            tSource.nIni = tOut.t.nIni;
+            const std::string sPath = tSource.aFiles[static_cast<size_t>(tOut.t.nIni)].sPath;
+            tSource.sIni = aInis.count(sPath) ? aInis.at(sPath) : "";
+            sRound = "ini " + sPath;
+        } else if (tOut.t.eDo == ModVerdict::Do::Compare) {
+            CHECK(!tOut.t.aCompare.empty());
+            for (const ModVerdict::Tail& tTail : tOut.t.aCompare) {
+                const std::string sPath = tSource.aFiles[static_cast<size_t>(tTail.nEntry)].sPath;
+                CHECK_FOR(tTail.nTail == 500 && tTail.nCrc == 7 && aAsked.insert(tTail.nEntry).second, sPath);
+                CHECK_FOR(sPath.find("atch") == std::string::npos, sPath);
+                (asSame.count(sPath) ? aSame : tSource.aDifferent).push_back(tTail.nEntry);
+                sRound += (sRound.empty() ? "" : " ") + sPath;
+            }
+        } else {
+            break;
+        }
+        tOut.asRounds.push_back(sRound);
+        if (tOut.asRounds.size() > 9) {
+            CHECK(!"it never ends");
+            break;
+        }
+    }
+    for (const ModVerdict::File& tFile : tOut.t.aTake) {
+        const std::string sPath = tSource.aFiles[static_cast<size_t>(tFile.nEntry)].sPath;
+        tOut.sTake += (tOut.sTake.empty() ? "" : " ") + sPath;
+        CHECK_FOR(strcasecmp(fs::path(sPath).filename().c_str(), kFiles[tFile.nFile].szFile) == 0, sPath);
+    }
+    return tOut;
+}
+std::string Join(const std::vector<std::string>& as) {
+    std::string s;
+    for (const std::string& sOne : as) {
+        s += (s.empty() ? "" : "; ") + sOne;
+    }
+    return s;
+}
+
+using Do = ModVerdict::Do;
+using Why = ModVerdict::Why;
+
+// The lines of Median XL 2012's own that count, as in its package.
+const std::string kMedianIni =
+    "[D2SE]\r\nCreatedFor=2.2.0\r\n[Protected]\r\nD2Core=1.13c\r\nModName=Median XL\r\nModTitle=Median XL\r\n"
+    "ModMajorVersion=2012\r\nModMinorVersion=_v005\r\nModUseD2SE=0\r\nD2SEDllName=\r\nModUseD2SEUtility=0\r\n"
+    "ModUseNefex=0\r\nModUseD2Mod=0\r\nModUseD2Extra=0\r\n#ModDll1=\r\n#ModDll1=x.dll\r\nModAllowPlugY=1\r\n"
+    "ModUsePatch_D2=1\r\n#ModMPQ1=\r\n[END-Protected]\r\n";
+
+void TestJudge() {
+    const int64_t nOriginal = g_tOriginalPatch.nSize;
+    // The four rows of the design's table.
+    Judged t = Judge({{"patch_d2.mpq", 168375551}});
+    CHECK(t.t.eDo == Do::Take && t.asRounds.empty() && t.t.tNotes.sName.empty() && !t.t.tNotes.bDataLeftOut);
+    CHECK_IS(t.sTake, "patch_d2.mpq");
+
+    const std::string sD2se = "D2SE_Median XL 2012-005 D2GL/";
+    t = Judge({{sD2se + "d2gl.mpq", 3116739}, {sD2se + "D2SE_SETUP.ini", 4688}, {sD2se + "data/", 0},
+               {sD2se + "data/local.zip", 9}, {sD2se + "glide3x.dll", 1235968}, {sD2se + "patch_d2.mpq", 168375551},
+               {sD2se + "PlugY.dll", 321024}, {sD2se + "SGD2FreeRes.dll", 317440}, {sD2se + "SGD2FreeRes.mpq", 1254845}},
+              {}, {{sD2se + "D2SE_SETUP.ini", kMedianIni}});
+    CHECK(t.t.eDo == Do::Take && t.t.tNotes.asUnknown.empty() && t.t.tNotes.bDataLeftOut);
+    CHECK_IS(t.sTake, sD2se + "patch_d2.mpq");
+    CHECK_IS(t.t.tNotes.sName, "Median XL 2012");
+    CHECK_IS(Join(t.asRounds), "ini " + sD2se + "D2SE_SETUP.ini");
+
+    std::vector<std::pair<std::string, int64_t>> aGame;
+    std::set<std::string> asGame;
+    for (int i = 0; i < kFileCount; i++) {
+        const std::string sPath = std::string("Diablo II/") + kFiles[i].szFile;
+        aGame.push_back({sPath, i == kPatchFile ? nOriginal : 1000 + i});
+        asGame.insert(sPath);
+    }
+    for (const char* sz : {"Game.exe", "Diablo II.exe", "BlizzardError.exe", "binkw32.dll", "Storm.dll"}) {
+        aGame.push_back({std::string("Diablo II/") + sz, 5});
+    }
+    auto aSigma = aGame;
+    aSigma.push_back({"Diablo II/D2Sigma.dll", 9});
+    aSigma.push_back({"Diablo II/medianxl-abc.mpq", 9});
+    t = Judge(aSigma, asGame);
+    CHECK(t.t.eDo == Do::Windows && t.asRounds.size() == 1);
+    CHECK_IS(t.t.sWhat, "D2Sigma.dll");
+    t = Judge({{"Sigma/D2Sigma.dll", 9}, {"Sigma/Engine.dll", 9}, {"Sigma/medianxl-abc.mpq", 9}});
+    CHECK(t.t.eDo == Do::Windows && t.t.sWhat == "D2Sigma.dll" && t.asRounds.empty());
+
+    auto aModded = aGame;
+    aModded[static_cast<size_t>(kPatchFile)].second = 77;
+    aModded[static_cast<size_t>(FindFile("d2exp"))].second = 88;
+    t = Judge(aModded, asGame);
+    CHECK(t.t.eDo == Do::Take && t.t.tNotes.sName.empty());
+    CHECK_IS(t.sTake, "Diablo II/d2exp.mpq Diablo II/Patch_D2.mpq");
+
+    // A plain Diablo II folder. The patch as large as the original is settled by its hash, after the copy.
+    t = Judge(aGame, asGame);
+    CHECK(t.t.eDo == Do::Take && t.asRounds.size() == 1);
+    CHECK_IS(t.sTake, "Diablo II/Patch_D2.mpq");
+    auto aPlain = aGame;
+    aPlain.erase(aPlain.begin() + kPatchFile);
+    t = Judge(aPlain, asGame);
+    CHECK(t.t.eDo == Do::Nothing && t.t.eWhy == Why::NoMod);
+
+    // As large as the original with another end: asked about once, and taken.
+    const std::string sExp = "x/D2EXP.MPQ";
+    t = Judge({{sExp, 1000 + FindFile("d2exp")}, {"x/patch_d2.mpq", 5}});
+    CHECK(t.t.eDo == Do::Take);
+    CHECK_IS(Join(t.asRounds), sExp);
+    CHECK_IS(t.sTake, sExp + " x/patch_d2.mpq");
+    t = Judge({{sExp, 1000 + FindFile("d2exp")}}, {}, {}, false);
+    CHECK(t.t.eDo == Do::Take && t.asRounds.empty());
+    // The mod's patch may lie among the originals already: it is never compared.
+    t = Judge({{"x/patch_d2.mpq", 1000 + kPatchFile}});
+    CHECK(t.t.eDo == Do::Take && t.asRounds.empty());
+
+    // A D2SE installation: the originals first, in the next round the mod's own folder, then its ini.
+    auto aD2se = aGame;
+    aD2se.push_back({"Diablo II/D2SE.exe", 9});
+    aD2se.push_back({"Diablo II/MODS/Mine/D2SE_SETUP.ini", 9});
+    aD2se.push_back({"Diablo II/MODS/Mine/patch_d2.mpq", 9});
+    aD2se.push_back({"Diablo II/MODS/Mine/d2exp.mpq", 1000 + FindFile("d2exp")});
+    t = Judge(aD2se, asGame, {{"Diablo II/MODS/Mine/D2SE_SETUP.ini", "ModName=Mine"}});
+    CHECK(t.t.eDo == Do::Take && t.asRounds.size() == 3);
+    CHECK_IS(t.sTake, "Diablo II/MODS/Mine/d2exp.mpq Diablo II/MODS/Mine/patch_d2.mpq");
+    CHECK_IS(t.t.tNotes.sName, "Mine");
+    // The same with archives of its own alone.
+    t = Judge({aD2se.begin(), aD2se.end() - 2}, asGame, {{"Diablo II/MODS/Mine/D2SE_SETUP.ini", "ModMPQ1=Mine.mpq"}});
+    CHECK(t.t.eDo == Do::NotYet && t.t.eWhy == Why::OwnArchives);
+
+    // Videos alone are no mod.
+    t = Judge({{"x/d2video.mpq", 5}});
+    CHECK(t.t.eDo == Do::Nothing && t.t.eWhy == Why::NoMod);
+    t = Judge({{"x/d2video.mpq", 5}, {"x/d2data.mpq", 5}});
+    CHECK(t.t.eDo == Do::Take && t.t.aTake.size() == 2);
+
+    // Programs nobody knows.
+    t = Judge({{"Ünï/patch_d2.mpq", 5}, {"Ünï/Own.DLL", 5}, {"Ünï/Own.exe", 5}, {"Ünï/sub/Other.dll", 5}});
+    CHECK(t.t.eDo == Do::Take && t.t.tNotes.sName == "Ünï");
+    CHECK_IS(Join(t.t.tNotes.asUnknown), "Own.DLL");
+    t = Judge({{"x/patch_d2.mpq", 5}, {"x/d2mod.DLL", 5}});
+    CHECK(t.t.eDo == Do::Windows && t.t.sWhat == "d2mod.DLL");
+    t = Judge({{"x/patch_d2.mpq", 5}, {"x/sub/D2Mod.dll", 5}});
+    CHECK(t.t.eDo == Do::Take);
+    t = Judge({{"x/Own.dll", 5}});
+    CHECK(t.t.eDo == Do::Windows && t.t.sWhat == "Own.dll");
+    t = Judge({{"x/PlugY.dll", 5}, {"x/BH.dll", 5}, {"x/D2HD.dll", 5}, {"x/ddraw.dll", 5}, {"x/D2MultiResGame.dll", 5}});
+    CHECK(t.t.eDo == Do::Nothing && t.t.eWhy == Why::NoMod);
+
+    // The rest.
+    t = Judge({{"x/data/", 0}});
+    CHECK(t.t.eDo == Do::NotYet && t.t.eWhy == Why::OnlyData);
+    t = Judge({{"mod.zip", 5}});
+    CHECK(t.t.eDo == Do::Nothing && t.t.eWhy == Why::Zip);
+    for (const std::string& s : {std::string(), std::string("/"), std::string("//"), std::string("x"), std::string("\xFF/\xFE"),
+                                 std::string("patch_d2.mpq/"), std::string("patch_d2"), std::string("x/.mpq")}) {
+        t = Judge({{s, 5}});
+        CHECK_FOR(t.t.eDo == Do::Nothing && t.t.eWhy == Why::NoMod, s);
+    }
+    CHECK(Judge({}).t.eDo == Do::Nothing);
+}
+
+void TestSetupIni() {
+    const std::string sPath = "x/d2se_setup.INI";
+    const auto With = [&](const std::string& sIni) {
+        return Judge({{"x/patch_d2.mpq", 5}, {sPath, 5}}, {}, {{sPath, sIni}}).t;
+    };
+    const struct {
+        const char* szIni;
+        const char* szNeeds;
+    } aNeeds[] = {
+        {"ModDll1=a.dll", "a.dll"},        {"ModDll2=b.dll\r\n", "b.dll"},      {" moddll3 = c.dll \n", "c.dll"},
+        {"ModUseD2SE=1", "D2SE.dll"},      {"ModUseD2SE=1\nD2SEDllName=q.dll", "q.dll"},
+        {"ModUseD2Mod=1", "D2Mod.dll"},    {"ModUseD2Extra=1", "D2Extra.dll"},  {"ModUseNefex=1", "Nefex.dll"},
+        {"ModUseD2SEUtility=1", "D2SEUtility.dll"},
+    };
+    for (const auto& t : aNeeds) {
+        const ModVerdict tVerdict = With(t.szIni);
+        CHECK_FOR(tVerdict.eDo == Do::Windows && tVerdict.sWhat == t.szNeeds, t.szIni);
+        CHECK_FOR(With(std::string("#") + t.szIni).eDo == Do::Take, t.szIni);
+    }
+    for (const char* sz : {"", "ModUseD2SE=0\nModDll1=\nModMPQ1=", "D2Core=1.10f", "D2Core=1.13c", "D2Core=", "=1\n==\n=",
+                           "D2SEDllName=q.dll"}) {
+        CHECK_FOR(With(sz).eDo == Do::Take && With(sz).tNotes.sName == "x", sz);
+    }
+    for (const char* sz : {"ModMPQ1=a.mpq", "ModMPQ2=a.mpq", "ModMPQ3=a.mpq\nD2Core=1.07"}) {
+        CHECK_FOR(With(sz).eDo == Do::NotYet && With(sz).eWhy == Why::OwnArchives, sz);
+    }
+    for (const char* sz : {"D2Core=1.07", "D2Core=1.08", "D2Core=1.09b", "D2Core=1.09d\r"}) {
+        CHECK_FOR(With(sz).eDo == Do::NotYet && With(sz).eWhy == Why::OldCore, sz);
+    }
+    CHECK_IS(With("ModName=M\xE9" "d\r\nModMajorVersion=2").tNotes.sName, "Méd 2");
+    CHECK_IS(With("ModName=Only").tNotes.sName, "Only");
+    std::string sJunk(1 << 20, '=');
+    for (size_t i = 0; i < sJunk.size(); i += 7) {
+        sJunk[i] = "\n\0#\xFF"[i / 7 % 4];
+    }
+    CHECK(With(sJunk).eDo == Do::Take);
+    CHECK(With(sJunk + "\nModUseD2Mod=1").eDo == Do::Windows);
+}
+
 void TestTails() {
     Place t;
     const int nFile = FindFile("d2exp");
@@ -474,6 +696,8 @@ const struct {
     {"List", TestList},
     {"Names", TestNames},
     {"Limits", TestLimits},
+    {"Judge", TestJudge},
+    {"SetupIni", TestSetupIni},
     {"Tails", TestTails},
     {"TidyPart", TestTidyPart},
     {"Words", TestWords},
