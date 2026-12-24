@@ -103,6 +103,10 @@ public:
     int Next(int nRun);
     // Takes nFd over and only ever reads it. True after a damaged file too; false: this copy is over.
     bool Copy(int nRun, int nFile, int nFd);
+    // After Copy: the file is another one than when it was listed, so what came in can be half of each. It is removed,
+    // and the state is Unreadable. True: go on, for the phone's own Patch_D2.mpq is known by its bytes. False: this copy
+    // is over.
+    bool Changed(int nRun, int nFile);
     void CantOpen(int nRun, int nFile);
     // ImportCharacter. False: the run is over.
     bool Import(int nRun, const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,

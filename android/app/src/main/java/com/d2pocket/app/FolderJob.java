@@ -557,10 +557,8 @@ final class FolderJob {
         }
         boolean goOn = PhoneSetup.folderCopy(mRun, file, copy);
         close(source);
-        if (goOn && mMod && mSource.hasChanged(mEntries.get(mFiles[file]), mSignal)) {
-            // It can be half the old one and half the new one: looking again starts it anew.
-            PhoneSetup.folderUnreadable(mRun);
-            return false;
+        if (goOn && mSource.hasChanged(mEntries.get(mFiles[file]), mSignal)) {
+            return PhoneSetup.folderChanged(mRun, file);
         }
         return goOn;
     }

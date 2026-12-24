@@ -93,6 +93,8 @@ struct Part {
 // False when there is none to go on with.
 bool FindPart(const std::string& sDataDir, int nFile, Part* ptPart);
 void DropPart(const std::string& sDataDir, int nFile);
+// The file itself, where FinishPart put it.
+void DropWhole(const std::string& sDataDir, int nFile);
 // The CRC-32 of the last bytes before nOffset, at most kMaxTail of them; false when they can't be read.
 constexpr int kMaxTail = 65536;
 bool PartTail(const std::string& sDataDir, int nFile, int64_t nOffset, int* pnTail, uint32_t* pnCrc);

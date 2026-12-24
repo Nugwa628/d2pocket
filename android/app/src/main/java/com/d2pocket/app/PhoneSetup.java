@@ -295,6 +295,9 @@ final class PhoneSetup {
     /** Takes the descriptor over and closes it in every case. */
     static native boolean folderCopy(int run, int file, int fd);
 
+    /** After folderCopy, when the file has changed since it was listed: what came in goes. True: the copy goes on. */
+    static native boolean folderChanged(int run, int file);
+
     static native void folderCantOpen(int run, int file);
 
     static native void folderCancel(int run);

@@ -392,6 +392,10 @@ JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_folderCopy(JNIEnv*, 
     return TheFolder().Copy(nRun, nFile, nFd);
 }
 
+JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_folderChanged(JNIEnv*, jclass, jint nRun, jint nFile) {
+    return TheFolder().Changed(nRun, nFile);
+}
+
 JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_folderCantOpen(JNIEnv*, jclass, jint nRun, jint nFile) {
     TheFolder().CantOpen(nRun, nFile);
 }

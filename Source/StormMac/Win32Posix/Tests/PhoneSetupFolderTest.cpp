@@ -1648,6 +1648,54 @@ void TestModSpace() {
 }
 
 // "Add it as a mod" on a new phone: the originals to their place, and then only the patch.
+// The file was written to while it was read: neither the folder nor the server takes what came in for whole.
+void TestModChanged() {
+    for (const bool bMod : {true, false}) {
+        ModPhone t(bMod);
+        const std::string sFile = bMod ? "patch_d2.mpq" : "d2exp.mpq", sOld = MakeArchive(300000, 4);
+        const int nWant = bMod ? kPatchFile : Index("d2exp");
+        const auto Whole = [&] { return bMod ? t.New(kPatch) : t.Data("d2exp.mpq"); };
+        std::string sMixed = sOld;
+        std::fill(sMixed.begin() + 150000, sMixed.begin() + 200000, 'x');
+        t.PutAt(sFile, sOld);
+        WriteFile(t.Card(sFile), sMixed);
+        t.tConfig.eTask = bMod ? Task::AddMod : Task::Game;
+        const auto CopyIt = [&] {
+            CHECK((bMod ? t.JudgeAll() : t.Look()) && t.tCopy.Begin(t.nRun, bMod));
+            CHECK_IS(t.tCopy.Next(t.nRun), nWant);
+            CHECK(t.tCopy.Copy(t.nRun, nWant, open(t.Card(sFile).c_str(), O_RDONLY)));
+        };
+        CopyIt();
+        CHECK(ReadFile(Whole()) == sMixed);
+        CHECK(!t.tCopy.Changed(t.nRun, nWant));
+        CHECK_IS(t.State(), FolderState::Unreadable);
+        CHECK(!fs::exists(Whole()) && t.tCopy.Next(t.nRun) == -1);
+        CHECK(!t.tCopy.Changed(t.nRun + 1, nWant));
+        t.tCopy.End();
+        if (bMod) {
+            CHECK(t.LookNew() == Incoming::Coming);
+            Server tServer;
+            CHECK(tServer.Start(t.tConfig));
+            CHECK(Soon([&] { return tServer.GetStatus().eState == State::ModWaiting; }));
+            tServer.Stop();
+            CHECK(t.LookNew() != Incoming::Found);
+        }
+        // Again, with nobody writing to it.
+        const std::string sNew = MakeArchive(300000, 5);
+        t.PutAt(sFile, sNew, 8);
+        CopyIt();
+        CHECK(ReadFile(Whole()) == sNew);
+    }
+    // The original patch is known by its bytes, and the phone's own file is never taken away.
+    ModPhone t(false);
+    t.tConfig.eTask = Task::Game;
+    t.PutAt("patch_d2.mpq", OriginalPatch());
+    CHECK(t.Look() && t.tCopy.Begin(t.nRun, false));
+    CHECK_IS(t.tCopy.Next(t.nRun), kPatchFile);
+    CHECK(t.tCopy.Copy(t.nRun, kPatchFile, open(t.Card("patch_d2.mpq").c_str(), O_RDONLY)));
+    CHECK(t.tCopy.Changed(t.nRun, kPatchFile) && ReadFile(t.Data(kPatch)) == OriginalPatch());
+}
+
 void TestModFromOriginals() {
     for (const std::string& sForeign : {MakeArchive(9000, 4), OneByteOff()}) {
         const bool bBySize = sForeign.size() != OriginalPatch().size();
@@ -1784,6 +1832,7 @@ struct {
     {"ModGone", TestModGone},
     {"ModBad", TestModBad},
     {"ModSpace", TestModSpace},
+    {"ModChanged", TestModChanged},
     {"ModFromOriginals", TestModFromOriginals},
     {"Words", TestWords},
 };

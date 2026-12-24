@@ -221,6 +221,7 @@ struct Job {
 
     bool bWanted = false;  // this copy takes it
     bool bDone = false;
+    bool bCopied = false;  // done, and by this run
     bool bBad = false;
     bool bUnsaved = false;  // bad because the phone could not write it
     FilePlan tPlan;
@@ -1074,13 +1075,46 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
     }
     return Change(t, [&] {
         Job& tDone = t.aJobs[nFile];
-        tDone.bDone = true;
+        tDone.bDone = tDone.bCopied = true;
         tDone.nGot = tDone.nSize;
         tDone.tHere = Here();
         tDone.tHere.bWhole = true;
         tDone.tHere.nSize = tDone.nSize;
         t.nLastNewsMs = t.Now();
     });
+}
+
+bool FolderCopy::Changed(int nRun, int nFile) {
+    const RunPtr pRun = Find(nRun);
+    if (!pRun || nFile < 0 || nFile >= kFileCount) {
+        return false;
+    }
+    Run& t = *pRun;
+    bool bKnown = false, bCopied = false;
+    Change(t, [&] {
+        bKnown = !t.bMod && nFile == kPatchFile && !t.aJobs[nFile].bAsk;
+        bCopied = t.aJobs[nFile].bCopied;
+    });
+    if (bKnown) {
+        return Change(t, [] {});
+    }
+    Here tHere;
+    if (Write(t, [&] {
+            if (bCopied) {
+                DropWhole(t.sDir, nFile);
+            }
+            DropPart(t.sDir, nFile);
+            tHere = LookHere(t.sDir, nFile);
+        })) {
+        Change(t, [&] {
+            Job& tJob = t.aJobs[nFile];
+            tJob.tHere = tHere;
+            tJob.bDone = tJob.bCopied = tJob.bAsk = false;
+            tJob.nGot = 0;
+            t.eState = FolderState::Unreadable;
+        });
+    }
+    return false;
 }
 
 void FolderCopy::CantOpen(int nRun, int /*nFile*/) { Unreadable(nRun); }

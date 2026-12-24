@@ -515,6 +515,11 @@ void DropPart(const std::string& sDataDir, int nFile) {
     unlink((InfoPath(sDataDir, nFile) + kNewSuffix).c_str());
 }
 
+void DropWhole(const std::string& sDataDir, int nFile) {
+    unlink(FilePath(sDataDir, nFile).c_str());
+    SyncFolder(sDataDir);
+}
+
 static bool TailBefore(int nFd, int64_t nOffset, int* pnTail, uint32_t* pnCrc) {
     const int nTail = static_cast<int>(std::min<int64_t>(nOffset, kMaxTail));
     std::vector<char> aTail(static_cast<size_t>(nTail));
