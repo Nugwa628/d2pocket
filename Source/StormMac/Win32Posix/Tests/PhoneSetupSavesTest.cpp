@@ -416,6 +416,18 @@ void TestLimits() {
         CHECK_FOR(Try(t.sOutside, t.sMapOutside, tMod) == ImportResult::BadSave, t.sWhat);
         CHECK_FOR(Try(t.sInside, t.sMapInside, tMod) == ImportResult::Saved, t.sWhat);
     }
+    // Before 0x5C a skill is a byte, and the game adds 65 to those from 156 to 216.
+    SaveLimits tFew;
+    tFew.nSkillCount = 250;
+    const std::string sOld = Change(MakeOldD2s("Hero"), 0x1C, 250, 2, false);
+    for (const size_t nAt : {0x56, 0x57}) {
+        for (const uint32_t nSkill : {0u, 155u, 156u, 184u, 217u, 249u}) {
+            CHECK_FOR(Try(Change(sOld, nAt, nSkill, 1, false), "", tFew) == ImportResult::Saved, std::to_string(nSkill));
+        }
+        for (const uint32_t nSkill : {185u, 216u, 250u, 254u, 255u}) {
+            CHECK_FOR(Try(Change(sOld, nAt, nSkill, 1, false), "", tFew) == ImportResult::BadSave, std::to_string(nSkill));
+        }
+    }
     Fresh();
     WriteFile(g_sSaves + "/Hero.d2s", Change(sNew, 0x2B, 105, 1));
     CHECK(ListCharacters(g_sSaves).empty() && ListCharacters(g_sSaves, tMod).size() == 1);

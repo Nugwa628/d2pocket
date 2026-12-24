@@ -83,6 +83,11 @@ bool SkillsAreSafe(const std::string& sData, const SaveLimits& tLimits) {
     return true;
 }
 
+// A hand's skill in a save before 0x5C, with the number OldSaveGameLoadingPart gives it. 0xFF is none of the game's.
+bool OldSkillIsSafe(uint32_t nSkill, const SaveLimits& tLimits) {
+    return nSkill != 0xFF && (nSkill >= 156 && nSkill <= 216 ? nSkill + 65 : nSkill) < tLimits.nSkillCount;
+}
+
 // As ParseHeaderAndCreateUnit does, and OldSaveGameLoadingPart before 0x5C, where no size or checksum is kept.
 bool ReadSaveHeader(const std::string& sData, const std::string& sName, const SaveLimits& tLimits,
                     SaveHeader* ptHeader) {
@@ -110,11 +115,11 @@ bool ReadSaveHeader(const std::string& sData, const std::string& sName, const Sa
         nStatus = U32(sData, 0x18);
         ptHeader->nClass = U16(sData, 0x22);
         ptHeader->nLevel = (int)U8(sData, 0x24);
-        // Not looked at in a character that never played. A skill is a byte here, and only 0xFF is none of the game's.
+        // Not looked at in a character that never played.
         uint32_t nPlace = U8(sData, 0x58);
         bool bPlaceOk = (nPlace & 0xF) < 5 && nPlace >> 4 < 3;
-        bool bSkillsOk = U16(sData, 0x1C) <= tLimits.nSkillCount && U16(sData, 0x1E) <= 0x10 && U8(sData, 0x56) != 0xFF &&
-                         U8(sData, 0x57) != 0xFF;
+        bool bSkillsOk = U16(sData, 0x1C) <= tLimits.nSkillCount && U16(sData, 0x1E) <= 0x10 && OldSkillIsSafe(U8(sData, 0x56), tLimits) &&
+                         OldSkillIsSafe(U8(sData, 0x57), tLimits);
         if (U16(sData, 0x20) != 0x82 || !((bPlaceOk && bSkillsOk) || (nStatus & 1))) {
             return false;
         }

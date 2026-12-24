@@ -529,6 +529,23 @@ void TestJudge() {
     CHECK(t.t.eDo == Do::Take && t.t.tNotes.sName == "a");
     CHECK_IS(t.sTake, "D/MODS/a/patch_d2.mpq");
     CHECK_IS(Join(t.asRounds), "ini D/MODS/a/D2SE_SETUP.ini");
+    // One that can't be taken makes way for the next, but not for the root.
+    const std::string sA = "D/MODS/a/D2SE_SETUP.ini", sB = "D/MODS/b/D2SE_SETUP.ini", sC = "D/MODS/c/D2SE_SETUP.ini";
+    const std::vector<std::pair<std::string, int64_t>> aThree = {
+        {"D/Patch_D2.mpq", 2108703}, {sA, 5}, {"D/MODS/a/patch_d2.mpq", 6}, {sB, 5}, {"D/MODS/b/patch_d2.mpq", 7},
+        {sC, 5}, {"D/MODS/c/patch_d2.mpq", 8}};
+    t = Judge(aThree, {}, {{sA, "ModDll1=own.dll"}});
+    CHECK(t.sTake == "D/MODS/b/patch_d2.mpq" && t.t.tNotes.sName == "b");
+    CHECK_IS(Join(t.asRounds), "ini " + sA + "; ini " + sB);
+    t = Judge(aThree, {}, {{sA, "ModDll1=own.dll"}, {sB, "ModMPQ1=x.mpq"}});
+    CHECK(t.sTake == "D/MODS/c/patch_d2.mpq" && t.asRounds.size() == 3);
+    t = Judge(aThree, {}, {{sA, "ModDll1=own.dll"}, {sB, "ModMPQ1=x.mpq"}, {sC, "D2Core=1.09b"}});
+    CHECK(t.t.eDo == Do::NotYet && t.t.eWhy == Why::OldCore && t.asRounds.size() == 3);
+    auto aNeeds = aThree;
+    aNeeds.push_back({"D/MODS/a/D2Mod.dll", 5});
+    CHECK(Judge(aNeeds).sTake == "D/MODS/b/patch_d2.mpq");
+    t = Judge(aNeeds, {}, {{sB, "ModMPQ1=x.mpq"}, {sC, "D2Core=1.09b"}});
+    CHECK(t.t.eDo == Do::Windows && t.t.sWhat == "D2Mod.dll");
     // An ini without an archive beside it changes nothing.
     t = Judge({{"D/patch_d2.mpq", 5}, {"D/MODS/a/D2SE_SETUP.ini", 5}});
     CHECK(t.sTake == "D/patch_d2.mpq" && t.asRounds.empty());

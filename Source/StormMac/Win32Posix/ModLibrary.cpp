@@ -656,6 +656,9 @@ struct SentFolder {
     bool bData = false;
 };
 
+// A mod's own folder in a D2SE installation. These are judged first.
+bool IsSetup(const SentFolder& t) { return t.nIni >= 0 && t.nArchives > 0; }
+
 std::vector<SentFolder> SortFolders(const std::vector<ModFile>& aFiles, bool* pbZip) {
     std::vector<SentFolder> aFolders;
     std::map<std::string, size_t> aIndex;
@@ -687,9 +690,8 @@ std::vector<SentFolder> SortFolders(const std::vector<ModFile>& aFiles, bool* pb
         }
         *pbZip = *pbZip || EndsWith(sName, ".zip");
     }
-    // A mod's own folder in a D2SE installation comes before the root, whose patch can be an older original.
-    const auto IsSetup = [](const SentFolder& t) { return t.nIni >= 0 && t.nArchives > 0; };
-    std::stable_sort(aFolders.begin(), aFolders.end(), [&](const SentFolder& a, const SentFolder& b) {
+    // The root's patch can be an older original.
+    std::stable_sort(aFolders.begin(), aFolders.end(), [](const SentFolder& a, const SentFolder& b) {
         if (IsSetup(a) != IsSetup(b)) {
             return IsSetup(a);
         }
@@ -761,6 +763,16 @@ ModVerdict Refuse(ModVerdict::Do eDo, ModVerdict::Why eWhy, const std::string& s
     return t;
 }
 
+// Do::Take when the ini has nothing against it.
+ModVerdict JudgeIni(const SetupIni& tIni) {
+    using Do = ModVerdict::Do;
+    using Why = ModVerdict::Why;
+    return !tIni.sNeeds.empty() ? Refuse(Do::Windows, Why::None, tIni.sNeeds)
+           : tIni.bOwnArchives  ? Refuse(Do::NotYet, Why::OwnArchives)
+           : tIni.bOldCore      ? Refuse(Do::NotYet, Why::OldCore)
+                                : Refuse(Do::Take, Why::None);
+}
+
 }  // namespace
 
 ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, const OriginalsHere& aHere) {
@@ -774,7 +786,22 @@ ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, con
     // that will most likely be the original, and only its hash can tell, after the copy.
     const SentFolder *ptMod = nullptr, *ptMaybe = nullptr;
     std::vector<ModVerdict::File> aTake, aMaybe;
+    ModVerdict tRefused;
+    bool bRefused = false;
+    const auto AskIni = [](int nIni) {
+        ModVerdict tAsk = Refuse(Do::ReadIni, Why::None);
+        tAsk.nIni = nIni;
+        return tAsk;
+    };
+    // Only one ini's text comes along. A folder is asked for its own only when those before it were refused.
+    const auto ptRead = std::find_if(aFolders.begin(), aFolders.end(), [&](const SentFolder& t) {
+        return IsSetup(t) && t.nIni == tSource.nIni;
+    });
+    const SentFolder* const ptLast = ptRead == aFolders.end() ? nullptr : &*ptRead;
     for (const SentFolder& tFolder : aFolders) {
+        if (bRefused && !IsSetup(tFolder)) {
+            break;
+        }
         ModVerdict tAsk;
         std::vector<ModVerdict::File> aLeft;
         bool bSure = false;
@@ -801,6 +828,23 @@ ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, con
             tAsk.eWhy = Why::None;
             return tAsk;
         }
+        if (bSure && IsSetup(tFolder)) {
+            ModVerdict tVerdict = Refuse(Do::Take, Why::None);
+            if (!tFolder.asNeeded.empty()) {
+                tVerdict = Refuse(Do::Windows, Why::None, tFolder.asNeeded[0]);
+            } else if (ptLast && &tFolder < ptLast) {
+                continue;
+            } else if (&tFolder != ptLast) {
+                return AskIni(tFolder.nIni);
+            } else {
+                tVerdict = JudgeIni(ParseSetupIni(tSource.sIni));
+            }
+            if (tVerdict.eDo != Do::Take) {
+                tRefused = bRefused ? tRefused : tVerdict;
+                bRefused = true;
+                continue;
+            }
+        }
         if (bSure) {
             ptMod = &tFolder;
             aTake = aLeft;
@@ -810,6 +854,10 @@ ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, con
             ptMaybe = &tFolder;
             aMaybe = aLeft;
         }
+    }
+
+    if (!ptMod && bRefused) {
+        return tRefused;
     }
 
     // Without one, any folder can still show what kind of mod it is.
@@ -824,23 +872,19 @@ ModVerdict JudgeMod(const ModSource& tSource, const std::vector<int>& aSame, con
     SetupIni tIni;
     if (ptIni && ptIni->nIni >= 0) {
         if (tSource.nIni != ptIni->nIni) {
-            ModVerdict tAsk = Refuse(Do::ReadIni, Why::None);
-            tAsk.nIni = ptIni->nIni;
-            return tAsk;
+            return AskIni(ptIni->nIni);
         }
         tIni = ParseSetupIni(tSource.sIni);
     }
-    if (!tIni.sNeeds.empty()) {
-        return Refuse(Do::Windows, Why::None, tIni.sNeeds);
+    const ModVerdict tVerdict = JudgeIni(tIni);
+    if (tVerdict.eDo == Do::Windows) {
+        return tVerdict;
     }
     if (ptNeeds && !ptNeeds->asNeeded.empty()) {
         return Refuse(Do::Windows, Why::None, ptNeeds->asNeeded[0]);
     }
-    if (tIni.bOwnArchives) {
-        return Refuse(Do::NotYet, Why::OwnArchives);
-    }
-    if (tIni.bOldCore) {
-        return Refuse(Do::NotYet, Why::OldCore);
+    if (tVerdict.eDo != Do::Take) {
+        return tVerdict;
     }
     if (!ptMod) {
         ptMod = ptMaybe;
