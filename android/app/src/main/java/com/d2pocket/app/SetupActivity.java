@@ -51,6 +51,8 @@ public class SetupActivity extends Activity {
 
     private static final long POLL_MS = 250;
     private static final int PICK_FOLDER = 1;
+    private static final int PICK_MOD_FOLDER = 2;
+    private static final int PICK_MOD_FILE = 3;
     private static final int NOTE_LETTERS = 12;    // room for a note beside the buttons; with less it goes to the words
     private static final int SCROLL_HEIGHT = 130;  // and the words at least this under a title that stays
     private static final Pattern FILE_NAME = Pattern.compile("\\w+\\.mpq", Pattern.CASE_INSENSITIVE);
@@ -75,6 +77,7 @@ public class SetupActivity extends Activity {
     private PhoneSetup.Status mStatus;
     private boolean mVisible;
     private Uri mPicked;  // waits for the game to be closed
+    private int mPickedFor;
 
     private LinearLayout mRoot;
     private ScrollView mScroll;
@@ -143,8 +146,10 @@ public class SetupActivity extends Activity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
-        if (request == PICK_FOLDER && result == RESULT_OK && data != null && data.getData() != null) {
+        if (request >= PICK_FOLDER && request <= PICK_MOD_FILE && result == RESULT_OK && data != null
+                && data.getData() != null) {
             mPicked = data.getData();
+            mPickedFor = request;
             FolderJob.takeGrant(this, mPicked);
             enter();
         }
@@ -194,7 +199,11 @@ public class SetupActivity extends Activity {
         if (mPicked != null) {
             Uri picked = mPicked;
             mPicked = null;
-            FolderJob.choose(this, picked);
+            if (mPickedFor == PICK_FOLDER) {
+                FolderJob.choose(this, picked);
+            } else {
+                FolderJob.chooseMod(this, picked, mPickedFor == PICK_MOD_FILE);
+            }
         }
         if (mPage == Page.FOLDER || FolderJob.current() != null) {
             openFolder();
@@ -232,15 +241,15 @@ public class SetupActivity extends Activity {
     }
 
     private void startServer() {
-        PhoneSetup.startServer(AppSupport.dataDir(this), saveDir(this), backupDir(this));
+        PhoneSetup.startServer(AppSupport.dataDir(this), AppSupport.sharedDir(this), false);
     }
 
     static String saveDir(Context context) {
-        return new File(context.getFilesDir(), "Diablo II/Save").getAbsolutePath();
+        return new File(AppSupport.sharedDir(context), "Save").getAbsolutePath();
     }
 
     static String backupDir(Context context) {
-        return new File(context.getFilesDir(), "Diablo II/Save backup").getAbsolutePath();
+        return new File(AppSupport.sharedDir(context), "Save backup").getAbsolutePath();
     }
 
     /** Stops what writes files and lets the game in, at once: onDestroy can come much later. */
@@ -287,10 +296,36 @@ public class SetupActivity extends Activity {
 
     /** False when the phone has no app for it. */
     boolean pickFolder() {
+        return pickTree(PICK_FOLDER);
+    }
+
+    /** A mod's folder; the choice goes to FolderJob.chooseMod. */
+    boolean pickModFolder() {
+        return pickTree(PICK_MOD_FOLDER);
+    }
+
+    /** A mod's patch_d2.mpq alone: Android's folder screen can't open the Download folder, where it usually lies. */
+    boolean pickModFile() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");  // no phone knows a type for .mpq
+        return pick(intent, PICK_MOD_FILE);
+    }
+
+    /** Shows one of the pages for mods; for FolderPages too, when a folder job for a mod is at MOD_FOUND or was refused. */
+    void openMods(ModPages.Page page) {
+        // A stub, W4's to fill: nothing opens a page for mods yet.
+    }
+
+    private boolean pickTree(int request) {
         Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         intent.putExtra("android.content.extra.SHOW_ADVANCED", true);  // before Android 10 it hides the phone's storage
+        return pick(intent, request);
+    }
+
+    private boolean pick(Intent intent, int request) {
         try {
-            startActivityForResult(intent, PICK_FOLDER);
+            startActivityForResult(intent, request);
             return true;
         } catch (ActivityNotFoundException e) {
             return false;

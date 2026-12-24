@@ -21,6 +21,11 @@ public class D2PocketActivity extends SDLActivity {
 
     static native void nativeWaitSaved(int ask, int ms);
 
+    /** From the title menu's buttons, on SDL's thread, by Phone::Open (Phone.h has the numbers): 0 for the mods, 1 for the files. */
+    static void openLibrary(int page) {
+        // A stub, W4's to fill: Phone::HasLibrary is false, so there are no such buttons yet.
+    }
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL3", "main" };

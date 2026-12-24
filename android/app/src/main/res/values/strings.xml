@@ -60,6 +60,7 @@
     <string name="folder_no_videos">Without videos</string>
     <string name="folder_copy_rest">Copy the rest</string>
     <string name="folder_use_patch">Use it anyway</string>
+    <string name="folder_add_mod">Add it as a mod</string>
     <string name="folder_keep_patch">Keep this phone’s</string>
     <string name="folder_stop_text">What has arrived stays on this phone. You can go on later.</string>
 

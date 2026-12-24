@@ -8,13 +8,18 @@
 #if defined(__ANDROID__)
 
 #include <jni.h>
+#include <errno.h>
 #include <stdio.h>
 #include <sys/statvfs.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 
+#include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupFolder.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 
 using namespace PhoneSetup;
 
@@ -55,7 +60,7 @@ int64_t NowMs() {
     return tNow.tv_sec * 1000LL + tNow.tv_nsec / 1000000;
 }
 
-int64_t FreeBytes(const std::string& sPath) {
+int64_t SpaceAt(const std::string& sPath) {
     struct statvfs tStat;
     return statvfs(sPath.c_str(), &tStat) == 0 ? (int64_t)tStat.f_bavail * (int64_t)tStat.f_frsize : 0;
 }
@@ -89,6 +94,12 @@ const char* StateName(State eState) {
     case State::Ready: return "ready";
     case State::Locked: return "locked";
     case State::ForeignPatch: return "foreignpatch";
+    case State::ModWaiting: return "modwaiting";
+    case State::ModCopying: return "modcopying";
+    case State::ModFound: return "modfound";
+    case State::ModWindows: return "modwindows";
+    case State::ModNotYet: return "modnotyet";
+    case State::ModNone: return "modnone";
     }
     return "stopped";
 }
@@ -108,6 +119,11 @@ const char* StateName(FolderState eState) {
     case FolderState::Stopped: return "stopped";
     case FolderState::Ready: return "ready";
     case FolderState::ForeignPatch: return "foreignpatch";
+    case FolderState::ModCopying: return "modcopying";
+    case FolderState::ModFound: return "modfound";
+    case FolderState::ModWindows: return "modwindows";
+    case FolderState::ModNotYet: return "modnotyet";
+    case FolderState::ModNone: return "modnone";
     }
     return "idle";
 }
@@ -124,6 +140,34 @@ const char* ResultName(ImportResult eResult) {
     return "failed";
 }
 
+const char* ResultName(ModResult eResult) {
+    switch (eResult) {
+    case ModResult::Ok: return "ok";
+    case ModResult::BadName: return "badname";
+    case ModResult::NotThere: return "notthere";
+    case ModResult::NothingLeft: return "nothingleft";
+    case ModResult::Damaged: return "damaged";
+    case ModResult::Full: return "nospace";
+    case ModResult::Failed: return "failed";
+    }
+    return "failed";
+}
+
+const char* StateName(Incoming eIncoming) {
+    switch (eIncoming) {
+    case Incoming::None: return "none";
+    case Incoming::Coming: return "coming";
+    case Incoming::Found: return "found";
+    case Incoming::Adding: return "adding";
+    }
+    return "none";
+}
+
+// By MovedHow.
+const char* const kHowNames[] = {"brought", "withoutmap", "keptback", "refused"};
+
+const char* Bool(bool b) { return b ? "true" : "false"; }
+
 std::string WordsJson(const Words& t) {
     return "\"title\":" + Quote(t.sTitle) + ",\"text\":" + Quote(t.sText) + ",\"note\":" + Quote(t.sNote) +
            ",\"current\":" + Quote(t.sCurrent) + ",\"progress\":" + Quote(t.sProgress);
@@ -138,18 +182,57 @@ jbyteArray ToBytes(JNIEnv* pEnv, const std::string& s) {
     return aBytes;
 }
 
+std::string FromBytes(JNIEnv* pEnv, jbyteArray aBytes) {
+    std::string s(aBytes ? (size_t)pEnv->GetArrayLength(aBytes) : 0, '\0');
+    if (!s.empty()) {
+        pEnv->GetByteArrayRegion(aBytes, 0, (jsize)s.size(), (jbyte*)&s[0]);
+    }
+    return s;
+}
+
+std::vector<SaveFile> ToSaveFiles(JNIEnv* pEnv, jobjectArray aTypes, jobjectArray aData) {
+    std::vector<SaveFile> aFiles;
+    const jsize nCount = std::min(pEnv->GetArrayLength(aTypes), pEnv->GetArrayLength(aData));
+    for (jsize i = 0; i < nCount; i++) {
+        SaveFile tFile;
+        tFile.sType = ItemString(pEnv, aTypes, i);
+        const auto aBytes = (jbyteArray)pEnv->GetObjectArrayElement(aData, i);
+        tFile.sData = FromBytes(pEnv, aBytes);
+        pEnv->DeleteLocalRef(aBytes);
+        aFiles.push_back(tFile);
+    }
+    return aFiles;
+}
+
+ModPlace ToPlace(JNIEnv* pEnv, jstring sDataDir, jstring sSharedDir) {
+    return {ToString(pEnv, sDataDir), ToString(pEnv, sSharedDir)};
+}
+
+bool WriteAll(int nFd, const std::string& s) {
+    for (size_t nAt = 0; nAt < s.size();) {
+        const ssize_t nPut = write(nFd, s.data() + nAt, s.size() - nAt);
+        if (nPut <= 0 && !(nPut < 0 && errno == EINTR)) {
+            return false;
+        }
+        nAt += nPut > 0 ? (size_t)nPut : 0;
+    }
+    return true;
+}
+
 }  // namespace
 
 extern "C" {
 
 JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_start(JNIEnv* pEnv, jclass, jstring sDataDir,
-                                                                 jstring sSaveDir, jstring sBackupDir) {
+                                                                 jstring sSharedDir, jboolean bMod) {
     Config tConfig;
     tConfig.sDataDir = ToString(pEnv, sDataDir);
-    tConfig.sSaveDir = ToString(pEnv, sSaveDir);
-    tConfig.sBackupDir = ToString(pEnv, sBackupDir);
+    tConfig.sSharedDir = ToString(pEnv, sSharedDir);
+    tConfig.sSaveDir = GameSaveDir({tConfig.sDataDir, tConfig.sSharedDir}, "");
+    tConfig.sBackupDir = GameBackupDir({tConfig.sDataDir, tConfig.sSharedDir}, "");
+    tConfig.eTask = bMod ? Task::AddMod : Task::Game;
     tConfig.pfnNowMs = NowMs;
-    tConfig.pfnFreeBytes = FreeBytes;
+    tConfig.pfnFreeBytes = SpaceAt;
     return TheServer().Start(tConfig);
 }
 
@@ -173,10 +256,15 @@ JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_sendAgain(JNIEnv*, jclas
     TheServer().SendAgain();
 }
 
+JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_setTask(JNIEnv*, jclass, jboolean bMod) {
+    TheServer().SetTask(bMod ? Task::AddMod : Task::Game);
+}
+
 JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_statusJson(JNIEnv* pEnv, jclass) {
     const Status t = TheServer().GetStatus();
     std::string s = std::string("{\"state\":\"") + StateName(t.eState) + "\"";
     s += t.bHaveAll ? ",\"haveAll\":true" : ",\"haveAll\":false";
+    s += std::string(",\"mod\":") + Bool(t.eTask == Task::AddMod);
     s += "," + WordsJson(t);
     s += ",\"steps\":[" + Quote(t.aSteps[0]) + "," + Quote(t.aSteps[1]) + "," + Quote(t.aSteps[2]) + "]";
     s += ",\"address\":" + Quote(t.sAddress) + ",\"pin\":" + Quote(t.sPin);
@@ -193,8 +281,42 @@ JNIEXPORT jint JNICALL Java_com_d2pocket_app_PhoneSetup_folderStart(JNIEnv* pEnv
     Config tConfig;
     tConfig.sDataDir = ToString(pEnv, sDataDir);
     tConfig.pfnNowMs = NowMs;
-    tConfig.pfnFreeBytes = FreeBytes;
+    tConfig.pfnFreeBytes = SpaceAt;
     return TheFolder().Start(tConfig);
+}
+
+JNIEXPORT jint JNICALL Java_com_d2pocket_app_PhoneSetup_folderStartMod(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                       jstring sSharedDir) {
+    Config tConfig;
+    tConfig.sDataDir = ToString(pEnv, sDataDir);
+    tConfig.sSharedDir = ToString(pEnv, sSharedDir);
+    tConfig.eTask = Task::AddMod;
+    tConfig.pfnNowMs = NowMs;
+    tConfig.pfnFreeBytes = SpaceAt;
+    return TheFolder().Start(tConfig);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modJudgeJson(JNIEnv* pEnv, jclass, jint nRun,
+                                                                          jstring sFolder, jint nIni, jbyteArray aIni,
+                                                                          jintArray aSame) {
+    std::vector<int> aSameEntries((size_t)pEnv->GetArrayLength(aSame));
+    pEnv->GetIntArrayRegion(aSame, 0, (jsize)aSameEntries.size(), aSameEntries.data());
+    ModVerdict t;
+    if (!TheFolder().Judge(nRun, ToString(pEnv, sFolder), nIni, FromBytes(pEnv, aIni), aSameEntries, &t)) {
+        return ToBytes(pEnv, "{\"ask\":\"over\"}");
+    }
+    if (t.eDo == ModVerdict::Do::ReadIni) {
+        return ToBytes(pEnv, "{\"ask\":\"ini\",\"entry\":" + std::to_string(t.nIni) + "}");
+    }
+    if (t.eDo != ModVerdict::Do::Compare) {
+        return ToBytes(pEnv, t.eDo == ModVerdict::Do::Take ? "{\"ask\":\"copy\"}" : "{\"ask\":\"refused\"}");
+    }
+    std::string s;
+    for (const ModVerdict::Tail& tTail : t.aCompare) {
+        s += (s.empty() ? "" : ",") + ("{\"entry\":" + std::to_string(tTail.nEntry)) +
+             ",\"tail\":" + std::to_string(tTail.nTail) + ",\"crc\":" + std::to_string(tTail.nCrc) + "}";
+    }
+    return ToBytes(pEnv, "{\"ask\":\"compare\",\"files\":[" + s + "]}");
 }
 
 JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_folderLook(JNIEnv* pEnv, jclass, jint nRun,
@@ -306,23 +428,158 @@ JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_folderImport(JNIEnv* 
                                                                        jstring sSaveDir, jstring sBackupDir,
                                                                        jstring sName, jobjectArray aTypes,
                                                                        jobjectArray aData, jboolean bReplace) {
-    std::vector<SaveFile> aFiles;
-    const jsize nCount = std::min(pEnv->GetArrayLength(aTypes), pEnv->GetArrayLength(aData));
-    for (jsize i = 0; i < nCount; i++) {
-        SaveFile tFile;
-        tFile.sType = ItemString(pEnv, aTypes, i);
-        const auto aBytes = (jbyteArray)pEnv->GetObjectArrayElement(aData, i);
-        if (aBytes) {
-            tFile.sData.resize((size_t)pEnv->GetArrayLength(aBytes));
-            pEnv->GetByteArrayRegion(aBytes, 0, (jsize)tFile.sData.size(), (jbyte*)&tFile.sData[0]);
-            pEnv->DeleteLocalRef(aBytes);
-        }
-        aFiles.push_back(tFile);
-    }
+    const std::vector<SaveFile> aFiles = ToSaveFiles(pEnv, aTypes, aData);
     ImportResult eResult = ImportResult::Failed;
     const bool bLive = TheFolder().Import(nRun, ToString(pEnv, sSaveDir), ToString(pEnv, sBackupDir),
                                           ToString(pEnv, sName), aFiles, bReplace, &eResult);
     return pEnv->NewStringUTF(bLive ? ResultName(eResult) : "stale");
+}
+
+// ---- the mods ----
+
+JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_modTidy(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                               jstring sSharedDir) {
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    TidyMods(ToPlace(pEnv, sDataDir, sSharedDir));
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_gamesJson(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                       jstring sSharedDir) {
+    std::string s;
+    for (const GameInfo& t : ListGames(ToPlace(pEnv, sDataDir, sSharedDir))) {
+        s += (s.empty() ? "" : ",") + ("{\"id\":" + Quote(t.sId)) + ",\"name\":" + Quote(t.sName) +
+             ",\"installed\":" + Bool(t.bInstalled) + ",\"characters\":" + std::to_string(t.nCharacters) +
+             ",\"bytes\":" + std::to_string(t.nBytes) + ",\"size\":" +
+             Quote(Amount(t.nBytes, InGiga(t.nBytes), Round::Near, true)) + ",\"patchSha\":" + Quote(t.sPatchSha) +
+             ",\"starting\":" + Bool(t.bStarting) + ",\"playedLast\":" + Bool(t.bPlayedLast) + "}";
+    }
+    return ToBytes(pEnv, "[" + s + "]");
+}
+
+JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_mayStart(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                    jstring sSharedDir, jstring sChoice) {
+    return MayStart(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sChoice));
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modIncomingJson(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                             jstring sSharedDir) {
+    IncomingMod tMod;
+    Words tWords;
+    const Incoming eIncoming = LookAtIncoming(ToPlace(pEnv, sDataDir, sSharedDir), &tMod);
+    const bool bFound = eIncoming == Incoming::Found || eIncoming == Incoming::Adding;
+    if (bFound) {
+        SayModFound(tMod, &tWords);
+    }
+    return ToBytes(pEnv, std::string("{\"state\":\"") + StateName(eIncoming) + "\",\"name\":" +
+                             Quote(bFound ? SuggestModName(tMod) : "") + "," + WordsJson(tWords) + "}");
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modNameProblemText(JNIEnv* pEnv, jclass,
+                                                                                jstring sDataDir, jstring sSharedDir,
+                                                                                jstring sName) {
+    const ModName eName = CheckModName(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sName));
+    return ToBytes(pEnv, ModNameProblem(eName));
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modAddJson(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                        jstring sSharedDir, jstring sName) {
+    const ModPlace tPlace = ToPlace(pEnv, sDataDir, sSharedDir);
+    std::string sId;
+    ModResult eResult;
+    {
+        const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+        eResult = AddMod(tPlace, ToString(pEnv, sName), &sId);
+    }
+    if (eResult == ModResult::Ok) {
+        TheServer().SetTask(Task::Game);
+    }
+    return ToBytes(pEnv, std::string("{\"result\":\"") + ResultName(eResult) + "\",\"id\":" + Quote(sId) +
+                             ",\"text\":" + Quote(ModAddProblem(eResult)) + "}");
+}
+
+JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_modDrop(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                   jstring sSharedDir) {
+    ModResult eResult;
+    {
+        const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+        eResult = DropIncoming(ToPlace(pEnv, sDataDir, sSharedDir));
+    }
+    if (eResult == ModResult::Ok) {
+        TheServer().SetTask(Task::Game);
+    }
+    return eResult == ModResult::Ok;
+}
+
+JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_modRemove(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                     jstring sSharedDir, jstring sId) {
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    return RemoveMod(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId));
+}
+
+JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_backUp(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                  jstring sSharedDir, jstring sId, jint nFd) {
+    const ModPlace tPlace = ToPlace(pEnv, sDataDir, sSharedDir);
+    const std::string sGame = ToString(pEnv, sId), sSaveDir = GameSaveDir(tPlace, sGame);
+    const BackupLabel tLabel = LabelOf(tPlace, sGame);
+    std::string sZip;
+    return !sSaveDir.empty() && MakeBackup(sSaveDir, kMaxBackup, &sZip, &tLabel) && WriteAll(nFd, sZip) &&
+           (fsync(nFd) == 0 || errno == EINVAL || errno == EROFS);
+}
+
+// ---- characters from the separate app ----
+
+JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_modImport(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                    jstring sSharedDir, jstring sId, jstring sName,
+                                                                    jobjectArray aTypes, jobjectArray aData,
+                                                                    jboolean bReplace) {
+    const ModPlace tPlace = ToPlace(pEnv, sDataDir, sSharedDir);
+    const std::string sMod = ToString(pEnv, sId);
+    SaveLimits tLimits;
+    if (!IsInstalled(tPlace, sMod)) {
+        return pEnv->NewStringUTF("failed");
+    }
+    if (!LimitsOf(tPlace, sMod, &tLimits)) {
+        return pEnv->NewStringUTF("playfirst");
+    }
+    const std::vector<SaveFile> aFiles = ToSaveFiles(pEnv, aTypes, aData);
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    return pEnv->NewStringUTF(ResultName(ImportCharacter(GameSaveDir(tPlace, sMod), GameBackupDir(tPlace, sMod),
+                                                         ToString(pEnv, sName), aFiles, bReplace, tLimits)));
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modMovedJson(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                          jstring sSharedDir, jstring sId) {
+    std::string s;
+    for (const MovedCharacter& t : ReadMoved(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId))) {
+        s += (s.empty() ? "" : ",") + ("{\"name\":" + Quote(t.sName)) + ",\"crc\":" + std::to_string(t.nCrc) +
+             ",\"opened\":" + Bool(t.bOpened) + ",\"how\":\"" + kHowNames[(int)t.eHow] + "\"}";
+    }
+    return ToBytes(pEnv, "[" + s + "]");
+}
+
+JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_modMergeMoved(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                         jstring sSharedDir, jstring sId,
+                                                                         jobjectArray asNames, jlongArray aCrcs,
+                                                                         jbooleanArray abOpened,
+                                                                         jobjectArray asHow) {
+    const jsize nCount = std::min({pEnv->GetArrayLength(asNames), pEnv->GetArrayLength(aCrcs),
+                                   pEnv->GetArrayLength(abOpened), pEnv->GetArrayLength(asHow)});
+    std::vector<jlong> anCrcs((size_t)nCount);
+    std::vector<jboolean> aOpened((size_t)nCount);
+    pEnv->GetLongArrayRegion(aCrcs, 0, nCount, anCrcs.data());
+    pEnv->GetBooleanArrayRegion(abOpened, 0, nCount, aOpened.data());
+    std::vector<MovedCharacter> aMoved;
+    for (jsize i = 0; i < nCount; i++) {
+        const std::string sHow = ItemString(pEnv, asHow, i);
+        const auto pHow = std::find(std::begin(kHowNames), std::end(kHowNames), sHow);
+        if (pHow == std::end(kHowNames)) {
+            return false;
+        }
+        aMoved.push_back({ItemString(pEnv, asNames, i), (uint32_t)anCrcs[(size_t)i], aOpened[(size_t)i] != 0,
+                          (MovedHow)(pHow - std::begin(kHowNames))});
+    }
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    return MergeMoved(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId), aMoved);
 }
 
 }  // extern "C"

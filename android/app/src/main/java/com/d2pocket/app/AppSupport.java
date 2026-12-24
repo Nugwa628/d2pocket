@@ -38,7 +38,12 @@ final class AppSupport {
     /** The folder with the .mpq files; without shared storage the game looks in its own folder (KernelPaths.cpp). */
     static String dataDir(Context context) {
         File external = context.getExternalFilesDir(null);
-        return (external != null ? external : new File(context.getFilesDir(), "Diablo II")).getAbsolutePath();
+        return external != null ? external.getAbsolutePath() : sharedDir(context);
+    }
+
+    /** The game's own folder: settings, Diablo II's saves and, in Mods, those of the mods (SharedDir in KernelPaths.cpp). */
+    static String sharedDir(Context context) {
+        return new File(context.getFilesDir(), "Diablo II").getAbsolutePath();
     }
 
     @SuppressWarnings("deprecation")

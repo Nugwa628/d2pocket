@@ -103,6 +103,16 @@ final class FolderJob {
         start(context, new FolderJob(context, tree));
     }
 
+    /** A mod's folder, or its patch_d2.mpq alone when single is set. Replaces the job there is, as choose does. */
+    static void chooseMod(Context context, Uri picked, boolean single) {
+        throw new UnsupportedOperationException("a stub, W3's to fill");
+    }
+
+    /** Whether this job brings a mod in: then the states MOD_* are its own, and ModPages shows how it ended. */
+    boolean isMod() {
+        return false;
+    }
+
     static void goOn(Context context) {
         Record record = record(context);
         FolderJob job = new FolderJob(context, record.tree);
