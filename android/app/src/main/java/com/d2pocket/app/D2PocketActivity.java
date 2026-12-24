@@ -63,7 +63,7 @@ public class D2PocketActivity extends SDLActivity {
         super.onCreate(savedInstanceState);
         String page = mBrokenLibraries ? null : pageBeforeGame(choice);
         if (page != null) {
-            openSetup(page);
+            startSetup(page);
             return;
         }
         disableFocusHighlight();
@@ -99,18 +99,13 @@ public class D2PocketActivity extends SDLActivity {
         return PhoneSetup.mayStart(dataDir, AppSupport.sharedDir(this), choice) ? null : SetupActivity.PAGE_CHOOSE;
     }
 
-    /** SDL's main has not run yet, and SDL can't start twice in one process: the next start gets a new one. */
-    private void openSetup(String page) {
-        startSetup(page);
-        System.exit(0);
-    }
-
     /** From the title menu, where nothing is left to save; the process ends as in restart. */
     private void leaveForSetup(String page) {
         startSetup(page);
         Process.killProcess(Process.myPid());
     }
 
+    /** Before SDL's main has run, onDestroy ends the process: ended while Android still starts it, the page can get lost. */
     private void startSetup(String page) {
         OpenLock.release();
         startActivity(new Intent(this, SetupActivity.class).putExtras(getIntent())
@@ -151,8 +146,8 @@ public class D2PocketActivity extends SDLActivity {
         // A game that is still ending keeps the lock; it goes with the process.
         if (mSDLThread == null || !mSDLThread.isAlive()) {
             OpenLock.release();
-            if (isFinishing() && sCreated) {
-                Process.killProcess(Process.myPid());  // after Exit: SDL can't start in it again
+            if (isFinishing()) {
+                Process.killProcess(Process.myPid());  // SDL can't start twice in one process: the next start gets a new one
             }
         }
     }
