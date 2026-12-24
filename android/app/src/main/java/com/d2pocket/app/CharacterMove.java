@@ -67,7 +67,7 @@ final class CharacterMove {
 
     /** For a check: from an answer that waited, during which the characters may have been played on there. */
     static final String STALE = "stale";
-    private static final long FRESH_SECONDS = 60;
+    private static final long FRESH_SECONDS = 15;  // writing it is the last thing the app does
 
     /** D2Pocket was left since the other app answered, so that one may be played now. In the process, as the screen can go. */
     private static boolean sLeft;

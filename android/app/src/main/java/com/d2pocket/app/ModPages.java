@@ -48,10 +48,10 @@ final class ModPages {
     /**
      * PICK asks for a folder or a file on the phone. FOUND asks for the name of the mod that came in
      * (PhoneSetup.modIncoming). REFUSED shows a folder job's words, or others that end with OK.
-     * The last three are for characters from the separate app (CharacterMove): bring them over, one that exists, and
-     * the answer to "Check old app".
+     * The last four are for characters from the separate app (CharacterMove): bring them over, one that exists, the
+     * answer to "Check old app", and that there are none.
      */
-    enum Page { CHOOSE, MODS, ADD, PICK, FOUND, REFUSED, REMOVE, OFFER, REPLACE, CHECKED }
+    enum Page { CHOOSE, MODS, ADD, PICK, FOUND, REFUSED, REMOVE, OFFER, REPLACE, CHECKED, NOTHING }
 
     /** Where Back leads from adding a mod. */
     private enum Way { FILES, MODS, GAME }
@@ -73,7 +73,7 @@ final class ModPages {
     private boolean mNoPicker;
     private String mName;          // as typed so far; null: the suggestion
     private String mProblem = "";  // what adding it said
-    private String mTitle = "";    // REFUSED
+    private String mTitle = "";    // REFUSED and NOTHING
     private String mText = "";
     private String mNote = "";
     private Page mNext = Page.ADD;
@@ -89,7 +89,7 @@ final class ModPages {
     }
 
     void save(Bundle state) {
-        state.putString("modsPage", mPage.name());
+        state.putString("modsPage", (mPage == Page.NOTHING ? Page.MODS : mPage).name());
         state.putString("modsWay", mWay.name());
         state.putString("modsGame", mGame);
         state.putBoolean("modsCheck", mCheck);
@@ -220,7 +220,8 @@ final class ModPages {
     /** The screen was left, or another app beside it is in use. That can be the separate one, so what was checked is old. */
     void leftAlone() {
         CharacterMove.left();
-        if (mPage == Page.CHECKED && !mScreen.isWorking()) {  // else it is bringing them over, and needs them
+        // While it works it is bringing them over, and needs them.
+        if ((mPage == Page.CHECKED || mPage == Page.NOTHING) && !mScreen.isWorking()) {
             go(Page.MODS);
         }
     }
@@ -243,6 +244,7 @@ final class ModPages {
                 open(Page.ADD);
                 break;
             case REFUSED:
+            case NOTHING:
             case OFFER:
                 goOn();
                 break;
@@ -270,11 +272,15 @@ final class ModPages {
 
     /** Words that end with OK, which leads to next. */
     private void say(String title, String text, String note, Page next) {
+        say(title, text, note, next, Page.REFUSED);
+    }
+
+    private void say(String title, String text, String note, Page next, Page page) {
         mTitle = title;
         mText = text;
         mNote = note;
         mNext = next;
-        go(Page.REFUSED);
+        go(page);
     }
 
     private void goOn() {
@@ -355,6 +361,7 @@ final class ModPages {
             case FOUND:
                 showFound();
                 break;
+            case NOTHING:
             case REFUSED:
                 showWords();
                 break;
@@ -729,14 +736,10 @@ final class ModPages {
         if (answer == SetupActivity.RESULT_CANCELED || answer == CharacterMove.GAME_OPEN) {
             goOn();
         } else if (answer == CharacterMove.NO_CHARACTERS) {
-            sayNoCharacters();
+            mScreen.work(() -> PhoneSetup.MOVE_NO_CHARACTERS, (screen, none) -> screen.mods().moveRead(none));
         } else {
             say(mScreen.getString(R.string.move_failed_title), mScreen.getString(R.string.move_failed_text), "", mNext);
         }
-    }
-
-    private void sayNoCharacters() {
-        say(mScreen.getString(R.string.folder_done_title), mScreen.getString(R.string.move_no_characters), "", mNext);
     }
 
     void moveFrom(Uri zip) {
@@ -756,14 +759,18 @@ final class ModPages {
     }
 
     private void moveRead(String result) {
-        if (result.equals(PhoneSetup.MOVE_OK) && mCheck) {
-            go(CharacterMove.wasLeft() || !mScreen.isInUse() ? Page.MODS : Page.CHECKED);
+        boolean none = result.equals(PhoneSetup.MOVE_NO_CHARACTERS);
+        boolean old = CharacterMove.wasLeft() || !mScreen.isInUse();
+        if (none && old && !mCheck) {
+            goOn();
+        } else if (result.equals(CharacterMove.STALE) || (old && (none || (result.equals(PhoneSetup.MOVE_OK) && mCheck)))) {
+            say(mScreen.getString(R.string.move_keep_app_title), mScreen.getString(R.string.move_check_again), "", mNext);
+        } else if (none) {
+            say(mScreen.getString(R.string.folder_done_title), mScreen.getString(R.string.move_no_characters), "", mNext, Page.NOTHING);
+        } else if (result.equals(PhoneSetup.MOVE_OK) && mCheck) {
+            go(Page.CHECKED);
         } else if (result.equals(PhoneSetup.MOVE_OK)) {
             brought();
-        } else if (result.equals(CharacterMove.STALE)) {
-            say(mScreen.getString(R.string.move_keep_app_title), mScreen.getString(R.string.move_check_again), "", mNext);
-        } else if (result.equals(PhoneSetup.MOVE_NO_CHARACTERS)) {
-            sayNoCharacters();
         } else {
             int text = result.equals(PhoneSetup.MOVE_OTHER_PATCH) ? R.string.move_other_patch : R.string.move_failed_text;
             say(mScreen.getString(R.string.move_failed_title), mScreen.getString(text), "", mNext);
