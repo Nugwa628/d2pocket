@@ -51,7 +51,7 @@ Registry& Reg() {
             p->sPath = szEnv;
         } else {
 #ifdef __ANDROID__
-            p->sPath = InstallDir() + "/Registry.ini";
+            p->sPath = SharedDir() + "/Registry.ini";
 #else
             p->sPath = AppSupportDir() + "/Diablo II/Registry.ini";
 #endif

@@ -72,24 +72,36 @@ DWORD ErrorFromErrno(int nErrno);
 // POSIX paths without the trailing slash.
 std::string HomeDir();
 std::string AppSupportDir();
-// The directories: the install directory (D2_INSTALL_DIR, default
-// AppSupportDir()/Diablo II), and the one the MPQs are read from: D2_MPQ_DIR; else the
-// directory holding the .app (the executable's own outside a bundle) when it has d2data.mpq;
-// else the install directory when it has it; else MpqDir in [Paths] of Win32Posix.ini in the
-// install directory (the folder the player picked, MpqDir_Store); else the install directory.
-// Both are POSIX paths without the trailing slash; the install directory is created on first
-// use.
+// The directories, POSIX paths without the trailing slash. Without a mod the install directory
+// is the shared one, and every path is as if there were no mods.
+// The shared directory (D2_INSTALL_DIR, default AppSupportDir()/Diablo II) holds what all games
+// have in common: Win32Posix.ini, on Android Registry.ini, and Diablo II's own saves. Created
+// on first use.
+const std::string& SharedDir();
+// The mod that is played: D2_MOD, read once in a process; empty for Diablo II, and for a value
+// that is no id (ModId.h). This is the one place where the choice of the game comes in.
+const std::string& ModId();
+// The running game's own directory, where its module, saves and logs lie: SharedDir(), or
+// SharedDir()/Mods/<id> with a mod. Created on first use, and the same for the whole process.
 const std::string& InstallDir();
+// The one the original MPQs are read from: D2_MPQ_DIR; else the directory holding the .app (the
+// executable's own outside a bundle) when it has d2data.mpq; else the shared directory when it
+// has it; else MpqDir in [Paths] of Win32Posix.ini (the folder the player picked, MpqDir_Store);
+// else the shared directory. A mod changes nothing about it.
 const std::string& MpqDir();
+// The mod's archives: MpqDir()/Mods/<id>, or empty without a mod. Not created here. It can be
+// InstallDir() itself, and it follows MpqDir_Store.
+std::string ModMpqDir();
 // Whether a directory holds the game data (d2data.mpq, matched without case).
 bool HasGameData(const std::string& sDir);
 // Makes sDir the MPQ directory, now and on the next launch (MpqDir in Win32Posix.ini); false
 // when the .ini could not be written (the directory is used for this run all the same).
 bool MpqDir_Store(const std::string& sDir);
 // Points the game's InstallPath (HKEY_CURRENT_USER\Software\Blizzard Entertainment\Diablo II,
-// the folder Fog's GetInstallPath hands every archive lookup) at the MPQ directory, where
-// the game data was found; the install directory keeps the saves and the settings. False when
-// the registry could not be written.
+// the folder Fog's GetInstallPath hands every archive lookup, and where default.key lies) at the
+// MPQ directory, where the game data was found; with a mod at InstallDir(), so that the mod has
+// its own default.key, and Path_ToPosixForRead still finds the archives. Recorded anew at each
+// start. False when the registry could not be written.
 bool InstallPath_Record();
 // The POSIX path of a Windows one, as Wine maps it on a case-sensitive file system: each
 // component that does not exist as spelled is matched without case against its directory's
@@ -99,7 +111,8 @@ bool InstallPath_Record();
 // case-insensitive volume the spelling given exists and no directory is read.
 std::string Path_ToPosix(const char* szWinPath);
 // The POSIX path of a Windows one for a read: as Path_ToPosix, and an .mpq file the install
-// directory does not hold is looked for in the MPQ directory.
+// directory does not hold is looked for in ModMpqDir(), then in the MPQ directory. A write never
+// goes there: it stays in the install directory.
 std::string Path_ToPosixForRead(const char* szWinPath);
 // The Windows path the game sees for a POSIX one.
 std::string Path_ToWindows(const std::string& sPosixPath);

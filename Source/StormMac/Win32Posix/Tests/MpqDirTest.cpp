@@ -2,7 +2,8 @@
 // holding the .app, the install directory, the folder kept in Win32Posix.ini, and the fallback
 // to the install directory; and MpqDir_Store, the folder picker's choice kept for the next
 // launch; and InstallPath_Record, the game's InstallPath pointed at the MPQ directory while the
-// saves stay in the install directory. MpqDir is worked out once per process, so each case is a child process: this test's
+// saves stay in the install directory. With a mod (D2_MOD): where the game finds and writes what.
+// MpqDir is worked out once per process, so each case is a child process: this test's
 // own executable, copied into a scratch Diablo II.app and started with the case's environment.
 // No window, no SDL.
 //
@@ -21,10 +22,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
+#include "Source/StormMac/Win32Posix/Tests/TestArchive.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
+#if defined(D2_MPQDIR_TEST_GAMEDATA)
+#include "Source/StormMac/Win32Posix/Win32PosixShell.h"
+#endif
 
 extern char** environ;
 
@@ -65,6 +71,31 @@ std::string ReadAll(const std::string& sPath) {
     return s;
 }
 
+void Write(const std::string& sPath, const std::string& sData) {
+    FILE* pFile = fopen(sPath.c_str(), "wb");
+    if (pFile) {
+        fwrite(sData.data(), 1, sData.size(), pFile);
+        fclose(pFile);
+    }
+}
+
+int Spawn(const char* szWhat, std::vector<std::string> aEnv) {
+    std::vector<char*> aEnvp;
+    for (std::string& s : aEnv) {
+        aEnvp.push_back(&s[0]);
+    }
+    aEnvp.push_back(nullptr);
+    std::string sWhat = szWhat;
+    char* aArgv[] = {&g_sApp[0], &sWhat[0], nullptr};
+    pid_t nPid;
+    int nStatus = 0;
+    if (posix_spawn(&nPid, g_sApp.c_str(), nullptr, nullptr, aArgv, aEnvp.data()) != 0 ||
+        waitpid(nPid, &nStatus, 0) != nPid || !WIFEXITED(nStatus)) {
+        return -1;
+    }
+    return WEXITSTATUS(nStatus);
+}
+
 // Runs the bundled copy as a child with the case's install directory and D2_MPQ_DIR (empty:
 // unset); `store` makes the child call MpqDir_Store(sStore) first. The child's MpqDir().
 std::string RunCase(const std::string& sInstall, const std::string& sMpqEnv, const std::string& sStore = "") {
@@ -77,21 +108,59 @@ std::string RunCase(const std::string& sInstall, const std::string& sMpqEnv, con
     if (!sStore.empty()) {
         aEnv.push_back("D2_MPQDIR_TEST_STORE=" + sStore);
     }
-    std::vector<char*> aEnvp;
-    for (std::string& s : aEnv) {
-        aEnvp.push_back(&s[0]);
-    }
-    aEnvp.push_back(nullptr);
-    char szChild[] = "child";
-    char* aArgv[] = {&g_sApp[0], szChild, nullptr};
-    pid_t nPid;
-    if (posix_spawn(&nPid, g_sApp.c_str(), nullptr, nullptr, aArgv, aEnvp.data()) != 0) {
+    if (Spawn("child", aEnv) < 0) {
         return "<spawn failed>";
     }
-    int nStatus = 0;
-    waitpid(nPid, &nStatus, 0);
     return ReadAll(g_sResult);
 }
+
+// Every path the game and the layer use, one "name=path" to a line; then it tries to write into the archives.
+int PathsChild() {
+    using namespace Win32Posix;
+    if (!InstallPath_Record()) {
+        return 1;
+    }
+    char szInstallPath[MAX_PATH] = "";
+    DWORD cbInstallPath = sizeof(szInstallPath);
+    HKEY hKey = nullptr;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, "Software\\Blizzard Entertainment\\Diablo II", 0, 0x20019, &hKey) != 0 ||
+        RegQueryValueExA(hKey, "InstallPath", nullptr, nullptr, (LPBYTE)szInstallPath, &cbInstallPath) != 0) {
+        return 1;
+    }
+    RegCloseKey(hKey);
+    char szModule[MAX_PATH] = "";
+    GetModuleFileNameA(nullptr, szModule, sizeof(szModule));
+    std::string sModule = Path_ToPosix(szModule);
+    const std::string sInstallPath = szInstallPath;
+    std::string s = "id=" + ModId() + "\nshared=" + SharedDir() + "\ninstall=" + InstallDir() + "\nmpq=" + MpqDir() +
+                    "\nmodmpq=" + ModMpqDir() + "\nsettings=" + Path_ToPosix(POSIX_SettingsFile()) +
+                    "\nmodule=" + sModule + "\ndefaultkey=" + Path_ToPosixForRead((sInstallPath + "default.key").c_str()) +
+                    "\n";
+    for (const char* sz : {"D2DATA.MPQ", "patch_d2.mpq", "d2exp.mpq", "d2none.mpq"}) {
+        s += std::string(sz) + "=" + Path_ToPosixForRead((sInstallPath + sz).c_str()) + "\n";
+    }
+    for (const char* sz : {"d2data.mpq", "patch_d2.mpq", "d2exp.mpq"}) {
+        const std::string sPath = sInstallPath + sz;
+        const HANDLE hFile = CreateFileA(sPath.c_str(), 0xC0000000, 0, nullptr, 3 /* OPEN_EXISTING */, 0, nullptr);
+        if (hFile != INVALID_HANDLE_VALUE) {
+            DWORD nWritten = 0;
+            WriteFile(hFile, "bad", 3, &nWritten, nullptr);
+            CloseHandle(hFile);
+            s += std::string("created=") + sz + "\n";
+        }
+        if (FILE* pFile = Win32Posix_fopen(sPath.c_str(), "r+b")) {
+            fputs("bad", pFile);
+            fclose(pFile);
+            s += std::string("opened=") + sz + "\n";
+        }
+    }
+    Write(getenv("D2_MPQDIR_TEST_OUT"), s);
+    return 0;
+}
+
+#if defined(D2_MPQDIR_TEST_GAMEDATA)
+int StartChild() { return POSIX_LocateGameData() ? 10 : 20; }
+#endif
 
 int Child() {
     const char* szStore = getenv("D2_MPQDIR_TEST_STORE");
@@ -139,12 +208,107 @@ std::string WinDir(const std::string& sPosix) {
     return s;
 }
 
+std::vector<std::string> ModEnv(const std::string& sInstall, const std::string& sMpq, const char* szMod) {
+    std::vector<std::string> aEnv = {"D2_INSTALL_DIR=" + sInstall, "D2_MPQDIR_TEST_OUT=" + g_sResult, "HOME=" + g_sRoot,
+                                     "D2_REGISTRY=" + g_sRoot + "/ModRegistry.ini", "SDL_VIDEO_DRIVER=dummy"};
+    if (!sMpq.empty()) {
+        aEnv.push_back("D2_MPQ_DIR=" + sMpq);
+    }
+    if (szMod) {
+        aEnv.push_back(std::string("D2_MOD=") + szMod);
+    }
+    return aEnv;
+}
+
+std::string Paths(const std::string& sInstall, const std::string& sMpq, const char* szMod) {
+    unlink(g_sResult.c_str());
+    CHECK(Spawn("paths", ModEnv(sInstall, sMpq, szMod)) == 0);
+    return ReadAll(g_sResult);
+}
+
+void CheckText(const std::string& sGot, const std::string& sWant, int nLine) {
+    Check(sGot == sWant, ("got:\n" + sGot + "wanted:\n" + sWant).c_str(), nLine);
+}
+
+// The two layouts: the originals in a folder of their own, and in the shared one (no external storage, the desktop).
+void TestMods() {
+    const std::string sOwn = g_sRoot + "/originals", sShared = g_sRoot + "/shared", sOne = g_sRoot + "/one";
+    for (const std::string& sBoth : {sOwn, sShared, sOne}) {
+        mkdir(sBoth.c_str(), 0755);
+        mkdir((sBoth + "/Mods").c_str(), 0755);
+    }
+    const std::string sData = TestArchive::Make(2000, 1), sPatch = TestArchive::Make(2000, 2), sMod = TestArchive::Make(3000, 3);
+    for (const std::string& sMpq : {sOwn, sOne}) {
+        const std::string sInstall = sMpq == sOwn ? sShared : sOne;
+        const std::string sEnv = sMpq == sOwn ? sOwn : "";
+        const std::string sInMod = sMpq + "/Mods/median";
+        mkdir(sInMod.c_str(), 0755);
+        Write(sMpq + "/d2data.mpq", sData);
+        Write(sMpq + "/Patch_D2.mpq", sPatch);
+        Write(sMpq + "/d2exp.mpq", sData);
+        Write(sInMod + "/PATCH_d2.MPQ", sMod);
+        const std::string sEnd = "settings=" + sInstall + "/Win32Posix.ini\n";
+        // The paths of today, with no mod and with what is no id.
+        const std::string sPlain = "id=\nshared=" + sInstall + "\ninstall=" + sInstall + "\nmpq=" + sMpq + "\nmodmpq=\n" +
+                                   sEnd + "module=" + sInstall + "/Game.exe\ndefaultkey=" + sMpq + "/default.key\n";
+        const bool bOne = sMpq == sInstall;
+        const std::string sPlainOpen = "D2DATA.MPQ=" + sMpq + "/d2data.mpq\npatch_d2.mpq=" + sMpq +
+                                       "/Patch_D2.mpq\nd2exp.mpq=" + sMpq + "/d2exp.mpq\nd2none.mpq=" + sMpq +
+                                       "/d2none.mpq\n";
+        const std::string sLong(200, 'a');
+        for (const char* sz : {static_cast<const char*>(nullptr), "", "..", "a/b", "../Mods/median", "MEDIAN", sLong.c_str()}) {
+            std::string s = Paths(sInstall, sEnv, sz);
+            s.resize(std::min(s.find("created="), std::min(s.find("opened="), s.size())));
+            CheckText(s, sPlain + sPlainOpen, __LINE__);
+            // InstallPath is the originals' folder here, as on Windows; the child's writes went there.
+            Write(sMpq + "/d2data.mpq", sData);
+            Write(sMpq + "/Patch_D2.mpq", sPatch);
+            Write(sMpq + "/d2exp.mpq", sData);
+        }
+        CHECK(access((sInstall + "/Mods/median/default.key").c_str(), F_OK) != 0);
+        if (!bOne) {
+            CHECK(access((sInstall + "/Mods/median").c_str(), F_OK) != 0);
+        }
+        // The mod: its own folder, then its archives, then the originals; settings and originals are shared.
+        const std::string sHome = sInstall + "/Mods/median";
+        const std::string sWith = "id=median\nshared=" + sInstall + "\ninstall=" + sHome + "\nmpq=" + sMpq +
+                                  "\nmodmpq=" + sInMod + "\n" + sEnd + "module=" + sHome + "/Game.exe\ndefaultkey=" +
+                                  sHome + "/default.key\nD2DATA.MPQ=" + sMpq + "/d2data.mpq\npatch_d2.mpq=" + sInMod +
+                                  "/PATCH_d2.MPQ\nd2exp.mpq=" + sMpq + "/d2exp.mpq\nd2none.mpq=" + sMpq + "/d2none.mpq\n";
+        // In the one folder the mod's patch is where the mod writes, and only that can be written.
+        CheckText(Paths(sInstall, sEnv, "median"),
+                  sWith + (bOne ? "created=patch_d2.mpq\nopened=patch_d2.mpq\n" : ""), __LINE__);
+        CHECK(ReadAll(sMpq + "/d2data.mpq") == sData && ReadAll(sMpq + "/Patch_D2.mpq") == sPatch);
+        CHECK(ReadAll(sMpq + "/d2exp.mpq") == sData);
+#if defined(D2_MPQDIR_TEST_GAMEDATA)
+        const std::string sIni = "Version=1\nName=Median\nArchives=patch_d2:3000\nPatchSha=\n";
+        Write(sInMod + "/PATCH_d2.MPQ", sMod);
+        CHECK(Spawn("start", ModEnv(sInstall, sEnv, nullptr)) == 10);
+        CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 20);  // no mod.ini
+        Write(sInMod + "/mod.ini", sIni);
+        CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 10);
+        CHECK(Spawn("start", ModEnv(sInstall, sEnv, "other")) == 20);
+        unlink((sInMod + "/PATCH_d2.MPQ").c_str());
+        CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 20);
+        CHECK(Spawn("start", ModEnv(sInstall, sEnv, nullptr)) == 10);
+#endif
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
     if (argc > 1 && strcmp(argv[1], "child") == 0) {
         return Child();
     }
+    if (argc > 1 && strcmp(argv[1], "paths") == 0) {
+        return PathsChild();
+    }
+#if defined(D2_MPQDIR_TEST_GAMEDATA)
+    if (argc > 1 && strcmp(argv[1], "start") == 0) {
+        return StartChild();
+    }
+#endif
     char szTemplate[] = "/tmp/win32posix-mpqdir-XXXXXX";
     char* szDir = mkdtemp(szTemplate);
     char szReal[PATH_MAX];
@@ -207,6 +371,9 @@ int main(int argc, char** argv) {
     CHECK(RunCase(sInstall, "") == sBeside);
     CHECK(ReadAll(g_sResult + ".game") == WinDir(sBeside) + "|" + WinDir(sInstall) + "Game.exe");
     CHECK(ReadAll(g_sRoot + "/Registry.ini").find("InstallPath=sz:" + WinDir(sBeside)) != std::string::npos);
+
+    unlink((sBeside + "/d2data.mpq").c_str());
+    TestMods();
 
     printf("mpqdir: %d checks, %d failed (%s)\n", g_nChecks, g_nFailures, g_sRoot.c_str());
     if (g_nFailures == 0) {

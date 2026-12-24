@@ -26,6 +26,7 @@
 #include <SDL3/SDL.h>
 #endif
 
+#include "Source/StormMac/Win32Posix/ModId.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 
 namespace Win32Posix {
@@ -173,7 +174,8 @@ std::string Path_ToPosix(const char* szWinPath) {
 
 std::string Path_ToPosixForRead(const char* szWinPath) {
     std::string sPath = Path_ToPosix(szWinPath);
-    if (Exists(sPath) || MpqDir() == InstallDir()) {
+    const bool bMod = !ModId().empty();
+    if (Exists(sPath) || (!bMod && MpqDir() == InstallDir())) {
         return sPath;
     }
     size_t nSlash = sPath.rfind('/');
@@ -181,6 +183,12 @@ std::string Path_ToPosixForRead(const char* szWinPath) {
     std::string sLeaf = sPath.substr(nSlash + 1);
     if (sDir != InstallDir() || sLeaf.size() < 4 || strcasecmp(sLeaf.c_str() + sLeaf.size() - 4, ".mpq") != 0) {
         return sPath;
+    }
+    if (bMod) {
+        const std::string sInMod = FindNoCase(ModMpqDir(), sLeaf);
+        if (!sInMod.empty()) {
+            return ModMpqDir() + "/" + sInMod;
+        }
     }
     std::string sMatch = FindNoCase(MpqDir(), sLeaf);
     return MpqDir() + "/" + (sMatch.empty() ? sLeaf : sMatch);
@@ -196,7 +204,7 @@ std::string Path_ToWindows(const std::string& sPosixPath) {
     return s;
 }
 
-const std::string& InstallDir() {
+const std::string& SharedDir() {
     static const std::string sDir = [] {
         const char* szEnv = getenv("D2_INSTALL_DIR");
         std::string s = szEnv && *szEnv ? StripTrailingSlash(szEnv)
@@ -204,6 +212,31 @@ const std::string& InstallDir() {
         MakeDirs(s);
         char szReal[PATH_MAX];
         return std::string(realpath(s.c_str(), szReal) ? szReal : s.c_str());
+    }();
+    return sDir;
+}
+
+const std::string& ModId() {
+    static const std::string sId = [] {
+        const char* szEnv = getenv("D2_MOD");
+        const std::string s = szEnv ? szEnv : "";
+        if (!s.empty() && !PhoneSetup::IsModId(s)) {
+            fprintf(stderr, "Win32Posix: D2_MOD is no mod's id; Diablo II is played\n");
+            return std::string();
+        }
+        return s;
+    }();
+    return sId;
+}
+
+const std::string& InstallDir() {
+    static const std::string sDir = [] {
+        if (ModId().empty()) {
+            return SharedDir();
+        }
+        const std::string s = SharedDir() + "/" + PhoneSetup::kModsFolder + "/" + ModId();
+        MakeDirs(s);
+        return s;
     }();
     return sDir;
 }
@@ -264,20 +297,20 @@ std::string& MpqDirSlot() {
             MakeDirs(sExt);
             return RealDir(sExt);
         }
-        return InstallDir();
+        return SharedDir();
 #else
         std::string sBeside = ExecutableNeighbourDir();
         if (!sBeside.empty() && HasGameData(sBeside)) {
             return RealDir(sBeside);
         }
-        if (HasGameData(InstallDir())) {
-            return InstallDir();
+        if (HasGameData(SharedDir())) {
+            return SharedDir();
         }
         char szValue[MAX_PATH];
         if (GetPrivateProfileStringA("Paths", "MpqDir", "", szValue, sizeof(szValue), POSIX_SettingsFile()) && *szValue) {
             return RealDir(szValue[0] == '/' ? std::string(szValue) : Path_ToPosix(szValue));
         }
-        return InstallDir();
+        return SharedDir();
 #endif
     }();
     return sDir;
@@ -293,13 +326,17 @@ const std::string& MpqDir() {
     return MpqDirSlot();
 }
 
+std::string ModMpqDir() {
+    return ModId().empty() ? std::string() : MpqDir() + "/" + PhoneSetup::kModsFolder + "/" + ModId();
+}
+
 bool MpqDir_Store(const std::string& sDir) {
     MpqDirSlot() = RealDir(sDir);
     return WritePrivateProfileStringA("Paths", "MpqDir", MpqDirSlot().c_str(), POSIX_SettingsFile()) != 0;
 }
 
 bool InstallPath_Record() {
-    const std::string sValue = Path_ToWindows(MpqDir()) + "\\";
+    const std::string sValue = Path_ToWindows(ModId().empty() ? MpqDir() : InstallDir()) + "\\";
     HKEY hKey = nullptr;
     if (RegCreateKeyExA(HKEY_CURRENT_USER, "Software\\Blizzard Entertainment\\Diablo II", 0, nullptr, 0, 0x20006,
                         nullptr, &hKey, nullptr) != 0) {
@@ -333,7 +370,7 @@ int ScaleModeByName(const char* szName) {
 }
 
 std::string ScaleIniPath() {
-    return Path_ToWindows(InstallDir() + "/Win32Posix.ini");
+    return POSIX_SettingsFile();
 }
 
 // The word after "-scale" on the command line, or empty.
@@ -413,7 +450,7 @@ DWORD CopyPathOut(const std::string& s, LPSTR lpBuffer, DWORD nBufferLength) {
 }  // namespace
 
 const char* POSIX_SettingsFile(void) {
-    static const std::string s_sIni = Path_ToWindows(InstallDir() + "/Win32Posix.ini");
+    static const std::string s_sIni = Path_ToWindows(SharedDir() + "/Win32Posix.ini");
     return s_sIni.c_str();
 }
 
@@ -427,7 +464,7 @@ DWORD GetTempPathA(DWORD nBufferLength, LPSTR lpBuffer) {
     if (szCache && *szCache) {
         sDir = StripTrailingSlash(szCache);
     } else {
-        sDir = InstallDir() + "/tmp";
+        sDir = SharedDir() + "/tmp";
         MakeDirs(sDir);
     }
 #else
