@@ -81,6 +81,27 @@ bool WriteAll(int fd, const char* pBytes, size_t nSize) {
     return true;
 }
 
+// Whether the folder refuses a new file beside this one or in its place: a desktop's file can be writable in a folder
+// that is not, or be mounted there by itself. A full or failing disk is not that.
+bool FolderRefuses(int nError) {
+    return nError == EACCES || nError == EPERM || nError == EROFS || nError == EBUSY;
+}
+
+// Writes over the file as fopen does, with errno from the call that failed.
+BOOL OverwriteFile(const std::string& sPath, const char* pBytes, size_t nSize) {
+    int fd = open(sPath.c_str(), O_WRONLY | O_TRUNC | O_CLOEXEC);
+    if (fd < 0) {
+        return FALSE;
+    }
+    const bool bOk = WriteAll(fd, pBytes, nSize) && fsync(fd) == 0;
+    const int nError = errno;
+    if (close(fd) != 0 && bOk) {
+        return FALSE;
+    }
+    errno = nError;
+    return bOk;
+}
+
 time_t TimeOf(const FILETIME& tFileTime) {
     const uint64_t nTicks = ((uint64_t)tFileTime.dwHighDateTime << 32) | tFileTime.dwLowDateTime;
     if (nTicks < 116444736000000000ull) {
@@ -192,7 +213,7 @@ BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize
     const std::string sNew = sPath + kNewSuffix;
     int fd = open(sNew.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
     if (fd < 0) {
-        return FALSE;
+        return bExists && FolderRefuses(errno) && OverwriteFile(sPath, (const char*)pBytes, nSize);
     }
     if (bExists) {
         (void)fchmod(fd, tOld.st_mode & 0777);  // not every file system has modes
@@ -203,12 +224,17 @@ BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize
         bOk = false;
         nError = errno;
     }
+    bool bRefused = false;
     if (bOk && (rename)(sNew.c_str(), sPath.c_str()) != 0) {
         bOk = false;
         nError = errno;
+        bRefused = FolderRefuses(nError);
     }
     if (!bOk) {
         unlink(sNew.c_str());
+        if (bExists && bRefused) {
+            return OverwriteFile(sPath, (const char*)pBytes, nSize);
+        }
         errno = nError;
         return FALSE;
     }

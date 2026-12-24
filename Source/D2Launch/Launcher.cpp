@@ -712,6 +712,10 @@ uint32_t __fastcall WriteSaveFileToD2s(char * szCharacterName) {
     uint32_t dwBytesWritten;
     Fog::Source::SFile::GetAndCreateSavePath(szSavePathBuffer, 0x400);
     sprintf(szFullFilePath, "%s%s.d2s", szSavePathBuffer, szCharacterName);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    SAVEFILE.dwChecksum = Fog::Save::CalcChecksum((uint8_t*)&SAVEFILE, 0x14f);
+    return Win32Posix_ReplaceFile(szFullFilePath, &SAVEFILE, 0x14f);
+#else
     HANDLE hFile = Fog::Source::SFile::CreateFileAThunk(szFullFilePath, 0x40000000, 0, (LPSECURITY_ATTRIBUTES)0x0, 2, 0x8000000, (HANDLE)0x0);
     if (!hFile) {
       return 0;
@@ -721,6 +725,7 @@ uint32_t __fastcall WriteSaveFileToD2s(char * szCharacterName) {
     Fog::Source::SFile::WriteFileThunk(hFile, (LPCVOID)&SAVEFILE, 0x14f, (LPDWORD)&dwBytesWritten, (LPOVERLAPPED)0x0);
     Fog::Source::SFile::Win32CloseHandle(hFile);
     return 1;
+#endif
 }
 
 // Deletes all files associated with a character in the save directory. Constructs a search pattern "savepath\character.*" and iterates through all matching files, skipping directories, deleting each file found. If a subdirectory is specified, creates and operates within that subdirectory. Halts with unrecoverable error if character name is empty.
@@ -906,8 +911,12 @@ BOOL __fastcall UpdateSaveFileToExpansion(char * szCharname) {
       sSaveFile.sHeader.dwCharacterStatus |= 0x20;
       sSaveFile.sHeader.dwChecksum = 0;
       sSaveFile.sHeader.dwChecksum = Fog::Save::CalcChecksum((uint8_t*)&sSaveFile, __frame0.dwBytesRead);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      bWriteSuccess = Win32Posix_ReplaceFile(szFilePath, &sSaveFile, __frame0.dwBytesRead);
+#else
       Fog::Source::SFile::Win32SetFilePointer(hFile, 0, (PLONG)0x0, 0);
       bWriteSuccess = Fog::Source::SFile::WriteFileThunk(hFile, &sSaveFile, __frame0.dwBytesRead, &__frame0.dwBytesWritten, nullptr);
+#endif
     }
 
     Fog::Source::SFile::Win32CloseHandle(hFile);

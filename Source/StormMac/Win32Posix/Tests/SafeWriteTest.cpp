@@ -290,6 +290,15 @@ void TestReplace() {
     }
     chmod(sFile.c_str(), 0644);
 
+    // A writable file in a folder that takes no new one is written over, as fopen writes it; a new file is refused.
+    if (geteuid() != 0) {
+        chmod(sDir.c_str(), 0555);
+        CHECK(Replace(sFile, sNext) && ReadAll(sFile) == sNext);
+        CHECK(!Replace(sDir + "/None.d2s", sNext) && errno == EACCES && !Exists(sDir + "/None.d2s"));
+        chmod(sDir.c_str(), 0755);
+        CHECK(Replace(sFile, sOld) && ReadAll(sFile) == sOld && !Exists(sNew));
+    }
+
     // Another case takes the file that is there; with both there, each spelling has its own.
     CHECK(Replace("R\\hero.D2S", sNext) && ReadAll(sFile) == sNext && !Exists(sDir + "/hero.D2S"));
     WriteRaw(sDir + "/HERO.d2s", "other");
