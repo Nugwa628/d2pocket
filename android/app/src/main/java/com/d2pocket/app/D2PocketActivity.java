@@ -2,6 +2,7 @@ package com.d2pocket.app;
 
 import android.content.Intent;
 import android.os.Bundle;
+import android.os.Process;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -10,6 +11,16 @@ import android.view.WindowManager;
 import org.libsdl.app.SDLActivity;
 
 public class D2PocketActivity extends SDLActivity {
+    /** The longest onStop waits for a save, twice: well below Android's limit of 10 s. */
+    private static final int SAVE_WAIT_MS = 1500;
+
+    private static boolean sCreated;
+
+    /** Asks the game to save; returns what nativeWaitSaved waits for, 0 when there is nothing to save. */
+    static native int nativeAskSave();
+
+    static native void nativeWaitSaved(int ask, int ms);
+
     @Override
     protected String[] getLibraries() {
         return new String[] { "SDL3", "main" };
@@ -29,6 +40,10 @@ public class D2PocketActivity extends SDLActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
+        if (sCreated) {
+            restart();
+        }
+        sCreated = true;
         // Export app storage paths before super.onCreate() loads libmain.so so C++ .init_array
         // constructors can resolve InstallDir/HomeDir before SDL.setupJNI() initializes mActivityClass.
         AppSupport.exportStoragePaths(this);
@@ -45,6 +60,15 @@ public class D2PocketActivity extends SDLActivity {
         AppSupport.applyImmersiveFullscreen(getWindow());
     }
 
+    /** SDL can't start twice in one process, and Android makes the activity again for a change the manifest can't name. */
+    private void restart() {
+        startActivity(new Intent(this, RestartActivity.class).putExtras(getIntent())
+                .putExtra(RestartActivity.EXTRA_PID, Process.myPid()));
+        finishAndRemoveTask();
+        // System.exit would run the destructors of libmain.so under a game thread that is still ending.
+        Process.killProcess(Process.myPid());
+    }
+
     private boolean canPlay() {
         return OpenLock.tryHold(this) && PhoneSetup.hasAllFiles(AppSupport.dataDir(this));
     }
@@ -55,6 +79,33 @@ public class D2PocketActivity extends SDLActivity {
         startActivity(new Intent(this, SetupActivity.class).putExtras(getIntent()));
         finishAndRemoveTask();
         System.exit(0);
+    }
+
+    private static boolean isGameRunning() {
+        return !mBrokenLibraries && mSDLThread != null;
+    }
+
+    @Override
+    protected void onPause() {
+        // SDL's thread runs on until onStop, so the save is normally over by then.
+        if (isGameRunning()) {
+            nativeAskSave();
+        }
+        super.onPause();
+    }
+
+    @Override
+    protected void onStop() {
+        if (!isGameRunning()) {
+            super.onStop();
+            return;
+        }
+        // Asked again, as the game may have gone on since onPause.
+        int ask = nativeAskSave();
+        nativeWaitSaved(ask, SAVE_WAIT_MS);
+        super.onStop();
+        // Where no frame ran, SDL's pause makes the game save. Until onStop returns the process is not frozen.
+        nativeWaitSaved(ask, SAVE_WAIT_MS);
     }
 
     @Override

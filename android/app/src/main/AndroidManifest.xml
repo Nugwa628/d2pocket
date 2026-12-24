@@ -44,7 +44,7 @@
             android:alwaysRetainTaskState="true"
             android:launchMode="singleInstance"
             android:preferMinimalPostProcessing="true"
-            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation">
+            android:configChanges="layoutDirection|locale|grammaticalGender|fontScale|fontWeightAdjustment|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|density|colorMode|touchscreen|mcc|mnc|keyboard|keyboardHidden|navigation">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -77,5 +77,14 @@
             android:taskAffinity="com.d2pocket.app.shortcut"
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.NoDisplay" />
+
+        <!-- In its own process, as it waits for the game's to end; opaque, so a setup screen behind it can't take the lock. -->
+        <activity
+            android:name="com.d2pocket.app.RestartActivity"
+            android:exported="false"
+            android:process=":setup"
+            android:taskAffinity="com.d2pocket.app.restart"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen" />
     </application>
 </manifest>
