@@ -29,6 +29,9 @@
 #if !defined(_WIN32) && D2_MAC_CARBON
 #include "Source/MacSpecific/Source/MacShell/MacShell.h"
 #endif
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/StormMac/Win32Posix/Phone.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -7119,6 +7122,71 @@ void __stdcall PlayD2Intro() {
     UIMenuMainScreenBeforeMenu();
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Redivivus: the phone's title menu (Phone.h) has these two buttons in place of the ones for the network.
+static BOOL __stdcall sOnPressMods(D2ControlMsg * /*pControlMsg*/) {
+    Phone::Open(Phone::Page::Mods);
+    return 1;
+}
+
+static BOOL __stdcall sOnPressFiles(D2ControlMsg * /*pControlMsg*/) {
+    Phone::Open(Phone::Page::Files);
+    return 1;
+}
+
+static void sCreatePhoneButton(int nY, const char * szLabel, OnPress pfnOnPress) {
+    if (FORMS_nListExExCount >= 0x40) {
+      Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x627);
+      exit(-1);
+    }
+
+    FORMS_PredefinedFormStrc tForm = { FORM_Button, { 0x108, nY, 0x110, 0x23 }, 0, 0, &DC6_FrontEnd_WideButtonBlank, pfnOnPress, nullptr, nullptr, 0 };
+    D2ControlStrc* pForm = D2Win::Src::D2WinMain::FormsCreateAnyForm(&tForm);
+    FORMS_pListExEx[FORMS_nListExExCount] = pForm;
+    FORMS_nListExExCount++;
+
+    uint16_t awLabel[64];
+    D2Lang::toUnicode(awLabel, (char*)szLabel, _countof(awLabel));
+    int nWidth;
+    int nHeight;
+    D2Win::Src::D2WinFont::SetAndReturnLastFont(9);
+    D2Win::Src::D2WinFont::TextCalcTextDimensions(awLabel, &nWidth, &nHeight);
+    ::D2WinButton* pButton = (::D2WinButton*)pForm;
+    if (nWidth <= 240) {
+      D2Win::Src::D2WinButton::SetTextWithFont(pButton, 9, awLabel, 0);
+      return;
+    }
+
+    // The button's Draw takes font 9 for a height from 0x23 and font 10 below it, whatever is set here.
+    D2Win::Src::D2WinButton::SetBounds(pButton, 0x108, nY, 0x110, 0x22);
+    D2Win::Src::D2WinButton::SetTextWithFont(pButton, 10, awLabel, 0);
+}
+
+static void sCreatePhoneMenu(BOOL bIsExpansion) {
+    FormsCreateAnyFormFromListExEx(bIsExpansion ? 0x10 : 9);
+    const int nFirstY = bIsExpansion ? 0x175 : 0x111;
+    sCreatePhoneButton(nFirstY, "MODS", sOnPressMods);
+    sCreatePhoneButton(nFirstY + 0x30, "FILES AND CHARACTERS", sOnPressFiles);
+}
+
+// Redivivus: the original draws the reason for a refused character where nobody sees it.
+static void sShowRefusedCharacter() {
+    int nReason;
+    if (!Phone::TakeRefused(&nReason)) {
+      return;
+    }
+
+    const char* szText = nReason == 3
+        ? "This character seems to be from another game. The file was not changed."
+        : "This character could not be loaded. The file was not changed.";
+    uint16_t awText[256];
+    D2Lang::toUnicode(awText, (char*)szText, _countof(awText));
+    ShowPopupNoCancel(awText, FormsFreeList);
+    // Its one button says Cancel. The box with OK has no Escape key, by which the controller finds a box's answer.
+    D2Win::Src::D2WinButton::SetTextWithFont((::D2WinButton*)FORMS_pList[1], 10, D2Lang::StrTable::strtable::GetLocaleString(0x13ee), 0);
+}
+#endif
+
 // 1.14d mac: 002c536b
 void __stdcall UIMenuMainMenu() {
     D2ControlStrc* pCtlBnet;
@@ -7128,6 +7196,12 @@ void __stdcall UIMenuMainMenu() {
     D2IniData_launcher->szSERVERIP[0] = '\0';
     Launcher::UIMenuMainMenuWithoutMenuButWithDiabloLogo();
     BOOL bIsExpansion = Fog::D2CheckExpansionGame();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    const bool bPhoneMenu = Phone::HasLibrary();
+    if (bPhoneMenu) {
+      sCreatePhoneMenu(bIsExpansion);
+    } else
+#endif
     if (bIsExpansion) {
       /* realm select */ gpCtlRealmNameButton = (::D2WinButton*)FormsCreateAnyFormFromListExEx(0x12);
       UIMenuShowRealmNameOnButton();
@@ -7143,6 +7217,11 @@ void __stdcall UIMenuMainMenu() {
     }
 
     uint32_t hArchive = D2Win::Src::D2WinArchive::GetArchiveHandle();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (bPhoneMenu) {
+      hArchive = 0;
+    }
+#endif
     if (hArchive) {
       D2Win::Src::D2WinMain::SetControlVisible(pCtlBnet, 0);
       D2Win::Src::D2WinMain::SetControlVisible(pCtlOther, 0);
@@ -7159,6 +7238,10 @@ void __stdcall UIMenuMainMenu() {
     }
 
     D2Win::Src::D2WinTextBox::SetTextFromAnsi(pCtlVersionText, szVersionText, 0);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Phone::NoteMenu();
+    sShowRefusedCharacter();
+#endif
     int bMusicEnabled = D2Sound::Src::D2SoundFast::GetOptionsMusic();
     if (!bMusicEnabled) {
       return;

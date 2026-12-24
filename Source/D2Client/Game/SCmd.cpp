@@ -239,6 +239,9 @@
 #include "Source/D2Game/Skills/SkillAss.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2PacketIds.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/StormMac/Win32Posix/Phone.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -1377,6 +1380,12 @@ void __fastcall SCmdConnectionState(uint8_t * pBytes, uint32_t nSize) {
         sDownloadSave((char*)pBytes);
         return;
       case 0xb4:
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (geGameType == GAMETYPE_SINGLEPLAYER || geGameType == GAMETYPE_SINGLEPLAYER_UNCAPPED) {
+          // The client's reason for the server's 4 is 3; the menu tells no other two apart.
+          Phone::NoteRefused(*(uint32_t*)(pBytes + 1) == 4 ? 3 : 9);
+        }
+#endif
         HandleConnectionRefusedPacket(pBytes);
         return;
     }
