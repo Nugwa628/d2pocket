@@ -87,6 +87,7 @@ Made for Xbox-style controllers. This is the default layout, as the game shows i
 |View, Menu|Map, close or game menu|
 
 In menus and panels the D-pad jumps from place to place, A clicks, X is the right click and B goes back.
+RT sells the item under the pointer or in the hand at a vendor, else it drops it.
 
 ### Touch
 
