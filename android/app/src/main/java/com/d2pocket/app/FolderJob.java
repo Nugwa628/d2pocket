@@ -15,6 +15,7 @@ import android.os.SystemClock;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -22,8 +23,9 @@ import java.util.Locale;
 import java.util.Set;
 
 /**
- * Copies the game and its characters from a folder the player chose. One at a time; it lives in the process, so the
- * screen may come and go. The UI thread makes every call and owns the fields; a thread of its own does what can wait.
+ * Copies the game and its characters, or a mod, from what the player chose on the phone. One at a time; it lives in the
+ * process, so the screen may come and go. The UI thread makes every call and owns the fields; a thread of its own does
+ * what can wait.
  */
 final class FolderJob {
     /** FILES goes by PhoneSetup.folderStatus; the others come after it. */
@@ -40,9 +42,12 @@ final class FolderJob {
         final boolean foreignPatch;
         final boolean keepPatch;
         final String keptPatch;
+        final boolean mod;     // it is a mod that comes in
+        final boolean single;  // tree is the address of one file
+        final boolean addMod;  // the folder's patch comes in as a mod once the originals are here
 
         Record(Uri tree, String folder, boolean videos, boolean filesDone, boolean foreignPatch, boolean keepPatch,
-                String keptPatch) {
+                String keptPatch, boolean mod, boolean single, boolean addMod) {
             this.tree = tree;
             this.folder = folder;
             this.videos = videos;
@@ -50,10 +55,14 @@ final class FolderJob {
             this.foreignPatch = foreignPatch;
             this.keepPatch = keepPatch;
             this.keptPatch = keptPatch;
+            this.mod = mod;
+            this.single = single;
+            this.addMod = addMod;
         }
     }
 
     private static final long SLOW_MS = 10000;
+    private static final int MAX_INI_BYTES = 1 << 20;
 
     private static FolderJob sCurrent;
     private static Record sRecord;
@@ -64,6 +73,8 @@ final class FolderJob {
     private final CancellationSignal mSignal = new CancellationSignal();
     private final Uri mTree;
     private final FolderSource mSource;
+    private final boolean mMod;
+    private final boolean mSingle;
 
     private int mRun;
     private Step mStep = Step.FILES;
@@ -76,6 +87,7 @@ final class FolderJob {
     private boolean mSureOfAll;
     private boolean mForeignPatch;    // the folder's is not the game's, and the player was asked
     private boolean mKeepPatch;       // the answer was to keep the phone's
+    private boolean mAddMod;          // or to add the folder's as a mod, after the originals
     private String mKeptPatch = "";   // the words about the phone's own patch, when it stayed
     private List<String> mElsewhere = new ArrayList<>();
     private List<FolderSource.Entry> mEntries;
@@ -85,10 +97,13 @@ final class FolderJob {
     private final List<String> mNames = new ArrayList<>();
     private final List<Outcome> mOutcomes = new ArrayList<>();
 
-    private FolderJob(Context context, Uri tree) {
+    private FolderJob(Context context, Uri tree, boolean mod, boolean single) {
         mContext = context.getApplicationContext();
         mTree = tree;
-        mSource = new FolderSource(mContext, tree);
+        mMod = mod;
+        mSingle = single;
+        mVideos = mod;  // all that is the mod's
+        mSource = new FolderSource(mContext, tree, single);
         mFolder = mSource.shortName();
     }
 
@@ -100,40 +115,48 @@ final class FolderJob {
 
     static void choose(Context context, Uri tree) {
         write(context, null);
-        start(context, new FolderJob(context, tree));
+        start(context, new FolderJob(context, tree, false, false));
     }
 
     /** A mod's folder, or its patch_d2.mpq alone when single is set. Replaces the job there is, as choose does. */
     static void chooseMod(Context context, Uri picked, boolean single) {
-        throw new UnsupportedOperationException("a stub, W3's to fill");
+        write(context, null);
+        start(context, new FolderJob(context, picked, true, single));
     }
 
     /** Whether this job brings a mod in: then the states MOD_* are its own, and ModPages shows how it ended. */
     boolean isMod() {
-        return false;
+        return mMod;
+    }
+
+    /** Whether the player chose one file, and no folder. */
+    boolean isSingle() {
+        return mSingle;
     }
 
     static void goOn(Context context) {
         Record record = record(context);
-        FolderJob job = new FolderJob(context, record.tree);
+        FolderJob job = new FolderJob(context, record.tree, record.mod, record.single);
         job.mFolder = record.folder;
         job.mVideos = record.videos;
         job.mForeignPatch = record.foreignPatch;
         job.mKeepPatch = record.keepPatch;
         job.mKeptPatch = record.keptPatch;
+        job.mAddMod = record.addMod;
         job.mCopying = true;
         start(context, job);
     }
 
     /** The same folder once more, as far as the player had said yes. */
     void again() {
-        FolderJob job = new FolderJob(mContext, mTree);
+        FolderJob job = new FolderJob(mContext, mTree, mMod, mSingle);
         job.mFolder = mFolder;
         job.mVideos = mVideos;
         job.mCopying = mCopying;
         job.mForeignPatch = mForeignPatch;
         job.mKeepPatch = mKeepPatch;
         job.mKeptPatch = mKeptPatch;
+        job.mAddMod = mAddMod;
         start(mContext, job);
     }
 
@@ -148,11 +171,13 @@ final class FolderJob {
         }
         sCurrent = job;
         releaseGrants(context);
-        if (FolderSource.isOwn(job.mTree, context.getPackageName())) {
+        // One file of the app's own can be meant: a mod's patch that lies among the originals.
+        if (!job.mSingle && FolderSource.isOwn(job.mTree, context.getPackageName())) {
             job.mStep = Step.OWN_FOLDER;
             return;
         }
-        job.mRun = PhoneSetup.folderStart(AppSupport.dataDir(context));
+        job.mRun = job.mMod ? PhoneSetup.folderStartMod(AppSupport.dataDir(context), AppSupport.sharedDir(context))
+                : PhoneSetup.folderStart(AppSupport.dataDir(context));
         Record record = record(context);
         boolean filesDone = record != null && record.filesDone;
         if (job.mCopying && !filesDone) {
@@ -269,19 +294,18 @@ final class FolderJob {
         work(this::copyFiles);
     }
 
-    void acceptPatch() {
+    /** The folder's patch becomes a mod. What else the originals lack comes first, or it would go into the mod. */
+    void addAsMod() {
         if (mBusy) {
             return;
         }
+        mVideos = true;
         mCopying = true;
         mForeignPatch = true;
         mKeepPatch = false;
+        mAddMod = true;
         writeRecord(false);
-        work(() -> {
-            if (PhoneSetup.folderAcceptPatch(mRun)) {
-                copyFiles();
-            }
-        });
+        work(this::copyFiles);
     }
 
     void keepPatch() {
@@ -362,8 +386,10 @@ final class FolderJob {
 
     private void look(boolean filesDone) {
         FolderSource.Listing listing;
+        String folder;
         try {
             String name = mSource.name(mSignal);
+            folder = mSingle ? "" : name;
             tell(() -> mFolder = name);
             listing = mSource.list(mSignal);
         } catch (IOException e) {
@@ -372,6 +398,11 @@ final class FolderJob {
             return;
         }
         List<FolderSource.Entry> entries = listing.files;
+        if (mMod) {
+            for (String dir : listing.deeper) {
+                entries.add(new FolderSource.Entry("", dir, 0, "", 0, 0));
+            }
+        }
         int count = entries.size();
         String[] dirs = new String[count];
         int[] depths = new int[count];
@@ -383,10 +414,16 @@ final class FolderJob {
             dirs[i] = entry.dir;
             depths[i] = entry.depth;
             names[i] = entry.name;
-            sizes[i] = entry.size;
+            // The archives of a mod are compared with the originals, so their sizes have to be known.
+            boolean ask = mMod && entry.size <= 0 && entry.name.toLowerCase(Locale.ROOT).endsWith(".mpq");
+            sizes[i] = ask ? mSource.findSize(entry, mSignal) : entry.size;
             modified[i] = entry.modified;
         }
         if (!PhoneSetup.folderLook(mRun, dirs, depths, names, sizes, modified, listing.unread)) {
+            return;
+        }
+        if (mMod) {
+            judge(folder, entries, sizes);
             return;
         }
         int[] files = PhoneSetup.folderFiles(mRun);
@@ -417,6 +454,67 @@ final class FolderJob {
         });
     }
 
+    /** Goes on with the archives that belong to the mod, once it is clear which those are. */
+    private void judge(String folder, List<FolderSource.Entry> entries, long[] sizes) {
+        int ini = -1;
+        byte[] text = null;
+        int[] same = new int[0];
+        while (true) {
+            PhoneSetup.Judged judged = PhoneSetup.modJudge(mRun, folder, ini, text, same);
+            mSignal.throwIfCanceled();
+            switch (judged.ask) {
+                case PhoneSetup.Judged.READ_INI:
+                    ini = judged.entry;
+                    text = readIni(entries.get(ini));
+                    break;
+                case PhoneSetup.Judged.COMPARE:
+                    same = compare(judged, entries, sizes, same);
+                    break;
+                case PhoneSetup.Judged.COPY:
+                    int[] files = PhoneSetup.folderFiles(mRun);
+                    tell(() -> {
+                        mEntries = entries;
+                        mFiles = files;
+                        mCopying = true;
+                        writeRecord(false);
+                        work(this::copyFiles);
+                    });
+                    return;
+                default:
+                    tell(this::filesSettled);
+                    return;
+            }
+        }
+    }
+
+    /** Empty when it can't be read. */
+    private byte[] readIni(FolderSource.Entry entry) {
+        try {
+            byte[] text = mSource.read(entry, MAX_INI_BYTES, mSignal);
+            return text != null ? text : new byte[0];
+        } catch (IOException e) {
+            mSignal.throwIfCanceled();
+            return new byte[0];
+        }
+    }
+
+    /** The entries found the same so far, with those of this round. One that can't be read is not the same. */
+    private int[] compare(PhoneSetup.Judged judged, List<FolderSource.Entry> entries, long[] sizes, int[] before) {
+        int[] same = Arrays.copyOf(before, before.length + judged.entries.length);
+        int count = before.length;
+        for (int i = 0; i < judged.entries.length; i++) {
+            int entry = judged.entries[i];
+            try {
+                if (mSource.tailCrc(entries.get(entry), sizes[entry], judged.tails[i], mSignal) == judged.crcs[i]) {
+                    same[count++] = entry;
+                }
+            } catch (IOException e) {
+                mSignal.throwIfCanceled();
+            }
+        }
+        return Arrays.copyOf(same, count);
+    }
+
     private void looked(boolean filesDone) {
         PhoneSetup.FolderStatus status = PhoneSetup.folderStatus();
         boolean found = status.state.equals(PhoneSetup.FOUND);
@@ -425,6 +523,8 @@ final class FolderJob {
             offerCharacters();
         } else if (found && (mCopying || nothingToAsk)) {
             work(this::copyFiles);
+        } else if (mAddMod && status.state.equals(PhoneSetup.FOREIGN_PATCH)) {
+            work(this::copyFiles);  // the rest of the originals can still be to come
         } else {
             filesSettled();
         }
@@ -457,6 +557,11 @@ final class FolderJob {
         }
         boolean goOn = PhoneSetup.folderCopy(mRun, file, copy);
         close(source);
+        if (goOn && mMod && mSource.hasChanged(mEntries.get(mFiles[file]), mSignal)) {
+            // It can be half the old one and half the new one: looking again starts it anew.
+            PhoneSetup.folderUnreadable(mRun);
+            return false;
+        }
         return goOn;
     }
 
@@ -548,7 +653,18 @@ final class FolderJob {
         mBusy = false;
         PhoneSetup.FolderStatus status = PhoneSetup.folderStatus();
         String state = status.state;
+        if (mMod) {
+            // What can be gone on with as it is: no room, or a folder that is away.
+            if (!state.equals(PhoneSetup.NO_SPACE) && !state.equals(PhoneSetup.UNREADABLE)) {
+                write(mContext, null);
+            }
+            return;
+        }
         boolean ready = state.equals(PhoneSetup.READY);
+        if (mAddMod && (state.equals(PhoneSetup.FOREIGN_PATCH) || (ready && status.keptPatch))) {
+            start(mContext, new FolderJob(mContext, mTree, true, false));
+            return;
+        }
         if (ready && status.keptPatch) {
             mKeptPatch = status.note;
         }
@@ -588,7 +704,8 @@ final class FolderJob {
                 sRecord = new Record(Uri.parse(tree), saved.getString("folder", ""),
                         saved.getBoolean("videos", false), saved.getBoolean("filesDone", false),
                         saved.getBoolean("foreignPatch", false), saved.getBoolean("keepPatch", false),
-                        saved.getString("keptPatch", ""));
+                        saved.getString("keptPatch", ""), saved.getBoolean("mod", false),
+                        saved.getBoolean("single", false), saved.getBoolean("addMod", false));
             }
         }
         return sRecord;
@@ -597,7 +714,7 @@ final class FolderJob {
     private void writeRecord(boolean filesDone) {
         if (hasGrant(mContext, mTree)) {
             write(mContext, new Record(mTree, mFolder, mVideos, filesDone, mForeignPatch, mKeepPatch,
-                    mKeptPatch));
+                    mKeptPatch, mMod, mSingle, mAddMod));
         }
     }
 
@@ -609,7 +726,9 @@ final class FolderJob {
             editor.putString("tree", record.tree.toString()).putString("folder", record.folder)
                     .putBoolean("videos", record.videos).putBoolean("filesDone", record.filesDone)
                     .putBoolean("foreignPatch", record.foreignPatch)
-                    .putBoolean("keepPatch", record.keepPatch).putString("keptPatch", record.keptPatch);
+                    .putBoolean("keepPatch", record.keepPatch).putString("keptPatch", record.keptPatch)
+                    .putBoolean("mod", record.mod).putBoolean("single", record.single)
+                    .putBoolean("addMod", record.addMod);
         }
         editor.commit();
     }

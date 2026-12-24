@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <map>
+#include <set>
 
 namespace PhoneSetup {
 
@@ -62,6 +63,80 @@ std::vector<std::string> PathParts(const std::string& sDir) {
         nAt = nEnd + 1;
     }
     return asParts;
+}
+
+// ---- what a mod is judged by ----
+
+const char* const kModTypes[] = {".mpq", ".dll", ".exe", ".zip"};
+
+bool CountsForMod(const std::string& sName) {
+    return SameName(sName, "D2SE_SETUP.ini") ||
+           std::any_of(std::begin(kModTypes), std::end(kModTypes), [&](const char* sz) {
+               return sName.size() > strlen(sz) && SameName(sName.substr(sName.size() - strlen(sz)), sz);
+           });
+}
+
+int FindArchive(const std::string& sName) {
+    for (int i = 0; i < kFileCount; i++) {
+        if (SameName(sName, kFiles[i].szFile)) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+// A document provider can put anything into a name, and names end up in lines of text.
+std::string WithoutControls(std::string s) {
+    std::replace_if(s.begin(), s.end(), [](char c) { return static_cast<unsigned char>(c) < 0x20 || c == 0x7F; }, ' ');
+    return s;
+}
+
+struct ModList {
+    ModSource tSource;
+    std::vector<int> aEntry;  // for each of tSource's files the FolderEntry; -1 for a loose data folder
+};
+
+ModList ListMod(const std::string& sFolder, const std::vector<FolderEntry>& aEntries) {
+    ModList tList;
+    std::set<std::string> asData;
+    for (size_t i = 0; i < aEntries.size(); i++) {
+        const FolderEntry& t = aEntries[i];
+        const std::string sDir = Trimmed(WithoutControls(sFolder) + "/" + Trimmed(WithoutControls(t.sDir)));
+        std::string sPath;
+        for (const std::string& sPart : PathParts(sDir)) {
+            sPath += sPart + "/";
+            if (SameName(sPart, "data")) {
+                asData.insert(sPath);
+                break;
+            }
+        }
+        if (CountsForMod(t.sName)) {
+            std::string sName = WithoutControls(t.sName);
+            std::replace(sName.begin(), sName.end(), '/', '_');
+            tList.tSource.aFiles.push_back({sDir.empty() ? sName : sDir + "/" + sName, t.nSize, t.nModifiedMs});
+            tList.aEntry.push_back(static_cast<int>(i));
+        }
+    }
+    for (const std::string& sPath : asData) {
+        tList.tSource.aFiles.push_back({sPath, 0, 0});
+        tList.aEntry.push_back(-1);
+    }
+    return tList;
+}
+
+// A patch of exactly the original's size was copied beside the originals before its bytes told that it is a mod's.
+void TakeOverPatch(const std::string& sFrom, const std::string& sTo, int64_t nSize, int64_t nModifiedMs) {
+    Part tHere, tThere;
+    if (nSize != g_tOriginalPatch.nSize || !FindPart(sFrom, kPatchFile, &tHere) || tHere.nSize != nSize ||
+        tHere.nModifiedMs != nModifiedMs || tHere.nHave != nSize || tHere.nSynced != nSize ||
+        FindPart(sTo, kPatchFile, &tThere) || CheckFile(sTo, kPatchFile) == FileState::Whole) {
+        return;
+    }
+    const std::string sPart = std::string("/") + kFiles[kPatchFile].szFile + kPartSuffix;
+    // The note goes first: a part without one is dropped.
+    if (rename((sFrom + sPart + ".info").c_str(), (sTo + sPart + ".info").c_str()) == 0) {
+        rename((sFrom + sPart).c_str(), (sTo + sPart).c_str());
+    }
 }
 
 bool IsInBackup(const Folder& t) {
@@ -152,7 +227,7 @@ struct Job {
     int64_t nGot = 0;
 
     bool bPatch = false;
-    bool bYes = false;   // the player's, to a patch that is not the original
+    bool bYes = false;   // it may be another than the original: in a mod's folder alone
     bool bAsk = false;   // it takes one: the size did not tell, but the bytes did
     bool bKept = false;  // it gave way to the phone's own
 
@@ -291,6 +366,9 @@ std::string Utf8(const uint16_t* pText, size_t nLength) {
 struct FolderCopy::Run {
     int nRun = 0;
     Config tConfig;
+    bool bMod = false;
+    ModPlace tPlace;
+    std::string sDir;  // where the files go: the originals' folder, or IncomingDir
     FolderState eState = FolderState::Looking;
     FolderFind tFind;
     bool bLooked = false;
@@ -302,6 +380,17 @@ struct FolderCopy::Run {
     int64_t nFree = 0;
     int64_t nLastNewsMs = 0;
 
+    // Of a run for a mod.
+    bool bHaveOriginals = false;
+    std::vector<FolderEntry> aEntries;  // these four are the worker's alone
+    std::set<int> aCompared;            // the entries that Judge has asked to compare
+    bool bKnowOriginals = false;
+    OriginalsHere aOriginals;
+    bool bTaken = false;    // Judge is settled, and .new is there
+    IncomingMod tIncoming;  // at ModFound
+    ModVerdict tVerdict;    // when it was refused
+
+    FolderState CopyState() const { return bMod ? FolderState::ModCopying : FolderState::Copying; }
     int64_t Now() const { return tConfig.pfnNowMs ? tConfig.pfnNowMs() : ClockMs(); }
     int64_t Free() const {
         return tConfig.pfnFreeBytes ? tConfig.pfnFreeBytes(tConfig.sDataDir) : FreeBytes(tConfig.sDataDir);
@@ -373,7 +462,7 @@ FolderStatus FolderCopy::Run::MakeStatus() const {
     FolderStatus tNew;
     tNew.nRun = nRun;
     tNew.eState = eState;
-    tNew.bHaveAll = HaveAll();
+    tNew.bHaveAll = bMod ? bHaveOriginals : HaveAll();
     bool bSomeHere = false;
     for (int i = 0; i < kFileCount; i++) {
         const Job& t = aJobs[i];
@@ -397,6 +486,7 @@ FolderStatus FolderCopy::Run::MakeStatus() const {
     tNew.bCanCopy = bMayCopy && !bBegun && tNew.nCopyCount > 0;
     tNew.bKeptPatch = aJobs[kPatchFile].bKept;
     tNew.bCanKeepPatch = eState == FolderState::ForeignPatch && aJobs[kPatchFile].tHere.bWhole;
+    const bool bQuiet = Now() - nLastNewsMs >= kQuietMs && !FilesToCome().empty();
     switch (eState) {
         case FolderState::Idle:
         case FolderState::Looking:
@@ -417,7 +507,7 @@ FolderStatus FolderCopy::Run::MakeStatus() const {
         case FolderState::BadFile: {
             const std::vector<int> aBad = BadFiles();
             const bool bUnsaved = std::any_of(aBad.begin(), aBad.end(), [&](int i) { return aJobs[i].bUnsaved; });
-            SayBad(From::Folder, aBad, bUnsaved, bSomeHere, &tNew);
+            (bMod ? SayModBad : SayBad)(From::Folder, aBad, bUnsaved, bSomeHere, &tNew);
             break;
         }
         case FolderState::Unreadable:
@@ -428,7 +518,7 @@ FolderStatus FolderCopy::Run::MakeStatus() const {
             tNew.sNote = bSomeHere ? "What came in is saved." : "";
             break;
         case FolderState::Copying:
-            SayCopying(From::Folder, nCurrent, tNew.nBytes, tNew.nTotalBytes, Now() - nLastNewsMs >= kQuietMs, &tNew);
+            SayCopying(From::Folder, nCurrent, tNew.nBytes, tNew.nTotalBytes, bQuiet, &tNew);
             break;
         case FolderState::Ready:
             tNew.sTitle = "Ready";
@@ -437,10 +527,12 @@ FolderStatus FolderCopy::Run::MakeStatus() const {
             break;
         case FolderState::ForeignPatch: SayForeignPatch(&tNew); break;
         case FolderState::ModCopying:
-        case FolderState::ModFound:
+            SayModCopying(From::Folder, nCurrent, tNew.nBytes, tNew.nTotalBytes, bQuiet, &tNew);
+            break;
+        case FolderState::ModFound: SayModFound(tIncoming, &tNew); break;
         case FolderState::ModWindows:
         case FolderState::ModNotYet:
-        case FolderState::ModNone: break;
+        case FolderState::ModNone: SayModRefused(From::Folder, tVerdict, &tNew); break;
     }
     return tNew;
 }
@@ -480,10 +572,19 @@ bool FolderCopy::Write(Run& t, F pfnWrite) {
 int FolderCopy::Start(const Config& tConfig) {
     const auto pRun = std::make_shared<Run>();
     pRun->tConfig = tConfig;
+    pRun->bMod = tConfig.eTask == Task::AddMod;
+    pRun->tPlace = {tConfig.sDataDir, tConfig.sSharedDir};
+    pRun->sDir = pRun->bMod ? IncomingDir(pRun->tPlace) : tConfig.sDataDir;
     for (int i = 0; i < kFileCount; i++) {
         // Not by LookHere, which reads the whole patch: this is where the screen is drawn.
         pRun->aJobs[i].tHere.bWhole = CheckFile(tConfig.sDataDir, i) == FileState::Whole;
         pRun->aJobs[i].bPatch = i == kPatchFile;
+    }
+    if (pRun->bMod) {
+        pRun->bHaveOriginals = pRun->HaveAll();
+        for (Job& tJob : pRun->aJobs) {
+            tJob.tHere = Here();
+        }
     }
     const std::lock_guard<std::mutex> tGuard(m_tLock);
     pRun->nRun = ++m_nLastRun;
@@ -517,6 +618,15 @@ bool FolderCopy::Look(int nRun, const std::vector<FolderEntry>& aEntries, bool b
     const RunPtr pRun = Find(nRun);
     if (!pRun) {
         return false;
+    }
+    if (pRun->bMod) {
+        return Change(*pRun, [&] {
+            if (pRun->eState == FolderState::Looking && !pRun->bLooked) {
+                pRun->aEntries = aEntries;
+                pRun->bLooked = true;
+                pRun->bUnread = bUnread;
+            }
+        });
     }
     const FolderFind tFind = LookInFolder(aEntries);
     Here aHere[kFileCount];
@@ -555,7 +665,8 @@ void FolderCopy::Unreadable(int nRun) {
 
 std::vector<int> FolderCopy::Files(int nRun) const {
     const std::lock_guard<std::mutex> tGuard(m_tLock);
-    if (!m_pRun || m_pRun->nRun != nRun || !IsLive(*m_pRun) || !m_pRun->bLooked) {
+    if (!m_pRun || m_pRun->nRun != nRun || !IsLive(*m_pRun) ||
+        !(m_pRun->bMod ? m_pRun->bTaken : m_pRun->bLooked)) {
         return {};
     }
     return std::vector<int>(std::begin(m_pRun->tFind.aFile), std::end(m_pRun->tFind.aFile));
@@ -570,7 +681,7 @@ std::vector<FolderSave> FolderCopy::Saves(int nRun) const {
 bool FolderCopy::SetSize(int nRun, int nFile, int64_t nSize) {
     const RunPtr pRun = Find(nRun);
     bool bTaken = false;
-    if (!pRun || nFile < 0 || nFile >= kFileCount) {
+    if (!pRun || pRun->bMod || nFile < 0 || nFile >= kFileCount) {
         return false;
     }
     Change(*pRun, [&] {
@@ -593,20 +704,10 @@ bool FolderCopy::SetSize(int nRun, int nFile, int64_t nSize) {
 
 // ---- the copy ----
 
-bool FolderCopy::AcceptPatch(int nRun) {
-    const RunPtr pRun = Find(nRun);
-    return pRun && Change(*pRun, [&] {
-        if (pRun->eState == FolderState::ForeignPatch) {
-            pRun->aJobs[kPatchFile].bYes = true;
-            pRun->aJobs[kPatchFile].bAsk = false;
-        }
-    });
-}
-
 bool FolderCopy::KeepPatch(int nRun) {
     const RunPtr pRun = Find(nRun);
     bool bKept = false, bSettle = false;
-    if (!pRun) {
+    if (!pRun || pRun->bMod) {
         return false;
     }
     Run& t = *pRun;
@@ -616,7 +717,7 @@ bool FolderCopy::KeepPatch(int nRun) {
         if (!bKept || t.eState != FolderState::ForeignPatch) {
             return;
         }
-        tPatch.bAsk = tPatch.bYes = false;
+        tPatch.bAsk = false;
         t.LeaveOut(kPatchFile);
         // With nothing else in the folder there is nothing to copy, and no reason to say that it is the wrong one.
         bSettle = t.bBegun || (!t.AnyInFolder() && t.HaveAll());
@@ -638,7 +739,8 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
     bool bYes = false;
     bool bGo = false;
     Change(t, [&] {
-        if (!t.bLooked || t.eState == FolderState::Copying) {
+        if (!t.bLooked || t.eState == t.CopyState() ||
+            (t.bMod && !(t.bTaken && t.eState == FolderState::Looking))) {
             return;
         }
         for (int i = 0; i < kFileCount; i++) {
@@ -654,7 +756,7 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
             aSize[i] = tJob.nSize;
             aModifiedMs[i] = tJob.nModifiedMs;
         }
-        if (t.eState == FolderState::Looking) {
+        if (t.eState == FolderState::Looking && !t.bMod) {
             t.Decide();
         }
         bYes = t.aJobs[kPatchFile].bYes;
@@ -664,17 +766,17 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
         return false;
     }
 
-    const std::string& sDataDir = t.tConfig.sDataDir;
+    const std::string& sDir = t.sDir;
     FilePlan aPlans[kFileCount];
     Here aHere[kFileCount];
     for (int i = 0; i < kFileCount; i++) {
         const bool bLive = Write(t, [&] {
-            mkdir(sDataDir.c_str(), 0755);
-            TidyPart(sDataDir, i);
+            mkdir(sDir.c_str(), 0755);
+            TidyPart(sDir, i, bYes);
             if (aWanted[i]) {
-                aPlans[i] = PlanFile(sDataDir, i, aSize[i], aModifiedMs[i], bYes);
+                aPlans[i] = PlanFile(sDir, i, aSize[i], aModifiedMs[i], bYes);
             }
-            aHere[i] = LookHere(sDataDir, i);
+            aHere[i] = LookHere(sDir, i);
         });
         if (!bLive) {
             return false;
@@ -714,7 +816,7 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
         const bool bLive = Write(t, [&] {
             for (int i = 0; i < kFileCount; i++) {
                 if (!aWanted[i] && aPlans[i].eDo != FilePlan::Do::Ask) {
-                    DropPart(sDataDir, i);
+                    DropPart(sDir, i);
                 }
             }
         });
@@ -728,7 +830,7 @@ bool FolderCopy::Begin(int nRun, bool bVideos) {
         return false;
     }
     return Change(t, [&] {
-        t.eState = FolderState::Copying;
+        t.eState = t.CopyState();
         t.nLastNewsMs = t.Now();
     });
 }
@@ -739,7 +841,7 @@ int FolderCopy::Next(int nRun) {
     bool bCopying = false;
     if (pRun) {
         Change(*pRun, [&] {
-            bCopying = pRun->eState == FolderState::Copying;
+            bCopying = pRun->eState == pRun->CopyState();
             const std::vector<int> aFiles = pRun->FilesToCome();
             if (bCopying && !aFiles.empty()) {
                 nNext = pRun->nCurrent = aFiles[0];
@@ -755,6 +857,9 @@ int FolderCopy::Next(int nRun) {
 
 // When no file is still to come: which of the final states it is.
 bool FolderCopy::Settle(Run& t) {
+    if (t.bMod) {
+        return SettleMod(t);
+    }
     Here aHere[kFileCount];
     FolderState eState = FolderState::Ready;
     const std::string& sDataDir = t.tConfig.sDataDir;
@@ -793,6 +898,53 @@ bool FolderCopy::Settle(Run& t) {
     });
 }
 
+// The same for a mod: all of it is in .new now, or something went wrong with it.
+bool FolderCopy::SettleMod(Run& t) {
+    bool bBad = false;
+    if (!Change(t, [&] {
+            bBad = !t.BadFiles().empty();
+            if (bBad) {
+                t.nCurrent = -1;
+                t.eState = FolderState::BadFile;
+            }
+        }) ||
+        bBad) {
+        return bBad;
+    }
+    ModResult eResult = ModResult::Failed;
+    IncomingMod tIncoming;
+    Here aHere[kFileCount];
+    if (!Write(t, [&] {
+            eResult = FinishIncoming(t.tPlace);
+            if (eResult == ModResult::Ok && LookAtIncoming(t.tPlace, &tIncoming) != Incoming::Found) {
+                eResult = ModResult::NotThere;
+            }
+            for (int i = 0; i < kFileCount; i++) {
+                aHere[i] = LookHere(t.sDir, i);
+            }
+        })) {
+        return false;
+    }
+    if (eResult == ModResult::Full) {
+        RunOutOfSpace(t, t.Free());
+        return true;
+    }
+    return Change(t, [&] {
+        t.nCurrent = -1;
+        for (int i = 0; i < kFileCount; i++) {
+            Job& tJob = t.aJobs[i];
+            tJob.tHere = aHere[i];
+            tJob.bUnsaved = tJob.bInFolder && eResult == ModResult::Failed;
+            tJob.bBad = tJob.bUnsaved || (tJob.bInFolder && eResult == ModResult::Damaged && !tJob.tHere.bWhole);
+        }
+        t.tIncoming = tIncoming;
+        t.eState = eResult == ModResult::Ok            ? FolderState::ModFound
+                   : eResult == ModResult::NothingLeft ? FolderState::ModNone
+                   : !t.BadFiles().empty()             ? FolderState::BadFile
+                                                       : FolderState::Unreadable;
+    });
+}
+
 void FolderCopy::RunOutOfSpace(Run& t, int64_t nFree) {
     Change(t, [&] {
         t.eState = FolderState::NoSpace;
@@ -818,21 +970,21 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
         return false;
     }
     Run& t = *pRun;
-    const std::string& sDataDir = t.tConfig.sDataDir;
+    const std::string& sDir = t.sDir;
     Job tJob;
     bool bExpected = false;
     Change(t, [&] {
         tJob = t.aJobs[nFile];
-        bExpected = t.eState == FolderState::Copying && tJob.IsToCome();
+        bExpected = t.eState == t.CopyState() && tJob.IsToCome();
     });
     if (!bExpected) {
         return false;
     }
 
     // The folder is the phone's own one: nothing is copied over itself.
-    if (IsInFolder(sDataDir, tFd.n)) {
+    if (IsInFolder(sDir, tFd.n)) {
         Here tHere;
-        if (!Write(t, [&] { tHere = LookHere(sDataDir, nFile); })) {
+        if (!Write(t, [&] { tHere = LookHere(sDir, nFile); })) {
             return false;
         }
         return !tHere.bWhole ? FailFile(t, nFile, false) : Change(t, [&] {
@@ -869,7 +1021,7 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
         }
         // Only now that the source gives something: opening at 0 drops the part that is there.
         if (!tPart.IsOpen() && !Write(t, [&] {
-                eResult = tPart.Open(sDataDir, nFile, tJob.nSize, tJob.nModifiedMs, nAt);
+                eResult = tPart.Open(sDir, nFile, tJob.nSize, tJob.nModifiedMs, nAt);
             })) {
             return false;
         }
@@ -904,7 +1056,7 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
         return false;
     }
     tPart.Close();
-    if (eResult == PartResult::Ok && !Write(t, [&] { eResult = FinishPart(sDataDir, nFile, tJob.bYes); })) {
+    if (eResult == PartResult::Ok && !Write(t, [&] { eResult = FinishPart(sDir, nFile, tJob.bYes); })) {
         return false;
     }
     if (eResult == PartResult::Ask || eResult == PartResult::Left) {
@@ -914,7 +1066,7 @@ bool FolderCopy::Copy(int nRun, int nFile, int nFd) {
             t.aJobs[nFile].bKept = eResult == PartResult::Left;
         });
     }
-    if (eResult == PartResult::Failed && !Write(t, [&] { DropPart(sDataDir, nFile); })) {
+    if (eResult == PartResult::Failed && !Write(t, [&] { DropPart(sDir, nFile); })) {
         return false;
     }
     if (eResult != PartResult::Ok) {
@@ -941,10 +1093,131 @@ bool FolderCopy::Import(int nRun, const std::string& sSaveDir, const std::string
     });
 }
 
-// A stub, W3's to fill: no run is for a mod yet.
-bool FolderCopy::Judge(int /*nRun*/, const std::string& /*sFolder*/, int /*nIni*/, const std::string& /*sIni*/,
-                       const std::vector<int>& /*aSame*/, ModVerdict* /*ptVerdict*/) {
-    return false;
+// ---- a mod ----
+
+bool FolderCopy::Judge(int nRun, const std::string& sFolder, int nIni, const std::string& sIni,
+                       const std::vector<int>& aSame, ModVerdict* ptVerdict) {
+    const RunPtr pRun = Find(nRun);
+    bool bAsked = false;
+    if (!pRun) {
+        return false;
+    }
+    Run& t = *pRun;
+    Change(t, [&] { bAsked = t.bMod && t.bLooked && !t.bTaken && t.eState == FolderState::Looking; });
+    // Once for all rounds, or they need not come to an end. Under the lock, so that a run before this one is done.
+    if (!bAsked || (!t.bKnowOriginals && !Write(t, [&] { t.aOriginals = LookAtOriginals(t.tConfig.sDataDir); }))) {
+        return false;
+    }
+    t.bKnowOriginals = true;
+
+    ModList tList = ListMod(sFolder, t.aEntries);
+    std::vector<int> aSameFiles;
+    for (const int nEntry : aSame) {
+        t.aCompared.erase(nEntry);
+    }
+    for (size_t i = 0; i < tList.aEntry.size(); i++) {
+        if (tList.aEntry[i] >= 0 && tList.aEntry[i] == nIni) {
+            tList.tSource.nIni = static_cast<int>(i);
+            tList.tSource.sIni = sIni;
+        }
+        if (tList.aEntry[i] >= 0 && std::find(aSame.begin(), aSame.end(), tList.aEntry[i]) != aSame.end()) {
+            aSameFiles.push_back(static_cast<int>(i));
+        } else if (t.aCompared.count(tList.aEntry[i]) != 0) {
+            tList.tSource.aDifferent.push_back(static_cast<int>(i));
+        }
+    }
+    *ptVerdict = JudgeMod(tList.tSource, aSameFiles, t.aOriginals);
+    const auto EntryOf = [&](int nFile) { return nFile >= 0 ? tList.aEntry[static_cast<size_t>(nFile)] : -1; };
+    ptVerdict->nIni = EntryOf(ptVerdict->nIni);
+    for (ModVerdict::Tail& tTail : ptVerdict->aCompare) {
+        tTail.nEntry = EntryOf(tTail.nEntry);
+        t.aCompared.insert(tTail.nEntry);
+    }
+    for (ModVerdict::File& tFile : ptVerdict->aTake) {
+        tFile.nEntry = EntryOf(tFile.nEntry);
+    }
+    switch (ptVerdict->eDo) {
+        case ModVerdict::Do::ReadIni:
+        case ModVerdict::Do::Compare: return Change(t, [] {});
+        case ModVerdict::Do::Take: return TakeMod(t, *ptVerdict);
+        case ModVerdict::Do::Windows:
+        case ModVerdict::Do::NotYet:
+        case ModVerdict::Do::Nothing: break;
+    }
+    // A mod can be in what the folder did not show.
+    const bool bUnsure = t.bUnread || std::any_of(t.aEntries.begin(), t.aEntries.end(), [](const FolderEntry& tEntry) {
+        return tEntry.nSize <= 0 && FindArchive(tEntry.sName) >= 0;
+    });
+    return Change(t, [&] {
+        t.tVerdict = *ptVerdict;
+        t.eState = ptVerdict->eDo == ModVerdict::Do::Windows  ? FolderState::ModWindows
+                   : bUnsure                                  ? FolderState::Unreadable
+                   : ptVerdict->eDo == ModVerdict::Do::NotYet ? FolderState::ModNotYet
+                                                              : FolderState::ModNone;
+    });
+}
+
+// Makes .new for the archives that are taken. False: it could not, and the state says why.
+bool FolderCopy::TakeMod(Run& t, const ModVerdict& tVerdict) {
+    IncomingMod tMod;
+    tMod.tNotes = tVerdict.tNotes;
+    bool bSizes = true;
+    const bool bLive = Change(t, [&] {
+        std::fill(std::begin(t.tFind.aFile), std::end(t.tFind.aFile), -1);
+        for (const ModVerdict::File& tFile : tVerdict.aTake) {
+            const FolderEntry& tEntry = t.aEntries[static_cast<size_t>(tFile.nEntry)];
+            Job& tJob = t.aJobs[tFile.nFile];
+            t.tFind.aFile[tFile.nFile] = tFile.nEntry;
+            tJob.bInFolder = tJob.bWanted = true;
+            tJob.bYes = tJob.bPatch;
+            tJob.nSize = tEntry.nSize;
+            tJob.nModifiedMs = tEntry.nModifiedMs;
+            tMod.aFiles.push_back({tFile.nFile, tEntry.nSize, tEntry.nModifiedMs});
+            bSizes = bSizes && tEntry.nSize > 0;
+        }
+        t.eState = bSizes ? t.eState : FolderState::Unreadable;
+    });
+    if (!bLive || !bSizes) {
+        return false;
+    }
+    ModResult eResult = ModResult::Failed;
+    IncomingMod tOther;
+    Here aHere[kFileCount];
+    if (!Write(t, [&] {
+            eResult = StartIncoming(t.tPlace, tMod);
+            if (eResult == ModResult::NotThere) {
+                LookAtIncoming(t.tPlace, &tOther);
+            } else if (eResult == ModResult::Ok) {
+                const Job& tPatch = t.aJobs[kPatchFile];
+                if (tPatch.bInFolder) {
+                    TakeOverPatch(t.tConfig.sDataDir, t.sDir, tPatch.nSize, tPatch.nModifiedMs);
+                }
+                for (int i = 0; i < kFileCount; i++) {
+                    aHere[i] = LookHere(t.sDir, i);
+                }
+            }
+        })) {
+        return false;
+    }
+    if (eResult == ModResult::Full) {
+        RunOutOfSpace(t, t.Free());
+        return false;
+    }
+    return Change(t, [&] {
+        t.bTaken = eResult == ModResult::Ok;
+        for (int i = 0; i < kFileCount; i++) {
+            Job& tJob = t.aJobs[i];
+            tJob.tHere = aHere[i];
+            tJob.bBad = tJob.bUnsaved = tJob.bInFolder && !t.bTaken;
+        }
+        if (eResult == ModResult::NotThere) {
+            // The player had said yes to another mod, and that one has to be finished first.
+            t.tIncoming = tOther;
+            t.eState = FolderState::ModFound;
+        } else if (!t.bTaken) {
+            t.eState = FolderState::BadFile;
+        }
+    }) && eResult == ModResult::Ok;
 }
 
 }  // namespace PhoneSetup

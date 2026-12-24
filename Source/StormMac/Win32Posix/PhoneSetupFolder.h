@@ -48,7 +48,7 @@ enum class FolderState {
     Copying,
     Stopped,     // by Cancel: this run is over
     Ready,
-    ForeignPatch,  // the folder's Patch_D2.mpq is not the original: only with the player's yes
+    ForeignPatch,  // the folder's Patch_D2.mpq is not the original; the player can add it as a mod
     // Only in a run for a mod; Idle, Looking, NoSpace, BadFile, Unreadable and Stopped are in both.
     ModCopying,
     ModFound,      // all of it is in .new, and the run is done: the screen asks for the name (LookAtIncoming)
@@ -94,9 +94,9 @@ public:
     // For a file that had no size. A video whose size stays unknown counts as not there.
     bool SetSize(int nRun, int nFile, int64_t nSize);
 
-    // The player's yes to the patch, from ForeignPatch; Begin then takes it too. False: the run is over.
-    bool AcceptPatch(int nRun);
-    // The other answer: the phone's stays, and the rest goes on as if the folder had none. False: the run is over, or
+    // Goes with PhoneSetupJni.cpp's folderAcceptPatch: there is no yes to such a patch any more.
+    bool AcceptPatch(int /*nRun*/) { return false; }
+    // From ForeignPatch: the phone's stays, and the rest goes on as if the folder had none. False: the run is over, or
     // the phone has no whole one.
     bool KeepPatch(int nRun);
     // False: there is nothing to copy, or the folder can't be read, and the state says why.
@@ -113,9 +113,11 @@ public:
     // ---- a mod ---- a run whose Config::eTask is AddMod; sSharedDir is set then
     // The order is Start, Look, Judge until it is settled, Begin(nRun, true), then Next and Copy to the end as for the
     // originals. The files go to IncomingDir. A single file from the picker is a list of one entry with an empty sDir.
+    // An entry without a name only says that its folder is there, for a data folder deeper than the walk goes.
     // Look keeps the list and stays at Looking. Files gives the entries of the archives that are taken, -1 for the
-    // others, once Judge is settled. Saves is empty: a mod's characters come by the PC. AcceptPatch and KeepPatch do
-    // nothing. After the last file Next returns -1 and has done FinishIncoming: ModFound, ModNone, BadFile or NoSpace.
+    // others, once Judge is settled. Saves is empty: a mod's characters come by the PC. SetSize and KeepPatch do
+    // nothing: the sizes have to be in Look's list. After the last file Next returns -1 and has done FinishIncoming:
+    // ModFound, ModNone, BadFile, NoSpace or Unreadable.
     //
     // One round of JudgeMod, on the run's worker. sFolder: the picked folder's name, "" for a single file. nIni and
     // sIni: the entry that ReadIni asked for and its text, -1 and "" before that. aSame: the entries found the same, of
@@ -136,6 +138,8 @@ private:
     template <class F>
     bool Write(Run& t, F pfnWrite);
     bool Settle(Run& t);
+    bool SettleMod(Run& t);
+    bool TakeMod(Run& t, const ModVerdict& tVerdict);
     void RunOutOfSpace(Run& t, int64_t nFree);
     bool FailFile(Run& t, int nFile, bool bUnsaved);
 

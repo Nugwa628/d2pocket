@@ -20,8 +20,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.CRC32;
 
-/** A folder the player chose in Android's picker: lists and opens its files, and knows nothing of the game. */
+/** A folder or a file the player chose in Android's picker: lists and opens it, and knows nothing of the game. */
 final class FolderSource {
     static final class Entry {
         final String id;
@@ -43,6 +44,7 @@ final class FolderSource {
 
     static final class Listing {
         final List<Entry> files = new ArrayList<>();
+        final List<String> deeper = new ArrayList<>();  // the folders below the last level that is looked at
         boolean unread;  // some folder in it could not be read
         boolean cut;     // it holds more than is looked at
     }
@@ -60,13 +62,19 @@ final class FolderSource {
 
     private final ContentResolver mResolver;
     private final Uri mTree;
+    private final boolean mSingle;  // mTree is a file's own address, not a folder's
     private final String mRoot;
     private long mLastAnswer;  // when a folder last said all it holds: many that never do cost one wait
 
-    FolderSource(Context context, Uri tree) {
+    FolderSource(Context context, Uri picked, boolean single) {
         mResolver = context.getContentResolver();
-        mTree = tree;
-        mRoot = DocumentsContract.getTreeDocumentId(tree);
+        mTree = picked;
+        mSingle = single;
+        mRoot = single ? String.valueOf(picked.getLastPathSegment()) : DocumentsContract.getTreeDocumentId(picked);
+    }
+
+    private Uri uri(String id) {
+        return mSingle ? mTree : DocumentsContract.buildDocumentUriUsingTree(mTree, id);
     }
 
     /** Whether it is the app's own folder, or one in it. */
@@ -85,13 +93,13 @@ final class FolderSource {
                 && (id.length() == folder.length() || id.charAt(folder.length()) == '/');
     }
 
-    /** The folder's name as far as its address tells it, without asking anyone. */
+    /** Its name as far as its address tells it, without asking anyone. */
     String shortName() {
         return mRoot.substring(Math.max(mRoot.lastIndexOf('/'), mRoot.lastIndexOf(':')) + 1);
     }
 
     String name(CancellationSignal signal) throws IOException {
-        try (Cursor cursor = mResolver.query(DocumentsContract.buildDocumentUriUsingTree(mTree, mRoot),
+        try (Cursor cursor = mResolver.query(uri(mRoot),
                 new String[] { Document.COLUMN_DISPLAY_NAME }, null, null, null, signal)) {
             String name = cursor != null && cursor.moveToFirst() ? cursor.getString(0) : null;
             return name != null ? name : shortName();
@@ -101,9 +109,13 @@ final class FolderSource {
         }
     }
 
-    /** Level by level, so that the limit cuts off the deepest ones. Throws when the chosen folder can't be read. */
+    /** Level by level, so that the limit cuts off the deepest ones. Throws when the chosen one can't be read. */
     Listing list(CancellationSignal signal) throws IOException {
         Listing listing = new Listing();
+        if (mSingle) {
+            listing.files.add(readFile(mRoot, signal));
+            return listing;
+        }
         ArrayDeque<Entry> folders = new ArrayDeque<>();
         folders.add(new Entry(mRoot, "", 0, "", 0, 0));
         int left = MAX_ENTRIES;
@@ -137,9 +149,35 @@ final class FolderSource {
                 folders.addAll(subfolders);
             } else if (!subfolders.isEmpty()) {
                 listing.cut = true;
+                for (Entry subfolder : subfolders) {
+                    listing.deeper.add(subfolder.dir);
+                }
             }
         }
         return listing;
+    }
+
+    private Entry readFile(String id, CancellationSignal signal) throws IOException {
+        try (Cursor cursor = mResolver.query(uri(id), COLUMNS, null, null, null, signal)) {
+            if (cursor == null || !cursor.moveToFirst() || cursor.getString(1) == null) {
+                throw new IOException("no answer");
+            }
+            return new Entry(id, "", 0, cursor.getString(1), cursor.getLong(3), cursor.getLong(4));
+        } catch (RuntimeException e) {
+            signal.throwIfCanceled();
+            throw new IOException(e);
+        }
+    }
+
+    /** Whether the file is known to be another one than when the folder was listed. */
+    boolean hasChanged(Entry entry, CancellationSignal signal) {
+        try {
+            Entry now = readFile(entry.id, signal);
+            return (entry.size > 0 && now.size > 0 && now.size != entry.size)
+                    || (entry.modified > 0 && now.modified > 0 && now.modified != entry.modified);
+        } catch (IOException e) {
+            return false;  // gone by now, but what came in was read before that
+        }
     }
 
     private void readFolder(Entry folder, List<Entry> subfolders, List<Entry> files, CancellationSignal signal)
@@ -210,8 +248,7 @@ final class FolderSource {
 
     ParcelFileDescriptor open(Entry entry, CancellationSignal signal) throws IOException {
         try {
-            ParcelFileDescriptor file = mResolver.openFileDescriptor(
-                    DocumentsContract.buildDocumentUriUsingTree(mTree, entry.id), "r", signal);
+            ParcelFileDescriptor file = mResolver.openFileDescriptor(uri(entry.id), "r", signal);
             if (file == null) {
                 throw new IOException("no answer");
             }
@@ -243,6 +280,43 @@ final class FolderSource {
                 out.write(part, 0, got);
             }
             return out.toByteArray();
+        }
+    }
+
+    /** The CRC-32 of the last tail bytes of a file that is size long. */
+    long tailCrc(Entry entry, long size, int tail, CancellationSignal signal) throws IOException {
+        try (InputStream in = new ParcelFileDescriptor.AutoCloseInputStream(open(entry, signal))) {
+            byte[] part = new byte[65536];
+            // Goes there at once in a real file, and reads up to there in what a provider pipes in.
+            for (long left = size - tail; left > 0; ) {
+                signal.throwIfCanceled();
+                long gone = skip(in, left);
+                if (gone <= 0) {
+                    gone = in.read(part, 0, (int) Math.min(left, part.length));
+                }
+                if (gone <= 0) {
+                    throw new IOException("shorter than it said");
+                }
+                left -= gone;
+            }
+            CRC32 crc = new CRC32();
+            for (int left = tail; left > 0; ) {
+                int got = in.read(part, 0, Math.min(left, part.length));
+                if (got <= 0) {
+                    throw new IOException("shorter than it said");
+                }
+                crc.update(part, 0, got);
+                left -= got;
+            }
+            return crc.getValue();
+        }
+    }
+
+    private static long skip(InputStream in, long count) {
+        try {
+            return in.skip(count);
+        } catch (IOException e) {
+            return 0;  // a pipe can't
         }
     }
 }

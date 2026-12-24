@@ -32,7 +32,7 @@ final class FolderPages {
         }
         switch (job.step()) {
             case OWN_FOLDER:
-                showOwnFolder();
+                showOwnFolder(job);
                 break;
             case FILES:
                 showFiles(job, PhoneSetup.folderStatus());
@@ -60,7 +60,7 @@ final class FolderPages {
         }
         switch (job.step()) {
             case FILES:
-                if (PhoneSetup.folderStatus().state.equals(PhoneSetup.COPYING)) {
+                if (isCopying(PhoneSetup.folderStatus())) {
                     mStopCopying = !mStopCopying;
                     show();
                 } else {
@@ -84,10 +84,21 @@ final class FolderPages {
         }
     }
 
-    /** One step up, to the page that chooses the folder. */
+    /** One step up, to the page that chooses the folder or says how a mod can come. */
     private void drop() {
+        FolderJob job = FolderJob.current();
+        boolean mod = job != null && job.isMod();
         FolderJob.end(mScreen);
-        show();
+        if (mod) {
+            mScreen.openMods(ModPages.Page.ADD);
+        } else {
+            show();
+        }
+    }
+
+    private void pickMod() {
+        FolderJob.end(mScreen);
+        mScreen.openMods(ModPages.Page.PICK);
     }
 
     private void pick() {
@@ -153,8 +164,9 @@ final class FolderPages {
         }
         mScreen.addText(text);
         mScreen.addDim(mScreen.getString(mNoPicker ? R.string.folder_no_picker : R.string.folder_go_on_card));
+        boolean mod = FolderJob.record(mScreen).mod;
         mScreen.addButton(R.string.setup_back, false, mScreen::openPc);
-        mScreen.addButton(R.string.folder_choose_another, false, this::pick);
+        mScreen.addButton(R.string.folder_choose_another, false, mod ? this::pickMod : this::pick);
         mScreen.addButton(R.string.folder_go_on, true, () -> {
             FolderJob.goOn(mScreen);
             show();
@@ -162,30 +174,41 @@ final class FolderPages {
         mScreen.end();
     }
 
-    private void showOwnFolder() {
+    private void showOwnFolder(FolderJob job) {
         if (!begin(R.string.folder_own_title)) {
             return;
         }
         mScreen.addText(mScreen.getString(R.string.folder_own_text));
         mScreen.addButton(R.string.setup_back, false, this::drop);
-        mScreen.addButton(R.string.folder_choose_another, true, this::pick);
+        mScreen.addButton(R.string.folder_choose_another, true, job.isMod() ? this::pickMod : this::pick);
         mScreen.end();
     }
 
     // ---- the files ----
 
+    private static boolean isCopying(PhoneSetup.FolderStatus status) {
+        return status.state.equals(PhoneSetup.COPYING) || status.state.equals(PhoneSetup.MOD_COPYING);
+    }
+
     private void showFiles(FolderJob job, PhoneSetup.FolderStatus status) {
-        boolean copying = status.state.equals(PhoneSetup.COPYING);
+        boolean copying = isCopying(status);
+        Runnable stop = job.isMod() ? this::drop : mScreen::openPc;
         mStopCopying &= copying;
         if (mStopCopying) {
-            mScreen.showStopCopying(R.string.folder_stop_text, mScreen::openPc, () -> {
+            mScreen.showStopCopying(R.string.folder_stop_text, stop, () -> {
                 mStopCopying = false;
                 show();
             });
         } else if (copying) {
-            mScreen.showCopying(status, mScreen::openPc);
+            mScreen.showCopying(status, stop);
         } else if (status.state.equals(PhoneSetup.LOOKING) || job.isBusy()) {
             showLooking(job);
+        } else if (status.state.equals(PhoneSetup.MOD_FOUND)) {
+            FolderJob.end(mScreen);
+            mScreen.openMods(ModPages.Page.FOUND);
+        } else if (status.state.equals(PhoneSetup.MOD_WINDOWS) || status.state.equals(PhoneSetup.MOD_NOT_YET)
+                || status.state.equals(PhoneSetup.MOD_NONE)) {
+            mScreen.openMods(ModPages.Page.REFUSED);
         } else {
             showMessage(job, status);
         }
@@ -228,22 +251,22 @@ final class FolderPages {
                 mScreen.addButton(R.string.folder_choose_another, true, this::pick);
                 break;
             case PhoneSetup.FOREIGN_PATCH:
-                mScreen.addButton(R.string.folder_use_patch, false, job::acceptPatch);
                 if (status.canKeepPatch) {
-                    mScreen.addButton(R.string.folder_keep_patch, true, job::keepPatch);
-                    break;
+                    mScreen.addButton(R.string.folder_keep_patch, false, job::keepPatch);
+                } else {
+                    mScreen.addButton(R.string.folder_choose_another, false, this::pick);
+                    if (status.canCopy) {
+                        mScreen.addButton(R.string.folder_copy_rest, false, () -> job.copy(false));
+                    }
                 }
-                if (status.canCopy) {
-                    mScreen.addButton(R.string.folder_copy_rest, false, () -> job.copy(false));
-                }
-                mScreen.addButton(R.string.folder_choose_another, true, this::pick);
+                mScreen.addButton(R.string.folder_add_mod, true, job::addAsMod);
                 break;
             case PhoneSetup.NO_GAME:
             case PhoneSetup.INSTALLER:
                 mScreen.addButton(R.string.folder_choose_another, true, this::pick);
                 break;
             case PhoneSetup.UNREADABLE:
-                mScreen.addButton(R.string.folder_choose_another, false, this::pick);
+                mScreen.addButton(R.string.folder_choose_another, false, job.isMod() ? this::pickMod : this::pick);
                 mScreen.addButton(R.string.setup_try_again, true, job::again);
                 break;
             default:
@@ -332,6 +355,10 @@ final class FolderPages {
         mScreen.addDim(elsewhere);
         mScreen.addButton(R.string.setup_back, !status.haveAll, mScreen::openPc);
         if (status.haveAll) {
+            mScreen.addButton(R.string.mods_add, false, () -> {
+                FolderJob.end(mScreen);
+                mScreen.openMods(ModPages.Page.ADD);
+            });
             mScreen.addButton(R.string.setup_play, true, mScreen::play);
         }
         mScreen.end();

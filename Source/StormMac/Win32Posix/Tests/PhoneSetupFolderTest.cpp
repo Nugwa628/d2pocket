@@ -1057,33 +1057,22 @@ void TestPatchAsked() {
         CHECK(!s.bCanCopy && !s.bHaveAll && s.nDone == 8 && s.nCount == 8 && s.nBytes == s.nTotalBytes);
         CHECK(t.IsSame("d2exp.mpq") && !fs::exists(t.Data(kPatch)));
         CHECK(fs::exists(t.Data("Patch_D2.mpq.part")) == !bBySize);
-        // Killed before the answer: it is asked again, and a yes to nothing counts for nothing.
-        CHECK(t.Look() && t.tCopy.AcceptPatch(t.nRun) == true);
-        if (!bBySize) {
-            CHECK(t.tCopy.Begin(t.nRun, false));
+        // It is asked again in each run, and there is no yes that puts it among the originals.
+        CHECK(t.Look() && !t.tCopy.AcceptPatch(t.nRun));
+        if (t.tCopy.Begin(t.nRun, false)) {
             t.CopyOn();
         }
         CHECK_IS(t.State(), FolderState::ForeignPatch);
         CHECK(!fs::exists(t.Data(kPatch)));
-        CHECK(t.tCopy.AcceptPatch(t.nRun));
-        if (t.tCopy.Begin(t.nRun, false)) {
-            t.CopyOn();
-        }
-        CHECK_IS(t.State(), FolderState::Ready);
-        CHECK(t.IsSame(kPatch) && !fs::exists(t.Data("Patch_D2.mpq.part")));
-        CHECK(t.tCopy.GetStatus().bHaveAll && t.tCopy.GetStatus().sNote.empty());
-        // The same one once more is no question.
+        // Version 0.1.1 took it. That goes on: the game can start, and what is missing can come again.
+        WriteFile(t.Data(kPatch), sForeign);
+        fs::remove(t.Data("d2exp.mpq"));
         CHECK_IS(t.CopyAll(), FolderState::Ready);
-        CHECK(t.IsSame(kPatch));
-        // Another one is, and the yes to the first does not count for it.
-        t.Put(kPatch, MakeArchive(9500, 3));
-        CHECK_IS(t.CopyAll(), FolderState::ForeignPatch);
-        CHECK(ReadFile(t.Data(kPatch)) == sForeign && t.tCopy.GetStatus().bHaveAll);
-        // The original takes its place without one.
+        CHECK(t.IsSame(kPatch) && t.IsSame("d2exp.mpq") && t.tCopy.GetStatus().bHaveAll);
+        // The original takes its place without a question.
         t.Put(kPatch, OriginalPatch());
         CHECK_IS(t.CopyAll(), FolderState::Ready);
         CHECK(t.IsSame(kPatch));
-        CHECK(!t.tCopy.AcceptPatch(t.nRun - 1));
     }
 }
 
@@ -1240,17 +1229,6 @@ void TestPatchKept() {
             }
         }
     }
-    // The original came between the question and the yes.
-    Phone t;
-    t.PutRest();
-    t.Put(kPatch, MakeArchive(9000, 2));
-    CHECK_IS(t.CopyAll(), FolderState::ForeignPatch);
-    CHECK(t.tCopy.AcceptPatch(t.nRun));
-    CHECK(t.tCopy.Begin(t.nRun, false));
-    WriteFile(t.Data(kPatch), OriginalPatch());
-    t.CopyOn();
-    CHECK_IS(t.State(), FolderState::Ready);
-    CHECK(t.tCopy.GetStatus().bKeptPatch && ReadFile(t.Data(kPatch)) == OriginalPatch());
 }
 
 // A mod's patch of just the original's size, whole in the mod's folder: with the yes it is here.
@@ -1270,7 +1248,7 @@ void TestPatchOfSameSize() {
     CHECK(ReadFile(t.Data(kPatch)) == OneByteOff());
 }
 
-// Killed between the yes and the end: the part stays, and a new run asks before it goes on with it.
+// What an earlier version began to copy after a yes stays a part.
 void TestPatchKilled() {
     for (const size_t nHave : {size_t(5000), size_t(9000)}) {
         Phone t;
@@ -1282,11 +1260,6 @@ void TestPatchKilled() {
         WriteFile(t.Data("Patch_D2.mpq.part.info"), Info(9000, 7, nHave));
         CHECK_IS(t.CopyAll(), FolderState::ForeignPatch);
         CHECK(!fs::exists(t.Data(kPatch)) && fs::file_size(t.Data("Patch_D2.mpq.part")) == nHave);
-        CHECK(t.tCopy.AcceptPatch(t.nRun));
-        CHECK_IS(t.tCopy.Begin(t.nRun, false), nHave != 9000);
-        t.CopyOn();
-        CHECK_IS(t.State(), FolderState::Ready);
-        CHECK(t.IsSame(kPatch));
     }
 }
 
@@ -1298,10 +1271,7 @@ void TestPatchWithOthers() {
     CHECK(t.Look(true));
     CHECK_IS(t.State(), FolderState::Unreadable);
     CHECK_IS(t.CopyAll(), FolderState::ForeignPatch);
-    CHECK(t.tCopy.AcceptPatch(t.nRun) && t.tCopy.Begin(t.nRun, false));
-    t.CopyOn();
-    CHECK_IS(t.State(), FolderState::Missing);
-    // A damaged file comes first too, and a damaged patch is damaged, with or without a yes.
+    // A damaged file comes first too.
     Phone u;
     u.PutRest();
     u.Put(kPatch, std::string(9000, 'x'));
@@ -1309,10 +1279,7 @@ void TestPatchWithOthers() {
     CHECK_IS(u.CopyAll(), FolderState::BadFile);
     u.Put("d2sfx.mpq", MakeArchive(2000, 1));
     CHECK_IS(u.CopyAll(), FolderState::ForeignPatch);
-    CHECK(u.tCopy.AcceptPatch(u.nRun) && u.tCopy.Begin(u.nRun, false));
-    u.CopyOn();
-    CHECK_IS(u.State(), FolderState::BadFile);
-    // Its bytes are not asked for before the yes.
+    // No room is asked for it.
     Phone v;
     v.PutRest();
     v.Put(kPatch, MakeArchive(5000000, 2));
@@ -1320,8 +1287,6 @@ void TestPatchWithOthers() {
     v.nFree = v.tCopy.GetStatus().nCopyBytes + kSpareSpace;
     CHECK(v.nFree < 200100000);
     CHECK_IS(v.CopyAll(), FolderState::ForeignPatch);
-    CHECK(v.tCopy.AcceptPatch(v.nRun) && !v.tCopy.Begin(v.nRun, false));
-    CHECK_IS(v.State(), FolderState::NoSpace);
 }
 
 // ---- words ----
