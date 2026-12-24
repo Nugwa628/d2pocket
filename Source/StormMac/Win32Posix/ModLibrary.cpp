@@ -1540,6 +1540,57 @@ bool MarkOpened(const ModPlace& tPlace, const std::string& sId, const std::strin
     return WriteMoved(tPlace, sId, aAll);
 }
 
+bool ForgetOpened(const ModPlace& tPlace, const std::string& sId, const std::string& sName, uint32_t nCrc) {
+    std::string sText;
+    if (IsModId(sId) && !ReadSmallFile(MovedPath(tPlace, sId), &sText) && Exists(MovedPath(tPlace, sId))) {
+        return false;  // one that can't be read now may be read later
+    }
+    std::vector<MovedCharacter> aAll = ReadMoved(tPlace, sId);
+    const auto it = FindMoved(&aAll, sName);
+    if (it == aAll.end() || it->nCrc == nCrc || !it->bOpened) {
+        return true;
+    }
+    it->bOpened = false;
+    return WriteMoved(tPlace, sId, aAll);
+}
+
+bool DropMoved(const ModPlace& tPlace, const std::string& sId) {
+    if (!IsModId(sId)) {
+        return false;
+    }
+    if (MayChange() && unlink(MovedPath(tPlace, sId).c_str()) == 0) {
+        SyncFolder(GamePlayerDir(tPlace, sId));
+        return true;
+    }
+    return errno == ENOENT;
+}
+
+static bool HasCharacter(const std::string& sSaveDir, const std::string& sName) {
+    for (const std::string& sFile : ListFolder(sSaveDir)) {
+        if (SameText(sFile, sName + ".d2s")) {
+            return true;
+        }
+    }
+    return false;
+}
+
+ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, const std::string& sName,
+                            const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits) {
+    const std::string sSaveDir = GameSaveDir(tPlace, sId);
+    if (sSaveDir.empty()) {
+        return ImportResult::Failed;
+    }
+    // One that is there and not to be replaced stays: nothing is written then.
+    if (!sId.empty() && (bReplace || !HasCharacter(sSaveDir, sName))) {
+        for (const SaveFile& t : aFiles) {
+            if (t.sType == "d2s" && !ForgetOpened(tPlace, sId, sName, Crc32(0, t.sData.data(), t.sData.size()))) {
+                return errno == ENOSPC || errno == EDQUOT ? ImportResult::NoSpace : ImportResult::Failed;
+            }
+        }
+    }
+    return ImportCharacter(sSaveDir, GameBackupDir(tPlace, sId), sName, aFiles, bReplace, tLimits);
+}
+
 }  // namespace PhoneSetup
 
 #endif  // !defined(_WIN32)

@@ -292,5 +292,16 @@ bool MergeMoved(const ModPlace& tPlace, const std::string& sId, const std::vecto
 // WRITES; for the game, from Phone::NoteOpened. Sets bOpened where both the name and the CRC are the line's; else it
 // changes nothing, and without a moved.ini it makes none. False only when it could not be written.
 bool MarkOpened(const ModPlace& tPlace, const std::string& sId, const std::string& sName, uint32_t nCrc);
+// WRITES. Before another .d2s takes this name, or is played under it: takes bOpened back, unless nCrc, of that file, is
+// the line's. A played character says nothing of when it was made (0x2C is 0), so nobody could tell them apart later.
+// False only when it could not be written: then the other file must not come.
+bool ForgetOpened(const ModPlace& tPlace, const std::string& sId, const std::string& sName, uint32_t nCrc);
+// WRITES. For a caller that can't keep the other file away: moved.ini goes, which needs no room, and nothing counts as
+// brought over any more. False when it is still there.
+bool DropMoved(const ModPlace& tPlace, const std::string& sId);
+// WRITES. ImportCharacter into the folders of the game sId, with ForgetOpened before it: for every import but the one of
+// characters from the separate app, which writes its lines itself.
+ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, const std::string& sName,
+                            const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits);
 
 }  // namespace PhoneSetup

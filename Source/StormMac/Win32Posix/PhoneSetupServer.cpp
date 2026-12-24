@@ -1225,8 +1225,9 @@ struct Server::Impl {
     }
 
     // The game of a request, whose query keeps what is not the game. False: *ptAnswer says why.
-    bool GameOf(std::string* psQuery, RequestedGame* ptGame, Answer* ptAnswer) const {
-        std::string sId;
+    bool GameOf(std::string* psQuery, RequestedGame* ptGame, Answer* ptAnswer, std::string* psId = nullptr) const {
+        std::string sOwn;
+        std::string& sId = psId ? *psId : sOwn;
         if (!TakeGame(psQuery, &sId) || !FindGame(tConfig, sId, ptGame)) {
             *ptAnswer = {404, JsonError("game")};
             return false;
@@ -1306,7 +1307,8 @@ struct Server::Impl {
     Answer Import(std::string sQuery, const std::string& sBody) {
         RequestedGame tGame;
         Answer tAnswer;
-        if (!GameOf(&sQuery, &tGame, &tAnswer)) {
+        std::string sId;
+        if (!GameOf(&sQuery, &tGame, &tAnswer, &sId)) {
             return tAnswer;
         }
         std::string sName, sReplace;
@@ -1321,8 +1323,13 @@ struct Server::Impl {
         if (!tGame.bHasLimits) {
             return {409, std::string("{\"error\":\"playfirst\",\"text\":") + Json(kPlayModFirst) + "}"};
         }
-        const ImportResult eResult =
-            ImportCharacter(tGame.sSaveDir, tGame.sBackupDir, sName, aFiles, sReplace == "1", tGame.tLimits);
+        ImportResult eResult;
+        if (sId.empty()) {
+            eResult = ImportCharacter(tGame.sSaveDir, tGame.sBackupDir, sName, aFiles, sReplace == "1", tGame.tLimits);
+        } else {
+            const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+            eResult = ImportIntoGame(Place(), sId, sName, aFiles, sReplace == "1", tGame.tLimits);
+        }
         switch (eResult) {
             case ImportResult::Saved:
             case ImportResult::SavedAndKept:

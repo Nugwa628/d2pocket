@@ -29,6 +29,10 @@
 #include "Source/StormMac/Win32Posix/Tests/TestArchive.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #if defined(D2_MPQDIR_TEST_GAMEDATA)
+#include "Source/StormMac/Win32Posix/ModLibrary.h"
+#include "Source/StormMac/Win32Posix/Phone.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/Tests/TestSave.h"
 #include "Source/StormMac/Win32Posix/Win32PosixShell.h"
 #endif
 
@@ -160,6 +164,59 @@ int PathsChild() {
 
 #if defined(D2_MPQDIR_TEST_GAMEDATA)
 int StartChild() { return POSIX_LocateGameData() ? 10 : 20; }
+
+// What the game notes of a character that came from the separate app, in the mod "median": moved.ini after each step.
+int NotesChild() {
+    using namespace PhoneSetup;
+    const ModPlace tPlace = {Win32Posix::MpqDir(), Win32Posix::SharedDir()};
+    const std::string sHome = GamePlayerDir(tPlace, "median"), sFile = sHome + "/moved.ini";
+    const std::string sCopied = TestSave::Make({"Hero", 100}), sNew = TestSave::Make({"Hero", 300, 300, 1, 1, 0x21});
+    const uint32_t nCrc = Crc32(0, sCopied.data(), sCopied.size());
+    const auto Put = [&](bool bOpened) { CHECK(MergeMoved(tPlace, "median", {{"Hero", nCrc, bOpened, MovedHow::Brought}})); };
+    const auto IsOpened = [&] {
+        const std::vector<MovedCharacter> a = ReadMoved(tPlace, "median");
+        return !a.empty() && a[0].bOpened;
+    };
+    const auto Load = [](const std::string& s) { Phone::NoteLoading("Hero", s.data(), s.size()); };
+    Put(false);
+    Load(sCopied);
+    CHECK(!IsOpened());
+    Phone::NoteMenu();  // refused
+    Phone::NoteOpened();
+    CHECK(!IsOpened());
+    Load(sCopied);
+    Phone::NoteOpened();
+    CHECK(IsOpened());
+    const std::string sPlayed = TestSave::Make({"Hero", 200});
+    Load(sPlayed);
+    Phone::NoteOpened();
+    CHECK(IsOpened());
+    // A new one of that name: noted when it is read, before anything can save it.
+    Load(sNew);
+    CHECK(!IsOpened());
+    Phone::NoteOpened();
+    CHECK(!IsOpened());
+    // moved.ini can't be written: it goes.
+    Put(true);
+    mkdir((sFile + ".new").c_str(), 0755);
+    Load(sNew);
+    CHECK(access(sFile.c_str(), F_OK) != 0);
+    rmdir((sFile + ".new").c_str());
+    // Nothing at all can be written there: kept, and done as soon as it can be.
+    Put(true);
+    chmod(sHome.c_str(), 0555);
+    Load(sNew);
+    CHECK(IsOpened());
+    chmod(sHome.c_str(), 0755);
+    Phone::NoteMenu();
+    CHECK(!IsOpened());
+    // One that came over before it was ever played.
+    CHECK(MergeMoved(tPlace, "median", {{"Hero", Crc32(0, sNew.data(), sNew.size()), false, MovedHow::Brought}}));
+    Load(sNew);
+    Phone::NoteOpened();
+    CHECK(IsOpened());
+    return g_nFailures ? 1 : 0;
+}
 #endif
 
 int Child() {
@@ -287,6 +344,7 @@ void TestMods() {
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 20);  // no mod.ini
         Write(sInMod + "/mod.ini", sIni);
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 10);
+        CHECK(Spawn("notes", ModEnv(sInstall, sEnv, "median")) == 0);
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "other")) == 20);
         unlink((sInMod + "/PATCH_d2.MPQ").c_str());
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 20);
@@ -307,6 +365,9 @@ int main(int argc, char** argv) {
 #if defined(D2_MPQDIR_TEST_GAMEDATA)
     if (argc > 1 && strcmp(argv[1], "start") == 0) {
         return StartChild();
+    }
+    if (argc > 1 && strcmp(argv[1], "notes") == 0) {
+        return NotesChild();
     }
 #endif
     char szTemplate[] = "/tmp/win32posix-mpqdir-XXXXXX";

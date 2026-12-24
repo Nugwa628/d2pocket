@@ -1,6 +1,7 @@
 // The PC setup's server and files, over real sockets on this machine, with a clock and a free space of its own.
 // Arguments: the names of the tests to run; none runs all, and the characters' tests too.
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/Tests/TestSave.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -2228,6 +2229,20 @@ void TestModGames() {
     CHECK(WriteModState(t.Place(), "two", tState));
     CHECK_IS(t.Send(sTarget, sBody).sBody, "{\"error\":\"badsave\"}");
     CHECK_IS(ReadFile(sSave + "/Someone.d2s"), "nonsense");
+    // One that was brought over from the separate app and opened: another file of that name ends that, the same doesn't.
+    const auto Send = [&](const std::string& sSave, bool bReplace) {
+        return t.Send(std::string("/api/character?n=Zann&r=") + (bReplace ? "1" : "0") + "&g=two",
+                      "d2s " + std::to_string(sSave.size()) + "\n\n" + sSave).nCode;
+    };
+    const auto IsOpened = [&] { return ReadMoved(t.Place(), "two")[0].bOpened; };
+    const std::string sCopied = TestSave::Make({"Zann", 100}), sOther = TestSave::Make({"Zann", 90});
+    CHECK(MergeMoved(t.Place(), "two", {{"Zann", Crc32(0, sCopied.data(), sCopied.size()), true, MovedHow::Brought}}));
+    CHECK(Send(sCopied, false) == 200 && IsOpened() && Send(sOther, false) == 409 && IsOpened());
+    const std::string sBlock = GamePlayerDir(t.Place(), "two") + "/moved.ini.new";
+    mkdir(sBlock.c_str(), 0755);
+    CHECK(Send(sOther, true) == 500 && ReadFile(sSave + "/Zann.d2s") == sCopied);
+    rmdir(sBlock.c_str());
+    CHECK(Send(sOther, true) == 200 && !IsOpened() && ReadFile(sSave + "/Zann.d2s") == sOther);
     // Damaged since: no such game.
     WriteFile(GameDataDir(t.Place(), "two") + "/Patch_D2.mpq", "x");
     CHECK_IS(t.Get("/api/characters?g=two").nCode, 404);

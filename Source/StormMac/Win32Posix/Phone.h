@@ -44,7 +44,8 @@ void NoteLimits(uint32_t nSkillCount, const uint32_t (&anMapCells)[4], int nMaxL
 // ---- characters from the separate app ----
 
 // From where the game reads a character's .d2s, before anything can save it; from any thread. Keeps the name and the
-// CRC-32 of these bytes for NoteOpened. szName: without the ending.
+// CRC-32 of these bytes for NoteOpened. szName: without the ending. For a character that never played it writes at once
+// that no other one of this name was opened (ForgetOpened).
 void NoteLoading(const char* szName, const void* pData, size_t nSize);
 // From the first live frame in the world, Input::Frame: writes Opened=1 for what NoteLoading kept (MarkOpened), once
 // for each loading.

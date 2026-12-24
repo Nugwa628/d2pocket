@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -63,6 +64,35 @@ Loading& TheLoading() {
 void ForgetLoading() {
     const std::lock_guard<std::mutex> tGuard(TheLoading().tLock);
     TheLoading().bWaits = false;
+}
+
+// moved.ini is written on the thread that loads and on the main one.
+struct Moved {
+    std::mutex tLock;
+    std::map<std::string, uint32_t> aForget;  // what ForgetOpened still has to write: the name and the new file's CRC-32
+};
+
+Moved& TheMoved() {
+    static Moved* s_pMoved = new Moved;
+    return *s_pMoved;
+}
+
+// With the lock held. Where moved.ini can't be written it goes: better no line than one that speaks of another character.
+void WriteForgotten(Moved& tMoved) {
+    for (auto it = tMoved.aForget.begin(); it != tMoved.aForget.end();) {
+        if (PhoneSetup::ForgetOpened(Place(), Win32Posix::ModId(), it->first, it->second) ||
+            PhoneSetup::DropMoved(Place(), Win32Posix::ModId())) {
+            it = tMoved.aForget.erase(it);
+        } else {
+            fprintf(stderr, "phone: could not note that %s is a new character\n", it->first.c_str());
+            ++it;
+        }
+    }
+}
+
+// A character that never played: bit 0 of the status, as LoadModernFormat reads it.
+bool IsNew(const void* pData, size_t nSize) {
+    return nSize > 0x24 && (static_cast<const uint8_t*>(pData)[0x24] & 1) != 0;
 }
 
 }  // namespace
@@ -133,6 +163,11 @@ void NoteStarting() {
 void NoteMenu() {
     // A load that ended here never reached the world; a new character of any name may be next.
     ForgetLoading();
+    {
+        Moved& tMoved = TheMoved();
+        const std::lock_guard<std::mutex> tGuard(tMoved.tLock);
+        WriteForgotten(tMoved);
+    }
     static bool s_bNoted;
     if (s_bNoted || Win32Posix::ModId().empty()) {
         return;
@@ -170,6 +205,13 @@ void NoteLoading(const char* szName, const void* pData, size_t nSize) {
         return;
     }
     const uint32_t nCrc = PhoneSetup::Crc32(0, pData, nSize);
+    // Now, before its first save: from then on nothing tells it from the one that was brought over.
+    if (IsNew(pData, nSize)) {
+        Moved& tMoved = TheMoved();
+        const std::lock_guard<std::mutex> tGuard(tMoved.tLock);
+        tMoved.aForget[szName] = nCrc;
+        WriteForgotten(tMoved);
+    }
     Loading& tLoading = TheLoading();
     const std::lock_guard<std::mutex> tGuard(tLoading.tLock);
     tLoading.sName = szName;
@@ -193,6 +235,9 @@ void NoteOpened() {
         sName = tLoading.sName;
         nCrc = tLoading.nCrc;
     }
+    Moved& tMoved = TheMoved();
+    const std::lock_guard<std::mutex> tGuard(tMoved.tLock);
+    WriteForgotten(tMoved);
     if (!PhoneSetup::MarkOpened(Place(), Win32Posix::ModId(), sName, nCrc)) {
         fprintf(stderr, "phone: could not note that %s was opened\n", sName.c_str());
     }

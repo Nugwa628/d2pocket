@@ -3,6 +3,7 @@
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 #include "Source/StormMac/Win32Posix/Tests/TestArchive.h"
+#include "Source/StormMac/Win32Posix/Tests/TestSave.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -25,6 +26,7 @@
 
 namespace PhoneSetup {
 extern int (*g_pfnModFault)();
+extern int (*g_pfnSaveFault)();
 }
 
 using namespace PhoneSetup;
@@ -1246,6 +1248,59 @@ void TestMoved() {
     });
 }
 
+// Another character under the name of one that was brought over and opened: Opened goes before the file comes.
+void TestForgetOpened() {
+    const std::string sCopied = TestSave::Make({"Hero", 100}), sOther = TestSave::Make({"Hero", 200});
+    const uint32_t nCopied = Crc32(0, sCopied.data(), sCopied.size()), nOther = Crc32(0, sOther.data(), sOther.size());
+    const auto Prepare = [&](const Place& t) {
+        WriteFile(GameSaveDir(t.t, "median") + "/Hero.d2s", TestSave::Make({"Hero", 150}));
+        CHECK(MergeMoved(t.t, "median", {{"Hero", nCopied, true, MovedHow::Brought}, {"Zann", 5, true, MovedHow::WithoutMap}}));
+    };
+    const auto IsOpened = [](const Place& t) {
+        const std::vector<MovedCharacter> a = ReadMoved(t.t, "median");
+        return !a.empty() && a[0].bOpened;
+    };
+    const auto Import = [](const Place& t, const std::string& sData, bool bReplace) {
+        return ImportIntoGame(t.t, "median", "Hero", {{"d2s", sData}}, bReplace, SaveLimits());
+    };
+    {
+        Place t;
+        CHECK(ForgetOpened(t.t, "median", "Hero", 1) && ForgetOpened(t.t, "", "Hero", 1) && DropMoved(t.t, "median"));
+        Prepare(t);
+        CHECK(ForgetOpened(t.t, "median", "Hero", nCopied) && ForgetOpened(t.t, "median", "Nobody", 1) && IsOpened(t));
+        CHECK(ForgetOpened(t.t, "median", "hero", nOther) && !IsOpened(t) && ReadMoved(t.t, "median")[1].bOpened);
+        // A file that is there and can't be read says nothing.
+        const std::string sFile = GamePlayerDir(t.t, "median") + "/moved.ini";
+        fs::remove(sFile);
+        fs::create_directories(sFile);
+        CHECK(!ForgetOpened(t.t, "median", "Hero", nOther) && !DropMoved(t.t, "median"));
+        fs::remove(sFile);
+        Prepare(t);
+        CHECK(DropMoved(t.t, "median") && !fs::exists(sFile) && !DropMoved(t.t, ".."));
+    }
+    {
+        Place t;
+        Prepare(t);
+        CHECK(Import(t, sOther, false) == ImportResult::Exists && IsOpened(t));
+        CHECK(Import(t, sCopied, true) == ImportResult::SavedAndKept && IsOpened(t));  // the same file again
+        CHECK(Import(t, sOther, true) == ImportResult::SavedAndKept && !IsOpened(t));
+        CHECK(MergeMoved(t.t, "median", {{"Hero", nCopied, true, MovedHow::Brought}}));
+        fs::remove(GameSaveDir(t.t, "median") + "/Hero.d2s");
+        CHECK(Import(t, sOther, false) == ImportResult::Saved && !IsOpened(t));
+        CHECK(ImportIntoGame(t.t, "", "Hero", {{"d2s", sOther}}, false, SaveLimits()) == ImportResult::Saved);
+        CHECK(ImportIntoGame(t.t, "..", "Hero", {{"d2s", sOther}}, false, SaveLimits()) == ImportResult::Failed);
+    }
+    AtEachStep("import over", false, Prepare, [&](const Place& t) {
+        g_pfnSaveFault = Fault;
+        Import(t, sOther, true);
+        g_pfnSaveFault = nullptr;
+    }, [&](const Place& t, const std::string& sStep) {
+        const std::string sNow = ReadFile(GameSaveDir(t.t, "median") + "/Hero.d2s");
+        CHECK_FOR(sNow == sOther || sNow == TestSave::Make({"Hero", 150}), sStep);
+        CHECK_FOR(sNow != sOther || !IsOpened(t), sStep);
+    });
+}
+
 void TestTails() {
     Place t;
     const int nFile = FindFile("d2exp");
@@ -1370,6 +1425,7 @@ const struct {
     {"Tidy", TestTidy},
     {"Faults", TestFaults},
     {"Moved", TestMoved},
+    {"ForgetOpened", TestForgetOpened},
     {"Tails", TestTails},
     {"TidyPart", TestTidyPart},
     {"Words", TestWords},
