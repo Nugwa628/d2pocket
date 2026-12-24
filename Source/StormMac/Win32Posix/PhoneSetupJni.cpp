@@ -374,10 +374,6 @@ JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_folderSetSize(JNIEnv
     return TheFolder().SetSize(nRun, nFile, nSize);
 }
 
-JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_folderAcceptPatch(JNIEnv*, jclass, jint nRun) {
-    return TheFolder().AcceptPatch(nRun);
-}
-
 JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_folderKeepPatch(JNIEnv*, jclass, jint nRun) {
     return TheFolder().KeepPatch(nRun);
 }

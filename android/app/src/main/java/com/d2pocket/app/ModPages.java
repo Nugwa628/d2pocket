@@ -469,7 +469,8 @@ final class ModPages {
     }
 
     private void showPick() {
-        if (!begin(R.string.mods_from_phone, String.valueOf(mNoPicker))) {
+        boolean controller = SetupActivity.hasController();
+        if (!begin(R.string.mods_from_phone, String.valueOf(mNoPicker), String.valueOf(controller))) {
             return;
         }
         mScreen.addText(mScreen.getString(R.string.mods_pick_text));
@@ -477,6 +478,9 @@ final class ModPages {
             mScreen.addDim(mScreen.getString(R.string.mods_no_picker));
         } else {
             mScreen.addDim(mScreen.getString(R.string.mods_pick_note));
+            if (controller) {
+                mScreen.addDim(mScreen.getString(R.string.mods_pick_controller));
+            }
         }
         mScreen.addButton(R.string.setup_back, false, this::goBack);
         mScreen.addButton(R.string.mods_pick_file, false, () -> mNoPicker = !mScreen.pickModFile());
@@ -787,7 +791,7 @@ final class ModPages {
             setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
             setGravity(Gravity.START | Gravity.TOP);
             setTextAlignment(View.TEXT_ALIGNMENT_VIEW_START);
-            setLineSpacing(mScreen.dp(3), 1);
+            setLineSpacing(mScreen.dp(6), 1);
             setStateListAnimator(null);
             setFocusable(false);
             setMinimumHeight(mScreen.dp(124));

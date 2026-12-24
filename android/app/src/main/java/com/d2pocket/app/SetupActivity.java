@@ -1069,7 +1069,7 @@ public class SetupActivity extends Activity {
 
     // ---- controller, keys and touch ----
 
-    private static boolean hasController() {
+    static boolean hasController() {
         for (int id : InputDevice.getDeviceIds()) {
             InputDevice device = InputDevice.getDevice(id);
             if (device != null && !device.isVirtual() && device.supportsSource(InputDevice.SOURCE_GAMEPAD)) {

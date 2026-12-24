@@ -287,10 +287,7 @@ final class PhoneSetup {
 
     static native boolean folderBegin(int run, boolean videos);
 
-    /** The player's yes to a patch that is not the original; folderBegin comes after it. */
-    static native boolean folderAcceptPatch(int run);
-
-    /** The other answer: this run goes on as if the folder had no patch. */
+    /** The answer to FOREIGN_PATCH that this run goes on as if the folder had no patch. */
     static native boolean folderKeepPatch(int run);
 
     static native int folderNext(int run);
