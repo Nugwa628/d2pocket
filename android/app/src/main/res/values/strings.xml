@@ -159,6 +159,7 @@
     <string name="move_replaced">%1$s was replaced. The old one is kept as a backup.</string>
     <string name="move_skipped">%1$s was skipped. The one in D2Pocket stays.</string>
     <string name="move_all_opened">Press Check old app before you remove the separate Median XL app.</string>
+    <string name="move_check_again">This check is no longer up to date. Press Check old app again.</string>
     <string name="move_then_check">Open each of them once here, then press Check old app.</string>
     <string name="move_keep_app">Keep the separate Median XL app for now.</string>
     <string name="move_failed_title">Nothing was brought over</string>

@@ -115,6 +115,7 @@ public class SetupActivity extends Activity {
     private Page mPage = Page.STATUS;
     private PhoneSetup.Status mStatus;
     private boolean mVisible;
+    private boolean mInUse;  // and not another app beside it
     private Uri mPicked;  // waits for the game to be closed
     private int mPickedFor;
     private Integer mAnswer;  // of the separate app, like mPicked
@@ -221,6 +222,7 @@ public class SetupActivity extends Activity {
             }
             enter();
         } else if (request == ASK_APP) {
+            CharacterMove.answered();
             mPicked = result == RESULT_OK && data != null ? data.getData() : null;
             mPickedFor = request;
             mAnswer = mPicked != null || result != RESULT_OK ? result : NO_ANSWER;
@@ -237,13 +239,42 @@ public class SetupActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            mInUse = true;
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        super.onPause();
+        leftAlone();
+    }
+
+    /** From Android 10 two apps beside each other are both resumed, and only the one in use is on top. */
+    @Override
+    public void onTopResumedActivityChanged(boolean top) {
+        super.onTopResumedActivityChanged(top);
+        if (top) {
+            mInUse = true;
+        } else {
+            leftAlone();
+        }
+    }
+
+    private void leftAlone() {
+        mInUse = false;
+        if (!isChangingConfigurations()) {
+            mMods.leftAlone();
+        }
+    }
+
+    @Override
     protected void onStop() {
         super.onStop();
         mVisible = false;
         mHandler.removeCallbacks(mPoll);
-        if (mPage == Page.MODS && !sWorking && !isChangingConfigurations()) {
-            mMods.hide();
-        }
         if (mStatus != null && !isFinishing() && !isChangingConfigurations()) {
             PhoneSetup.setForeground(false);
         }
@@ -502,6 +533,14 @@ public class SetupActivity extends Activity {
 
     ModPages mods() {
         return mMods;
+    }
+
+    boolean isWorking() {
+        return sWorking;
+    }
+
+    boolean isInUse() {
+        return mInUse;
     }
 
     boolean isVisible() {

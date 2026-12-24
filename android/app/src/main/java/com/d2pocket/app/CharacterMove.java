@@ -11,8 +11,13 @@ import android.content.pm.Signature;
 import android.net.Uri;
 import android.os.Build;
 import android.os.ParcelFileDescriptor;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 
+import java.io.FileDescriptor;
 import java.io.IOException;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -60,6 +65,13 @@ final class CharacterMove {
 
     static final String KEPT = "kept";
 
+    /** For a check: from an answer that waited, during which the characters may have been played on there. */
+    static final String STALE = "stale";
+    private static final long FRESH_SECONDS = 60;
+
+    /** D2Pocket was left since the other app answered, so that one may be played now. In the process, as the screen can go. */
+    private static boolean sLeft;
+
     /** The one that is here, or null; from the UI thread, and one worker at a time that the UI thread waits for. */
     private static CharacterMove sCurrent;
 
@@ -82,6 +94,18 @@ final class CharacterMove {
 
     static CharacterMove current() {
         return sCurrent;
+    }
+
+    static void answered() {
+        sLeft = false;
+    }
+
+    static void left() {
+        sLeft = true;
+    }
+
+    static boolean wasLeft() {
+        return sLeft;
     }
 
     static void end() {
@@ -154,8 +178,8 @@ final class CharacterMove {
         return info;
     }
 
-    /** Takes in what is at the address that the app answered with; then it is the current one. PhoneSetup.moveRead's words. */
-    static String read(Context context, Uri zip, String dataDir, String sharedDir, String game) {
+    /** Takes in what is at the address that the app answered with; then it is the current one. PhoneSetup.moveRead's words, or STALE. */
+    static String read(Context context, Uri zip, String dataDir, String sharedDir, String game, boolean check) {
         PhoneSetup.stopAndWait();
         PhoneSetup.folderEnd();
         ComponentName app = findApp(context);
@@ -168,6 +192,9 @@ final class CharacterMove {
             if (in == null) {
                 return PhoneSetup.MOVE_BROKEN;
             }
+            if (check && !isFresh(in.getFileDescriptor())) {
+                return STALE;
+            }
             result = PhoneSetup.moveRead(dataDir, sharedDir, game, app.getPackageName(), in.getFd());
         } catch (IOException | RuntimeException e) {  // a provider throws what it likes, and with the address in it
             Log.w("D2Pocket", "Failed to read the characters: " + e.getClass().getSimpleName());
@@ -177,6 +204,16 @@ final class CharacterMove {
             sCurrent = new CharacterMove(game, PhoneSetup.moveLook());
         }
         return result;
+    }
+
+    private static boolean isFresh(FileDescriptor file) {
+        try {
+            StructStat stat = Os.fstat(file);
+            long age = System.currentTimeMillis() / 1000 - stat.st_mtime;
+            return OsConstants.S_ISREG(stat.st_mode) && age >= 0 && age <= FRESH_SECONDS;
+        } catch (ErrnoException e) {
+            return false;
+        }
     }
 
     private static boolean isFrom(Context context, Uri zip, String app) {

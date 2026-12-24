@@ -217,10 +217,11 @@ final class ModPages {
                 || mPage == Page.REPLACE || mPage == Page.CHECKED;
     }
 
-    /** The screen went out of sight. The other app can be played now, so what was checked is old. */
-    void hide() {
-        if (mPage == Page.CHECKED) {
-            CharacterMove.end();
+    /** The screen was left, or another app beside it is in use. That can be the separate one, so what was checked is old. */
+    void leftAlone() {
+        CharacterMove.left();
+        if (mPage == Page.CHECKED && !mScreen.isWorking()) {  // else it is bringing them over, and needs them
+            go(Page.MODS);
         }
     }
 
@@ -746,7 +747,7 @@ final class ModPages {
         boolean check = mCheck;
         PhoneSetup.stopSoon();
         mScreen.work(() -> {
-            String result = CharacterMove.read(app, zip, dataDir, sharedDir, id);
+            String result = CharacterMove.read(app, zip, dataDir, sharedDir, id, check);
             if (result.equals(PhoneSetup.MOVE_OK) && !check) {
                 CharacterMove.current().bringNext();
             }
@@ -756,9 +757,11 @@ final class ModPages {
 
     private void moveRead(String result) {
         if (result.equals(PhoneSetup.MOVE_OK) && mCheck) {
-            go(Page.CHECKED);
+            go(CharacterMove.wasLeft() || !mScreen.isInUse() ? Page.MODS : Page.CHECKED);
         } else if (result.equals(PhoneSetup.MOVE_OK)) {
             brought();
+        } else if (result.equals(CharacterMove.STALE)) {
+            say(mScreen.getString(R.string.move_keep_app_title), mScreen.getString(R.string.move_check_again), "", mNext);
         } else if (result.equals(PhoneSetup.MOVE_NO_CHARACTERS)) {
             sayNoCharacters();
         } else {
