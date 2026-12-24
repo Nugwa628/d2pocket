@@ -40,7 +40,6 @@
 //                   starts again at 0. 507 {"error":"space","need":n,"free":n}. 400 {"error":"request"}.
 //                   A patch_d2 that is not the original of 1.14d: {"name":"patch_d2","skip":true,"foreign":true} when
 //                   the player has to say yes to it first, or "kept":true when the phone has the original and keeps it.
-// POST /api/begin?m=1  The same list once more: the player said yes to the patch that was asked about.
 // POST /api/chunk?f=<name>&o=<offset>
 //                   Body: 1 to kMaxChunk bytes of the file from offset, which is where the part file ends, or 0 to
 //                   start again. 200 {"offset":n,"done":false}; done: that was the end, and the file is checked and
