@@ -1255,6 +1255,16 @@ ModResult DropIncoming(const ModPlace& tPlace) {
     return DropNew(tPlace) ? ModResult::Ok : ErrorOf(errno);
 }
 
+bool DropComing(const ModPlace& tPlace) {
+    for (const std::string& sDir : {DataMods(tPlace), IncomingDir(tPlace)}) {
+        struct stat tStat;
+        if (lstat(sDir.c_str(), &tStat) != 0 || !S_ISDIR(tStat.st_mode)) {
+            return false;
+        }
+    }
+    return LookAtIncoming(tPlace) == Incoming::Coming && DropNew(tPlace);
+}
+
 // ---- adding and removing ----
 
 namespace {

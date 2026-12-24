@@ -761,6 +761,66 @@ void TestIncoming() {
     }
 }
 
+void TestDropComing() {
+    for (const bool bOne : {false, true}) {
+        Place t(bOne);
+        const std::string sFor = bOne ? "one folder" : "two halves";
+        const auto Stays = [&](Incoming eWant) {
+            const auto aBefore = Contents(t.sDir);
+            return LookAtIncoming(t.t) == eWant && !DropComing(t.t) && Contents(t.sDir) == aBefore;
+        };
+        CHECK_FOR(Stays(Incoming::None), sFor);
+        t.Install("other", "Other");
+        t.Leave("mine", "Mine", 2);
+        WriteFile(GameSaveDir(t.t, "") + "/Hero.d2s", "hero");
+        CHECK_FOR(Stays(Incoming::None), sFor);
+        const auto aRest = Contents(t.sDir);
+        WriteFile(IncomingDir(t.t) + "/source", "Name=x\n");
+        CHECK_FOR(Stays(Incoming::None), sFor);
+        fs::remove_all(IncomingDir(t.t));
+
+        // Nothing in yet; one archive and a part; all there without the hash.
+        for (const int nIn : {0, 1, 2}) {
+            CHECK_FOR(StartIncoming(t.t, SomeMod()) == ModResult::Ok, sFor);
+            if (nIn > 0) {
+                Send(t, kPatchFile, kPatch, 7);
+                WriteFile(IncomingDir(t.t) + "/d2exp.mpq.part", "x");
+            }
+            if (nIn > 1) {
+                Send(t, FindFile("d2exp"), kExp, -8);
+            }
+            CHECK_FOR(LookAtIncoming(t.t) == Incoming::Coming && DropComing(t.t), sFor);
+            CHECK_FOR(Contents(t.sDir) == aRest && !DropComing(t.t), sFor);
+        }
+
+        Find(t);
+        CHECK_FOR(Stays(Incoming::Found), sFor);
+        ModIni tIni;
+        tIni.sName = "Mine";
+        tIni.aArchives = {{kPatchFile, 3000}, {FindFile("d2exp"), 2500}};
+        tIni.sPatchSha = Sha(kPatch);
+        WriteFile(IncomingDir(t.t) + "/commit", "Id=mine\n" + ModIniText(tIni));
+        CHECK_FOR(Stays(Incoming::Adding), sFor);
+        fs::remove_all(IncomingDir(t.t));
+
+        // A link in .new goes, and what it leads to stays. A link in the place of .new or Mods is left alone.
+        const std::string sAway = t.sDir + "/away";
+        WriteFile(sAway + "/keep", "keep");
+        CHECK_FOR(StartIncoming(t.t, SomeMod()) == ModResult::Ok, sFor);
+        fs::create_directory_symlink(sAway, IncomingDir(t.t) + "/link");
+        CHECK_FOR(DropComing(t.t) && !HasLeftovers(t) && ReadFile(sAway + "/keep") == "keep", sFor);
+        CHECK_FOR(StartIncoming(t.t, SomeMod()) == ModResult::Ok, sFor);
+        fs::rename(IncomingDir(t.t), sAway + "/new");
+        fs::create_directory_symlink(sAway + "/new", IncomingDir(t.t));
+        CHECK_FOR(Stays(Incoming::Coming), sFor);
+        fs::remove(IncomingDir(t.t));
+        fs::rename(sAway + "/new", IncomingDir(t.t));
+        fs::rename(t.t.sDataDir + "/Mods", sAway + "/Mods");
+        fs::create_directory_symlink(sAway + "/Mods", t.t.sDataDir + "/Mods");
+        CHECK_FOR(Stays(Incoming::Coming), sFor);
+    }
+}
+
 void TestAdd() {
     for (const bool bOne : {false, true}) {
         const std::string sFor = bOne ? "one folder" : "two halves";
@@ -1097,6 +1157,21 @@ void TestFaults() {
                        CHECK_FOR(LookAtIncoming(t.t) == Incoming::Coming, sStep);
                    });
 
+        // One that came half, dropped for room.
+        const auto PrepareHalf = [](const Place& t) {
+            PutSaves(t, "");
+            PutSaves(t, "mine");
+            CHECK(StartIncoming(t.t, SomeMod()) == ModResult::Ok);
+            Send(t, kPatchFile, kPatch, 7);
+        };
+        AtEachStep("drop", bOne, PrepareHalf, [](const Place& t) { DropComing(t.t); },
+                   [&](const Place& t, const std::string& sStep) {
+                       const Incoming e = LookAtIncoming(t.t);
+                       CHECK_FOR(e == Incoming::None || (e == Incoming::Coming && DropComing(t.t)), sStep);
+                       TidyMods(t.t);
+                       CHECK_FOR(!HasLeftovers(t) && SavesAreWhole(t, "") && SavesAreWhole(t, "mine"), sStep);
+                   });
+
         // A damaged archive while an adding is finished.
         const auto PrepareBad = [&](const Place& t) {
             PutSaves(t, "mine");
@@ -1288,6 +1363,7 @@ const struct {
     {"Judge", TestJudge},
     {"SetupIni", TestSetupIni},
     {"Incoming", TestIncoming},
+    {"DropComing", TestDropComing},
     {"Add", TestAdd},
     {"AddBesideSave", TestAddBesideSave},
     {"Commit", TestCommit},

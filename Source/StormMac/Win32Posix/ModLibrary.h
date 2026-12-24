@@ -238,6 +238,10 @@ ModResult FinishIncoming(const ModPlace& tPlace);
 // WRITES. The player's Cancel on "Mod found": deletes .new. NotThere unless it is Found; so it never takes the folder
 // from under a copy that has begun since.
 ModResult DropIncoming(const ModPlace& tPlace);
+// WRITES. For the task for the originals when room is short, so that a mod that came half can't block them: deletes .new
+// only when it is Coming, never Found or Adding, and not when Mods or .new is a link. True when it deleted something.
+// The caller holds g_tDataFolder.
+bool DropComing(const ModPlace& tPlace);
 
 // ---- the name, adding and removing ----
 
