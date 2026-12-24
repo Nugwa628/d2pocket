@@ -160,6 +160,7 @@ public class SetupActivity extends Activity {
         mRoot.setBackgroundColor(BACKGROUND);
         mRoot.setOnApplyWindowInsetsListener((view, insets) -> {
             setMargins(insets);
+            mMods.liftField(view, insets);
             return insets;
         });
         setMargins(null);

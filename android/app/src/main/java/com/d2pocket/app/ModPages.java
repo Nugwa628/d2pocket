@@ -5,6 +5,7 @@ import android.content.Context;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
 import android.provider.DocumentsContract;
@@ -22,6 +23,7 @@ import android.view.Gravity;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.Button;
@@ -766,6 +768,21 @@ final class ModPages {
         keyboard().hideSoftInputFromWindow(mField.getWindowToken(), 0);
         mField.setFocusable(false);
         mScreen.focusMain();
+    }
+
+    /** Moves the page up while the keyboard would cover the name. */
+    void liftField(View page, WindowInsets insets) {
+        int lift = 0;
+        if (mTyping) {
+            int keyboard = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+                    ? insets.getInsets(WindowInsets.Type.ime()).bottom : insets.getSystemWindowInsetBottom();
+            int[] at = new int[2];
+            mField.getLocationInWindow(at);
+            int top = at[1] - (int) page.getTranslationY();
+            int bottom = top + mField.getHeight() + Math.round(mScreen.dp(36) * Math.max(1, mScreen.getResources().getConfiguration().fontScale));  // with the line that says what is wrong with it
+            lift = Math.max(0, Math.min(top - mScreen.dp(8), bottom - (page.getHeight() - keyboard)));
+        }
+        page.setTranslationY(-lift);
     }
 
     private InputMethodManager keyboard() {
