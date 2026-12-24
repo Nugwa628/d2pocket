@@ -355,8 +355,14 @@ static bool IsPadStandIn(const SDL_Event& tEvent) {
 }
 #endif
 
+static bool s_bRenderReset;
+
 void TranslateSdlEvent(const SDL_Event& tEvent) {
     State& g = G();
+    if (tEvent.type == SDL_EVENT_RENDER_DEVICE_RESET || tEvent.type == SDL_EVENT_RENDER_TARGETS_RESET) {
+        s_bRenderReset = true;
+        return;
+    }
 #if defined(__ANDROID__)
     if (IsPadStandIn(tEvent)) {
         return;
@@ -674,6 +680,12 @@ BOOL PeekMessageA(LPMSG lpMsg, HWND hWnd, UINT wMsgFilterMin, UINT wMsgFilterMax
 
 // TakeMessage hands out a posted WM_QUIT whatever the filter, as Windows does, so one peek
 // for WM_CLOSE sees both.
+bool Win32Posix_TakeRenderReset(void) {
+    const bool bReset = s_bRenderReset;
+    s_bRenderReset = false;
+    return bReset;
+}
+
 BOOL Win32Posix_QuitPending(void) {
     MSG tMsg;
     return PeekMessageA(&tMsg, nullptr, kWmClose, kWmClose, PM_NOREMOVE);

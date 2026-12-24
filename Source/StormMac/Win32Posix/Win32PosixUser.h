@@ -259,6 +259,8 @@ BOOL Win32Posix_SetRelativeMouse(HWND hWnd, BOOL bRelative);
 // that takes no messages, as the video players' do, ends on it and leaves the message for
 // the game's own loop, as Windows' does on WM_QUIT.
 BOOL Win32Posix_QuitPending(void);
+// True once after SDL reported a reset graphics device: the renderer and everything made with it are to be made again.
+bool Win32Posix_TakeRenderReset(void);
 // A screenshot the run's script (D2_POSIX_SCRIPT, UserScript.cpp) asks of the renderer: true,
 // with the path, once for each "shot" step; the renderer saves the next frame it presents.
 bool Win32Posix_TakeShotRequest(char* szPath, size_t nSize);

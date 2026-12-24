@@ -406,6 +406,67 @@ static uint32_t Argb(BYTE nIndex) {
            s_aPalette[nIndex].peBlue;
 }
 
+// A reset graphics device: the next frame, or the next surface when bResize, comes from a new renderer.
+static void CheckReset(D2RendererFunctionsStrc * pTable, HWND hWnd, D2GfxDataStrc * pSprite, SDL_EventType nType,
+                       bool bResize) {
+    static const char kMark[] = "d2_uni_test.old";
+    SDL_Window * pWindow = Win32Posix_GetSdlWindow(hWnd);
+    SDL_PropertiesID nOld = SDL_GetRendererProperties(SDL_GetRenderer(pWindow));
+    SDL_SetBooleanProperty(nOld, kMark, true);
+    CHECK(SDL_HasProperty(nOld, kMark), "the old renderer is marked");
+    SDL_Event tEvent = {};
+    tEvent.type = nType;
+    tEvent.render.windowID = SDL_GetWindowID(pWindow);
+    CHECK(SDL_PushEvent(&tEvent), "SDL_PushEvent: %s", SDL_GetError());
+    MSG tMsg;
+    while (PeekMessageA(&tMsg, nullptr, 0, 0, PM_REMOVE)) {
+        DispatchMessageA(&tMsg);
+    }
+    if (bResize) {
+        CHECK(pTable->nfpResizeWindow(hWnd, 0), "ResizeWindow after a reset");
+    }
+    const BYTE * pBack = gpUniBackBuffer;
+    DrawScene(pTable, pSprite, 0);
+    SDL_Renderer * pRenderer = SDL_GetRenderer(pWindow);
+    CHECK(pRenderer && !SDL_HasProperty(SDL_GetRendererProperties(pRenderer), kMark), "a new renderer");
+    CHECK(gpUniBackBuffer == pBack, "the back buffer stays");
+    SDL_Surface * pShot = nullptr;
+    CHECK(ReadPresented(pWindow, &pShot), "SDL_RenderReadPixels: %s", SDL_GetError());
+    if (pShot) {
+        CHECK(pShot->w == 640 && pShot->h == 480, "output %dx%d", pShot->w, pShot->h);
+        int nBad = 0;
+        for (int y = 0; y < 480 && pShot->h == 480; y++) {
+            for (int x = 0; x < 640 && pShot->w == 640; x++) {
+                nBad += PixelAt(pShot, x, y) != Argb(pBack[y * gnUniBackBufferWidth + x]);
+            }
+        }
+        CHECK(nBad == 0, "%d presented pixels differ after a reset", nBad);
+        SDL_DestroySurface(pShot);
+    }
+}
+
+// A reset while no renderer can be made: tried again after a second, not with every frame.
+static void CheckResetRetry(D2RendererFunctionsStrc * pTable, HWND hWnd, D2GfxDataStrc * pSprite) {
+    SDL_Window * pWindow = Win32Posix_GetSdlWindow(hWnd);
+    SDL_SetHint(SDL_HINT_RENDER_DRIVER, "none such");
+    SDL_Event tEvent = {};
+    tEvent.type = SDL_EVENT_RENDER_DEVICE_RESET;
+    CHECK(SDL_PushEvent(&tEvent), "SDL_PushEvent: %s", SDL_GetError());
+    MSG tMsg;
+    while (PeekMessageA(&tMsg, nullptr, 0, 0, PM_REMOVE)) {
+        DispatchMessageA(&tMsg);
+    }
+    DrawScene(pTable, pSprite, 0);
+    CHECK(!SDL_GetRenderer(pWindow), "no renderer can be made");
+    SDL_ResetHint(SDL_HINT_RENDER_DRIVER);
+    DrawScene(pTable, pSprite, 0);
+    CHECK(!SDL_GetRenderer(pWindow), "not tried again at once");
+    SDL_Delay(1100);
+    DrawScene(pTable, pSprite, 0);
+    CHECK(SDL_GetRenderer(pWindow), "tried again after a second");
+    CHECK(gpUniBackBuffer, "the back buffer stays");
+}
+
 // Changes the resolution as D2gfx's ResizeWindow does - the client, then the surface - and checks
 // what follows it.
 static void CheckResolution(D2RendererFunctionsStrc * pTable, HWND hWnd, D2GfxDataStrc * pSprite, int nResolution,
@@ -709,6 +770,11 @@ int main(int argc, char ** argv) {
         CheckResolution(pTable, hWnd, &tSprite, 1, 800, 600);
         CheckResolution(pTable, hWnd, &tSprite, 2, nInGameWidth, 600);
         CheckResolution(pTable, hWnd, &tSprite, 0, 640, 480);
+        CheckReset(pTable, hWnd, &tSprite, SDL_EVENT_RENDER_DEVICE_RESET, false);
+        CheckReset(pTable, hWnd, &tSprite, SDL_EVENT_RENDER_TARGETS_RESET, false);
+        CheckReset(pTable, hWnd, &tSprite, SDL_EVENT_RENDER_DEVICE_RESET, true);
+        CheckResetRetry(pTable, hWnd, &tSprite);
+        CheckReset(pTable, hWnd, &tSprite, SDL_EVENT_RENDER_DEVICE_RESET, false);
     }
 
     CHECK(pTable->nfpDestroyWindow(), "DestroyWindow (UniCloseSurface)");

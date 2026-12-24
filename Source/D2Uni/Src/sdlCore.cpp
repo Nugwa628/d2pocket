@@ -77,6 +77,7 @@ static SDL_Texture * gpSdlPrescaled;   // sharp: the frame at a whole multiple, 
 static uint32_t * gpSdlFrame;          // the converted frame, gnUniScreenWidth ARGB words a row
 static uint32_t gaSdlPalette[256];     // the colour table as ARGB words
 static BOOL gbSdlInCutscene;
+static uint64_t gnSdlRetryAt;          // when a frame may try again to make the renderer; 0: the last try worked
 
 // ---- the log and the halt (the Mac platform's LogPrintf and MacFatal) ----
 
@@ -112,9 +113,7 @@ static void sSdlRebuildPalette() {
 
 // ---- the surface ----
 
-// Drops the back buffer, the frame and the texture and every size, and tells D2gfx there is no
-// buffer (QuickDraw's QDDeactivateSurface). The renderer stays with the window.
-static void sSdlDeactivateSurface() {
+static void sSdlDestroyTextures() {
     if (gpSdlPrescaled) {
         SDL_DestroyTexture(gpSdlPrescaled);
         gpSdlPrescaled = nullptr;
@@ -123,6 +122,12 @@ static void sSdlDeactivateSurface() {
         SDL_DestroyTexture(gpSdlTexture);
         gpSdlTexture = nullptr;
     }
+}
+
+// Drops the back buffer, the frame and the texture and every size, and tells D2gfx there is no
+// buffer (QuickDraw's QDDeactivateSurface). The renderer stays with the window.
+static void sSdlDeactivateSurface() {
+    sSdlDestroyTextures();
     free(gpUniBackBuffer);
     gpUniBackBuffer = nullptr;
     free(gpSdlFrame);
@@ -143,6 +148,47 @@ static void sSdlDestroyRenderer() {
     }
 }
 
+// Logs the first failure of a run; the frames after it try again once a second.
+static bool sSdlDeviceFailed(const char * szCall) {
+    if (!gnSdlRetryAt) {
+        LogPrintf("SDLEnsureDevice: *** %s failed: %s", szCall, SDL_GetError());
+    }
+    gnSdlRetryAt = SDL_GetTicks() + 1000;
+    return false;
+}
+
+// The renderer on the game window and the frame's texture, each made when there is none. After a lost graphics device
+// both are made again.
+static bool sSdlEnsureDevice() {
+    if (Win32Posix_TakeRenderReset()) {
+        LogPrintf("SDLEnsureDevice: The graphics device was reset.");
+        sSdlDestroyTextures();
+        sSdlDestroyRenderer();
+    }
+    if (!gpSdlRenderer) {
+        SDL_Window * pWindow = Win32Posix_GetSdlWindow(ghSdlWindow);
+        if (!pWindow) {
+            return sSdlDeviceFailed("Win32Posix_GetSdlWindow");
+        }
+        gpSdlRenderer = SDL_CreateRenderer(pWindow, nullptr);
+        if (!gpSdlRenderer) {
+            return sSdlDeviceFailed("SDL_CreateRenderer");
+        }
+        LogPrintf("SDLEnsureDevice: Renderer \"%s\".", SDL_GetRendererName(gpSdlRenderer));
+    }
+    if (!gpSdlTexture) {
+        SDL_SetRenderVSync(gpSdlRenderer, gpUniSettings && gpUniSettings->bVSync ? 1 : 0);
+        gpSdlTexture = SDL_CreateTexture(gpSdlRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
+                                         gnUniScreenWidth, gnUniScreenHeight);
+        if (!gpSdlTexture) {
+            return sSdlDeviceFailed("SDL_CreateTexture");
+        }
+        SDL_SetTextureScaleMode(gpSdlTexture, SDL_SCALEMODE_NEAREST);
+    }
+    gnSdlRetryAt = 0;
+    return true;
+}
+
 // Builds the back buffer (8 bits, or 32 for a cutscene) at the resolution, the texture it is
 // converted into, and the renderer on the game window when there is none yet.
 static BOOL sSdlCreateSurface(int nResolution, int nDepth) {
@@ -157,31 +203,11 @@ static BOOL sSdlCreateSurface(int nResolution, int nDepth) {
     gnUniScreenWidth = nWidth;
     gnUniScreenHeight = nHeight;
 
-    SDL_Window * pWindow = Win32Posix_GetSdlWindow(ghSdlWindow);
-    if (!pWindow) {
-        LogPrintf("SDLCreateSurface: *** The window has no SDL window.");
+    sSdlDestroyTextures();
+    if (!sSdlEnsureDevice()) {
         sSdlDeactivateSurface();
         return 0;
     }
-    if (!gpSdlRenderer) {
-        gpSdlRenderer = SDL_CreateRenderer(pWindow, nullptr);
-        if (!gpSdlRenderer) {
-            LogPrintf("SDLCreateSurface: *** SDL_CreateRenderer failed: %s", SDL_GetError());
-            sSdlDeactivateSurface();
-            return 0;
-        }
-        LogPrintf("SDLCreateSurface: Renderer \"%s\".", SDL_GetRendererName(gpSdlRenderer));
-    }
-    SDL_SetRenderVSync(gpSdlRenderer, gpUniSettings && gpUniSettings->bVSync ? 1 : 0);
-
-    gpSdlTexture = SDL_CreateTexture(gpSdlRenderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING,
-                                     gnUniScreenWidth, gnUniScreenHeight);
-    if (!gpSdlTexture) {
-        LogPrintf("SDLCreateSurface: *** SDL_CreateTexture failed: %s", SDL_GetError());
-        sSdlDeactivateSurface();
-        return 0;
-    }
-    SDL_SetTextureScaleMode(gpSdlTexture, SDL_SCALEMODE_NEAREST);
 
     size_t nPixels = (size_t)gnUniScreenWidth * (size_t)gnUniScreenHeight;
     gpUniBackBuffer = (BYTE *)calloc(nPixels, (size_t)nDepth / 8);
@@ -282,7 +308,7 @@ static void sSdlTakeWindowShot() {
 
 // Uploads the frame and scales it into the client area, black around it.
 static BOOL sSdlPresent() {
-    if (!gpSdlRenderer || !gpSdlTexture || !gpUniBackBuffer) {
+    if (!gpUniBackBuffer || SDL_GetTicks() < gnSdlRetryAt || !sSdlEnsureDevice()) {
         return 0;
     }
     sSdlConvertFrame();
