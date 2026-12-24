@@ -1,0 +1,4 @@
+# Exceptions for the pre-commit scanner: README pictures of D2Pocket's own screens, with no game art in them.
+docs/images/controller.png :: ^screenshot$
+docs/images/setup-phone.png :: ^screenshot$
+docs/images/setup-pc.png :: ^screenshot$

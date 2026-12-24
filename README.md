@@ -39,6 +39,10 @@ same Wi-Fi.
 3. Type the address into your PC's browser, enter the PIN, and drag in your Diablo II folder.
 4. When it is done, press **Play**.
 
+![The phone: the address and PIN to type on the PC, and the progress while it copies](docs/images/setup-phone.png)
+
+<img src="docs/images/setup-pc.png" width="600" alt="The page in the PC's browser: drag the Diablo II folder in, and download or add characters">
+
 About 1.5 GB is copied. If the connection drops, it continues where it stopped. The cutscene videos are an optional
 0.5 GB, and D2Pocket does not play them yet. Use a Wi-Fi you trust: the transfer is protected by the PIN but not
 encrypted.
@@ -58,7 +62,9 @@ the old one as a backup on the phone.
 
 ### Controller
 
-Made for Xbox-style controllers. This is the default layout:
+Made for Xbox-style controllers. This is the default layout, as the game shows it:
+
+![The Controls page in the game: a controller with what each button does](docs/images/controller.png)
 
 |Button|Action|
 |-|-|
