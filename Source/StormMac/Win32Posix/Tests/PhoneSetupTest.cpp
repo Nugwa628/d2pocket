@@ -2408,10 +2408,27 @@ void TestModSpace() {
     CHECK_IS(t.ModChunk("patch_d2", 1000000, sPatch.substr(1000000)).nCode, 507);
     CHECK(t.tServer.GetStatus().eState == State::NoSpace);
     CHECK_IS(ReadFile(t.New("Patch_D2.mpq.part")).size(), 1000000u);
+    // Without room for the originals a half-copied mod goes, and only then.
+    CHECK_IS(t.SetTask("game").nCode, 200);
+    const std::string sExp = t.Line("d2exp", MakeArchive(9000, 3));
     t.nFree = 100000000000;
+    CHECK_IS(t.Send("/api/begin", sExp).nCode, 200);
+    CHECK(Exists(t.New("Patch_D2.mpq.part")));
+    t.nFree = 1000;
+    CHECK_IS(t.Send("/api/begin", sExp).nCode, 507);
+    CHECK(!Exists(t.New("Patch_D2.mpq.part")) && !Exists(t.New("source")));
+    CHECK_IS(t.SetTask("mod").nCode, 200);
+    t.nFree = 100000000000;
+    CHECK_IS(t.Begin(sList).nCode, 200);
+    CHECK_IS(t.ModChunk("patch_d2", 0, sPatch.substr(0, 1000000)).nCode, 200);
     CHECK_IS(Answered(t.Begin(sList), "patch_d2.mpq", "\"name\":\"patch_d2\",\"skip\":false,\"offset\":1000000"), "");
     CHECK_IS(t.ModChunk("patch_d2", 1000000, sPatch.substr(1000000)).nCode, 200);
     CHECK(t.tServer.GetStatus().eState == State::ModFound);
+    // One that is whole waits for its name, and stays.
+    CHECK_IS(t.SetTask("game").nCode, 200);
+    t.nFree = 1000;
+    CHECK_IS(t.Send("/api/begin", sExp).nCode, 507);
+    CHECK(ReadFile(t.New("Patch_D2.mpq")) == sPatch);
 }
 
 struct {

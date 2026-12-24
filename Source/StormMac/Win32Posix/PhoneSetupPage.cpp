@@ -507,7 +507,7 @@ function askPatch(run, status) {
     put("patch-title", status.title);
     put("patch-text", status.text);
     put("patch-note", status.note);
-    $("patch-mod").onclick = () => startMod(run.source);
+    $("patch-mod").onclick = () => startMod(run.source).catch(fail);
     $("patch-other").onclick = () => {
         job = null;
         showChoose({});
@@ -707,6 +707,8 @@ async function startMod({ found, data }) {
         }
     } catch (error) {
         if (error.kind !== "unreadable") throw error;
+        // Else the page would go back to the phone's other task, and the words with it.
+        await setTask("mod");
         job = run;
         return showUnreadable(error.name);
     }
@@ -835,7 +837,11 @@ async function attempt(run) {
     try {
         if (!run.begun && !await setTask(run.mod ? "mod" : "game")) return false;
         // After a break "waiting" means Cancel on the phone: begin would start the copy again against it.
-        if (run.failures && run.begun && /^(mod)?waiting$/.test((await readStatus()).state)) return stopped(run);
+        if (run.failures && run.begun) {
+            const now = await readStatus();
+            if (isOver(run, now)) return true;
+            if (/^(mod)?waiting$/.test(now.state)) return stopped(run);
+        }
         const { status, answer } = await (run.mod ? beginMod(run) : beginGame(run));
         if (status === 507) return noSpace(run, answer);
         if (status >= 500) return false;
@@ -864,7 +870,7 @@ async function attempt(run) {
         for (const name of [...names.filter((name) => !isPatch(name)), ...names.filter(isPatch)]) {
             if (run.finished.has(name) || run.aside.has(name)) continue;
             const outcome = await sendFile(run, name, plans.get(name) || {});
-            if (outcome === "cancelled") return stopped(run);
+            if (outcome === "cancelled") return isOver(run, await readStatus()) || stopped(run);
             if (outcome.space) return noSpace(run, outcome.space);
         }
         const last = await readStatus();
@@ -881,6 +887,15 @@ async function attempt(run) {
         if (error.kind === "lost") return false;
         throw error;
     }
+}
+
+// The mod was finished, and only the last answer got lost. To begin again could throw it away.
+function isOver(run, status) {
+    if (!run.mod || !["modfound", "modnone"].includes(status.state)) return false;
+    run.active = false;
+    job = null;
+    showStatus(status);
+    return true;
 }
 
 async function sendFile(run, name, plan) {

@@ -1006,6 +1006,12 @@ struct Server::Impl {
             DropUndeclaredParts();
             nLeft = Free();
         }
+        // The player can't free the room of a half-copied mod in any other way.
+        if (!IsMod() && !tConfig.sSharedDir.empty() && nLeft >= 0 && nLeft < nComing + kSpareSpace) {
+            const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+            DropComing(Place());
+            nLeft = Free();
+        }
         if (nLeft >= 0 && nLeft < nComing + kSpareSpace) {
             *ptFull = NoSpace(nComing + kSpareSpace, nLeft);
             return false;
