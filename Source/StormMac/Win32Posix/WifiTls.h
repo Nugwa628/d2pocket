@@ -40,6 +40,7 @@ struct Limits {
 // Once per process, before anything else here.
 bool StartCrypto();
 bool Random(uint8_t* p, size_t n);
+void Wipe(std::string* psText);
 std::optional<Secret> NewSecret();
 
 struct HostSide {
@@ -47,8 +48,8 @@ struct HostSide {
     std::string sPin;
     // Called once, before the guest's PIN proof is looked at. False: refuse.
     std::function<bool()> fnCountTry;
-    // Finds the key of a stored secret of this connection's kind.
-    std::function<bool(const std::array<uint8_t, 16>& aId, std::array<uint8_t, 32>* paKey)> fnFind;
+    // Finds the key of a stored secret of this kind only.
+    std::function<bool(Entry eEntry, const std::array<uint8_t, 16>& aId, std::array<uint8_t, 32>* paKey)> fnFind;
 };
 
 struct GuestSide {

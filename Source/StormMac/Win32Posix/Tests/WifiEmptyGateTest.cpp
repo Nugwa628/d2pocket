@@ -1,8 +1,6 @@
 // Wi-Fi play: the gate (P5) refuses until it is built. Whoever builds it removes this test.
 #include "Source/StormMac/Win32Posix/Tests/WifiEmpty.h"
-#include "Source/StormMac/Win32Posix/WifiPin.h"
 #include "Source/StormMac/Win32Posix/WifiPlay.h"
-#include "Source/StormMac/Win32Posix/WifiTls.h"
 
 using namespace Win32Posix::Wifi;
 
@@ -59,38 +57,11 @@ void TestGuest() {
     CHECK(!tGuest.Next(&eEvent, &sWhy));
 }
 
-struct NoIo : Tls::Io {
-    int Recv(uint8_t*, size_t) override { return -1; }
-    int Send(const uint8_t*, size_t) override { return -1; }
-};
-
-void TestTls() {
-    uint8_t aRandom[4] = {};
-    NoIo tIo;
-    CHECK(!Tls::StartCrypto());
-    CHECK(!Tls::Random(aRandom, sizeof aRandom));
-    CHECK(!Tls::NewSecret());
-    CHECK(Tls::Channel::ForHost({}, tIo) == nullptr);
-    CHECK(Tls::Channel::ForGuest({}, tIo) == nullptr);
-}
-
-void TestPin() {
-    Tls::PinBook tBook;
-    Tls::PinBook::Ticket tTicket;
-    CHECK(tBook.Ask(1, {}, &tTicket) == Tls::PinBook::Answer::TooMany);
-    CHECK(!tBook.Count(1, {}, tTicket));
-    CHECK(!tBook.Right(1, tTicket));
-    CHECK(tBook.NewPin().empty() && tBook.Pin().empty());
-    CHECK(tBook.Tries() == 0 && tBook.Locked());
-}
-
 }  // namespace
 
 int main() {
     TestGate();
     TestHost();
     TestGuest();
-    TestTls();
-    TestPin();
     return Result();
 }

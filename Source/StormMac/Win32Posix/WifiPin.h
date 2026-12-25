@@ -15,17 +15,26 @@ class PinBook {
 public:
     using Time = std::chrono::steady_clock::time_point;
     enum class Answer { Yes, TooMany, Wait };
+    // Good for one try.
     struct Ticket {
         std::string sPin;
         uint32_t nPin = 0;
+        bool bCounted = false;
+        Ticket() = default;
+        Ticket(const Ticket&) = delete;
+        Ticket& operator=(const Ticket&) = delete;
+        ~Ticket();
     };
+
+    PinBook() = default;
+    ~PinBook();
 
     // Call when a guest connects. The ticket says which PIN this connection is about.
     Answer Ask(uint32_t nAddress, Time tNow, Ticket* ptTicket);
     // Before the guest's proof is looked at. False: refuse.
-    bool Count(uint32_t nAddress, Time tNow, const Ticket& tTicket);
-    // Right PIN: gives the try back. False: the PIN was changed meanwhile, refuse.
-    bool Right(uint32_t nAddress, const Ticket& tTicket);
+    bool Count(uint32_t nAddress, Time tNow, Ticket* ptTicket);
+    // Right PIN: gives the try back. False: not counted, or the PIN was changed meanwhile; refuse.
+    bool Right(uint32_t nAddress, Ticket* ptTicket);
     // Empty: no random numbers, no PIN game. Four digits, eight after the first lockout.
     std::string NewPin();
     std::string Pin() const;
