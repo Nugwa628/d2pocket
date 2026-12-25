@@ -48,7 +48,7 @@ void TestHostThreads() {
         Again([&t] {
             t.KeepLonger();
             (void)ListUndelivered();
-            (void)DeleteUndelivered(SecretOf(9).aId);
+            (void)DeleteUndelivered(SecretOf(9).aId, "");
             std::vector<NoteInfo> aNotes;
             (void)Notes("sha", &aNotes);
             DontRemind(5);

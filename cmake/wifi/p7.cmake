@@ -1,4 +1,4 @@
-# Saving in Wi-Fi play. All tests have made characters; without the stash in the tree a stand-in takes its place (Tests/WifiStash.h).
+# Saving in Wi-Fi play. All tests have made characters and the real stash file.
 #   d2_wifi_frame_file_test, d2_wifi_note_test (4 parts)  the two files, killed, cut and failing at every step, and their rules
 #   d2_wifi_saves_test          one phone: every row of the tables, the checks, ages, a full disk
 #   d2_wifi_saves_kill_test     three phones as processes, one ended at every fifth step of each kind (all: "sweep"), and random rounds,
@@ -18,9 +18,13 @@ if(D2_WIFI_PLAY)
         "${_p7_dir}/WifiBundle.cpp"
         "${_p7_dir}/PhoneSetupFiles.cpp"
         "${_p7_dir}/ModLibrary.cpp"
+        "${_p7_dir}/StashFile.cpp"
         $<TARGET_OBJECTS:d2_win32posix_kernel>)
     set(_p7_saves
         "${_p7_dir}/WifiSaves.cpp"
+        "${_p7_dir}/WifiStash.cpp"
+        "${_p7_dir}/PhoneSetupSaves.cpp"
+        "${_p7_dir}/PhoneSetupWords.cpp"
         "${_p7_dir}/SaveCheck.cpp"
         "${_p7_dir}/ItemCheck.cpp"
         "${_p7_dir}/ItemTables.cpp")
@@ -28,7 +32,6 @@ if(D2_WIFI_PLAY)
         add_executable(${_name} EXCLUDE_FROM_ALL "${_p7_dir}/Tests/${_file}.cpp" ${_p7_files} ${ARGN})
         d2_win32posix_setup(${_name})
         target_compile_options(${_name} PRIVATE -ffunction-sections -fdata-sections)
-        target_compile_definitions(${_name} PRIVATE D2_WIFI_STASH_STAND_IN=1)
         target_link_libraries(${_name} PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
     endfunction()
 
@@ -45,7 +48,7 @@ if(D2_WIFI_PLAY)
     d2_add_test(d2_wifi_saves_test_4 d2_wifi_saves_test ARGS failure stays times)
     d2_add_test(d2_wifi_saves_test_5 d2_wifi_saves_test ARGS seats rejoins pending longfull ownwaits older restored ownpair late heard filepage filename)
     d2_add_test(d2_wifi_saves_test_6 d2_wifi_saves_test ARGS overlap changed numbers notenumbers clock)
-    d2_add_test(d2_wifi_saves_test_7 d2_wifi_saves_test ARGS othernote foreign deleted)
+    d2_add_test(d2_wifi_saves_test_7 d2_wifi_saves_test ARGS othernote foreign deleted hook lists restore laid loss)
     d2_add_test(d2_wifi_saves_test_9 d2_wifi_saves_test ARGS foreigngone)
     d2_add_test(d2_wifi_saves_test_8 d2_wifi_saves_test ARGS crowd)
     _p7_test(d2_wifi_saves_kill_test WifiSavesKillTest ${_p7_saves})

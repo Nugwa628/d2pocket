@@ -8,12 +8,19 @@
 #include <dlfcn.h>
 #include <malloc.h>
 #include <sys/file.h>
+#include <sys/time.h>
 #include <time.h>
 
 #include <atomic>
 
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/WifiStash.h"
 #define D2_WIFI_TEST_DISK 1
 #include "Source/StormMac/Win32Posix/Tests/WifiSavesMade.h"
+
+namespace PhoneSetup {
+extern int (*g_pfnSaveFault)();  // PhoneSetupSaves.cpp, for tests
+}
 
 // From the n-th one on a listing breaks off with an error; 0: none does.
 int g_nBreaksAt = 0;
@@ -206,7 +213,7 @@ void TestHostSaves() {
         CHECK(Until([&] { return t.Kept(SecretOf(1).aId, 3, &tPacked) == Keeps::Nothing; }) && !tPacked.pa);
         CHECK(!t.HasNewer({"Bram", 1, 0x5F000001}));
         CHECK(FrameFile::Load(Path("private/WifiFrame.d2pframe"), "").tFrame.aKept.size() == 1);
-        CHECK(!DeleteUndelivered(SecretOf(1).aId) && DeleteUndelivered(SecretOf(2).aId));
+        CHECK(!DeleteUndelivered(SecretOf(1).aId, "") && DeleteUndelivered(SecretOf(2).aId, ""));
         CHECK(ListUndelivered().empty() && FrameFile::Load(Path("private/WifiFrame.d2pframe"), "").tFrame.aKept.empty());
     });
 }
@@ -458,7 +465,7 @@ void TestNotHeard() {
             CHECK(t.Frame({HostTaken(2), T(2, C(2, "Cara"), S(3), false)}) == 2 && OnDiskNow(&t, 2, 2) && OwnDone(&t));
             CHECK(Load().aDone.size() == 2 && Load().aKept.size() == 2);
             t.Leaves(3);
-            CHECK(DeleteUndelivered(SecretOf(3).aId) && Load().aDone.size() == 2);  // that one was never confirmed
+            CHECK(DeleteUndelivered(SecretOf(3).aId, "") && Load().aDone.size() == 2);  // that one was never confirmed
             CHECK(!t.AllConfirmed(3) && Answer(&t, 3, 0) == "unknown" && Answer(&t, 4, 0) == "nothing");
             if (bKill) {
                 fflush(nullptr);
@@ -624,7 +631,7 @@ void TestRejoins() {
 void TestCrowd() {
     const Bytes aLarge = [] {  // one that packs to nearly the most
         StashFile::Stash s;
-        s.nTables = 7;
+        s.nTables = g_nTables;
         Made::Item t = Made::At("ear ", 0, 0, 0);
         t.sName = "Item";
         const Bytes aItem = t.Write();
@@ -1043,13 +1050,13 @@ void TestFilePage() {
         CHECK(Begin(&t));
         Join(&t, 1);
         CHECK(t.Frame({HostTaken(1), T(1, C(1), S(4))}) == 1 && OnDiskNow(&t, 1, 1) && OwnDone(&t));
-        CHECK(!DeleteUndelivered(SecretOf(1).aId) && t.StateOf(1).eState == SaveState::OnHost);  // still playing
+        CHECK(!DeleteUndelivered(SecretOf(1).aId, "") && t.StateOf(1).eState == SaveState::OnHost);  // still playing
         Packed tPacked;
         Disk::Arm(Disk::Do::FailOn, 0);
         CHECK(t.Frame({HostTaken(2), T(1, C(2), S(5))}) == 2);
         t.Leaves(1);
         CHECK(Until([&] { return t.IsFull(); }));
-        CHECK(ListUndelivered().size() == 1 && !DeleteUndelivered(SecretOf(1).aId));  // the newer one isn't in the file yet
+        CHECK(ListUndelivered().size() == 1 && !DeleteUndelivered(SecretOf(1).aId, ""));  // the newer one isn't in the file yet
         Disk::Arm(Disk::Do::Nothing, -1);
         CHECK(t.Frame({HostTaken(3)}) == 3 && OnDiskNow(&t, 0, 3) && OwnDone(&t));
         CHECK(t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Bundle && tPacked.nNumber == 2);
@@ -1059,7 +1066,7 @@ void TestFilePage() {
         std::thread tDeletes, tLists;
         {
             const std::lock_guard<std::recursive_mutex> tHold(Disk::The().tLock);
-            tDeletes = std::thread([&] { bDeleted = DeleteUndelivered(SecretOf(1).aId); });
+            tDeletes = std::thread([&] { bDeleted = DeleteUndelivered(SecretOf(1).aId, ""); });
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
             tLists = std::thread([&] { nListed = (int)ListUndelivered().size(); });
             CHECK(Until([&] { return nListed == 0; }, 5));
@@ -1078,9 +1085,9 @@ void TestFilePage() {
         CHECK(Begin(&t));
         Disk::Arm(Disk::Do::FailOn, 0);
         CHECK(t.Frame({HostTaken(1)}) == 1 && Until([&] { return t.IsFull(); }));
-        CHECK(!DeleteUndelivered(SecretOf(6).aId) && ListUndelivered().size() == 1);
+        CHECK(!DeleteUndelivered(SecretOf(6).aId, "") && ListUndelivered().size() == 1);
         Disk::Arm(Disk::Do::Nothing, -1);
-        CHECK(DeleteUndelivered(SecretOf(6).aId) && ListUndelivered().empty() && !t.IsFull());
+        CHECK(DeleteUndelivered(SecretOf(6).aId, "") && ListUndelivered().empty() && !t.IsFull());
     });
 
     // A leaver's newest save is being written: no older one goes out meanwhile.
@@ -1099,7 +1106,7 @@ void TestFilePage() {
             t.Leaves(1);
             CHECK(t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Later);
             const time_t tNow = time(nullptr);
-            CHECK(!DeleteUndelivered(SecretOf(1).aId) && time(nullptr) - tNow < 5);
+            CHECK(!DeleteUndelivered(SecretOf(1).aId, "") && time(nullptr) - tNow < 5);
         }
         CHECK(OnDiskNow(&t, 1, 2) && t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Bundle && tPacked.nNumber == 2);
     });
@@ -1109,7 +1116,7 @@ void TestFilePage() {
     PutKept({KeptOf(6, C(3), S(3))});
     On([] {
         Disk::Arm(Disk::Do::FailOn, 0);
-        CHECK(DeleteUndelivered(SecretOf(6).aId) && List("private", "WifiFrame").empty());
+        CHECK(DeleteUndelivered(SecretOf(6).aId, "") && List("private", "WifiFrame").empty());
     });
 
     // A mod's own pair is finished while Diablo II is hosted, and not while another program has its characters.
@@ -1324,6 +1331,9 @@ void TestRefused() {
         tBundle = Returned(1, C(1), StashKind::Whole, S(4));
         tBundle.aStash[tBundle.aStash.size() / 2] ^= 1;
         Refuses(tBundle, __LINE__);
+        tBundle = Returned(1, C(1), StashKind::Whole, S(4));
+        tBundle.tStash[0] ^= 1;
+        Refuses(tBundle, __LINE__);
         Refuses(Returned(1, C(1), StashKind::None, Bytes()), __LINE__);
         Refuses(Returned(1, C(1), StashKind::Same, S(4)), __LINE__);
         // What this phone gave no command for: page 2, the stacks, the gold.
@@ -1334,6 +1344,14 @@ void TestRefused() {
         CHECK(t.BeforeSending(aPage2, sizeof(aPage2)));
         Refuses(Returned(1, C(1), StashKind::Whole, S(4, 1, 1)), __LINE__);
         CHECK(t.BeforeSending(aStore, sizeof(aStore)));
+        {
+            StashFile::Stash s;
+            Bytes aNoItem;
+            CHECK(StashFile::Parse(S(4, 1, 1), "", StashFile::Kind::Softcore, &s) == StashFile::State::Whole);
+            s.aStacks[0].tCode = {'z', 'z', 'z', ' '};
+            CHECK(StashFile::Build(s, "", StashFile::Kind::Softcore, &aNoItem));
+            Refuses(Returned(1, C(1), StashKind::Whole, aNoItem), __LINE__);
+        }
         CHECK(t.Arrived(Returned(1, C(1), StashKind::Whole, S(4, 1, 1))) == SaveState::Written);
         tWho = Who();
         tWho.nGold = 2;
@@ -1787,8 +1805,16 @@ void TestBegin() {
     Bytes aStash = S(3);
     aStash[aStash.size() / 2] ^= 1;
     Put(kStashFile, aStash);
-    Verdicts("Bram", Verdict::StashUnreadable);
+    Verdicts("Bram", Verdict::StashUnreadable, "It is damaged.");
     CHECK(Get(kStashFile) == aStash);
+    {
+        StashFile::Stash s;
+        CHECK(StashFile::Parse(S(3), "", StashFile::Kind::Softcore, &s) == StashFile::State::Whole);
+        s.aPages[0][0].aBytes[0] ^= 0xFF;
+        CHECK(StashFile::Build(s, "", StashFile::Kind::Softcore, &aStash));
+        Put(kStashFile, aStash);
+        Verdicts("Bram", Verdict::BadStash, "stash: a bad item");
+    }
     Put(kStashFile, Bytes());
     On([] {  // no stash file: an empty one goes along, and none is made here
         GuestSaves t;
@@ -1876,6 +1902,346 @@ void TestTimes() {
     });
 }
 
+// The host's own pair in the frame file, and what every start of any part of the app does with it: StashFile::Recover, nothing else.
+void PutOwn(const Bytes& aCharacter, const Bytes& aStash) {
+    FrameFile::Kept t = KeptOf(1, aCharacter, aStash);
+    t.bOwn = true;
+    t.tCollect = Secret();
+    t.tOwner = {"Maira", (uint32_t)aCharacter[0x28], 0x5F000000};
+    t.aBase = {{P(Host(0)), P(S(4))}};
+    PutKept({t, KeptOf(1, C(3), S(3))});
+}
+Bytes OfNewerApp(Bytes a) {  // whole, but of the next version
+    a[8] = 2;
+    const uint8_t aZero[16] = {};
+    uint32_t n = PhoneSetup::Crc32(0, a.data(), 20);
+    n = PhoneSetup::Crc32(n, aZero, sizeof(aZero));
+    n = PhoneSetup::Crc32(n, a.data() + 36, a.size() - 40);
+    for (size_t i = 0; i < 4; i++) {
+        a[a.size() - 4 + i] = (uint8_t)(n >> 8 * i);
+    }
+    return a;
+}
+// Nothing in this program calls HookRecover: the hook is there from the start.
+void TestHook() {
+    const auto Recover = [](StashFile::Kind e) { return StashFile::Recover(StashFile::Lock(Path("Save"), ""), e); };
+    constexpr auto kSoft = StashFile::Kind::Softcore, kHard = StashFile::Kind::Hardcore;
+    using StashFile::Recovery;
+    const std::string sFrame = FrameFile::PathOf("private", "");
+    const auto New = [] {
+        NewPhone();
+        PutHost();
+        PutOwn(Host(1), S(5));
+    };
+    New();
+    On([&] {
+        CHECK(Recover(kHard).tHook.eAnswer == Recovery::Nothing && Get("Save/Maira.d2s") == Host(0));
+        Disk::Arm(Disk::Do::FailOn, 0);
+        const StashFile::Recovered tFull = Recover(kSoft);
+        CHECK(!tFull.MayLoad() && tFull.eAnswer == Recovery::NoSpace && tFull.nError == ENOSPC && Get("Save/Maira.d2s") == Host(0) && Get(kStashFile) == S(4));
+        Disk::Arm(Disk::Do::Nothing, -1);
+        const StashFile::Recovered t = Recover(kSoft);
+        CHECK(t.MayLoad() && t.tHook.eAnswer == Recovery::Finished && Get("Save/Maira.d2s") == Host(1) && Get(kStashFile) == S(5));
+        CHECK(Recover(kSoft).tHook.eAnswer == Recovery::Nothing && ListUndelivered().size() == 1);
+    });
+    New();
+    Put("Save/Maira.d2s", Host(9));
+    On([&] {
+        const StashFile::Recovered t = Recover(kSoft);
+        CHECK(t.MayLoad() && t.sFile.empty() && t.tHook.eAnswer == Recovery::SetAside && t.tHook.sName == "Maira");
+        CHECK(Get("Save/Maira.d2s") == Host(9) && List("private", "Aside").size() == 1 && Recover(kSoft).tHook.eAnswer == Recovery::Nothing);
+    });
+    New();
+    const Bytes aNewer = OfNewerApp(Get(sFrame));
+    Put(sFrame, aNewer);
+    On([&] {
+        CHECK(Recover(kSoft).eAnswer == Recovery::TooNew && Recover(kHard).MayLoad() && Get(sFrame) == aNewer && Get("Save/Maira.d2s") == Host(0));
+    });
+    // The stash's own pending file has the newer pair and can't be finished: the older one in the frame file waits.
+    New();
+    On([&] {
+        const StashFile::Lock tLock(Path("Save"), "");
+        const Bytes aFrame = Get(sFrame), aNext = S(6);
+        const StashFile::Fingerprint tBase = StashFile::Fingerprints(tLock, kSoft, "Maira").tStash;
+        Disk::FailPart("Maira.d2s", ENOSPC);
+        const StashFile::Written t = StashFile::WritePair(tLock, kSoft, "Maira", Host(2), &aNext, tBase);
+        CHECK(t.bSafe && !t.bFinished);
+        const StashFile::Recovered tWaits = Recover(kSoft);
+        CHECK(!tWaits.MayLoad() && tWaits.tHook.eAnswer == Recovery::Nothing && Get(sFrame) == aFrame && List("private", "Aside").empty());
+        Disk::Arm(Disk::Do::Nothing, -1);
+        const StashFile::Recovered tDone = Recover(kSoft);
+        CHECK(tDone.eAnswer == Recovery::Finished && tDone.tHook.eAnswer == Recovery::SetAside);
+        CHECK(Get("Save/Maira.d2s") == Host(2) && Get(kStashFile) == S(6) && List("private", "Aside").size() == 1);
+    });
+}
+
+// A restore of the characters that was cut off is finished before anything is read, and nothing is brought while it can't be.
+void TestRestore() {
+    const auto Cut = [](const char* szVersion) {
+        NewPhone();
+        PutGuest();
+        Put("Save/Bram.d2s", Bytes());
+        const Bytes a = C(7);
+        std::string sHash, sText = std::string("Version=") + szVersion + "\n";
+        char sz[16];
+        for (const uint8_t c : P(a)) {
+            snprintf(sz, sizeof(sz), "%02x", c);
+            sHash += sz;
+        }
+        sText += "Name=Bram\nPut=Bram.d2s " + sHash + "\nNew=Bram.d2s\n";
+        snprintf(sz, sizeof(sz), "%08x", PhoneSetup::Crc32(0, sText.data(), sText.size()));
+        mkdir(Path("Save restore").c_str(), 0755);
+        Put("Save restore/D2Pocket restore", B(" "));
+        Put("Save restore/Bram.d2s", a);
+        Put("Save restore/list", B(sText + "Sum=" + sz + "\n"));
+    };
+    const auto Begins = [](Verdict eExpected, const std::string& sExpected) {
+        GuestSaves t;
+        Bundle tZero;
+        Verdict e = Verdict::Silent;
+        std::string sWhy;
+        CHECK(t.Begin("Bram", true, &tZero, &e, &sWhy) == (eExpected == Verdict::Welcome) && e == eExpected && sWhy == sExpected);
+        if (e != eExpected || sWhy != sExpected) {
+            printf("it says %d, %s\n", (int)e, sWhy.c_str());
+        }
+        return tZero;
+    };
+    Cut("1");
+    On([&] {
+        PhoneSetup::g_pfnSaveFault = [] { return ENOSPC; };
+        Begins(Verdict::NoSpaceHere, "The restore of your characters can't be finished now.");
+        PhoneSetup::g_pfnSaveFault = [] { return EIO; };
+        Begins(Verdict::Failed, "The restore of your characters can't be finished now.");
+        PhoneSetup::g_pfnSaveFault = nullptr;
+        CHECK(Get("Save/Bram.d2s").empty() && Begins(Verdict::Welcome, "").aCharacter == C(7) && Get("Save/Bram.d2s") == C(7));
+    });
+    Cut("2");
+    On([&] {
+        Begins(Verdict::Failed, "Please update D2Pocket.");
+        CHECK(Get("Save/Bram.d2s").empty() && Get("Save restore/Bram.d2s") == C(7));
+    });
+    // Collecting: no note is opened on files of two days.
+    NewPhone();
+    PutGuest();
+    On([] {
+        GuestSaves t;
+        Joined(&t);
+    });
+    mkdir(Path("Save restore").c_str(), 0755);
+    Put("Save restore/D2Pocket restore", B(" "));
+    const std::string sText = "Version=2\n";
+    char sz[16];
+    snprintf(sz, sizeof(sz), "%08x", PhoneSetup::Crc32(0, sText.data(), sText.size()));
+    Put("Save restore/list", B(sText + "Sum=" + sz + "\n"));
+    On([] {
+        std::vector<NoteInfo> a;
+        GuestSaves t;
+        Secret tSecret;
+        uint32_t n;
+        Print tCharacter, tStash;
+        CHECK(AllNotes(&a) && a.size() == 1 && !t.Open(a[0].nId, &tSecret, &n, &tCharacter, &tStash));
+    });
+}
+
+// An item that can't be shown leaves its place looking empty, so an honest stash can have two items on each other.
+Bytes Laid(const std::vector<std::array<int, 3>>& aItems) {  // name, x, y
+    StashFile::Stash s;
+    s.nTables = g_nTables;
+    for (const auto& a : aItems) {
+        Made::Item t = Made::At("ear ", 0, a[1], a[2]);
+        t.sName = std::string("Item") + (char)('a' + a[0]);
+        s.aPages[0].push_back({{'e', 'a', 'r', ' '}, 1, 1, (uint8_t)a[1], (uint8_t)a[2], t.Write()});
+    }
+    Bytes a;
+    CHECK(StashFile::Build(s, "", StashFile::Kind::Softcore, &a));
+    return a;
+}
+void TestLaid() {
+    const Bytes aBrought = Laid({{0, 0, 0}, {1, 0, 0}, {2, 5, 5}});
+    NewPhone();
+    PutHost();
+    On([&] {
+        HostSaves t;
+        CHECK(Begin(&t));
+        Owner tOwner;
+        Verdict e;
+        CHECK(t.Check(Zero(C(0), aBrought), &tOwner, &e) && e == Verdict::Welcome);
+    });
+    NewPhone();
+    PutHost();
+    Put(kStashFile, aBrought);
+    On([] {
+        HostSaves t;
+        CHECK(Begin(&t));
+    });
+    NewPhone();
+    PutGuest();
+    Put(kStashFile, aBrought);
+    On([&] {
+        GuestSaves t;
+        Joined(&t);
+        uint32_t n = 0;
+        const auto Back = [&](const Bytes& a, SaveState eExpected, int nLine) {
+            const Bytes aBefore = Get(kStashFile);
+            n++;
+            const SaveState e = t.Arrived(Returned(n, C(n), StashKind::Whole, a));
+            Check(e == eExpected && Get(kStashFile) == (e == SaveState::Written ? a : aBefore), __FILE__, nLine, "a stash with items on each other");
+        };
+        Back(aBrought, SaveState::Written, __LINE__);
+        Back(Laid({{0, 0, 0}, {1, 0, 0}, {2, 7, 5}}), SaveState::Written, __LINE__);             // another one moved
+        Back(Laid({{0, 0, 0}, {1, 0, 0}, {2, 7, 5}, {3, 7, 5}}), SaveState::Refused, __LINE__);  // a new one on another
+        Back(Laid({{0, 0, 0}, {1, 0, 0}, {2, 0, 0}}), SaveState::Refused, __LINE__);
+        Back(Laid({{1, 0, 0}, {2, 7, 5}}), SaveState::Written, __LINE__);                        // one of the two taken away
+        Back(Laid({{0, 3, 3}, {1, 0, 0}, {2, 7, 5}}), SaveState::Written, __LINE__);
+    });
+    // Collected after a restart.
+    On([&] {
+        Collecting c;
+        const uint32_t n = c.nWritten + 1;
+        CHECK(c.t.Weigh(Returned(n, C(n), StashKind::Whole, Laid({{2, 7, 5}, {3, 7, 5}})), 0).eWhat == Collected::Failed);
+        CHECK(c.t.Weigh(Returned(n, C(n), StashKind::Whole, aBrought), 0).eWhat == Collected::Delivered && Get(kStashFile) == aBrought);
+    });
+}
+
+// "It came back with 2 items; it had 20": against the one that came along, not the save before.
+void TestLoss() {
+    const auto Is = [](const Loss& t, Loss::What e, size_t nBefore, size_t nNow) { return t.eWhat == e && t.nBefore == nBefore && t.nNow == nNow; };
+    const auto New = [] {
+        NewPhone();
+        PutGuest();
+        Put(kStashFile, S(20));
+    };
+    New();
+    On([&] {
+        GuestSaves t;
+        CHECK(Is(t.LastLoss(), Loss::Nothing, 0, 0));
+        Joined(&t);
+        CHECK(t.Arrived(Returned(1, C(1), StashKind::Whole, S(12))) == SaveState::Written && Is(t.LastLoss(), Loss::Nothing, 0, 0));
+        CHECK(t.Arrived(Returned(2, C(2), StashKind::Whole, S(7))) == SaveState::Written && Is(t.LastLoss(), Loss::Items, 20, 7));
+        CHECK(t.Arrived(Returned(3, C(3), StashKind::Same, S(7))) == SaveState::Written && Is(t.LastLoss(), Loss::Items, 20, 7));
+        CHECK(t.Arrived(Returned(4, C(4), StashKind::Whole, S(0, 1))) == SaveState::Refused && Is(t.LastLoss(), Loss::Items, 20, 7));
+        CHECK(t.Arrived(Returned(4, C(4), StashKind::Whole, S(19))) == SaveState::Written && Is(t.LastLoss(), Loss::Nothing, 0, 0));
+        CHECK(t.Arrived(Returned(5, C(5), StashKind::Whole, S(2))) == SaveState::Written);
+        t.AllConfirmed(5);
+        t.End();
+        CHECK(Is(t.LastLoss(), Loss::Items, 20, 2));
+        t.End();
+        CHECK(Is(t.LastLoss(), Loss::Items, 20, 2));
+        Bundle tZero;
+        Verdict e;
+        std::string sWhy;
+        CHECK(!t.Begin("Nobody", true, &tZero, &e, &sWhy) && Is(t.LastLoss(), Loss::Nothing, 0, 0));
+        CHECK(t.Begin("Bram", true, &tZero, &e, &sWhy) && Is(t.LastLoss(), Loss::Nothing, 0, 0));
+    });
+    New();
+    On([] {
+        GuestSaves t;
+        Joined(&t);
+    });
+    On([&] {
+        Collecting c;
+        CHECK(Is(c.t.LastLoss(), Loss::Nothing, 0, 0));
+        CHECK(c.t.Weigh(Returned(1, C(1), StashKind::Whole, S(3)), 0).eWhat == Collected::Delivered && Is(c.t.LastLoss(), Loss::Items, 20, 3));
+        c.t.End();
+        CHECK(Is(c.t.LastLoss(), Loss::Items, 20, 3));
+    });
+    // No stash file, and what comes back is made with this phone's tables, or with others.
+    NewPhone();
+    PutGuest();
+    Put(kStashFile, Bytes());
+    On([&] {
+        GuestSaves t;
+        Joined(&t);
+        StashFile::Stash s;
+        s.nTables = g_nTables + 1;
+        Bytes a;
+        CHECK(StashFile::Build(s, "", StashFile::Kind::Softcore, &a));
+        CHECK(t.Arrived(Returned(1, C(1), StashKind::Whole, a)) == SaveState::Refused && Get(kStashFile).empty());
+        CHECK(t.Arrived(Returned(1, C(1), StashKind::Whole, S(2))) == SaveState::Written && Is(t.LastLoss(), Loss::Nothing, 0, 0));
+    });
+}
+
+// The file page's lists say what they couldn't read.
+void TestLists() {
+    using Win32Posix::Wifi::ListUndelivered;
+    NewPhone();
+    PutKept({KeptOf(1, C(1), S(3))});
+    PutKept({KeptOf(2, C(2), S(3))}, "modx");
+    const std::string sFrame = FrameFile::PathOf("private", ""), sMod = FrameFile::PathOf("private", "modx");
+    const Bytes aFrame = Get(sFrame), aNewer = OfNewerApp(aFrame);
+    std::vector<Undelivered> a(3);
+    CHECK(aFrame.size() > 50);
+    On([&] {
+        CHECK(ListUndelivered(&a) == KeptState::All && a.size() == 2);
+        std::sort(a.begin(), a.end(), [](const Undelivered& x, const Undelivered& y) { return x.sGame < y.sGame; });
+        CHECK(a[0].sGame.empty() && a[0].aId == SecretOf(1).aId && a[1].sGame == "modx" && a[1].aId == SecretOf(2).aId && a[1].sOwner == "Maira");
+        g_nBreaksAt = 1;
+        CHECK(ListUndelivered(&a) == KeptState::Unreadable);
+        g_nBreaksAt = 0;
+        Put(sFrame, B("rubbish"));
+        CHECK(ListUndelivered(&a) == KeptState::Damaged && a.size() == 1 && a[0].sGame == "modx");
+        Put(sMod, aNewer);
+        CHECK(ListUndelivered(&a) == KeptState::Unreadable && a.empty());
+        Put(sFrame, aFrame);
+        CHECK(ListUndelivered(&a) == KeptState::Unreadable && a.size() == 1 && a[0].sGame.empty());
+        unlink(Path(sMod).c_str());
+        CHECK(ListUndelivered(&a) == KeptState::All && a.size() == 1);
+    });
+
+    // For one game: no other game's file is opened, listed or changed, also by a delete. The mod's would get its mark repaired by a read.
+    PutOwn(Host(1), S(5));
+    CHECK(FrameFile::MarkDone(Path(sFrame), false) == 0);
+    Bytes aHalf = Get(sFrame);
+    aHalf[24] = 0;
+    PutKept({KeptOf(2, C(2), S(3))}, "modx");
+    const Bytes aMod = Get(sMod);
+    On([&] {
+        const std::string sDiablo = "", sModId = "modx", sNone = "../private/WifiFrame";
+        std::string sOpened;
+        Disk::Arm(Disk::Do::Nothing, -1);
+        Disk::The().fnBeforeRead = [&](int nFd) { sOpened += Disk::PathOfFd(nFd) + "\n"; };
+        Put(sFrame, aHalf);
+        sOpened.clear();
+        CHECK(ListUndelivered(&a, &sModId) == KeptState::All && a.size() == 1 && a[0].sGame == "modx");
+        CHECK(!DeleteUndelivered(SecretOf(1).aId, sModId) && ListUndelivered(&a, &sNone) == KeptState::Unreadable && a.empty());
+        CHECK(!DeleteUndelivered(SecretOf(1).aId, sNone) && DeleteUndelivered(SecretOf(2).aId, sModId));
+        CHECK(sOpened.find("-modx.d2pframe") != std::string::npos && sOpened.find("WifiFrame.d2pframe") == std::string::npos && Get(sFrame) == aHalf);
+        CHECK(ListUndelivered(&a, &sModId) == KeptState::All && a.empty());
+        Put(sMod, aMod);
+        sOpened.clear();
+        CHECK(ListUndelivered(&a, &sDiablo) == KeptState::All && a.size() == 1 && a[0].sGame.empty() && Get(sFrame) != aHalf);
+        CHECK(!DeleteUndelivered(SecretOf(2).aId, sDiablo) && DeleteUndelivered(SecretOf(1).aId, sDiablo));
+        CHECK(sOpened.find("modx") == std::string::npos && Get(sMod) == aMod);
+        Disk::The().fnBeforeRead = nullptr;
+    });
+
+    NewPhone();
+    PutGuest();
+    std::vector<NoteInfo> aNotes(3);
+    On([&] {
+        CHECK(LookAtNotes("sha", &aNotes) == NotesState::Read && aNotes.empty());
+        On([] {  // by another process
+            GuestSaves t;
+            Joined(&t);
+        });
+        CHECK(LookAtNotes("sha", &aNotes) == NotesState::Read && aNotes.size() == 1 && aNotes[0].sHost == "Maira" && aNotes[0].sCharacter == "Bram" && aNotes[0].bStash);
+        CHECK(LookAtNotes("other", &aNotes) == NotesState::Read && aNotes.empty());
+        const std::string sNote = "private/" + List("private", ".d2pnote")[0];
+        const Bytes aNote = Get(sNote);
+        Put(sNote, B("rubbish"));
+        CHECK(LookAtNotes("sha", &aNotes) == NotesState::Unreadable && aNotes.empty() && Get(sNote) == B("rubbish"));
+        const struct timeval aOld[2] = {{time(nullptr) - 91 * kDay, 0}, {time(nullptr) - 91 * kDay, 0}};
+        CHECK(utimes(Path(sNote).c_str(), aOld) == 0);  // the game deletes such a one at its next start
+        CHECK(LookAtNotes("sha", &aNotes) == NotesState::Read && Get(sNote) == B("rubbish"));
+        Put(sNote, aNote);
+        g_nBreaksAt = 1;
+        CHECK(LookAtNotes("sha", &aNotes) == NotesState::Unreadable);
+        g_nBreaksAt = 0;
+        CHECK(LookAtNotes("sha", &aNotes) == NotesState::Read && aNotes.size() == 1);
+        unlink(Path(sNote).c_str());
+        CHECK(LookAtNotes("sha", &aNotes) == NotesState::Read && aNotes.empty());
+    });
+}
 }  // namespace
 
 int main(int nArgs, char** aszArgs) {
@@ -1887,7 +2253,7 @@ int main(int nArgs, char** aszArgs) {
         {"own", TestOwnRows},           {"strange", TestStrangeFrameFile}, {"host", TestHostSaves},       {"kept", TestBytesAsKept},
         {"held", TestWrittenHeldBack},  {"full", TestHostIsFull},          {"uncertain", TestUncertain},  {"ownfails", TestOwnFails},
         {"named", TestNamedStays},      {"seats", TestSeats},              {"rejoins", TestRejoins},      {"crowd", TestCrowd},
-        {"pending", TestPending},       {"longfull", TestLongFull},        {"ownwaits", TestOwnWhileUncertain}, {"older", TestOlderFails}, {"restored", TestRestored}, {"ownpair", TestOwnPair}, {"foreign", TestForeign}, {"foreigngone", TestForeignGone}, {"deleted", TestDeleted}, {"late", TestLateFailure}, {"heard", TestNotHeard},
+        {"pending", TestPending},       {"longfull", TestLongFull},        {"ownwaits", TestOwnWhileUncertain}, {"older", TestOlderFails}, {"restored", TestRestored}, {"ownpair", TestOwnPair}, {"hook", TestHook}, {"lists", TestLists}, {"restore", TestRestore}, {"laid", TestLaid}, {"loss", TestLoss}, {"foreign", TestForeign}, {"foreigngone", TestForeignGone}, {"deleted", TestDeleted}, {"late", TestLateFailure}, {"heard", TestNotHeard},
         {"overlap", TestOverlap},       {"filepage", TestFilePage},        {"filename", TestFileName},    {"checks", TestHostChecks},
         {"collect", TestCollectRows},   {"refused", TestRefused},          {"failure", TestOneFailure},   {"stays", TestNoteStays},
         {"notes", TestNotes},           {"ages", TestAges},                {"changed", TestChangedMeanwhile}, {"numbers", TestNumbers},

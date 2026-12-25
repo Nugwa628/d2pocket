@@ -22,11 +22,7 @@
 #include "Source/StormMac/Win32Posix/WifiFrameFile.h"
 #include "Source/StormMac/Win32Posix/WifiNote.h"
 #include "Source/StormMac/Win32Posix/WifiSaves.h"
-#if D2_WIFI_STASH_STAND_IN
-#include "Source/StormMac/Win32Posix/Tests/WifiStash.h"
-#else
 #include "Source/StormMac/Win32Posix/StashFile.h"
-#endif
 
 namespace Made = SaveCheckMade;
 using namespace Win32Posix::Wifi;
@@ -36,7 +32,13 @@ namespace {
 std::string g_sRoot;  // of the phone that is played now
 std::shared_ptr<const Win32Posix::Check::ItemTables> g_pTables;
 constexpr int64_t kDay = 24 * 3600;
+uint32_t g_nTables = 0;  // the fingerprint of the made tables
 
+inline std::vector<Undelivered> ListUndelivered() {
+    std::vector<Undelivered> a;
+    CHECK(Win32Posix::Wifi::ListUndelivered(&a) == KeptState::All);
+    return a;
+}
 inline Bytes B(const std::string& s) { return Bytes(s.begin(), s.end()); }
 inline Print P(const Bytes& a) { return a.empty() ? Print{} : PrintOf(a.data(), a.size()); }
 
@@ -84,7 +86,7 @@ inline Bytes C(uint32_t nGold, const std::string& sName = "Bram", uint32_t nMade
 // nItems on page 1, and one on page 2 if nOther.
 inline Bytes S(int nItems, int nOther = 0, int nRunes = 0, uint32_t nGold = 0) {
     StashFile::Stash s;
-    s.nTables = 7;
+    s.nTables = g_nTables;
     s.nGold = nGold;
     const auto Add = [&](int nPage, int n) {
         Made::Item t = Made::At("ear ", 0, n % 10, n / 10);
@@ -308,6 +310,7 @@ inline void MakeWorld(const char* szName) {
     std::string sWhy;
     g_pTables = Win32Posix::Check::ItemTables::Load(Made::ReadFrom(s_aFiles), &sWhy);
     CHECK(g_pTables != nullptr);
+    g_nTables = g_pTables->StashSum();
     char szHere[PATH_MAX];
     g_sBase = std::string(getcwd(szHere, sizeof(szHere))) + "/" + szName + "-" + std::to_string(getpid());
     mkdir(g_sBase.c_str(), 0755);

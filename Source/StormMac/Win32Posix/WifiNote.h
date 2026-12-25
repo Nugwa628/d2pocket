@@ -5,7 +5,6 @@
 
 #include <array>
 #include <cstdint>
-#include <functional>
 #include <string>
 #include <vector>
 
@@ -64,9 +63,6 @@ int Write(Place* ptPlace, const Note& tNote);  // in place, so also on a full di
 OnDisk::State Load(const std::string& sPath, Note* ptNote, Place* ptPlace, int* pnError);  // what it gives also outlives a power cut
 
 // ---- the guest's rules ----
-
-// What one whole play message may change. fnCode gives an item's code by its number in the tables, all zero for none.
-Record Touched(const uint8_t* pMessage, size_t nSize, const std::function<Code(uint16_t)>& fnCode);
 
 // tCharacter, tStash: the files before it. A try that they show stays in the list, however long that is.
 void BeginTry(Note* ptNote, const Bundle& tBundle, const Found& tCharacter, const Found& tStash);

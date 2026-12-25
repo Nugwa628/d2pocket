@@ -1047,14 +1047,20 @@ Facts Report() {
     return tFacts;
 }
 
-std::vector<Undelivered> ListUndelivered() {
+KeptState ListUndelivered(std::vector<Undelivered>* pa, const std::string* psGame) {
     Here s;
-    return s->aUndelivered;
+    pa->clear();
+    for (const Undelivered& t : s->aUndelivered) {
+        if (!psGame || t.sGame == *psGame) {
+            pa->push_back(t);
+        }
+    }
+    return KeptState::All;
 }
-bool DeleteUndelivered(const std::array<uint8_t, 16>& aId) {
+bool DeleteUndelivered(const std::array<uint8_t, 16>& aId, const std::string& sGame) {
     Here s;
     for (auto it = s->aUndelivered.begin(); it != s->aUndelivered.end(); ++it) {
-        if (it->aId == aId) {
+        if (it->aId == aId && it->sGame == sGame) {
             Say("DeleteUndelivered %s", it->sCharacter.c_str());
             s->aUndelivered.erase(it);
             return true;
@@ -1063,5 +1069,7 @@ bool DeleteUndelivered(const std::array<uint8_t, 16>& aId) {
     return false;
 }
 Recovered FinishFrameFile(const std::string&, bool) { return Recovered::Nothing; }
+NotesState LookAtNotes(const std::string& sPatchSha, std::vector<NoteInfo>* paNotes) { return Notes(sPatchSha, paNotes); }
+void HookRecover() {}
 
 }  // namespace Win32Posix::Wifi

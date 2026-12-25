@@ -61,6 +61,8 @@ private:
 };
 
 // On the gate's worker thread; may wait for the disk.
+struct Loss;
+
 class GuestSaves {
 public:
     GuestSaves();
@@ -80,6 +82,9 @@ public:
     void KeepLonger(uint64_t nNote);   // as HostSaves::KeepLonger
     void AllConfirmed(uint32_t nUpTo);  // the note goes, unless a bundle above nUpTo was written here
     void End();
+    // How much less is in the last stash written here than in the one that came along (WifiStash.h: Words). Stays after End, until the
+    // next Begin or Open.
+    Loss LastLoss();
 
 private:
     struct Impl;
@@ -87,17 +92,29 @@ private:
 };
 
 // A save this phone keeps for a guest who hasn't confirmed it. Both read or change files, and need no running game.
+// From another process than the game's only while holding the StashFile::Lock of the game they are for, without one that of every game:
+// reading may write a "done" mark back by the file's name, and in the newer file of a game that still runs it would lose the newest pair.
 struct Undelivered {
     std::array<uint8_t, 16> aId{};
     std::string sCharacter;  // the guest's
     std::string sOwner;      // the host's, in whose game it was: "Bram, for Maira's guest"
     int64_t nSince = 0;  // seconds since 1970
+    std::string sGame;   // "" for Diablo II, else the mod's id
 };
-std::vector<Undelivered> ListUndelivered();
-bool DeleteUndelivered(const std::array<uint8_t, 16>& aId);  // false: it is still there, or there was none
+// Unreadable: some file, or the folder, can't be read now or is from a newer D2Pocket. Damaged: one never can. What could be read is in the list.
+enum class KeptState { All, Unreadable, Damaged };
+KeptState ListUndelivered(std::vector<Undelivered>* pa, const std::string* psGame = nullptr);  // null: every game's; else no other file is opened
+bool DeleteUndelivered(const std::array<uint8_t, 16>& aId, const std::string& sGame);  // false: it is still there, or that game has none
+
+// As Notes, for the file page's process: waits for the disk, reads afresh each time and keeps nothing in memory. The caller holds the
+// game's StashFile::Lock. Never NotYet.
+NotesState LookAtNotes(const std::string& sPatchSha, std::vector<NoteInfo>* paNotes);
+
+// Has StashFile::Recover finish the frame file as well. It is done while the program loads, before any thread; again does no harm.
+void HookRecover();
 
 enum class Recovered { Nothing, Finished, SetAside, NoSpace, TooNew };
-Recovered FinishFrameFile(const std::string& sSaveFolder, bool bHardcore);  // the hook at the end of StashFile::Recover
+Recovered FinishFrameFile(const std::string& sSaveFolder, bool bHardcore);  // what the hook does, by itself
 
 }  // namespace Win32Posix::Wifi
 

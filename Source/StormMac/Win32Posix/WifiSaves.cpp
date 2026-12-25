@@ -6,16 +6,6 @@
 
 #include "Source/StormMac/Win32Posix/WifiSaves.h"
 
-#if D2_WIFI_STASH_STAND_IN
-#include "Source/StormMac/Win32Posix/Tests/WifiStash.h"
-#define D2_WIFI_HAS_STASH 1
-#elif __has_include("Source/StormMac/Win32Posix/StashFile.h")
-#include "Source/StormMac/Win32Posix/StashFile.h"
-#define D2_WIFI_HAS_STASH 1
-#endif
-
-#if D2_WIFI_HAS_STASH
-
 #include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
@@ -38,15 +28,16 @@
 #include <thread>
 
 #include "Source/StormMac/Win32Posix/ModId.h"
+#include "Source/StormMac/Win32Posix/PhoneSetup.h"
 #include "Source/StormMac/Win32Posix/SaveCheck.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
 #include "Source/StormMac/Win32Posix/WifiDevice.h"
 #include "Source/StormMac/Win32Posix/WifiFrameFile.h"
 #include "Source/StormMac/Win32Posix/WifiNote.h"
+#include "Source/StormMac/Win32Posix/WifiStash.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 
 namespace Win32Posix::Wifi {
-
-static Recovered Finish(const std::string& sSaveFolder, bool bHardcore, int* pnError);  // FinishFrameFile, with the errno
 
 namespace {
 
@@ -152,8 +143,19 @@ bool IsItem(const StashFile::Item& t, void* pTables) {
     return Check::CheckItem(t.aBytes.data(), t.aBytes.size(), *(const Check::ItemTables*)pTables, &tFacts, &tFault) &&
            tFacts.nBytes == t.aBytes.size() && tFacts.nCode == nCode;
 }
-bool CheckStash(const Bytes& a, const std::string& sGame, Kind eKind, const Check::ItemTables& tTables) {
-    return a.size() <= kMostStash && StashFile::Check(a, sGame, eKind, IsItem, (void*)&tTables) == StashFile::State::Whole;
+bool IsCode(const StashFile::Code& tCode, void* pTables) {
+    uint32_t nCode;
+    memcpy(&nCode, tCode.data(), 4);
+    return ((const Check::ItemTables*)pTables)->Rows().FindItem(nCode) >= 0;
+}
+StashRules RulesOf(Kind eKind, const Check::ItemTables& tTables) {
+    return {ModId(), eKind, tTables.StashSum(), IsItem, IsCode, (void*)&tTables};
+}
+bool IsNoFault(const char* szFault) {
+    if (szFault) {
+        fprintf(stderr, "wifi: refused: %s\n", szFault);
+    }
+    return !szFault;
 }
 
 // ---- a character and its stash as they are on this phone ----
@@ -281,21 +283,6 @@ void KeepCopy(const Mine& t) {
     }
 }
 
-// Finishes what was under way for one kind: the stash's own save first, then the host's pair in the frame file.
-StashFile::Recovered RecoverAll(const StashFile::Lock& tLock, Kind eKind) {
-    StashFile::Recovered t = StashFile::Recover(tLock, eKind);
-    if (t.MayLoad()) {
-        int nError = 0;
-        const Recovered eFrame = Finish(tLock.Dir(), eKind == Kind::Hardcore, &nError);
-        if (eFrame == Recovered::TooNew || eFrame == Recovered::NoSpace) {
-            t.eAnswer = eFrame == Recovered::TooNew ? StashFile::Recovery::TooNew : StashFile::Recovery::NoSpace;
-            t.sName.clear();
-            t.nError = nError;
-        }
-    }
-    return t;
-}
-
 // Lock, finish what was under way, read, check, copy.
 bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peVerdict, std::string* psWhy) {
     const auto No = [&](Verdict e, const std::string& s) {
@@ -311,11 +298,17 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
     const std::string sFolder = InstallDir() + "/Save";
     pt->pLock = std::make_unique<StashFile::Lock>(sFolder, ModId());
     if (!pt->pLock->IsHeld()) {
-        return No(Verdict::Failed, pt->pLock->Error() == EWOULDBLOCK ? "Another program is using your characters." : strerror(pt->pLock->Error()));
+        return No(IsSpace(pt->pLock->Error()) ? Verdict::NoSpaceHere : Verdict::Failed,
+                  pt->pLock->Error() == EWOULDBLOCK ? "Another program is using your characters." : strerror(pt->pLock->Error()));
+    }
+    const PhoneSetup::RestoreFinish tRestore = PhoneSetup::FinishRestore(*pt->pLock);  // before Recover; SetAside is told by the setup
+    if (!tRestore.MayLoad()) {
+        return No(IsSpace(tRestore.nError) ? Verdict::NoSpaceHere : Verdict::Failed,
+                  tRestore.nError == ENOTSUP ? kUpdate : "The restore of your characters can't be finished now.");
     }
     StashFile::Recovered atRecovered[2];
     for (const Kind e : {Kind::Softcore, Kind::Hardcore}) {
-        atRecovered[(int)e] = RecoverAll(*pt->pLock, e);
+        atRecovered[(int)e] = StashFile::Recover(*pt->pLock, e);
     }
     Bytes aCharacter;
     int nError;
@@ -337,7 +330,7 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
         return No(Verdict::Failed, kUpdate);
     }
     if (!tRecovered.MayLoad()) {
-        return No(Verdict::NoSpaceHere, "The last save can't be finished now.");
+        return No(IsSpace(tRecovered.nError) ? Verdict::NoSpaceHere : Verdict::Failed, "The last save can't be finished now.");
     }
     if (const int nSyncError = OnDisk::SyncPair(pt->pLock->Dir(), pt->sName, pt->eKind == Kind::Hardcore)) {
         return No(Verdict::Failed, strerror(nSyncError));
@@ -358,11 +351,16 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
                 return No(Verdict::StashUnreadable, "");
             }
             break;
-        default:
-            return No(Verdict::StashUnreadable, "");
+        case StashFile::State::TooNew:
+            return No(Verdict::StashUnreadable, kUpdate);
+        case StashFile::State::Damaged:
+            return No(Verdict::StashUnreadable, "It is damaged.");
+        case StashFile::State::NotNow:
+            return No(Verdict::StashUnreadable, "It can't be read now.");
         }
-        if (!CheckStash(t.aStash, ModId(), pt->eKind, *pTables)) {
-            return No(Verdict::BadStash, "");
+        const char* szFault = FaultToBring(t.aStash, RulesOf(pt->eKind, *pTables));
+        if (!IsNoFault(szFault)) {
+            return No(Verdict::BadStash, szFault);
         }
         pt->tPrints.tStash = FoundOf(pt->tStash) ? *FoundOf(pt->tStash) : Print{};
     }
@@ -445,6 +443,30 @@ public:
         }
         return m_eList;
     }
+    // LookAtNotes.
+    static NotesState Look(const std::string& sPatchSha, std::vector<NoteInfo>* pa) {
+        pa->clear();
+        const std::string sFolder = Device::PrivateFolder();
+        const DiskGuard tGuard(OnDisk::OneAtATime());
+        int nError = 0;
+        const std::vector<std::string> as = sFolder.empty() ? std::vector<std::string>() : ListFolder(sFolder, &nError);
+        bool bAll = !nError;
+        for (const std::string& s : as) {
+            const std::string sPath = sFolder + "/" + s;
+            if (!BeginsWith(s, "WifiNote-") || !EndsWith(s, ".d2pnote")) {
+                continue;
+            }
+            One t;
+            const OnDisk::State e = NoteFile::Load(sPath, &t.tNote, &t.tPlace, &nError);
+            if (e != OnDisk::State::Whole) {
+                bAll = bAll && (e == OnDisk::State::Missing || (e == OnDisk::State::Damaged && IsTooOld(sPath)));
+            } else if (t.tNote.sPatchSha == sPatchSha && t.tNote.tAge.nAll < seconds(kKeptAtMost).count()) {
+                pa->push_back(InfoOf(t.tNote));
+            }
+        }
+        return bAll ? NotesState::Read : NotesState::Unreadable;
+    }
+
     // Any thread, never waits. It holds until the end of the app also when the note can't be written.
     void DontRemind(uint64_t nId) {
         const Guard tGuard(m_tList);
@@ -566,6 +588,10 @@ private:
         }
     }
 
+    static bool IsTooOld(const std::string& sPath) {  // a damaged one doesn't tell its age
+        struct stat tStat;
+        return lstat(sPath.c_str(), &tStat) == 0 && UnixTime() - tStat.st_mtime >= seconds(kKeptAtMost).count();
+    }
     static std::string BaseOf(const std::string& sNote) { return sNote.substr(0, sNote.rfind('.')) + ".d2pbase"; }
     static void Delete(const std::string& sNote) {
         // Gone for certain first: a base without a note is only rubbish, a note without its base can't be used.
@@ -627,7 +653,6 @@ private:
                 continue;
             }
             One t;
-            struct stat tStat;
             // One that is known isn't read again: after a write that failed the file says less.
             const auto itKnown = std::find_if(m_a.begin(), m_a.end(), [&](const auto& e) { return e.second.tPlace.sPath == sPath; });
             const bool bKnown = itKnown != m_a.end();
@@ -646,7 +671,7 @@ private:
                 } else {
                     aNow[t.tNote.nId] = std::move(t);
                 }
-            } else if (e == OnDisk::State::Damaged && lstat(sPath.c_str(), &tStat) == 0 && UnixTime() - tStat.st_mtime >= seconds(kKeptAtMost).count()) {
+            } else if (e == OnDisk::State::Damaged && IsTooOld(sPath)) {
                 Delete(sPath);  // nothing in it can be used
             } else if (e != OnDisk::State::Missing) {
                 bBad = true;
@@ -704,7 +729,7 @@ Daily& FrameDaily() {
     static Daily* s_p = new Daily;
     return *s_p;
 }
-std::vector<std::string> GamesIn(const std::string& sFolder) {  // that have a frame file
+std::vector<std::string> GamesIn(const std::string& sFolder, int* pnError = nullptr) {  // that have a frame file
     std::vector<std::string> as;
     int nError;
     for (const std::string& s : ListFolder(sFolder, &nError)) {
@@ -713,8 +738,12 @@ std::vector<std::string> GamesIn(const std::string& sFolder) {  // that have a f
             as.push_back(sGame);
         }
     }
+    if (pnError) {
+        *pnError = nError;
+    }
     return as;
 }
+bool IsGame(const std::string& s) { return s.empty() || PhoneSetup::IsModId(s); }  // it becomes a part of a file's name
 class Hosting;
 Hosting* g_pHosting = nullptr;  // under FrameMutex
 
@@ -729,6 +758,13 @@ NotesState Notes(const std::string& sPatchSha, std::vector<NoteInfo>* paNotes) {
     }
 }
 void DontRemind(uint64_t nNote) { Notebook::The().DontRemind(nNote); }
+NotesState LookAtNotes(const std::string& sPatchSha, std::vector<NoteInfo>* paNotes) {
+    try {
+        return Notebook::Look(sPatchSha, paNotes);
+    } catch (const std::bad_alloc&) {
+        return NotesState::Unreadable;
+    }
+}
 
 // ---- host ----
 
@@ -856,7 +892,7 @@ public:
         }
         *peVerdict = Verdict::BadStash;
         if (t.eStash == StashKind::Same ||
-            (t.eStash == StashKind::Whole && (!(tFacts.nStatus & kStatusExpansion) || !CheckStash(t.aStash, ModId(), m_tMine.eKind, *pTables)))) {
+            (t.eStash == StashKind::Whole && (!(tFacts.nStatus & kStatusExpansion) || !IsNoFault(FaultToBring(t.aStash, RulesOf(m_tMine.eKind, *pTables)))))) {
             return false;
         }
         *ptOwner = {tFacts.sName, tFacts.nClass, tFacts.nMade};
@@ -1079,7 +1115,7 @@ public:
         const Guard tGuard(m_t);
         for (const Kept& t : m_tFile.aKept) {
             if (!t.bOwn && !IsPlaying(t.tCollect.aId) && !IsGone(t)) {
-                pa->push_back({t.tCollect.aId, t.tOwner.sName, t.sHost, t.nSaved});
+                pa->push_back({t.tCollect.aId, t.tOwner.sName, t.sHost, t.nSaved, m_sGame});
             }
         }
     }
@@ -1836,6 +1872,7 @@ struct Playing {
     bool bOpen = false;
     uint64_t nNote = 0;
     Bytes aBase;  // the stash as it came along; empty: there was no file
+    Loss tLoss;   // of the last stash written
     Bundle tWaiting;
     bool bWaiting = false;
 
@@ -1850,7 +1887,7 @@ struct Playing {
 
     // The files now, with nothing under way. False: they can't be looked at.
     bool Look(Found* ptCharacter, Found* ptStash, int* pnError) {
-        const StashFile::Recovered t = RecoverAll(*tMine.pLock, tMine.eKind);
+        const StashFile::Recovered t = StashFile::Recover(*tMine.pLock, tMine.eKind);
         *pnError = t.nError;
         if (!t.MayLoad()) {
             return false;
@@ -1884,63 +1921,9 @@ struct Playing {
         if (t.eStash == StashKind::Same) {
             return tLast != Print{} && t.tStash == tLast;
         }
-        return t.eStash == StashKind::None || IsStashRight(tNote, t, *pTables);
+        return t.eStash == StashKind::None || (t.tStash == PrintOf(t.aStash.data(), t.aStash.size()) &&
+                                              IsNoFault(FaultBack(aBase, t.aStash, tNote.tRecord, RulesOf(tMine.eKind, *pTables))));
     }
-    bool IsStashRight(const Note& tNote, const Bundle& t, const Check::ItemTables& tTables) {
-        StashFile::Stash tOld, tNew;
-        if (t.tStash != PrintOf(t.aStash.data(), t.aStash.size()) || !CheckStash(t.aStash, ModId(), tMine.eKind, tTables) ||
-            StashFile::Parse(t.aStash, ModId(), tMine.eKind, &tNew) != StashFile::State::Whole) {
-            return false;
-        }
-        Bytes aOld = aBase;
-        if (aOld.empty()) {
-            tOld.nTables = tNew.nTables;
-            if (!StashFile::Build(tOld, ModId(), tMine.eKind, &aOld)) {
-                return false;
-            }
-        } else if (StashFile::Parse(aOld, ModId(), tMine.eKind, &tOld) != StashFile::State::Whole) {
-            return false;
-        }
-        if (tNote.tRecord.bEverything) {
-            return true;
-        }
-        StashFile::Opened tOpened;
-        std::copy(tNote.tRecord.abPages.begin(), tNote.tRecord.abPages.end(), tOpened.abPages.begin());
-        tOpened.aStacks = tNote.tRecord.aSingles;
-        tOpened.bGold = tNote.tRecord.bGold;
-        if (tNote.tRecord.bAllStacks) {
-            for (const auto* p : {&tOld.aStacks, &tNew.aStacks}) {
-                for (const StashFile::Stack& tStack : *p) {
-                    tOpened.aStacks.push_back(tStack.tCode);
-                }
-            }
-        }
-        return StashFile::SameExcept(aOld, t.aStash, ModId(), tMine.eKind, tOpened);
-    }
-    bool IsMuchGone(const Bytes& aNew) const {
-        StashFile::Stash tOld, tNew;
-        if (aBase.empty() || StashFile::Parse(aBase, ModId(), tMine.eKind, &tOld) != StashFile::State::Whole ||
-            StashFile::Parse(aNew, ModId(), tMine.eKind, &tNew) != StashFile::State::Whole) {
-            return false;
-        }
-        const auto Items = [](const StashFile::Stash& t) {
-            size_t n = 0;
-            for (const auto& a : t.aPages) {
-                n += a.size();
-            }
-            return n;
-        };
-        const auto Stacked = [](const StashFile::Stash& t) {
-            size_t n = 0;
-            for (const StashFile::Stack& tStack : t.aStacks) {
-                n += tStack.nCount;
-            }
-            return n;
-        };
-        const auto Lost = [](size_t nOld, size_t nNew) { return nOld > nNew && (nOld - nNew) * 100 > nOld * kMuchGonePercent; };
-        return Lost(Items(tOld), Items(tNew)) || Lost(tOld.aStacks.size(), tNew.aStacks.size()) || Lost(Stacked(tOld), Stacked(tNew));
-    }
-
     // Note, WritePair, note. tStashNow: the file's.
     SaveState Write(const Bundle& t, const Check::SaveFacts& tFacts, const Found& tCharacterNow, const Found& tStashNow) {
         Notebook& tBook = Notebook::The();
@@ -1957,8 +1940,11 @@ struct Playing {
             SayFailed(tWritten.nError, "guest");
             return WhyNot(tWritten);
         }
-        if (bWhole && IsMuchGone(t.aStash)) {
-            KeepCopy(tMine);
+        if (bWhole) {
+            tLoss = LossOf(aBase, t.aStash, ModId(), tMine.eKind);
+            if (tLoss.eWhat != Loss::Nothing) {
+                KeepCopy(tMine);
+            }
         }
         // If this fails, the note on the disk still says what was being written, and the next start sees that it lies there. But here it
         // counts at once: the next bundle may say Same about this stash.
@@ -2000,13 +1986,19 @@ struct Playing {
 struct GuestSaves::Impl {
     std::mutex t;
     std::unique_ptr<Playing> p;
+    Loss tLast;  // of a game that has ended
+
+    void Reset() {
+        p.reset();
+        tLast = {};
+    }
 };
 GuestSaves::GuestSaves() : m_p(std::make_unique<Impl>()) {}
 GuestSaves::~GuestSaves() = default;
 
 bool GuestSaves::Begin(const std::string& sCharacter, bool bStash, Bundle* ptZero, Verdict* peVerdict, std::string* psWhy) {
     const Guard tGuard(m_p->t);
-    m_p->p.reset();
+    m_p->Reset();
     *peVerdict = Verdict::Failed;
     const bool bDone = Tries([&] {
         auto p = std::make_unique<Playing>();
@@ -2074,7 +2066,7 @@ bool Playing::BeforeSending(const uint8_t* pMessage, size_t nSize) {
         }
         return tCode;
     };
-    const NoteFile::Record tTouched = NoteFile::Touched(pMessage, nSize, CodeOf);
+    const NoteFile::Record tTouched = MayChange(pMessage, nSize, CodeOf);
     return !NoteFile::Add(&tNote.tRecord, tTouched) ||
            Notebook::The().Change(nNote, [&](Note* pt) { (void)NoteFile::Add(&pt->tRecord, tTouched); }) == 0;
 }
@@ -2130,7 +2122,8 @@ static std::unique_ptr<Playing> OpenNote(uint64_t nNote, Secret* ptCollect, uint
     p->tMine.pLock = std::make_unique<StashFile::Lock>(InstallDir() + "/Save", ModId());
     Found tCharacter, tStash;
     int nError = 0;
-    if (!p->tMine.pLock->IsHeld() || !p->Look(&tCharacter, &tStash, &nError) || !tCharacter || (tNote.bStash && !tStash) ||
+    if (!p->tMine.pLock->IsHeld() || !PhoneSetup::FinishRestore(*p->tMine.pLock).MayLoad() || !p->Look(&tCharacter, &tStash, &nError) ||
+        !tCharacter || (tNote.bStash && !tStash) ||
         (tNote.bStash && Notebook::The().ReadBase(nNote, &p->aBase) != OnDisk::State::Whole)) {
         return nullptr;
     }
@@ -2148,7 +2141,7 @@ static std::unique_ptr<Playing> OpenNote(uint64_t nNote, Secret* ptCollect, uint
 }
 bool GuestSaves::Open(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print* ptCharacter, Print* ptStash) {
     const Guard tGuard(m_p->t);
-    m_p->p.reset();
+    m_p->Reset();
     (void)Tries([&] { m_p->p = OpenNote(nNote, ptCollect, pnWritten, ptCharacter, ptStash); });
     return m_p->p != nullptr;
 }
@@ -2240,71 +2233,93 @@ void Playing::AllConfirmed(uint32_t nUpTo) {
 }
 void GuestSaves::End() {
     const Guard tGuard(m_p->t);
-    m_p->p.reset();
+    if (m_p->p) {
+        m_p->tLast = m_p->p->tLoss;
+        m_p->p.reset();
+    }
+}
+Loss GuestSaves::LastLoss() {
+    const Guard tGuard(m_p->t);
+    return m_p->p ? m_p->p->tLoss : m_p->tLast;
 }
 
 // ---- the file page, and the next start ----
 
-static std::vector<Undelivered> ListAll() {
-    std::vector<Undelivered> a;
+static KeptState ListOf(std::vector<Undelivered>* pa, const std::string* psGame) {
+    KeptState eAll = KeptState::All;
     const std::string sFolder = Device::PrivateFolder();
     const Guard tFile(FrameMutex());
-    if (g_pHosting) {
-        g_pHosting->ListInto(&a);
+    if (g_pHosting && (!psGame || *psGame == g_pHosting->Game())) {
+        g_pHosting->ListInto(pa);
     }
-    for (const std::string& sGame : GamesIn(sFolder)) {
+    int nError = psGame && !IsGame(*psGame) ? EINVAL : 0;
+    for (const std::string& sGame : nError ? std::vector<std::string>() : psGame ? std::vector<std::string>{*psGame} : GamesIn(sFolder, &nError)) {
         if (g_pHosting && sGame == g_pHosting->Game()) {
             continue;  // and no waiting for its writes
         }
         const DiskGuard tDisk(OnDisk::OneAtATime());
-        for (const Kept& t : FrameFile::Load(FrameFile::PathOf(sFolder, sGame), sGame).tFrame.aKept) {
+        const FrameFile::Loaded tLoaded = FrameFile::Load(FrameFile::PathOf(sFolder, sGame), sGame);
+        switch (tLoaded.eState) {
+        case OnDisk::State::Whole:
+        case OnDisk::State::Missing:
+            break;
+        case OnDisk::State::Damaged:
+            eAll = eAll == KeptState::All ? KeptState::Damaged : eAll;
+            break;
+        case OnDisk::State::TooNew:
+        case OnDisk::State::NotNow:
+            eAll = KeptState::Unreadable;
+            break;
+        }
+        for (const Kept& t : tLoaded.tFrame.aKept) {
             if (!t.bOwn && !OnDisk::IsOver(t.tAge)) {
-                a.push_back({t.tCollect.aId, t.tOwner.sName, t.sHost, t.nSaved});
+                pa->push_back({t.tCollect.aId, t.tOwner.sName, t.sHost, t.nSaved, sGame});
             }
         }
     }
-    return a;
+    return nError ? KeptState::Unreadable : eAll;
+}
+KeptState ListUndelivered(std::vector<Undelivered>* pa, const std::string* psGame) {
+    pa->clear();
+    return OrIfNoMemory(KeptState::Unreadable, [&] { return ListOf(pa, psGame); });
 }
 
-std::vector<Undelivered> ListUndelivered() { return OrIfNoMemory(std::vector<Undelivered>(), ListAll); }
-
-static bool DeleteOne(const Id& aId) {
+static bool DeleteOne(const Id& aId, const std::string& sGame) {
     const std::string sFolder = Device::PrivateFolder();
     std::shared_ptr<Hosting> pHosting;
     {
         const Guard tFile(FrameMutex());
-        pHosting = g_pHosting ? g_pHosting->weak_from_this().lock() : nullptr;
+        pHosting = g_pHosting && g_pHosting->Game() == sGame ? g_pHosting->weak_from_this().lock() : nullptr;
     }
     if (pHosting && pHosting->Delete(aId)) {  // this waits, so without FrameMutex: the list and the end of the game don't
         return true;
     }
     const Guard tFile(FrameMutex());
-    for (const std::string& sGame : GamesIn(sFolder)) {
-        if (g_pHosting && sGame == g_pHosting->Game()) {
-            continue;  // and no waiting for its writes
-        }
-        const DiskGuard tDisk(OnDisk::OneAtATime());
-        const std::string sPath = FrameFile::PathOf(sFolder, sGame);
-        FrameFile::Loaded t = FrameFile::Load(sPath, sGame);
-        const auto it = std::find_if(t.tFrame.aKept.begin(), t.tFrame.aKept.end(), [&](const Kept& e) { return !e.bOwn && e.tCollect.aId == aId; });
-        if (t.eState == OnDisk::State::Whole && it != t.tFrame.aKept.end()) {
-            t.tFrame.aKept.erase(it);
-            bool bMayBeThere;
-            return SaveFrame(sPath, sGame, t.tFrame, &bMayBeThere) == 0;
-        }
+    if (!IsGame(sGame) || (g_pHosting && g_pHosting->Game() == sGame)) {
+        return false;
     }
-    return false;
+    const DiskGuard tDisk(OnDisk::OneAtATime());
+    const std::string sPath = FrameFile::PathOf(sFolder, sGame);
+    FrameFile::Loaded t = FrameFile::Load(sPath, sGame);
+    const auto it = std::find_if(t.tFrame.aKept.begin(), t.tFrame.aKept.end(), [&](const Kept& e) { return !e.bOwn && e.tCollect.aId == aId; });
+    if (t.eState != OnDisk::State::Whole || it == t.tFrame.aKept.end()) {
+        return false;
+    }
+    t.tFrame.aKept.erase(it);
+    bool bMayBeThere;
+    return SaveFrame(sPath, sGame, t.tFrame, &bMayBeThere) == 0;
 }
-bool DeleteUndelivered(const std::array<uint8_t, 16>& aId) {
-    return OrIfNoMemory(false, [&] { return DeleteOne(aId); });
+bool DeleteUndelivered(const std::array<uint8_t, 16>& aId, const std::string& sGame) {
+    return OrIfNoMemory(false, [&] { return DeleteOne(aId, sGame); });
 }
 
-static Recovered Finish(const std::string& sSaveFolder, bool bHardcore, int* pnError) {
+// The host's pair in the frame file. *psName: whose, once it is known.
+static Recovered Finish(const StashFile::Lock& tLock, bool bHardcore, int* pnError, std::string* psName) {
     const auto NotNow = [&](int nError) {
         *pnError = nError ? nError : EIO;
         return Recovered::NoSpace;
     };
-    const std::string sFolder = Device::PrivateFolder(), sGame = GameOf(sSaveFolder);
+    const std::string sFolder = Device::PrivateFolder(), sGame = GameOf(tLock.Dir());
     const Guard tHosting(FrameMutex());
     if (sFolder.empty() || (g_pHosting && g_pHosting->Game() == sGame)) {
         return Recovered::Nothing;  // a hosting finishes its own
@@ -2342,11 +2357,10 @@ static Recovered Finish(const std::string& sSaveFolder, bool bHardcore, int* pnE
     if (it == t.tFrame.aKept.end()) {
         return Recovered::Nothing;
     }
-    const StashFile::Lock tLock(sSaveFolder, sGame);
     if (!tLock.IsHeld()) {
         return NotNow(tLock.Error());
     }
-    const std::string& sName = it->tOwner.sName;
+    const std::string& sName = *psName = it->tOwner.sName;
     if ((*pnError = OnDisk::SyncPair(tLock.Dir(), sName, bHardcore)) != 0) {
         return NotNow(*pnError);
     }
@@ -2373,92 +2387,49 @@ static Recovered Finish(const std::string& sSaveFolder, bool bHardcore, int* pnE
     }
     return NotNow(EIO);
 }
-Recovered FinishFrameFile(const std::string& sSaveFolder, bool bHardcore) {
-    int nError = 0;
+static Recovered FinishOrLater(const StashFile::Lock& tLock, bool bHardcore, int* pnError, std::string* psName) {
     try {
-        return Finish(sSaveFolder, bHardcore, &nError);
+        return Finish(tLock, bHardcore, pnError, psName);
     } catch (const std::bad_alloc&) {
+        *pnError = ENOMEM;
         return Recovered::NoSpace;
     }
 }
+Recovered FinishFrameFile(const std::string& sSaveFolder, bool bHardcore) {
+    int nError = 0;
+    std::string sName;
+    const StashFile::Lock tLock(sSaveFolder, GameOf(sSaveFolder));
+    return FinishOrLater(tLock, bHardcore, &nError, &sName);
+}
+
+void HookRecover() {
+    StashFile::SetRecoverHook([](const StashFile::Lock& tLock, Kind eKind, const StashFile::Recovered& tAnswer) {
+        StashFile::HookAnswer t;
+        if (!tAnswer.MayLoad()) {
+            return t;  // the stash's own pending file has the newer pair, and it goes first
+        }
+        switch (FinishOrLater(tLock, eKind == Kind::Hardcore, &t.nError, &t.sName)) {
+        case Recovered::Nothing:
+            break;
+        case Recovered::Finished:
+            t.eAnswer = StashFile::Recovery::Finished;
+            break;
+        case Recovered::SetAside:
+            t.eAnswer = StashFile::Recovery::SetAside;
+            break;
+        case Recovered::NoSpace:
+            t.eAnswer = StashFile::Recovery::NoSpace;
+            break;
+        case Recovered::TooNew:
+            t.eAnswer = StashFile::Recovery::TooNew;
+            break;
+        }
+        return t;
+    });
+}
+// Else a program that forgets the call would load the older pair without a word. StashFile's own pointer is there before this runs.
+static const bool g_bHooked = (HookRecover(), true);
 
 }  // namespace Win32Posix::Wifi
-
-#else  // the stash isn't in this tree yet
-
-namespace Win32Posix::Wifi {
-
-namespace {
-
-constexpr const char* kNotYet = "Wi-Fi play isn't built in yet.";
-
-bool Refuse(Verdict* peVerdict, std::string* psWhy) {
-    *peVerdict = Verdict::Failed;
-    *psWhy = kNotYet;
-    return false;
-}
-
-Collected NotCollected() {
-    Collected tCollected;
-    tCollected.sWhy = kNotYet;
-    return tCollected;
-}
-
-}  // namespace
-
-NotesState Notes(const std::string&, std::vector<NoteInfo>* paNotes) {  // nothing writes notes yet, so there are none
-    paNotes->clear();
-    return NotesState::Read;
-}
-void DontRemind(uint64_t) {}
-
-struct HostSaves::Impl {};
-HostSaves::HostSaves() = default;
-HostSaves::~HostSaves() = default;
-
-bool HostSaves::Begin(uint64_t, const std::string&, bool, Bundle*, Verdict* peVerdict, std::string* psWhy) { return Refuse(peVerdict, psWhy); }
-bool HostSaves::Check(const Bundle&, Owner*, Verdict* peVerdict) { *peVerdict = Verdict::Failed; return false; }
-bool HostSaves::Joined(int, const Owner&, const Bundle&, const Secret&) { return false; }
-uint32_t HostSaves::Frame(std::vector<Taken>) { return 0; }
-void HostSaves::Leaves(int) {}
-Packed HostSaves::ToSend(int) { return {}; }
-void HostSaves::Confirmed(int, uint32_t) {}
-void HostSaves::Failed(int, uint32_t, SaveState) {}
-SaveInfo HostSaves::StateOf(int) { return {}; }
-bool HostSaves::IsFull() { return false; }
-bool HostSaves::AllConfirmed(int) { return false; }
-bool HostSaves::FindKey(const std::array<uint8_t, 16>&, std::array<uint8_t, 32>*) { return false; }
-Keeps HostSaves::Kept(const std::array<uint8_t, 16>&, uint32_t, Packed* ptPacked) {  // nobody has looked: the note stays
-    *ptPacked = {};
-    return Keeps::Later;
-}
-void HostSaves::KeptDone(const std::array<uint8_t, 16>&, uint32_t, bool) {}
-bool HostSaves::HasNewer(const Owner&) { return true; }  // nobody has looked, so nobody may join over it
-void HostSaves::KeepLonger() {}
-void HostSaves::End() {}
-
-struct GuestSaves::Impl {};
-GuestSaves::GuestSaves() = default;
-GuestSaves::~GuestSaves() = default;
-
-bool GuestSaves::Begin(const std::string&, bool, Bundle*, Verdict* peVerdict, std::string* psWhy) { return Refuse(peVerdict, psWhy); }
-bool GuestSaves::MakeNote(const Game&, uint64_t, uint32_t, const Secret&) { return false; }
-bool GuestSaves::BeforeSending(const uint8_t*, size_t) { return false; }
-SaveState GuestSaves::Arrived(const Bundle&) { return SaveState::WriteFailed; }
-bool GuestSaves::Open(uint64_t, Secret*, uint32_t*, Print*, Print*) { return false; }
-Collected GuestSaves::Weigh(const Bundle&, uint64_t) { return NotCollected(); }
-Collected GuestSaves::Decide(Choice) { return NotCollected(); }
-void GuestSaves::KeepLonger(uint64_t) {}
-void GuestSaves::AllConfirmed(uint32_t) {}
-void GuestSaves::End() {}
-
-std::vector<Undelivered> ListUndelivered() { return {}; }  // true today: nothing is kept yet
-bool DeleteUndelivered(const std::array<uint8_t, 16>&) { return false; }
-
-Recovered FinishFrameFile(const std::string&, bool) { return Recovered::Nothing; }  // true today: nothing writes a frame file yet
-
-}  // namespace Win32Posix::Wifi
-
-#endif
 
 #endif

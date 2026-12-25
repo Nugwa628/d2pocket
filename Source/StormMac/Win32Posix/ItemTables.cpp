@@ -520,6 +520,26 @@ int TableRows::Together(uint32_t nStat) {
 ItemTables::ItemTables() : m_pRows(new TableRows()) {}
 ItemTables::~ItemTables() = default;
 
+uint32_t ItemTables::StashSum() const {
+    uint32_t nHash = 2166136261u;
+    const auto Add = [&nHash](uint32_t n) {
+        for (int i = 0; i < 4; i++, n >>= 8) {
+            nHash = (nHash ^ (n & 0xff)) * 16777619u;
+        }
+    };
+    for (const ItemRow& t : m_pRows->aItems) {
+        Add(t.nCode);
+        Add(t.bCompact);
+    }
+    for (const StatRow& t : m_pRows->aStats) {
+        Add(t.nSaveBits);
+        Add((uint32_t)t.nSaveAdd);
+        Add((uint32_t)t.nSaveParamBits);
+        Add(t.nEncode);
+    }
+    return nHash;
+}
+
 std::shared_ptr<const ItemTables> ItemTables::Load(const ReadFile& fnRead, std::string* psWhy) {
     try {
         std::shared_ptr<ItemTables> pTables(new ItemTables());

@@ -85,6 +85,8 @@ public:
 
     // The same on two phones only when every table file is the same.
     const std::array<uint8_t, 32>& DataSum() const { return m_aSum; }
+    // The same number as SharedStash::TablesNow, which has the game's tables only while a game runs.
+    uint32_t StashSum() const;
     const TableRows& Rows() const { return *m_pRows; }
 
 private:

@@ -276,58 +276,21 @@ void TestNewStart(bool bFails) {
     Disk::Remove(sSeen);
 }
 
-// ---- which command may change what (7.4, and the stash's own table) ----
+// ---- the record ----
 
-Record Of(uint32_t nCommand, uint32_t nBits, size_t nSize = 7, uint8_t nId = 0x4F) {
-    const uint8_t a[8] = {nId, (uint8_t)nCommand, (uint8_t)(nCommand >> 8), (uint8_t)(nBits >> 16), (uint8_t)(nBits >> 24), (uint8_t)nBits, (uint8_t)(nBits >> 8), 0};
-    return Touched(a, nSize, [](uint16_t n) { return n == 612 ? Code{'r', '0', '3', ' '} : Code{}; });
-}
-std::string Name(const Record& t) {
-    std::string s;
-    for (size_t i = 0; i < t.abPages.size(); i++) {
-        s += t.abPages[i] ? "page" + std::to_string(i) + " " : "";
-    }
-    s += t.bAllStacks ? "stacks " : "";
-    for (const Code& tCode : t.aSingles) {
-        s += std::string(tCode.data(), 3) + " ";
-    }
-    return s + (t.bGold ? "gold " : "") + (t.bEverything ? "everything " : "");
-}
-
-void TestCommands() {
-    for (uint32_t n = 0; n < 5; n++) {
-        CHECK(Name(Of(0x100, 1 | n << 8)) == "page" + std::to_string(n) + " ");
-    }
-    CHECK(Name(Of(0x100, 0)) == "");  // Personal
-    for (uint32_t nTab = 2; nTab < 7; nTab++) {
-        CHECK(Name(Of(0x100, nTab)) == "stacks ");
-        CHECK(Name(Of(0x100, nTab | 0x100)) == "everything ");
-    }
-    CHECK(Name(Of(0x100, 1 | 5 << 8)) == "everything " && Name(Of(0x100, 7)) == "everything " && Name(Of(0x100, 0x10001)) == "everything ");
-    CHECK(Name(Of(0x101, 0x12345678)) == "stacks ");
-    CHECK(Name(Of(0x102, 612 | 3 << 16 | 1 << 24)) == "r03 ");
-    CHECK(Name(Of(0x102, 613 | 3 << 16)) == "stacks ");  // an item the tables don't have
-    CHECK(Name(Of(0x103, 0)) == "stacks ");
-    CHECK(Name(Of(0x104, 0)) == "stacks ");
-    CHECK(Name(Of(0x105, 5000)) == "gold ");
-    CHECK(Name(Of(0x106, 5000)) == "gold ");
-    for (uint32_t n = 0x107; n <= 0xFFFF; n++) {
-        CHECK(Of(n, 0).bEverything);  // not in the table
-    }
-    for (uint32_t n = 0; n < 0x100; n++) {
-        CHECK(Of(n, 0xFFFFFFFF).IsEmpty());                       // the original's buttons
-        CHECK(n == 0x4F || Of(0x104, 0, 7, (uint8_t)n).IsEmpty());  // all other messages
-    }
-    CHECK(Of(0x100, 0, 6).bEverything && Of(0x100, 0, 8).bEverything && Of(0x100, 0, 1).bEverything);
-    CHECK(Touched(nullptr, 0, nullptr).IsEmpty());
-
+void TestAdd() {
+    Record tPage, tCode, tAll, tGold, tEverything;
+    tPage.abPages[2] = true;
+    tCode.aSingles = {{'r', '0', '3', ' '}};
+    tAll.bAllStacks = tGold.bGold = tEverything.bEverything = true;
     Record t;
     CHECK(t.IsEmpty() && !Add(&t, Record()));
-    CHECK(Add(&t, Of(0x100, 1 | 2 << 8)) && !Add(&t, Of(0x100, 1 | 2 << 8)) && Add(&t, Of(0x100, 1 | 3 << 8)));
-    CHECK(Add(&t, Of(0x102, 612)) && !Add(&t, Of(0x102, 612)) && Add(&t, Of(0x105, 1)));
-    CHECK(Name(t) == "page2 page3 r03 gold ");
-    CHECK(Add(&t, Of(0x103, 0)) && !Add(&t, Of(0x102, 612)) && !Add(&t, Of(0x101, 1)));
-    CHECK(Add(&t, Of(0x7777, 0)) && Name(t) == "page2 page3 stacks r03 gold everything ");
+    for (const Record& tOne : {tPage, tCode, tGold, tAll, tEverything}) {
+        CHECK(!tOne.IsEmpty() && Add(&t, tOne) && !Add(&t, tOne));
+    }
+    CHECK(t.abPages[2] && !t.abPages[1] && t.aSingles == tCode.aSingles && t.bGold && t.bAllStacks && t.bEverything);
+    Record tKnown = tAll;
+    CHECK(!Add(&tKnown, tCode));  // among all of them
     Record tMany;
     for (size_t i = 0; i <= kMostSingles; i++) {
         Record tOne;
@@ -509,7 +472,7 @@ int main(int nArgs, char** aszArgs) {
     Disk::Begin("wifi-note-test", {});
     if (Is("1")) {
         TestBytes();
-        TestCommands();
+        TestAdd();
         TestWeigh();
         TestSettle();
         TestOneAtATime();

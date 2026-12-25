@@ -429,20 +429,23 @@ void TestCalls(int nFirst, int nEvery) {
                 case 5:
                     CHECK(Begin(&tHost));
                     KeepOne();
-                    Fine([&] { return ListUndelivered().size() == 1; });
+                    Fine([&] {  // a list that isn't whole says so
+                        std::vector<Undelivered> a;
+                        return ListUndelivered(&a) == KeptState::All && (CHECK(a.size() == 1), true);
+                    });
                     break;
                 case 6:
                     CHECK(Begin(&tHost));
                     KeepOne();
-                    (void)WithNone([&] { return DeleteUndelivered(tSecret.aId); });
-                    CHECK(ListUndelivered().empty() || DeleteUndelivered(tSecret.aId));
+                    (void)WithNone([&] { return DeleteUndelivered(tSecret.aId, ""); });
+                    CHECK(ListUndelivered().empty() || DeleteUndelivered(tSecret.aId, ""));
                     break;
                 case 7:
                     CHECK(Begin(&tHost));
                     KeepOne();
                     tHost.End();
-                    (void)WithNone([&] { return DeleteUndelivered(tSecret.aId); });
-                    CHECK(ListUndelivered().empty() || DeleteUndelivered(tSecret.aId));
+                    (void)WithNone([&] { return DeleteUndelivered(tSecret.aId, ""); });
+                    CHECK(ListUndelivered().empty() || DeleteUndelivered(tSecret.aId, ""));
                     break;
                 case 8:
                     Fine([&] { return tGuest.Begin(sBram, true, &tOwn, &e, &sWhy) || (CHECK(e != Verdict::Welcome && e != Verdict::Silent), false); });

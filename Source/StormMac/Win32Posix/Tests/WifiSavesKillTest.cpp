@@ -20,11 +20,7 @@
 #include "Source/StormMac/Win32Posix/WifiBundle.h"
 #include "Source/StormMac/Win32Posix/WifiDevice.h"
 #include "Source/StormMac/Win32Posix/WifiSaves.h"
-#if D2_WIFI_STASH_STAND_IN
-#include "Source/StormMac/Win32Posix/Tests/WifiStash.h"
-#else
 #include "Source/StormMac/Win32Posix/StashFile.h"
-#endif
 
 namespace Made = SaveCheckMade;
 using namespace Win32Posix::Wifi;
@@ -98,7 +94,7 @@ Bytes CharacterOf(const World& t, int p, uint32_t nFrame) {
 }
 Bytes StashOf(const World& t, int p) {
     StashFile::Stash s;
-    s.nTables = 7;
+    s.nTables = g_pTables->StashSum();
     for (int i = 0; i < kItems; i++) {
         if (t.aItems[i].nPlayer == p && t.aItems[i].nPage >= 0) {
             s.aPages[(size_t)t.aItems[i].nPage].push_back({{'e', 'a', 'r', ' '}, 1, 1, (uint8_t)(i % 10), (uint8_t)(i / 10), ItemOf(i).Write()});

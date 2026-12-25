@@ -181,6 +181,7 @@ enum class Recovery : uint8_t {
 struct HookAnswer {
     Recovery eAnswer = Recovery::Nothing;
     int nError = 0;
+    std::string sName;  // whose save it was, for SetAside
 };
 struct Recovered {
     Recovery eAnswer = Recovery::Nothing;

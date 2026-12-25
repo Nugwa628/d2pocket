@@ -240,65 +240,6 @@ bool Add(Record* pt, const Record& tMore) {
     return bNew;
 }
 
-namespace {
-
-// The stash's commands (StashWire.h), until that header is in this tree.
-enum Command : uint32_t { kOpenTab = 0x100, kMoveItem, kTakeStack, kPutOnStack, kStoreAll, kGoldIn, kGoldOut };
-constexpr uint32_t kTabPersonal = 0, kTabShared = 1, kTabCount = 7;
-
-}  // namespace
-
-Record Touched(const uint8_t* p, size_t nSize, const std::function<Code(uint16_t)>& fnCode) {
-    constexpr uint8_t kClickButton = 0x4F;
-    Record t;
-    if (!nSize || p[0] != kClickButton) {
-        return t;  // of the others, 0x18, 0x19, 0x1F, 0x21 and 0x27 reach the open page, which is in the record since its kOpenTab
-    }
-    if (nSize != 7) {
-        t.bEverything = true;
-        return t;
-    }
-    ByteReader r(p + 1, nSize - 1);
-    const uint32_t nCommand = r.U16(), nHigh = r.U16(), nBits = nHigh << 16 | r.U16();
-    if (nCommand < kOpenTab) {
-        return t;  // the original's own buttons
-    }
-    switch (nCommand) {
-    case kOpenTab: {
-        const uint32_t nTab = nBits & 0xFF, nPage = nBits >> 8;
-        if (nTab == kTabShared && nPage < t.abPages.size()) {
-            t.abPages[nPage] = true;
-        } else if (nTab >= kTabCount || nPage) {
-            t.bEverything = true;
-        } else {
-            t.bAllStacks = nTab != kTabPersonal;
-        }
-        break;
-    }
-    case kTakeStack: {
-        const Code tCode = fnCode((uint16_t)nBits);
-        if (tCode == Code{}) {
-            t.bAllStacks = true;
-        } else {
-            t.aSingles.push_back(tCode);
-        }
-        break;
-    }
-    case kMoveItem:  // an item that stacks goes to its stack from any tab, and the command doesn't say which it is
-    case kPutOnStack:
-    case kStoreAll:
-        t.bAllStacks = true;
-        break;
-    case kGoldIn:
-    case kGoldOut:
-        t.bGold = true;
-        break;
-    default:
-        t.bEverything = true;
-    }
-    return t;
-}
-
 // ---- pairs ----
 
 namespace {
