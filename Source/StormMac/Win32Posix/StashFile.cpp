@@ -272,9 +272,44 @@ Fingerprint PrintOf(const Loaded& t) {
     return tPrint;
 }
 
-// A file system that can't sync a file or folder at all can't fail the work for it.
-int RealSyncError(int nError) {
-    return nError == EINVAL || nError == ENOTSUP || nError == EOPNOTSUPP || nError == ENOSYS ? 0 : nError;
+// Of a folder. Only a failing or full disk and a passing shortage count: with anything else the file system can't sync a folder,
+// not now and not later, and that must not keep a player from saving or loading for good.
+int RealFolderError(int nError) {
+    switch (nError) {
+    case EIO:
+    case ENOSPC:
+    case EDQUOT:
+    case EMFILE:
+    case ENFILE:
+    case ENOMEM:
+        return nError;
+    default:
+        return 0;
+    }
+}
+
+int SyncOnce(const std::string& sPath, int nFlags) {
+    const int nFd = open(sPath.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | nFlags);
+    if (nFd < 0) {
+        return errno;
+    }
+    const int nError = fsync(nFd) != 0 ? errno : 0;
+    close(nFd);
+    return nError;
+}
+int SyncFile(const std::string& sPath) {
+    int nError;
+    do {
+        nError = SyncOnce(sPath, 0);
+    } while (nError == EINTR);
+    return nError;
+}
+int SyncFolder(const std::string& sPath) {
+    int nError;
+    do {
+        nError = SyncOnce(sPath, O_DIRECTORY);
+    } while (nError == EINTR);
+    return RealFolderError(nError);
 }
 
 // 0, or the errno. *pbPlaced: the new file is there, also when only its folder could not be synced.
@@ -282,20 +317,13 @@ int Replace(const std::string& sPath, const Bytes& a, bool* pbPlaced = nullptr) 
     int nFolderError = 0;
     errno = 0;
     const bool bPlaced = Win32Posix_ReplaceSaveSynced(sPath.c_str(), a.data(), a.size(), &nFolderError) != FALSE;
-    const int nError = bPlaced ? RealSyncError(nFolderError) : errno ? errno : EIO;
+    int nError = errno ? errno : EIO;
+    if (bPlaced) {
+        nError = nFolderError == EINTR ? SyncFolder(sPath.substr(0, sPath.rfind('/') + 1)) : RealFolderError(nFolderError);
+    }
     if (pbPlaced) {
         *pbPlaced = bPlaced;
     }
-    return nError;
-}
-
-int Sync(const std::string& sPath) {
-    const int nFd = open(sPath.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (nFd < 0) {
-        return errno;
-    }
-    const int nError = fsync(nFd) != 0 ? RealSyncError(errno) : 0;
-    close(nFd);
     return nError;
 }
 
@@ -304,7 +332,7 @@ int Delete(const Lock& tLock, const std::string& sPath) {
     if (unlink(sPath.c_str()) != 0) {
         return errno == ENOENT ? 0 : errno;
     }
-    (void)Sync(tLock.Dir());  // after a power loss it may be back, which the table knows
+    (void)SyncFolder(tLock.Dir());  // after a power loss it may be back, which the table knows
     return 0;
 }
 
@@ -519,7 +547,7 @@ Recovered PutAside(const Lock& tLock, Kind eKind, const std::string& sName) {
     if (rename(PathOf(tLock, PendingName(eKind)).c_str(), PathOf(tLock, sFile).c_str()) != 0) {
         return NotNow(errno, "");  // without a name, so that no later save of this character replaces it
     }
-    (void)Sync(tLock.Dir());
+    (void)SyncFolder(tLock.Dir());
     Recovered t;
     t.eAnswer = Recovery::SetAside;
     t.sName = sName;
@@ -663,9 +691,9 @@ Recovered RecoverHeld(const Lock& tLock, Kind eKind, Pending* ptPending, Keeper*
             return NotNow(nError, bPlaced ? "" : t.sName);
         }
     }
-    int nError = bDoneBefore && tCharacter.eIs != Loaded::Is::Read ? 0 : Sync(sCharacter);
-    nError = nError ? nError : Sync(sStash);
-    nError = nError ? nError : Sync(tLock.Dir());
+    int nError = bDoneBefore && tCharacter.eIs != Loaded::Is::Read ? 0 : SyncFile(sCharacter);
+    nError = nError ? nError : SyncFile(sStash);
+    nError = nError ? nError : SyncFolder(tLock.Dir());
     if (nError) {
         if (pKeeper) {
             pKeeper->Undo();

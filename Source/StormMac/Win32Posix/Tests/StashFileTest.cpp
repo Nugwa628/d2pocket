@@ -334,11 +334,23 @@ void TestWire() {
     for (uint32_t i = 1; i < kTextCount; i++) {
         CHECK_AT(*Words(i) != 0, i);
     }
-    char aText[300];
-    snprintf(aText, sizeof(aText), Words(kTextStashKept), "Bram", "a.d2pstash");
-    CHECK(!strcmp(aText, "The shared stash was changed outside the game while Bram was playing. The changed file was kept as a.d2pstash."));
-    snprintf(aText, sizeof(aText), Words(kTextCharacterKept), "Bram", "b.d2pkept");
-    CHECK(!strcmp(aText, "Bram was changed outside the game while playing. The changed file was kept as b.d2pkept."));
+    // The message box has four lines of about 22 letters, broken at words.
+    for (uint32_t nText : {kTextStashKept, kTextCharacterKept}) {
+        char aText[300];
+        snprintf(aText, sizeof(aText), Words(nText), "Fifteen-Letters");
+        CHECK_AT((strstr(aText, "Fifteen-Letters") != nullptr) == (nText == kTextCharacterKept), nText);
+        size_t nLines = 1, nLine = 0;
+        for (const char* p = aText; *p;) {
+            const size_t nWord = strcspn(p, " ");
+            if (nLine && nLine + 1 + nWord > 22) {
+                nLines++;
+                nLine = 0;
+            }
+            nLine += (nLine ? 1 : 0) + nWord;
+            p += nWord + (p[nWord] == ' ');
+        }
+        CHECK_AT(nLines <= 4, nText);
+    }
     CHECK(!*Words(kTextNone) && !*Words(kTextCount) && !*Words(0xFFFFFFFF));
 }
 
@@ -1303,7 +1315,7 @@ void TestSyncs() {
         CHECK(tAnswer.eAnswer == Recovery::Finished);
         CheckLog(t.szName, !t.sA.empty());
 
-        // An error of the disk keeps P, and no save replaces it. "Not supported" is no error.
+        // An error of the disk keeps P, and no save replaces it. A folder that can't be synced at all is no error, a file is.
         for (const char* szFile : {"/Save", kS, "Bram.d2s"}) {
             if (t.sA.empty() && szFile[0] == 'B') {
                 continue;
@@ -1317,10 +1329,16 @@ void TestSyncs() {
             const Written tSaved = Save(2);
             CHECK(!tSaved.bSafe && tSaved.eWhy == Why::WriteFailed && Get(kP) == sP && tSaved.sKeptCharacter.empty());
             CHECK(Asides("SharedStash-Changed-").empty());
-            for (int nError : {EINVAL, ENOTSUP, ENOSYS}) {
+            const bool bFolder = szFile[0] == '/';
+            for (int nError : {EINVAL, ENOTSUP, ENOSYS, EACCES, EPERM, EROFS, EBADF}) {
                 SetAll(tFiles);
                 g_nSyncError = nError;
-                CHECK_AT(DoRecover().eAnswer == Recovery::Finished && !IsThere(kP), nError);
+                CHECK_AT((DoRecover().eAnswer == Recovery::Finished) == bFolder && IsThere(kP) == !bFolder, nError);
+            }
+            for (int nError : {ENOSPC, EDQUOT, EMFILE, ENFILE, ENOMEM}) {
+                SetAll(tFiles);
+                g_nSyncError = nError;
+                CHECK_AT(DoRecover().nError == nError && Get(kP) == sP, nError);
             }
             g_aNoSync.clear();
         }
@@ -1348,16 +1366,42 @@ void TestSyncs() {
     CHECK(Find("-Changed-Bram-") < Find("-Aside-") && Find("-Changed-Softcore-") < Find("-Aside-") && Find("-Aside-") < Find("d2pnew>SharedStash-Pending"));
 
     g_sRow = "the folder does not sync after the rename of P";
-    for (int nError : {EIO, EINVAL}) {
+    for (int nError : {EIO, EINVAL, EACCES, EPERM, EROFS, EBADF}) {
         SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
         g_aNoSync = {"/Save"};
         g_nSyncError = nError;
         const Written t = Save(1);
         g_aNoSync.clear();
-        CHECK_AT(t.bSafe == (nError == EINVAL) && t.bFinished == t.bSafe, nError);
-        CHECK_AT(nError == EINVAL || (t.eWhy == Why::WriteFailed && t.nError == EIO && Get("Bram.d2s") == A(0) && Get(kS) == S(0)), nError);
+        CHECK_AT(t.bSafe == (nError != EIO) && t.bFinished == t.bSafe, nError);
+        CHECK_AT(nError != EIO || (t.eWhy == Why::WriteFailed && t.nError == EIO && Get("Bram.d2s") == A(0) && Get(kS) == S(0)), nError);
         const Written tNext = Save(2);
         CHECK_AT(tNext.bFinished && tNext.sKeptStash.empty() && PairNow() == 2, nError);
+    }
+    g_sRow = "a sync that was interrupted is done again";
+    for (int nAt = 0;; nAt++) {
+        SetAll({{"Bram.d2s", A(1)}, {kS, S(1)}, {kP, sP}});
+        g_sFailed.clear();
+        g_nAt = nAt;
+        g_nCalls = 0;
+        g_nError = EINTR;
+        g_eDo = Do::Fail;
+        const Recovered t = DoRecover();
+        g_eDo = Do::Nothing;
+        CHECK_AT(g_sFailed.compare(0, 5, "sync ") != 0 || (t.eAnswer == Recovery::Finished && !IsThere(kP)), nAt);
+        if (g_nCalls <= nAt) {
+            CHECK(nAt >= 4);
+            break;
+        }
+    }
+    for (int nAt = 0; nAt < 40; nAt++) {
+        SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+        g_sFailed.clear();
+        g_nAt = nAt;
+        g_nCalls = 0;
+        g_eDo = Do::Fail;
+        const Written t = Save(1);
+        g_eDo = Do::Nothing;
+        CHECK_AT(g_sFailed != "sync ." || t.bFinished, nAt);
     }
     g_sRow = "nor after that of a character alone";
     SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});

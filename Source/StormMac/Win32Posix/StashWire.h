@@ -95,7 +95,7 @@ constexpr bool UnpackTake(uint32_t nBits, Take* pt) {
 
 // ---- texts ----
 // The number goes over the wire, the words are the client's (Words). %u stands for Packet::nValue.
-// From kTextOverWire on they never go in a packet: the program that saves shows them, with the two %s from StashFile::Written.
+// From kTextOverWire on they never go in a packet: the program that saves shows them. They fit the message box.
 
 enum Text : uint16_t {
     kTextNone,
@@ -123,12 +123,12 @@ enum Text : uint16_t {
     kTextPageStays,     // the page could not be put away and stays open
     kTextChanged,       // 5.4: the character is of another day than the stash
     kTextOverWire,
-    kTextStashKept = kTextOverWire,  // first %s: the character's name, second %s: Written::sKeptStash
-    kTextCharacterKept,              // the same with Written::sKeptCharacter
+    kTextStashKept = kTextOverWire,  // Written::sKeptStash, which is for the log
+    kTextCharacterKept,              // %s: the character's name. Written::sKeptCharacter
     kTextCount,
 };
 
-// The words for eText; "" for kTextNone and for a number that does not exist. One %u at most, or two %s, only where the list
+// The words for eText; "" for kTextNone and for a number that does not exist. One %u or %s at most, only where the list
 // above says so.
 constexpr const char* Words(uint32_t nText) {
     constexpr const char* kWords[] = {
@@ -155,8 +155,8 @@ constexpr const char* Words(uint32_t nText) {
         "This page could not be put away and stays open.",
         "This character was changed or restored outside this game. Items moved to or from the shared stash since then may exist "
         "twice or be missing.",
-        "The shared stash was changed outside the game while %s was playing. The changed file was kept as %s.",
-        "%s was changed outside the game while playing. The changed file was kept as %s.",
+        "The shared stash was changed outside the game. A copy was kept.",
+        "%s was changed outside the game. A copy was kept.",
     };
     static_assert(sizeof(kWords) / sizeof(kWords[0]) == kTextCount, "kWords must match Text");
     return nText < kTextCount ? kWords[nText] : "";
