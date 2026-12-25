@@ -87,9 +87,17 @@ def meet(a: Hands, g: Hands) -> None:
 
 def travel(h: Hands, tab: int, line: int) -> None:
     """From the waypoint one stands at to another act's or area's."""
+    h.still()
     x, y = h.tile()
-    h.touch(next(u for u in h.units(OBJECT) if u.cls in WAYPOINTS), pause=0.8)
-    h.wait("waypoint panel", lambda: "waypoint" in h.open_panels())
+    for last in (False, True):  # as a player would, who clicks again when nothing comes; twice nothing is a fault
+        h.touch(next(u for u in h.units(OBJECT) if u.cls in WAYPOINTS), pause=0.8)
+        try:
+            h.wait("waypoint panel", lambda: "waypoint" in h.open_panels(), 5.0)
+            break
+        except TimeoutError:
+            if last:
+                raise
+            print(f"{h.name}: the first click on the waypoint opened nothing", flush=True)
     h.click((116, 178, 238, 300, 360)[tab], 77)
     h.click(112, 138 + 35 * line)
     h.wait("another place", lambda: max(abs(h.tile()[0] - x), abs(h.tile()[1] - y)) > 20, 15.0)

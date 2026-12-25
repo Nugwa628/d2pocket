@@ -73,7 +73,7 @@ class Hands:
 
     def __init__(self, b: bench.Bench, client: bench.Client):
         self.bench, self.client, self.name = b, client, client.name
-        self._binary = os.path.realpath(b.config.binary)
+        self._binary = os.path.realpath(client.meta.get("binary", b.config.binary))
         self._base = next(
             int(ln.split("-")[0], 16) for ln in open(f"/proc/{client.pid}/maps") if ln.rstrip().endswith(self._binary)
         )
@@ -237,6 +237,12 @@ class Hands:
             dx, dy = (x - u - y + v) * 16, (x - u + y - v) * 8
             far = max(1.0, abs(dx) / 330, abs(dy) / 200)
             self.click(int(400 + dx / far), int(285 + dy / far), pause=0.5)
+
+    def still(self) -> None:
+        """Waits until the player stands: on the run the picture moves on under the pointer, and a click misses what it was aimed at."""
+        was = None
+        while was != (was := self.spot()):
+            time.sleep(0.25)
 
     def follow(self, points: list[tuple[int, int]]) -> None:
         for x, y in points:

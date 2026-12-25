@@ -543,7 +543,7 @@ class Bench:
         log_fp = client.log_path.open("wb")
         client.meta.pop("died_at", None)
         proc = subprocess.Popen(
-            [str(self.config.binary), "-nogl", "-ns", "-seed", str(seed)],
+            [str(client.meta.get("binary", self.config.binary)), "-nogl", "-ns", "-seed", str(seed), *client.meta.get("args", ())],
             env=env,
             preexec_fn=limit_preexec(self.config.binary),
             stdout=log_fp,

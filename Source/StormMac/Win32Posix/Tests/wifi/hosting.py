@@ -3,8 +3,10 @@
 
 import argparse
 import dataclasses
+import functools
 import pathlib
 import re
+import struct
 import subprocess
 import sys
 import time
@@ -16,11 +18,11 @@ import items
 from hands import ITEM, OBJECT, PLAYER, Hands
 
 SPLASH, MULTI, NEXT, FIRST_GAME, OPEN_TO_ALL = (465, 120), (400, 355), (640, 557), (300, 116), (620, 260)
-BRING_STASH, END_FOR_EVERYONE, TITLE_MENU, LOST_TITLE_MENU = (412, 380), (255, 312), (400, 332), (254, 372)
+BRING_STASH = (412, 380)
 ADDRESS, CANCEL = (240, 548, 420, 566), (345, 417, 455, 429)
 LET_IN, STRIP_GROUND, STRIP_BUTTON = (505, 42), (90, 100, 420, 138), (450, 30, 700, 52)
 OPEN_IS_ON = (490, 245, 518, 278)
-ABOVE_BOX, LEFT_BUTTON, LEFT_TITLE_MENU = (0, 0, 800, 150), (290, 303, 510, 325), (400, 312)
+BOXES = "D2Client::UI::WifiBoxes::(anonymous namespace)::"
 AT_TITLE = r"Client thread close #\d+[\s\S]*Disconnect from BNET"
 INVENTORY, TRADE_OK = ("inventory", "i"), (319, 462)
 STASH, SHARED_TAB, SHARED_PAGE = 267, {"d2": (176, 76), "median": (148, 76)}, 5
@@ -39,6 +41,37 @@ def listeners() -> str:
 def brightness(picture: pathlib.Path, box: tuple[int, int, int, int]) -> float:
     with Image.open(picture) as im:
         return ImageStat.Stat(im.convert("L").crop(box)).mean[0]
+
+
+@functools.lru_cache
+def _places(binary: str) -> tuple[int, dict[str, int]]:
+    """Where the boxes in the game keep the buttons they have drawn, and the number of each button."""
+    out = subprocess.run(
+        ["gdb", "-nx", "-batch", "-iex", "set debuginfod enabled off", "-ex", f"p (long)&'{BOXES}s'.aPlaces - (long)&'{BOXES}s'", "-ex", f"ptype '{BOXES}Act'", binary],
+        capture_output=True, text=True, timeout=90,
+    ).stdout  # fmt: skip
+    at, acts = re.search(r"^\$1 = (\d+)$", out, re.M), re.search(r"\{([^}]*)\}", out)
+    if not at or not acts:
+        raise bench.BenchError(f"the boxes look different in memory: {out[-300:]}")
+    return int(at[1]), {a.strip().split("::")[-1]: n for n, a in enumerate(acts[1].split(","))}
+
+
+def button(b: bench.Bench, client: bench.Client, act: str) -> tuple[int, int] | None:
+    """The middle of a box's button that is on the screen now, by its name in WifiBoxes.cpp."""
+    binary = str(client.meta.get("binary", b.config.binary))
+    (offset, acts), h = _places(binary), Hands(b, client)
+    at = h.sym(BOXES + "s") + offset
+    for _ in range(5):  # they are listed anew in every frame
+        try:
+            first, last = struct.unpack("<QQ", h.mem(at, 16))
+            places = list(struct.iter_unpack("<6i", h.mem(first, last - first))) if 0 < last - first <= 24 * 40 else []
+        except (OSError, struct.error):
+            places = []
+        for left, top, right, bottom, is_act, _ in places:
+            if is_act == acts[act]:
+                return (left + right) // 2, (top + bottom) // 2
+        time.sleep(0.01)
+    return None
 
 
 class WifiBench(bench.Bench):
@@ -114,19 +147,16 @@ class WifiBench(bench.Bench):
             self.say(host, "+50 click {} {}".format(*LET_IN))
             time.sleep(0.4)
 
-    def answer(self, client: bench.Client, at: tuple[int, int], off: int, timeout: float = 30.0) -> None:
+    def answer(self, client: bench.Client, act: str, off: int, timeout: float = 30.0) -> None:
         """Presses a box's button until the client is back at the title. Not before it is there: a click into the world drops what is held."""
-        deadline = time.monotonic() + timeout
-        button = (at[0] - 70, at[1] - 7, at[0] + 70, at[1] + 7)
-        while brightness(self.shot(client, client.run_dir / "_box.bmp", as_png=False), button) < 55:
-            if time.monotonic() > deadline:
-                raise TimeoutError(f"no box on {client.name}")
-            time.sleep(0.1)
+        deadline, seen = time.monotonic() + timeout, False
         while not re.search(AT_TITLE, client.read_log(off)):
             if time.monotonic() > deadline:
-                raise TimeoutError(f"{client.name} stays in the game")
-            self.say(client, "+0 click {} {}".format(*at))
-            time.sleep(0.5)
+                raise TimeoutError(f"{client.name} stays in the game" if seen else f"no box on {client.name}")
+            if at := button(self, client, act):
+                seen = True
+                self.say(client, "+0 click {} {}".format(*at))
+            time.sleep(0.5 if at else 0.1)
 
     def quit(self, client: bench.Client) -> None:
         client.meta["expected_dead"] = True
@@ -148,22 +178,19 @@ class WifiBench(bench.Bench):
             raise TimeoutError(f"no menu on {client.name}")
         self.say(client, "+50 click {} {}".format(*bench.ESC_SAVE_EXIT_XY))
         if for_everyone:
-            self.answer(client, END_FOR_EVERYONE, off, timeout)
+            self.answer(client, "EndForAll", off, timeout)
         self._past_left_box(client, off, timeout)
         self.quit(client)
 
     def _past_left_box(self, client: bench.Client, off: int, timeout: float) -> None:
         """After a slow save a guest is shown "You have left the game". While it still saves, the button there is "Don't wait": not that one."""
-        begun, deadline, probe = time.time(), time.monotonic() + timeout, client.run_dir / "_left.bmp"
+        deadline = time.monotonic() + timeout
         while not re.search(AT_TITLE, client.read_log(off)):
             if time.monotonic() > deadline:
                 raise TimeoutError(f"{client.name} stays in the game")
             time.sleep(0.2)
-            saved = client.save_path.stat().st_mtime
-            if client.role == "guest" and saved >= begun - 1 and time.time() - saved > 2:
-                self.shot(client, probe, as_png=False)
-                if brightness(probe, ABOVE_BOX) < 1 and brightness(probe, LEFT_BUTTON) > 55:
-                    self.say(client, "+0 click {} {}".format(*LEFT_TITLE_MENU))
+            if client.role == "guest" and (at := button(self, client, "TitleMenu")):
+                self.say(client, "+0 click {} {}".format(*at))
 
     def wait_connected(self, target, timeout: float = 45.0) -> dict:
         self.wait_ingame_parallel([target] if isinstance(target, bench.Client) else list(target), timeout=timeout)
@@ -191,6 +218,7 @@ def give(a: Hands, b: Hands, code: str = "tsc") -> int:
     a.click(150, 330)
     a.empty()
     a.panel(*INVENTORY, want=False)
+    b.panel(*INVENTORY, want=False)  # still open after a trade: what is picked up would stay on the pointer, and the next click drops it
     b.wait("the item on the ground", lambda: [u for u in b.units(ITEM) if u.mode == 3])
     had = len(b.items(code))
     b.touch(next(u for u in b.units(ITEM) if u.mode == 3), pause=0.8)
@@ -273,7 +301,7 @@ def leaves(b: WifiBench, host: Hands, guest: Hands) -> None:
 def host_ends(b: WifiBench, host: Hands, guest: Hands) -> None:
     off = guest.client.log_size()
     b.leave(host.client, for_everyone=True)
-    b.answer(guest.client, TITLE_MENU, off)
+    b.answer(guest.client, "TitleMenu", off)
     b.quit(guest.client)
 
 
@@ -292,7 +320,7 @@ def host_killed(b: WifiBench, host: Hands, guest: Hands) -> None:
     off = guest.client.log_size()
     host.client.meta["expected_dead"] = True
     b.kill(host.client)
-    b.answer(guest.client, LOST_TITLE_MENU, off, timeout=45.0)
+    b.answer(guest.client, "TitleMenu", off, timeout=45.0)
     b.quit(guest.client)
     b.restart_and_join(host.client)
     b.restart_and_join(guest.client)

@@ -17,7 +17,8 @@ def _table(path: str, name: str, count: int) -> tuple[int, ...]:
     m = re.search(rf"\b{name}\[{count}\]\s*=\s*\{{([^}}]*)\}}", text)
     if not m:
         raise WireError(f"{name}[{count}] not found in {path}")
-    values = tuple(int(x, 0) for x in m[1].replace("\n", " ").split(",") if x.strip())
+    ours = re.sub(r"^#else.*?^#endif.*?$|^#.*?$|//.*?$", "", m[1], flags=re.M | re.S)  # of two entries the first is this build's
+    values = tuple(int(x, 0) for x in ours.split(",") if x.strip())
     if len(values) != count:
         raise WireError(f"{name}: {len(values)} values, not {count}")
     return values
