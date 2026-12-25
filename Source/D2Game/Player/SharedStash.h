@@ -9,7 +9,7 @@
 //                    of a player who goes.
 //   Player.cpp       End when the player is freed.
 //   SharedStacks     StashOf and NoteChanged, for the counts.
-//   WifiStash        Begin and TakePair (package W).
+//   Wi-Fi host       Begin with Whose::Guest at an arrival, TakePair and NoteTaken for each frame, TakePair and Empty for one who goes.
 //
 // The state belongs to a player, never to the program: a host has one stash per guest. A player without Begin has none; every
 // question about page 5 is then answered with no, and Save writes the character alone.
@@ -34,15 +34,24 @@ constexpr int kPage = 5;
 
 // ---- the state of one player ----
 
+// Whose stash it is. ThisPhone: the tabs work while "Bigger stash" is on in this phone's Options. Guest: that player chose on the
+// other phone, and one who left it at home has an eClosed; here it is in memory only, and Save refuses it.
+enum class Whose { ThisPhone, Guest };
+
 // Gives the player this stash, in place of an earlier one. eState: what StashFile::Read or Check answered. With Damaged and TooNew
 // the shared tabs are closed and Save never touches the file; aBytes is then not looked at. Missing: an empty stash.
-// NotNow counts as Damaged. tBase: from the same Read. Save hands it to WritePair and takes the next one over from Written.
+// NotNow counts as Damaged. eWhose: see there. tBase: from the same Read. Save hands it to WritePair and takes the next one over from Written.
 // eClosed: another reason to keep the shared tabs closed (Wi-Fi, left at home, classic), else kTextNone.
 // False when aBytes is not Whole: nothing changed.
 bool Begin(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::State eState, const StashFile::Bytes& aBytes, const StashFile::Fingerprint& tBase,
-           StashWire::Text eClosed = StashWire::kTextNone);
+           StashWire::Text eClosed = StashWire::kTextNone, Whose eWhose = Whose::ThisPhone);
 // Frees it, without saving. The player has left the stash before (Leave).
 void End(D2UnitStrc* pPlayer);
+// The items of the open page are freed and the stash with them, without saving and without a word to the client: for a player who
+// goes, in the frame of the last TakePair and before body, trade or pointer are touched. After it the player has no stash.
+void Empty(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
+// The table fingerprint of the running game, as StashFile::Stash::nTables has it. Once the tables are loaded, on any thread.
+uint32_t TablesNow();
 // The player's stash in memory, for package 4's counts and the gold. The items of the open page are not in it but on page 5. Null
 // without a stash and while the shared tabs are closed.
 StashFile::Stash* StashOf(D2UnitStrc* pPlayer);
@@ -61,7 +70,8 @@ bool IsOnSharedPage(D2UnitStrc* pPlayer, D2UnitStrc* pItem);
 // Whether the item may be put on page 5, taken off it, or changed on it now: in town, the stash object in use, a shared page open,
 // the player's own item; entering also: no Horadric Cube and no quest item; leaving also: "carry only one". Asked before anything
 // moves. On a no, nothing has changed and the player has been told why (kMessage).
-bool MayEnter(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem);
+// nX, nY: where it is to lie. Not on an item of this page that could not be shown (kTextNotShown), though the place looks empty.
+bool MayEnter(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem, int nX, int nY);
 bool MayLeave(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem);
 bool MayChange(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem);
 
@@ -98,6 +108,8 @@ struct Pair {
 bool TakePair(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Pair* ptPair, StashWire::Text* peText);
 // TakePair and StashFile::WritePair on this program's own disk. The answer goes to Phone::NoteSaved.
 StashFile::Written Save(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
+// The last TakePair of this player is safe in a frame, and nothing happened in the game since: the stash has not changed any more.
+void NoteTaken(D2UnitStrc* pPlayer);
 
 }  // namespace D2Game::PLAYER::SharedStash
 

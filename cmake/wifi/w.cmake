@@ -16,3 +16,17 @@ if(D2_WIFI_PLAY)
     target_link_libraries(d2_wifi_stash_record_test PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
     d2_add_test(d2_wifi_stash_record_test d2_wifi_stash_record_test)
 endif()
+
+# d2_shared_stash_test  the shared stash on the real server of d2_save_load_test, with the game's tables; without them it says it skipped.
+if(TARGET d2_save_load_objs)
+    add_executable(d2_shared_stash_test EXCLUDE_FROM_ALL
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/SharedStashTest.cpp"
+        "${CMAKE_SOURCE_DIR}/3rdparty/modernstubs/crashy_posix.cpp"
+        $<TARGET_OBJECTS:d2_save_load_objs>
+        $<TARGET_OBJECTS:d2_win32posix_kernel>
+        $<TARGET_OBJECTS:d2_save_load_headless>)
+    d2_modern_game_setup(d2_shared_stash_test)
+    target_compile_options(d2_shared_stash_test PRIVATE -UD2_WIFI_PLAY)
+    target_link_libraries(d2_shared_stash_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
+    d2_add_test(d2_shared_stash_test d2_shared_stash_test DATA SKIP_REGULAR_EXPRESSION "SKIP:")
+endif()

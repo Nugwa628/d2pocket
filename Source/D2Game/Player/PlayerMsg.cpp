@@ -2724,7 +2724,7 @@ eD2ServerIncomingStatus __fastcall ReceiveItemToInventory(::SGAMEDATA * pGame, D
     }
     if (pUnit && bufferId == SharedStash::kPage) {
       pItem = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, dwItemGUID);
-      if (!sIsInSharedPage(nDestX, nDestY) || !SharedStash::MayEnter(pGame, pUnit, pItem)) {
+      if (!sIsInSharedPage(nDestX, nDestY) || !SharedStash::MayEnter(pGame, pUnit, pItem, nDestX, nDestY)) {
         return SERVERSTATUS_BAD_DATA;
       }
 
@@ -3063,7 +3063,7 @@ eD2ServerIncomingStatus __fastcall ReceiveSwapCursorAndGridItem(::SGAMEDATA * pG
     }
     if (SharedStash::IsOnSharedPage(pUnit, pItem)) {
       D2UnitStrc* pEntering = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, dwCursorItemGUID);
-      if (!sFitsInPlaceOf(pGame, pUnit, pEntering, pItem, dwTargetUnitGUID, nArg) || !SharedStash::MayLeave(pGame, pUnit, pItem) || !SharedStash::MayEnter(pGame, pUnit, pEntering)) {
+      if (!sFitsInPlaceOf(pGame, pUnit, pEntering, pItem, dwTargetUnitGUID, nArg) || !SharedStash::MayLeave(pGame, pUnit, pItem) || !SharedStash::MayEnter(pGame, pUnit, pEntering, dwTargetUnitGUID, nArg)) {
         return SERVERSTATUS_BAD_DATA;
       }
     }

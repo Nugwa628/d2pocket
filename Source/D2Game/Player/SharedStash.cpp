@@ -67,6 +67,7 @@ struct Held {
     Stash tStash;  // without the open page's items
     StashFile::Fingerprint tBase;
     Text eClosed = StashWire::kTextNone;
+    Whose eWhose = Whose::ThisPhone;
     Text eToTell = StashWire::kTextNone;
     bool bPagesClosed = false;  // made with other tables
     bool bChanged = false;      // since the last safe save
@@ -179,31 +180,6 @@ bool HasPageSize() {
     D2GridScreenCoordinates tGrid = {};
     D2Common::DATATBLS::TokTbls::GetGridDimensions(INVPAGE_Monster, 0, &tGrid);
     return tGrid.nGridCols == StashFile::kPageSide && tGrid.nGridRows == StashFile::kPageSide;
-}
-
-// What decides how an item is written: the codes with their simple flag, and the widths of the stats.
-uint32_t TablesNow() {
-    uint32_t nHash = 2166136261u;
-    const auto Add = [&nHash](uint32_t n) {
-        for (int i = 0; i < 4; i++, n >>= 8) {
-            nHash = (nHash ^ (n & 0xff)) * 16777619u;
-        }
-    };
-    const int nItems = D2Common::DATATBLS::ItemTbls::ItemsGetSize()->nSize;
-    for (int i = 0; i < nItems; i++) {
-        const D2ItemsTxt* pTxt = D2Common::DATATBLS::ItemTbls::ItemsGetLine(i);
-        Add(static_cast<uint32_t>(pTxt->dwCode));
-        Add(pTxt->bCompactSave);
-    }
-    const D2DataTableTxtStrc* pTables = It::sgptDataTable;
-    for (int i = 0; i < static_cast<int>(pTables->nTxtItemStatCostSize); i++) {
-        const D2ItemStatCostTxt& t = pTables->pTxtItemStatCost[i];
-        Add(t.saveBits[0]);
-        Add(static_cast<uint32_t>(t.saveAdd[0]));
-        Add(static_cast<uint32_t>(t.saveParamBits));
-        Add(t.encode);
-    }
-    return nHash;
 }
 
 // ---- items and bytes ----
@@ -450,6 +426,30 @@ bool CarriesSuchOne(D2UnitStrc* pPlayer, D2UnitStrc* pItem) {
     return false;
 }
 
+// MayEnter, wherever on the page it is to lie.
+bool MayEnterPage(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem) {
+    Held* pt = OpenPageOf(pGame, pPlayer);
+    if (!pt || !IsOwn(pPlayer, pItem) || IsOnSharedPage(pPlayer, pItem)) {
+        return false;
+    }
+    const D2ItemsTxt* pTxt = D2Common::DATATBLS::ItemTbls::ItemsGetLine(UnitGetClass(pItem));
+    if (static_cast<uint32_t>(pTxt->dwCode) == kCubeCode) {
+        return Refuse(pPlayer, StashWire::kTextCube);
+    }
+    if (pTxt->bQuest) {
+        return Refuse(pPlayer, StashWire::kTextQuestItem);
+    }
+    Item tItem;
+    Bytes aFile;
+    const bool bBytes = Describe(pItem, &tItem);
+    tItem.nX = tItem.nY = 0;
+    if (!bBytes || !BuildAll(pPlayer, *pt, KindOf(pPlayer), &tItem, &aFile)) {
+        return Refuse(pPlayer, StashWire::kTextStashTooLarge);
+    }
+    NoteChanged(pPlayer);
+    return true;
+}
+
 bool MakeCharacter(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Bytes* pa) {
     eD2UnitType eType = UNIT_COUNT;
     uint32_t nNumber;
@@ -494,11 +494,41 @@ bool OpenTab(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, const StashWire::Op
     return true;
 }
 
-// The item's way over the pointer, as a player moves it. The place was found before.
-bool Carry(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem, int nPage, Text eFull) {
+// Whether the item, lying there, would touch one that could not be shown.
+bool IsOnHidden(const Held& t, D2UnitStrc* pItem, int nX, int nY) {
+    char nWidth, nHeight;
+    It::GetItemsTxtWidthAndHeight(pItem, &nWidth, &nHeight, __FILE__, __LINE__);
+    return std::any_of(t.aNotShown.begin(), t.aNotShown.end(), [&](const Item& i) {
+        return nX < i.nX + i.nWidth && i.nX < nX + nWidth && nY < i.nY + i.nHeight && i.nY < nY + nHeight;
+    });
+}
+
+// The game's own choice, or the first place column by column when that one touches an item that could not be shown.
+bool FindPlaceFor(SGAMEDATA* pGame, D2UnitStrc* pPlayer, const Held& t, D2UnitStrc* pItem, int nPage, int* pnX, int* pnY) {
     const int32_t nRecord = D2Common::Units::GetInventoryRecordId(pPlayer, static_cast<uint8_t>(nPage), pGame->bExpansion);
+    if (!Inv::FindItemGridPosition(pPlayer->pInventory, pItem, nRecord, pnX, pnY, static_cast<uint8_t>(nPage))) {
+        return false;
+    }
+    if (nPage != kPage || !IsOnHidden(t, pItem, *pnX, *pnY)) {
+        return true;
+    }
+    for (int i = 0; i < StashFile::kPageSide * StashFile::kPageSide; i++) {
+        *pnX = i / StashFile::kPageSide;
+        *pnY = i % StashFile::kPageSide;
+        D2UnitStrc* pThere = nullptr;
+        int nThere = 0;
+        if (Inv::CheckGridCollisions(pPlayer->pInventory, pItem, *pnX, *pnY, nRecord, &pThere, &nThere, static_cast<uint8_t>(nPage)) &&
+            !IsOnHidden(t, pItem, *pnX, *pnY)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// The item's way over the pointer, as a player moves it. The place was found before.
+bool Carry(SGAMEDATA* pGame, D2UnitStrc* pPlayer, const Held& t, D2UnitStrc* pItem, int nPage, Text eFull) {
     int nX, nY;
-    if (!Inv::FindItemGridPosition(pPlayer->pInventory, pItem, nRecord, &nX, &nY, static_cast<uint8_t>(nPage))) {
+    if (!FindPlaceFor(pGame, pPlayer, t, pItem, nPage, &nX, &nY)) {
         Tell(pPlayer, eFull);
         return true;
     }
@@ -538,12 +568,12 @@ bool MoveItem(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, uint32_t nNumber) 
         return false;
     }
     if (IsOnSharedPage(pPlayer, pItem)) {
-        return !MayLeave(pGame, pPlayer, pItem) || Carry(pGame, pPlayer, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
+        return !MayLeave(pGame, pPlayer, pItem) || Carry(pGame, pPlayer, t, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
     }
     const eInventoryPage ePage = It::GetContainingInventoryPage(pItem);
     const bool bInCube = ePage == INVPAGE_CUBE && t.eClosed == StashWire::kTextNone && t.eTab >= StashWire::kTabGems && t.eTab <= StashWire::kTabRunes && HasCubeBelowStacks(pGame, pPlayer);
     if (bInCube || (ePage == INVPAGE_STASH && t.eTab == StashWire::kTabPersonal)) {
-        return Carry(pGame, pPlayer, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
+        return Carry(pGame, pPlayer, t, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
     }
     if (ePage != INVPAGE_INVENTORY) {
         return false;
@@ -553,14 +583,14 @@ bool MoveItem(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, uint32_t nNumber) 
         return PutOnStack(pGame, pPlayer, t, pItem);
     }
     if (t.eTab == StashWire::kTabPersonal) {
-        return Carry(pGame, pPlayer, pItem, INVPAGE_STASH, StashWire::kTextPageFull);
+        return Carry(pGame, pPlayer, t, pItem, INVPAGE_STASH, StashWire::kTextPageFull);
     }
     if (t.eClosed != StashWire::kTextNone || (t.eTab == StashWire::kTabShared && t.nPage < 0)) {
         Tell(pPlayer, WhyPagesClosed(t));
         return true;
     }
     if (t.eTab == StashWire::kTabShared) {
-        return !MayEnter(pGame, pPlayer, pItem) || Carry(pGame, pPlayer, pItem, kPage, StashWire::kTextPageFull);
+        return !MayEnterPage(pGame, pPlayer, pItem) || Carry(pGame, pPlayer, t, pItem, kPage, StashWire::kTextPageFull);
     }
     Tell(pPlayer, StashWire::kTextNoStack);
     return true;
@@ -647,8 +677,34 @@ void NoteKept(const StashFile::Written& t, const char* szName) {
 
 // ---- the state of one player ----
 
-bool Begin(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::State eState, const Bytes& aBytes, const StashFile::Fingerprint& tBase, Text eClosed) {
+// What decides how an item is written: the codes with their simple flag, and the widths of the stats.
+uint32_t TablesNow() {
+    uint32_t nHash = 2166136261u;
+    const auto Add = [&nHash](uint32_t n) {
+        for (int i = 0; i < 4; i++, n >>= 8) {
+            nHash = (nHash ^ (n & 0xff)) * 16777619u;
+        }
+    };
+    const int nItems = D2Common::DATATBLS::ItemTbls::ItemsGetSize()->nSize;
+    for (int i = 0; i < nItems; i++) {
+        const D2ItemsTxt* pTxt = D2Common::DATATBLS::ItemTbls::ItemsGetLine(i);
+        Add(static_cast<uint32_t>(pTxt->dwCode));
+        Add(pTxt->bCompactSave);
+    }
+    const D2DataTableTxtStrc* pTables = It::sgptDataTable;
+    for (int i = 0; i < static_cast<int>(pTables->nTxtItemStatCostSize); i++) {
+        const D2ItemStatCostTxt& t = pTables->pTxtItemStatCost[i];
+        Add(t.saveBits[0]);
+        Add(static_cast<uint32_t>(t.saveAdd[0]));
+        Add(static_cast<uint32_t>(t.saveParamBits));
+        Add(t.encode);
+    }
+    return nHash;
+}
+
+bool Begin(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::State eState, const Bytes& aBytes, const StashFile::Fingerprint& tBase, Text eClosed, Whose eWhose) {
     Held t;
+    t.eWhose = eWhose;
     t.tBase = tBase;
     t.eClosed = eClosed;
     switch (eState) {
@@ -686,6 +742,13 @@ void End(D2UnitStrc* pPlayer) {
     All().erase(pPlayer);
 }
 
+void Empty(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
+    for (D2UnitStrc* p : ItemsOnPage(pPlayer)) {
+        ITEMS::ItemMode::DeleteItemFromInventory(pGame, pPlayer, p, 0);
+    }
+    End(pPlayer);
+}
+
 Stash* StashOf(D2UnitStrc* pPlayer) {
     Held* pt = Of(pPlayer);
     return pt && pt->eClosed == StashWire::kTextNone ? &pt->tStash : nullptr;
@@ -721,27 +784,13 @@ bool IsOnSharedPage(D2UnitStrc* pPlayer, D2UnitStrc* pItem) {
     return tNode.pInventory == pPlayer->pInventory && static_cast<int>(tNode.eInventoryGrid) == INVENTORY_GRID_INVENTORY + kPage + 1;
 }
 
-bool MayEnter(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem) {
-    Held* pt = OpenPageOf(pGame, pPlayer);
-    if (!pt || !IsOwn(pPlayer, pItem) || IsOnSharedPage(pPlayer, pItem)) {
+bool MayEnter(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem, int nX, int nY) {
+    const Held* pt = OpenPageOf(pGame, pPlayer);
+    if (pt && IsOwn(pPlayer, pItem) && IsOnHidden(*pt, pItem, nX, nY)) {
+        Tell(pPlayer, StashWire::kTextNotShown, static_cast<uint32_t>(pt->aNotShown.size()));
         return false;
     }
-    const D2ItemsTxt* pTxt = D2Common::DATATBLS::ItemTbls::ItemsGetLine(UnitGetClass(pItem));
-    if (static_cast<uint32_t>(pTxt->dwCode) == kCubeCode) {
-        return Refuse(pPlayer, StashWire::kTextCube);
-    }
-    if (pTxt->bQuest) {
-        return Refuse(pPlayer, StashWire::kTextQuestItem);
-    }
-    Item tItem;
-    Bytes aFile;
-    const bool bBytes = Describe(pItem, &tItem);
-    tItem.nX = tItem.nY = 0;
-    if (!bBytes || !BuildAll(pPlayer, *pt, KindOf(pPlayer), &tItem, &aFile)) {
-        return Refuse(pPlayer, StashWire::kTextStashTooLarge);
-    }
-    NoteChanged(pPlayer);
-    return true;
+    return MayEnterPage(pGame, pPlayer, pItem);
 }
 
 bool MayLeave(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem) {
@@ -824,7 +873,7 @@ bool HasCubeBelowStacks(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
 
 bool HandleCommand(SGAMEDATA* pGame, D2UnitStrc* pPlayer, uint16_t nCommand, uint32_t nBits) {
     Held* pt = Of(pPlayer);
-    if (!pt || !IsAtStash(pGame, pPlayer) || !StashFile::IsOn(Win32Posix::ModId()) || !HasPageSize()) {
+    if (!pt || !IsAtStash(pGame, pPlayer) || (pt->eWhose == Whose::ThisPhone && !StashFile::IsOn(Win32Posix::ModId())) || !HasPageSize()) {
         return false;
     }
     SendQueuedItems(pGame, pPlayer);
@@ -877,8 +926,20 @@ bool TakePair(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Pair* ptPair, Text* peText)
     return true;
 }
 
+void NoteTaken(D2UnitStrc* pPlayer) {
+    if (Held* pt = Of(pPlayer)) {
+        pt->bChanged = false;
+    }
+}
+
 StashFile::Written Save(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
     StashFile::Written tWritten;
+    Held* pt = Of(pPlayer);
+    if (pt && pt->eWhose == Whose::Guest) {
+        tWritten.eWhy = StashFile::Why::BadStash;
+        Fog::Src::LogManager::LogFileWriteStringToFile((char*)"A guest's save was not written: it belongs on the guest's phone");
+        return tWritten;
+    }
     Pair tPair;
     Text eText;
     if (!TakePair(pGame, pPlayer, &tPair, &eText)) {
@@ -891,7 +952,6 @@ StashFile::Written Save(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
     char szDir[1024];
     Fog::Source::SFile::GetAndCreateSavePath(szDir, sizeof(szDir));
     const StashFile::Lock tLock(szDir, Win32Posix::ModId());
-    Held* pt = Of(pPlayer);
     const char* szName = tPair.sName.c_str();
     const auto Write = [&] {
         StashFile::Fingerprint tNone;
