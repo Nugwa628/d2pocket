@@ -1463,6 +1463,26 @@ void TestSyncs() {
         const Written tNext = Save(2);
         CHECK_AT(tNext.bFinished && tNext.sKeptStash.empty() && PairNow() == 2, nError);
     }
+    // P is all there is while A or S may not be on the disk yet: no new P in its place, also not in the same call.
+    for (bool bPlacedBefore : {false, true}) {
+        g_sRow = bPlacedBefore ? "A was placed before and does not sync, S is refused" : "A is placed and does not sync";
+        const Files tFiles = {{"Bram.d2s", A(bPlacedBefore ? 1 : 0)}, {kS, S(0)}, {kP, sP}};
+        const auto Break = [&] {
+            SetAll(tFiles);
+            g_aNoSync = {"/Save"};
+            g_nSyncError = EIO;
+            g_aRefused = {bPlacedBefore ? kS : "nothing"};
+        };
+        Break();
+        const Recovered tFailed = DoRecover();
+        CHECK(tFailed.eAnswer == Recovery::NoSpace && tFailed.sName.empty() && Get("Bram.d2s") == A(1) && Get(kP) == sP);
+        Break();
+        const Written tSaved = Save(2);
+        CHECK(!tSaved.bSafe && tSaved.eWhy != Why::OtherPending && Get("Bram.d2s") == A(1) && Get(kP) == sP);
+        g_aNoSync.clear();
+        g_aRefused.clear();
+        CHECK(Save(2).bFinished && PairNow() == 2);
+    }
     g_sRow = "a sync that was interrupted is done again";
     for (int nAt = 0;; nAt++) {
         SetAll({{"Bram.d2s", A(1)}, {kS, S(1)}, {kP, sP}});
@@ -1745,16 +1765,39 @@ void TestUnreadable() {
     g_sSave = sSave;
 
     g_sRow = "an aside file nobody could look for is not replaced";
-    SetAll({});
-    for (int i = 0; i < 3; i++) {
-        Put(kP, "bad" + std::to_string(i));
-        const size_t nBefore = Asides().size();
-        {
-            const NoReads tNo(0, EIO, true, "lstat");
-            CHECK(DoRecover().eAnswer == Recovery::NoSpace && IsThere(kP) && Asides().size() == nBefore);
+    int nNotLooked = 0;
+    for (const char* szCall : {"opendir", "readdir"}) {
+        for (int nAt = 0;; nAt++) {
+            SetAll({});
+            for (const char* sz : {"bad 1", "bad 2"}) {
+                Put(kP, sz);
+                CHECK(DoRecover().eAnswer == Recovery::SetAside);
+            }
+            Put(kP, "bad 3");
+            const Files tBefore = All();
+            Recovery eAnswer;
+            {
+                const NoReads tNo(nAt, EIO, true, szCall);
+                eAnswer = DoRecover().eAnswer;
+            }
+            if (g_nReadCalls <= nAt) {
+                CHECK(eAnswer == Recovery::SetAside);
+                break;
+            }
+            const Files tNow = All();
+            if (eAnswer == Recovery::NoSpace) {
+                nNotLooked++;
+                CHECK_AT(tNow == tBefore, nAt);
+            } else {
+                CHECK_AT(eAnswer == Recovery::SetAside && tNow.size() == tBefore.size(), nAt);
+            }
+            CHECK_AT(DoRecover().eAnswer == (eAnswer == Recovery::NoSpace ? Recovery::SetAside : Recovery::Nothing), nAt);
+            for (const auto& t : tBefore) {
+                CHECK_AT(t.first == kP || Get(t.first) == t.second, nAt);
+            }
         }
-        CHECK(DoRecover().eAnswer == Recovery::SetAside && Asides().size() == nBefore + 1);
     }
+    CHECK(nNotLooked >= 2);
     g_sRow.clear();
 }
 
@@ -2076,6 +2119,47 @@ void TestNamesAndKinds() {
     CHECK(!Same(tBad, tBad));
 }
 
+// A kept file never lands on an older one, also when only the case of the name differs.
+void TestKeptNames() {
+    const std::string sP = PendingOf(1), sX = X();
+    Files tOlder;
+    const time_t tNow = time(nullptr);
+    for (int i = 0; i < 60; i++) {
+        const time_t t = tNow + i;
+        struct tm tLocal;
+        char szDate[32];
+        localtime_r(&t, &tLocal);
+        strftime(szDate, sizeof(szDate), "%Y-%m-%d-%H%M%S", &tLocal);
+        for (const char* sz : {"sharedstash-changed-softcore-", "SharedStash-Changed-bram-", "sharedstash-aside-"}) {
+            const std::string s = std::string(sz) + szDate + (strstr(sz, "bram") ? ".d2pkept" : ".d2pstash");
+            tOlder[s] = "older " + s;
+        }
+    }
+    const auto Intact = [&](const std::string& sFile, const std::string& sBytes) {
+        CHECK(!sFile.empty() && Get(sFile) == sBytes);
+        for (const auto& t : tOlder) {
+            CHECK_AT(Get(t.first) == t.second && strcasecmp(t.first.c_str(), sFile.c_str()) != 0, 0);
+        }
+    };
+    g_sRow = "kept names, S";
+    Files tFiles = tOlder;
+    tFiles["Bram.d2s"] = A(0);
+    tFiles[kS] = S(0);
+    SetAll(tFiles);
+    Put(kS, sX);
+    Intact(Save(1).sKeptStash, sX);
+
+    g_sRow = "kept names, A and P";
+    tFiles["Bram.d2s"] = "outside";
+    tFiles[kP] = sP;
+    SetAll(tFiles);
+    const Written t = Save(2);
+    CHECK(t.bFinished);
+    Intact(t.sKeptCharacter, "outside");
+    Intact(t.sAsideFile, sP);
+    g_sRow.clear();
+}
+
 void TestLock() {
     SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
     int aPipe[2], aBack[2];
@@ -2310,6 +2394,7 @@ int main(int nArgs, char** aszArgs) {
     TestKept();
     TestSeen();
     TestNamesAndKinds();
+    TestKeptNames();
     TestLock();
     TestSwitch();
     TestCheckAndExcept();

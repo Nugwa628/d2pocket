@@ -532,9 +532,9 @@ Noted NoteBefore(const Lock& tLock, const std::string& sName, const Fingerprint&
     return t;
 }
 
-// The only way a character is written.
+// The only way a character is written. pbPlaced: as Replace's.
 int WriteCharacter(const Lock& tLock, const std::string& sName, const std::string& sPath, const Fingerprint& tDisk,
-                   const Bytes& aCharacter) {
+                   const Bytes& aCharacter, bool* pbPlaced = nullptr) {
     const Fingerprint tNew = FingerprintOf(aCharacter.data(), aCharacter.size());
     Noted t = NoteBefore(tLock, sName, tDisk, tNew);
     bool bPlaced = false;
@@ -547,6 +547,9 @@ int WriteCharacter(const Lock& tLock, const std::string& sName, const std::strin
             SetSeen(&t.aList, sName, bPlaced ? tNew : tDisk, tNew);
             (void)WriteSeen(tLock, t.aList);
         }
+    }
+    if (pbPlaced) {
+        *pbPlaced = bPlaced;
     }
     return nError;
 }
@@ -608,7 +611,8 @@ Recovered NotNow(int nError, const std::string& sName) {
     return t;
 }
 
-// A free name for a file that is kept, with the date in it. 0, or the errno: a name nobody could look for is not free.
+// A free name for a file that is kept, with the date in it. 0, or the errno: a name nobody could look for is not free. Nor is one
+// that is there in another spelling: Replace would write over that file.
 int DatedPath(const Lock& tLock, const std::string& sStart, const char* szEnd, std::string* psFile, std::string* psPath) {
     char szDate[32] = "";
     const time_t tNow = time(nullptr);
@@ -618,10 +622,10 @@ int DatedPath(const Lock& tLock, const std::string& sStart, const char* szEnd, s
     }
     *psFile = sStart + szDate + szEnd;
     for (int n = 2;; n++) {
-        *psPath = tLock.Dir() + "/" + *psFile;
-        struct stat tStat;
-        if (lstat(psPath->c_str(), &tStat) != 0) {
-            return errno == ENOENT ? 0 : errno;
+        const Place tPlace = Find(tLock, *psFile);
+        if (tPlace.nError || !tPlace.bThere) {
+            *psPath = tPlace.sPath;
+            return tPlace.nError;
         }
         *psFile = sStart + szDate + "-" + std::to_string(n) + szEnd;
     }
@@ -773,11 +777,15 @@ Recovered FinishPending(const Lock& tLock, Kind eKind, Pending* ptPending, const
     // From here on a P may only go when both files are known to be on the disk. While they are not, no save may replace it.
     if (!bDoneBefore) {
         bool bPlaced = false;
-        int nError = bCharacterNew ? 0 : WriteCharacter(tLock, t.sName, sCharacter, tCharacterNow, t.aCharacter);
+        int nError = bCharacterNew ? 0 : WriteCharacter(tLock, t.sName, sCharacter, tCharacterNow, t.aCharacter, &bPlaced);
         if (!nError && !bStashNew) {
             nError = Replace(sStash, t.aStash, &bPlaced);
         }
         if (nError) {
+            // An earlier try may have placed A without its folder's sync.
+            if (!bPlaced && bCharacterNew) {
+                bPlaced = SyncFile(sCharacter) != 0 || SyncFolder(tLock.Dir()) != 0;
+            }
             return NotNow(nError, bPlaced ? "" : t.sName);
         }
     }
