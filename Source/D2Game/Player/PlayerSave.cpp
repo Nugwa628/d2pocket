@@ -1536,6 +1536,9 @@ int32_t __fastcall ParseItemFromBuffer(D2UnknownItemRelatedStruct * pItemUnknown
             pItemUnknownStructure->szCustomName[nCharIdx] = (char)bIsCompact;
             nCharIdx++;
           } while (nCharIdx < 0x10);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          pItemUnknownStructure->szCustomName[sizeof(pItemUnknownStructure->szCustomName) - 1] = '\0';
+#endif
         } else {
           dwReadValue = Fog::BitBuffer::ReadUnsigned(&bitBuffer, 0x20);
           *(uint32_t*)pItemUnknownStructure->szCode = dwReadValue;
@@ -1612,6 +1615,9 @@ int32_t __fastcall ParseItemFromBuffer(D2UnknownItemRelatedStruct * pItemUnknown
 
         nCharIdx++;
       } while (nCharIdx < 0x10);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      pItemUnknownStructure->szCustomName[sizeof(pItemUnknownStructure->szCustomName) - 1] = '\0';
+#endif
 
       memcpy(pItemUnknownStructure->szCode, "ear ", sizeof(pItemUnknownStructure->szCode));
       return 0x19;

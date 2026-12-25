@@ -27,7 +27,9 @@
 #include "Source/D2Common/Stats/StatsEx.h"
 #include "Source/D2Common/Units/Units.h"
 #include "Source/D2Game/D2Game.h"
+#include "Source/D2Game/D2UnknownItemRelatedStruct.h"
 #include "Source/D2Game/Game/SCmd.h"
+#include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Unit/SUNITNPC.h"
 #include "Source/D2Game/Unit/SUnitInactive.h"
 #include "Source/Fog/BitBuffer.h"
@@ -50,12 +52,6 @@ extern "C" void __wrap_D2CRASH_ReportHalt(int nLine, void*) {
     fflush(stderr);
     _exit(3);
 }
-
-namespace Phone {
-void NoteLoading(const char*, const void*, size_t) {}
-void NoteSaved(bool) {}
-void NoteTooLarge() {}
-}  // namespace Phone
 
 namespace {
 
@@ -325,6 +321,29 @@ void Names(size_t nLength) {
     LoadName(ITEMFLAG_PLAYERNAME, 0, sName);
 }
 
+// An ear in a save from before version 0x60; its name is copied on as a string.
+void OldNames(size_t nLength) {
+    const std::string sName = std::string("Abcdefghijklmnopqrstuvwxyz").substr(0, nLength);
+    for (bool bFirstForm : {false, true}) {
+        uint8_t a[0x40] = {};
+        D2BitBufferStrc t;
+        Fog::BitBuffer::InitBitBuffer(&t, a, sizeof(a));
+        auto Put = [&t](uint32_t n, int nBits) { Fog::BitBuffer::WriteValueToBitBuffer(&t, n, nBits); };
+        Put(ITEMFLAG_BODYPART | (bFirstForm ? 0 : ITEMFLAG_100000 | ITEMFLAG_COMPACT), 32);
+        const std::vector<int> aFields = bFirstForm ? std::vector<int>{5, 10, 3, 5, 3, 10, 8, 8} : std::vector<int>{10, 5, 3, 5, 3, 8, 3, 8};
+        for (int nBits : aFields) {
+            Put(1, nBits);
+        }
+        for (char c : sName) {
+            Put((uint32_t)c, 7);
+        }
+        D2UnknownItemRelatedStruct tRecord;
+        D2Game::PLAYER::PlayerSave::ParseItemFromBuffer(&tRecord, (char*)a);
+        const std::string sRead(tRecord.szCustomName, strnlen(tRecord.szCustomName, sizeof(tRecord.szCustomName)));
+        Check(sRead == sName.substr(0, 15), "the name is " + std::to_string(sRead.size()) + " letters without an end");
+    }
+}
+
 D2UnitStrc* SocketedSword(int nRunes) {
     D2UnitStrc* pItem = MakeItem(kSword);
     Inventory::CreatePlayerInventory(nullptr, pItem);
@@ -498,6 +517,9 @@ int main() {
     Case("a name of 15 letters is kept", [] { Names(15); });
     Case("a name of 16 letters stays in its place", [] { Names(16); });
     Case("a name of 46 letters stays in its place", [] { Names(46); });
+    Case("a name of 15 letters in an old save is kept", [] { OldNames(15); });
+    Case("a name of 16 letters in an old save has an end", [] { OldNames(16); });
+    Case("a name of 26 letters in an old save has an end", [] { OldNames(26); });
     Case("an item with more than six runes is no runeword", [] { Runewords(); });
     Case("a property the old table hasn't does nothing", [] { Properties(); });
     Case("a set item with no piece worn gives no bonus", [] { SetPieces(); });

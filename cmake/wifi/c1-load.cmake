@@ -33,7 +33,13 @@ if(D2_LINUX_MODERN AND NOT CMAKE_HOST_WIN32)
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/SocketsBsd.cpp"
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Runtime.cpp"
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Shell.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/UserRect.cpp")
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/UserRect.cpp"
+        # what PlayerSave.cpp and SharedStash.cpp need of the phone and the stash file
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/ModLibrary.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Phone.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PhoneSetupFiles.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PhoneSetupSaves.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/StashFile.cpp")
     d2_win32posix_setup(d2_save_load_headless)
     target_compile_options(d2_save_load_headless PRIVATE -UD2_WIFI_PLAY)
     target_compile_definitions(d2_save_load_headless PRIVATE D2_WIN32POSIX_HEADLESS=1)

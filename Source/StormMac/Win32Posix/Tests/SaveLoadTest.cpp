@@ -61,12 +61,6 @@ namespace Game::Main {
 void* OperatorNewShim(uint32_t nSize) { return ::operator new(nSize); }
 }  // namespace Game::Main
 
-namespace Phone {
-void NoteLoading(const char*, const void*, size_t) {}
-void NoteSaved(bool) {}
-void NoteTooLarge() {}
-}  // namespace Phone
-
 namespace {
 
 using GameTable = TSExportTableSync<::SGAMEDATA, HSGAMEDATA__*, HSGAMEDATALOCK__*, CCritSect, 0>;
