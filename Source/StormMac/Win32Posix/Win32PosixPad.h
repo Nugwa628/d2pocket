@@ -137,6 +137,7 @@ enum Command : uint8_t {
     kCmdMenuRight,
     kCmdMenuRemap,  // the Controls screen, from the Esc menu only, and from there the remapping screen
     kCmdMenuSellDrop,  // sells the item under the pointer or in the hand while a vendor trades, else drops it
+    kCmdMenuSecond,    // held: LB, RB, X and Y have their second meaning in the bigger stash (LT). Not bound until package 7
     kCommandCount,
     kFirstMenuCommand = kCmdMenuSelect,
     kNoCommand = 0xFF,
@@ -522,6 +523,8 @@ struct TouchLayout {
     bool bNewStats;   // game, with bControls: a button for the character sheet, as points wait to be spent
     bool bNewSkills;  // the same for the skill tree. Neither moves another control
     int nGameHeight;  // the game's own height, game pixels: the slots stay above its skill list. 0 is taken as 600
+    bool bMove;    // menus: the Move button of the bigger stash is there, above Shift: a kTouchBar with kNoCommand (package 8)
+    bool bMoveOn;  // it is on, drawn as Shift is when it is latched
 };
 
 // What the first finger off the controls does as the mouse, in this step. One that comes down outside rcPicture is ignored until it lifts.
@@ -609,6 +612,8 @@ struct TouchView {
     int nArmSlot;  // the slot to arm when the list opens, -1 for none
     PadRect rcUse;  // game pixels, the belt while no panel is open: a tap in it is the right button's click, which drinks. Empty for none
     char aszSlots[kTouchSlots][32];  // the name of the skill in each slot, UTF-8; empty for an empty slot
+    bool bMove;    // the bigger stash is open: StashTabs::IsShown
+    bool bMoveOn;  // StashTabs::IsMoveOn; the game has the state, the button shows it
 };
 // Both this and SetTouchScreen come before ReadIntent, so that the step has what is open now and not what was in the frame before.
 // Holds for the next ReadTouchIntent and no longer, so the game sets it every frame and the front end has none of it.
@@ -618,6 +623,9 @@ void SetTouchView(const TouchView& tView);
 // of one.
 constexpr uint64_t kNewScreenMs = 500;
 void SetTouchScreen(uint64_t nScreen);
+// True once after a tap on the Move button: the game then turns Move on or off. Move on lifts the Shift latch, and Shift turns Move off.
+// Declared for packages 7 and 8; the body comes with package 8.
+bool TakeTouchMove();
 // The game's picture was drawn, so what the game finds while it draws (item labels) goes with where the pointer is; DrawOverlay calls it.
 void NoteFrameDrawn();
 const char* TouchSlotName(int nSlot);  // of the last view; never NULL

@@ -72,6 +72,7 @@ constexpr CommandMeta kCommands[] = {
     {"MenuRight", "Menu Right"},
     {"MenuRemap", "Remap Controls"},
     {"MenuSellDrop", "Sell or Drop"},
+    {"MenuSecond", "Menu Second"},
 };
 static_assert(sizeof(kCommands) / sizeof(kCommands[0]) == kCommandCount, "kCommands must match Command");
 

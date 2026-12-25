@@ -377,6 +377,7 @@ add_executable(d2_safe_write_test EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Phone.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PhoneSetupFiles.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PhoneSetupSaves.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/StashFile.cpp"
     $<TARGET_OBJECTS:d2_win32posix_kernel>)
 d2_modern_game_setup(d2_safe_write_test)
 target_compile_options(d2_safe_write_test PRIVATE -ffunction-sections -fdata-sections)
@@ -391,10 +392,15 @@ d2_modern_game_setup(d2_save_skills_test)
 target_compile_options(d2_save_skills_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_libraries(d2_save_skills_test PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
 
+# d2_stack_test  the stacks of the shared stash (SharedStacks.h) with the game's tables; without them it says it skipped.
+add_executable(d2_stack_test EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/StackTest.cpp")
+d2_modern_game_setup(d2_stack_test)
+
 include("${CMAKE_SOURCE_DIR}/cmake/tests.cmake")
 d2_add_layer_tests()
 d2_add_test(d2_safe_write_test d2_safe_write_test)
 d2_add_test(d2_save_skills_test d2_save_skills_test)
+d2_add_test(d2_stack_test d2_stack_test DATA SKIP_REGULAR_EXPRESSION "SKIP: ")
 
 if(REDIVIVUS_SERVER)
     include("${CMAKE_SOURCE_DIR}/cmake/linux-server.cmake")
