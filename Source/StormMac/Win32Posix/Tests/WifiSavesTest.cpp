@@ -26,14 +26,26 @@ extern int (*g_pfnSaveFault)();  // PhoneSetupSaves.cpp, for tests
 
 // From the n-th one on a listing breaks off with an error; 0: none does.
 int g_nBreaksAt = 0;
+int g_nRead = 0;                      // names asked for
+const char* g_szBreaksAfter = nullptr;  // names with this end aren't listed, and the listing breaks off after the others
 extern "C" struct dirent* readdir(DIR* p) {
     static const auto s_pfn = (struct dirent* (*)(DIR*))dlsym(RTLD_NEXT, "readdir");
+    g_nRead++;
     if (g_nBreaksAt && --g_nBreaksAt == 0) {
         g_nBreaksAt = 1;
         errno = EIO;
         return nullptr;
     }
-    return s_pfn(p);
+    struct dirent* pName = s_pfn(p);
+    const auto IsHidden = [&] {
+        const std::string s = pName->d_name, sEnd = g_szBreaksAfter;
+        return s.size() >= sEnd.size() && s.compare(s.size() - sEnd.size(), sEnd.size(), sEnd) == 0;
+    };
+    while (g_szBreaksAfter && pName && IsHidden()) {
+        pName = s_pfn(p);
+    }
+    errno = g_szBreaksAfter && !pName ? EIO : errno;
+    return pName;
 }
 
 namespace {
@@ -372,7 +384,8 @@ void TestUncertain() {
 // whose own pair fails altogether. The next start finishes the last frame, also if it fails once itself; nothing is set aside.
 void TestOwnFails() {
     for (const bool bSecond : {false, true}) {
-        for (int nAt = 5; nAt < 32; nAt++) {
+        bool bPast = false;  // no step was left to fail
+        for (int nAt = 5; !bPast && nAt < 200 && g_nFailures < 5; nAt++) {
             NewPhone();
             PutHost();
             On([&] {
@@ -386,6 +399,9 @@ void TestOwnFails() {
                 };
                 Disk::Arm(Disk::Do::Fail, nAt, EIO);
                 CHECK(t.Frame({T(0, C(1, "Maira", 0x5F000000), S(5))}) == 1 && Tried(1));
+                if (Disk::The().nSteps <= nAt) {
+                    Put("past", B("1"));
+                }
                 if (bSecond) {
                     Disk::FailAllFrom("Save/", EIO);  // the frame file is written, the own pair is not
                     CHECK(t.Frame({T(0, C(2, "Maira", 0x5F000000), S(6))}) == 2 && Tried(2));
@@ -394,6 +410,7 @@ void TestOwnFails() {
                 fflush(nullptr);
                 _exit(std::min(g_nFailures, 100));
             });
+            bPast = !Get("past").empty();
             const uint32_t nLast = bSecond ? 2 : 1;
             On([&] {
                 Disk::Arm(Disk::Do::Fail, nAt - 5, EIO);
@@ -407,6 +424,7 @@ void TestOwnFails() {
                 CHECK(List("private", "Aside").empty());
             });
         }
+        CHECK(bPast);
     }
 }
 
@@ -684,7 +702,8 @@ void TestCrowd() {
 // Safe, but only in the stash's pending file, and the next frame is there too: nothing goes aside, also before that file is finished.
 void TestPending() {
     int nPending = 0;
-    for (int nAt = 5; nAt < 24; nAt++) {
+    bool bPast = false;
+    for (int nAt = 5; !bPast && nAt < 200 && g_nFailures < 5; nAt++) {
         NewPhone();
         PutHost();
         On([&] {
@@ -698,12 +717,16 @@ void TestPending() {
                 });
             };
             CHECK(t.Frame({T(0, Host(1), S(5))}) == 1 && Tried(1));
+            if (Disk::The().nSteps <= nAt) {
+                Put("past", B("1"));
+            }
             Disk::FailAllFrom("Save/", EIO);
             CHECK(t.Frame({T(0, Host(2), S(6))}) == 2 && Tried(2));
             fflush(nullptr);
             _exit(std::min(g_nFailures, 100));
         });
         nPending += !List("Save", "Pending").empty();
+        bPast = !Get("past").empty();
         On([] {
             CHECK(FinishFrameFile(Path("Save"), false) != Recovered::SetAside);
             HostSaves t;
@@ -711,7 +734,7 @@ void TestPending() {
             CHECK(Get("Save/Maira.d2s") == Host(2) && Get(kStashFile) == S(6) && List("private", "Aside").empty());
         });
     }
-    CHECK(nPending > 3);
+    CHECK(nPending > 3 && bPast);
 }
 
 // The Save folder takes nothing for 34 frames, with the first one in the stash's pending file. Then killed, or there is room again.
@@ -741,6 +764,25 @@ void TestLongFull() {
                     CHECK(t.Frame({T(0, Host(n), S(5 + (int)n % 3)), T(1, C(n), S(n % 5 + 1))}) == n && Tried(n));
                 }
                 CHECK(t.IsFull() && t.StateOf(1).eState == SaveState::HostIsFull && t.StateOf(1).nOnDisk == t.StateOf(0).nOnDisk);
+                if (!bKill) {  // a confirmed save goes out of the file, and that write doesn't make the held back one look all right
+                    std::atomic<int> nQuiet{0}, nSave{0};
+                    Disk::BeforeStep([&](const std::string& s) {
+                        if (s.find("Save") != std::string::npos) {
+                            nSave++;
+                            nQuiet += !t.IsFull();
+                        }
+                    });
+                    CHECK(t.ToSend(1).pa != nullptr);
+                    t.Confirmed(1, t.StateOf(1).nOnDisk);
+                    const auto Kept = [] { return FrameFile::Parse(Get("private/WifiFrame.d2pframe"), "").tFrame.aKept; };
+                    CHECK(Until([&] {
+                        const auto a = Kept();
+                        return std::none_of(a.begin(), a.end(), [](const auto& e) { return !e.bOwn; });
+                    }, 25));
+                    const int nBefore = nSave;
+                    CHECK(Until([&] { return nSave > nBefore; }, 25) && nQuiet == 0 && t.IsFull());
+                    Disk::BeforeStep(nullptr);
+                }
                 Put("done", B("1"));
                 fflush(nullptr);
                 if (bKill) {
@@ -2214,7 +2256,8 @@ void TestNoteNumbers() {
 void TestOtherNote() {
     const uint8_t aOpen[] = {0x4F, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00};
     int nHit = 0;
-    for (int nAt = 0; nAt < 40 && g_nFailures < 5; nAt++) {
+    bool bAll = false;
+    for (int nAt = 0; !bAll && nAt < 200 && g_nFailures < 5; nAt++) {
         NewPhone();
         PutGuest();
         const std::string sLocked = Path("private/WifiNote-0000000000000099.d2pnote");
@@ -2226,25 +2269,28 @@ void TestOtherNote() {
             GuestSaves t;
             Joined(&t);
             Disk::Arm(Disk::Do::Nothing, -1);
+            const int nRead = g_nRead;
             for (int i = 0; !nAt && i < 100; i++) {
                 CHECK(t.BeforeSending(aOpen, sizeof(aOpen)));
             }
-            CHECK(nAt || Disk::The().nSteps == 0);
+            CHECK(nAt || (Disk::The().nSteps == 0 && g_nRead == nRead));
             Disk::Arm(Disk::Do::Fail, nAt, EIO);
             const bool bWritten = t.Arrived(Returned(1, C(1), StashKind::Whole, S(4))) == SaveState::Written;
             const bool bFailed = Disk::The().nSteps > nAt;
             Disk::Arm(Disk::Do::Nothing, -1);
+            CHECK(!GuestSaves().Open(12345, nullptr, nullptr, nullptr, nullptr));  // reads all again, and the file may say less than the memory
             CHECK(!bWritten || t.Arrived(Returned(2, C(2), StashKind::Same, S(4))) == SaveState::Written);
-            CHECK(write(anPipe[1], bWritten && bFailed ? "1" : "0", 1) == 1);
+            CHECK(write(anPipe[1], !bFailed ? "2" : bWritten ? "1" : "0", 1) == 1);
         });
         char c = '0';
         close(anPipe[1]);
         CHECK(read(anPipe[0], &c, 1) == 1);
         nHit += c == '1';
+        bAll = c == '2';
         close(anPipe[0]);
         chmod(sLocked.c_str(), 0644);
     }
-    CHECK(nHit > 2);
+    CHECK(nHit > 2 && bAll);
 
     // The listing breaks off at each name: no stash of a note is taken for one without a note.
     NewPhone();
@@ -2262,6 +2308,13 @@ void TestOtherNote() {
         });
         CHECK(List("private", ".d2pbase").size() == 1 && List("private", ".d2pnote").size() == 1);
     }
+    On([] {  // whatever the order: all but the note was listed
+        std::vector<NoteInfo> a;
+        g_szBreaksAfter = ".d2pnote";
+        CHECK(Until([&] { return Notes("sha", &a) == NotesState::Unreadable; }));
+        g_szBreaksAfter = nullptr;
+        CHECK(List("private", ".d2pbase").size() == 1);
+    });
     On([&] {  // and what is known stays
         GuestSaves t;
         PutGuest();
@@ -2548,7 +2601,12 @@ void Unfinished(Disk::Do eDo) {
                Get(kStashFile) == aStash;
     };
     int nWaited = 0, nReached = 0;
-    for (int n = 0; n < 60 && g_nFailures < 5; n++) {
+    int* const pnMost = (int*)mmap(nullptr, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);  // the steps of the longest one
+    const auto Past = [&] {
+        *pnMost = std::max(*pnMost, Disk::The().nSteps);
+        Disk::Arm(Disk::Do::Nothing, -1);
+    };
+    for (int n = 0; (n < 60 || n < *pnMost) && n < 200 && g_nFailures < 5; n++) {
         const auto Is = [&](bool b, int nLine) {
             Check(b, __FILE__, nLine, eDo == Disk::Do::Fail ? "the pair loads whole, one step failed" : "the pair loads whole, full from a step on");
             if (!b) {
@@ -2577,7 +2635,7 @@ void Unfinished(Disk::Do eDo) {
                 Disk::Arm(eDo, n);
                 const bool b = bHosts ? tHost.Begin(kHosting, "Maira", true, &t, &e, &sWhy) : tGuest.Begin("Maira", true, &t, &e, &sWhy);
                 Is(!b || (t.aCharacter == Host(1) && t.aStash == S(5)), __LINE__);
-                Disk::Arm(Disk::Do::Nothing, -1);
+                Past();
             });
         }
         // The guest's, as it comes and when it is collected.
@@ -2593,7 +2651,7 @@ void Unfinished(Disk::Do eDo) {
             if (*pnWritten) {
                 Is(Loads("Save/Bram.d2s", C(1), S(4)), __LINE__);
             }
-            Disk::Arm(Disk::Do::Nothing, -1);
+            Past();
         });
         nReached += *pnWritten ? 0 : 1;
         On([&] {
@@ -2605,7 +2663,7 @@ void Unfinished(Disk::Do eDo) {
             if (b) {
                 Is(Loads("Save/Bram.d2s", C(2), S(5)), __LINE__);
             }
-            Disk::Arm(Disk::Do::Nothing, -1);
+            Past();
         });
         // The host's own, in the game and at its end.
         if (n % 4 == 0) {
@@ -2623,12 +2681,14 @@ void Unfinished(Disk::Do eDo) {
                 if (bWritten) {
                     Is(Loads("Save/Maira.d2s", Host(1), S(5)), __LINE__);
                 }
-                Disk::Arm(Disk::Do::Nothing, -1);
+                Past();
             });
             nWaited += *pnWritten;
         }
         munmap(pnWritten, 4096);
     }
+    CHECK(*pnMost < 200);
+    munmap(pnMost, 4096);
     CHECK(nWaited > 0 && nReached > 0);
 }
 
