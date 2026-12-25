@@ -63,6 +63,8 @@ void SayFailed(int nError, const char* szWho) {
         fprintf(stderr, "wifi: save failed: error %d (%s)\n", nError, szWho);
     }
 }
+constexpr uint32_t kStatusDied = 0x08;  // alone: a softcore one that died once
+bool IsDead(uint32_t nStatus) { return (nStatus & kStatusHardcore) && (nStatus & kStatusDied); }
 Kind KindOf(bool bHardcore) { return bHardcore ? Kind::Hardcore : Kind::Softcore; }
 
 Found FoundOf(const StashFile::Fingerprint& t) {
@@ -328,6 +330,9 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
         return No(bOld ? Verdict::OldSave : Verdict::BadSave, sRule == "dead" ? "A dead character can't play." : sRule);
     }
     pt->sName = pt->tFacts.sName;
+    if (aCharacter.size() > kMostToJoin) {
+        return No(Verdict::BadSave, pt->sName + " carries too much to join. Put some things into the shared stash.");
+    }
     if (strcasecmp(pt->sName.c_str(), sCharacter.c_str()) != 0) {  // the next start and Collect look for its file by the name in it
         return No(Verdict::BadSave, "its file has another name");
     }
@@ -886,7 +891,8 @@ public:
         Check::SaveFacts tFacts{};
         Check::Fault tFault{};
         *peVerdict = Verdict::BadSave;
-        if (!pTables || t.nNumber != 0 || !Check::CheckSave(t.aCharacter.data(), t.aCharacter.size(), *pTables, Check::Way::GoesIn, &tFacts, &tFault)) {
+        if (!pTables || t.nNumber != 0 || t.aCharacter.size() > kMostToJoin ||
+            !Check::CheckSave(t.aCharacter.data(), t.aCharacter.size(), *pTables, Check::Way::GoesIn, &tFacts, &tFault)) {
             return false;
         }
         if (!HasRoom()) {
@@ -1886,12 +1892,14 @@ struct Playing {
     Loss tLoss;   // of the last stash written
     Bundle tWaiting;
     bool bWaiting = false;
+    bool bDied = false;  // the character of tWaiting, or the one at home
 
     bool MakeNote(const Game& tGame, uint64_t nHosting, uint32_t nSeat, const Secret& tCollect);
     bool BeforeSending(const uint8_t* pMessage, size_t nSize);
     SaveState Arrived(const Bundle& tBundle);
     Collected WeighIt(const Bundle& tBundle, uint64_t nHostingNow);
     Collected Decide(Choice eChoice);
+    Collected Take(const Note& tNote, const Bundle& tBundle, const Check::SaveFacts& tFacts, bool bChosen, uint64_t nHostingNow);
     void AllConfirmed(uint32_t nUpTo);
 
     bool Find(Note* pt) const { return bOpen && Notebook::The().Find(nNote, pt); }
@@ -1913,6 +1921,22 @@ struct Playing {
         tMine.tStash = tNow.tStash;
         *ptCharacter = FoundOf(tNow.tCharacter);
         *ptStash = FoundOf(tNow.tStash);
+        return true;
+    }
+
+    // The character in the file now, if it is the note's own and has died. Else nothing. False: it can't be read.
+    bool ReadDead(const Note& tNote, Bytes* pa, int* pnError) const {
+        const OnDisk::State eState = OnDisk::ReadAll(CharacterFile(tMine.pLock->Dir(), tMine.sName), kMostFile, pa, pnError);
+        if (eState != OnDisk::State::Whole && eState != OnDisk::State::Missing) {
+            *pnError = *pnError ? *pnError : EIO;
+            return false;
+        }
+        constexpr size_t kName = 0x14, kNameBytes = 16;
+        const auto U32 = [&](size_t n) { return ByteReader(pa->data() + n, 4).U32(); };
+        if (pa->size() < 0x30 || !IsDead(U32(0x24)) || (*pa)[0x28] != tNote.tOwner.nClass || U32(0x2C) != tNote.tOwner.nMade ||
+            std::string((const char*)pa->data() + kName, strnlen((const char*)pa->data() + kName, kNameBytes)) != tNote.tOwner.sName) {
+            pa->clear();
+        }
         return true;
     }
 
@@ -1980,6 +2004,7 @@ struct Playing {
         t.eWhat = eWhat;
         t.sWhy = sWhy;
         t.bStash = bWaiting && tWaiting.eStash == StashKind::Whole;
+        t.bDied = bDied;
         return t;
     }
     Collected Put(const Bundle& t, const Check::SaveFacts& tFacts, const Found& tCharacterNow, const Found& tStashNow) {
@@ -2117,6 +2142,14 @@ SaveState Playing::Arrived(const Bundle& tBundle) {
         SayFailed(nError, "guest");
         return IsSpace(nError) ? SaveState::NoSpace : SaveState::WriteFailed;
     }
+    Bytes aDead;
+    if (!ReadDead(tNote, &aDead, &nError)) {
+        SayFailed(nError, "guest");
+        return SaveState::WriteFailed;
+    }
+    if (!aDead.empty() && !IsDead(tFacts.nStatus)) {
+        return SaveState::Refused;
+    }
     const NoteFile::Weight eWeight = NoteFile::Weigh(tNote, tBundle.eStash, tCharacter, tStash);
     if (eWeight != NoteFile::Weight::Write && eWeight != NoteFile::Weight::CharacterAlone) {
         return SaveState::WriteFailed;  // changed under our lock. The host keeps it, and the player is asked when it is collected
@@ -2167,7 +2200,7 @@ Collected Playing::WeighIt(const Bundle& tBundle, uint64_t nHostingNow) {
     if (!Find(&tNote)) {
         return Only(Collected::Unknown);
     }
-    bWaiting = false;
+    bWaiting = bDied = false;
     Check::SaveFacts tFacts{};
     if (!IsRight(tNote, tBundle, &tFacts)) {
         return Say(Collected::Failed, tNote.sHost + "'s phone sent a save that is not right.");
@@ -2175,20 +2208,54 @@ Collected Playing::WeighIt(const Bundle& tBundle, uint64_t nHostingNow) {
     if (tBundle.nNumber <= tNote.tWritten.nNumber) {
         return Say(Collected::Delivered);
     }
+    return Take(tNote, tBundle, tFacts, false, nHostingNow);
+}
+
+// Hardcore: death is final. It settles which character stays, at once and with no question; only the stash, which belongs to all, is weighed.
+Collected Playing::Take(const Note& tNote, const Bundle& tBundle, const Check::SaveFacts& tFacts, bool bChosen, uint64_t nHostingNow) {
+    const auto Failed = [&](int nError) { return Say(Collected::Failed, IsSpace(nError) ? kFull : nError == ENOTSUP ? kUpdate : strerror(nError)); };
     Found tCharacter, tStash;
     int nError = 0;
     if (!Look(&tCharacter, &tStash, &nError)) {
-        return Say(Collected::Failed, IsSpace(nError) ? kFull : nError == ENOTSUP ? kUpdate : strerror(nError));
+        return Failed(nError);
     }
-    const NoteFile::Weight eWeight = NoteFile::Weigh(tNote, tBundle.eStash, tCharacter, tStash);
-    switch (eWeight) {
-    case NoteFile::Weight::Write:
-    case NoteFile::Weight::CharacterAlone:
-        return Put(tBundle, tFacts, tCharacter, tStash);
-    case NoteFile::Weight::CantTell:
+    const NoteFile::Weight eBoth = NoteFile::Weigh(tNote, tBundle.eStash, tCharacter, tStash);
+    if (eBoth == NoteFile::Weight::CantTell) {
         return Say(Collected::Failed, "Your character or your shared stash can't be read.");
-    default:
-        break;
+    }
+    Bytes aDead;
+    if (!ReadDead(tNote, &aDead, &nError)) {
+        return Failed(nError);
+    }
+    const bool bComesDead = IsDead(tFacts.nStatus), bStaysDead = !aDead.empty() && !bComesDead, bWhole = tBundle.eStash == StashKind::Whole;
+    bDied = bComesDead || bStaysDead;
+    if (bStaysDead && !bWhole) {
+        return Say(Collected::Dropped);
+    }
+    const NoteFile::Weight eWeight = !bDied ? eBoth : NoteFile::Weigh(tNote, tBundle.eStash, tNote.tWritten.tPrints.tCharacter, tStash);
+    const bool bAsks = !bChosen && (eWeight == NoteFile::Weight::AskStash || eWeight == NoteFile::Weight::AskCharacter);
+    const bool bIsThere = *tCharacter == PrintOf(tBundle.aCharacter.data(), tBundle.aCharacter.size());
+    if (bChosen || (bComesDead && !bIsThere && eBoth == NoteFile::Weight::AskCharacter)) {
+        nError = CopyPair(*tMine.pLock, tMine.eKind, tMine.sName, bWhole, &tMine.sCopy);
+        if (nError && !(nError == ENOENT && *tCharacter == Print{})) {
+            return Failed(nError);
+        }
+    }
+    if (!bAsks) {
+        if (!bStaysDead) {
+            return Put(tBundle, tFacts, tCharacter, tStash);
+        }
+        Bundle t = tBundle;
+        t.aCharacter = std::move(aDead);
+        return Put(t, tFacts, tCharacter, tStash);
+    }
+    if (bComesDead && !bIsThere) {  // the note isn't told: this save counts as written once its stash is settled
+        const StashFile::Written t = StashFile::WritePair(*tMine.pLock, tMine.eKind, tMine.sName, tBundle.aCharacter, nullptr, tMine.tStash);
+        tMine.tStash = t.tBase;
+        if (!t.bSafe) {
+            SayFailed(t.nError, "guest");
+            return Say(Collected::Failed, WhyNot(t) == SaveState::NoSpace ? kFull : "Writing failed.");
+        }
     }
     tWaiting = tBundle;
     bWaiting = true;
@@ -2213,16 +2280,10 @@ Collected Playing::Decide(Choice eChoice) {
         return Say(Collected::NotNow);
     }
     Check::SaveFacts tFacts{};
-    Found tCharacter, tStash;
-    int nError = 0;
-    if (!IsRight(tNote, tWaiting, &tFacts) || !Look(&tCharacter, &tStash, &nError)) {
+    if (!IsRight(tNote, tWaiting, &tFacts)) {
         return Say(Collected::Failed, "Writing failed.");
     }
-    nError = CopyPair(*tMine.pLock, tMine.eKind, tMine.sName, tWaiting.eStash == StashKind::Whole, &tMine.sCopy);
-    if (nError && !(nError == ENOENT && tCharacter && *tCharacter == Print{})) {
-        return Say(Collected::Failed, IsSpace(nError) ? kFull : strerror(nError));
-    }
-    return Put(tWaiting, tFacts, tCharacter, tStash);
+    return Take(tNote, tWaiting, tFacts, true, 0);
 }
 
 void GuestSaves::KeepLonger(uint64_t nNote) {

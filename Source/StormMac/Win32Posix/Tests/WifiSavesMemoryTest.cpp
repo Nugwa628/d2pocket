@@ -30,6 +30,64 @@ extern "C" int fsync(int) { return 0; }  // no power is cut here
 
 namespace {
 
+// A dead one is fetched, and its stash has to be asked about: without memory nothing is half, and the next try asks.
+void TestDeadFetched(int nFirst, int nEvery) {
+    const auto Hard = [](bool bDead, uint32_t nGold) {
+        Who t;
+        t.nGold = nGold;
+        t.nStatusOn = bDead ? 0x0C : 0x04;
+        return Character(t);
+    };
+    const auto HardStash = [](int n) { return S(n, 0, 0, 0, StashFile::Kind::Hardcore); };
+    const char szStash[] = "Save/SharedStash-Hardcore.d2pstash";
+    int nAt = 1 + nFirst;
+    for (bool bReached = true; bReached && g_nFailures < 5; nAt += nEvery) {
+        NewPhone();
+        Put("Save/Bram.d2s", Hard(false, 0));
+        Put(szStash, HardStash(3));
+        bReached = false;
+        int anPipe[2];
+        CHECK(pipe(anPipe) == 0);
+        On([&] {
+            GuestSaves t;
+            Bundle tZero;
+            Verdict e;
+            std::string sWhy;
+            Game tGame = GameOfMaira();
+            tGame.bHardcore = true;
+            CHECK(t.Begin("Bram", true, &tZero, &e, &sWhy) && t.MakeNote(tGame, kHosting, kSeat, SecretOf(3)));
+            const uint8_t aOpen[] = {0x4F, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00};
+            CHECK(t.BeforeSending(aOpen, sizeof(aOpen)));
+            Put("Save/Bram.d2s", Hard(false, 50));
+            Put(szStash, HardStash(9));
+            const Bundle tBundle = Returned(1, Hard(true, 1), StashKind::Whole, HardStash(5));
+            g_nNoMemoryAt = nAt;
+            const Collected::What eFirst = t.Weigh(tBundle, 0).eWhat;
+            const bool bNow = g_nNoMemoryAt == 0;
+            g_nNoMemoryAt = 0;
+            CHECK(eFirst == Collected::AskStash || (bNow && eFirst == Collected::Failed));
+            const Bytes aNow = Get("Save/Bram.d2s");
+            CHECK((aNow == Hard(true, 1) || (bNow && aNow == Hard(false, 50))) && Get(szStash) == HardStash(9));
+            CHECK(t.Weigh(tBundle, 0).eWhat == Collected::AskStash && Get("Save/Bram.d2s") == Hard(true, 1));
+            g_nNoMemoryAt = nAt;
+            const Collected::What eTaken = t.Decide(Choice::Take).eWhat;
+            const bool bThen = g_nNoMemoryAt == 0;
+            g_nNoMemoryAt = 0;
+            CHECK(eTaken == Collected::Delivered || (bThen && eTaken == Collected::Failed));
+            CHECK(t.Weigh(tBundle, 0).eWhat != Collected::Failed && t.Decide(Choice::Take).eWhat != Collected::Failed);
+            CHECK(StashFile::Recover(StashFile::Lock(Path("Save"), ""), StashFile::Kind::Hardcore).MayLoad());
+            CHECK(Get("Save/Bram.d2s") == Hard(true, 1) && Get(szStash) == HardStash(5));
+            CHECK(write(anPipe[1], bNow || bThen ? "y" : "n", 1) == 1);
+        });
+        char c = 'n';
+        CHECK(read(anPipe[0], &c, 1) == 1);
+        close(anPipe[0]);
+        close(anPipe[1]);
+        bReached = c == 'y';
+    }
+    CHECK(nAt > 20);
+}
+
 // No memory at any moment: not saved, but never half, and the next try gets through.
 void TestGuest(int nFirst, int nEvery) {
     NewPhone();
@@ -502,6 +560,7 @@ int main(int nArgs, char** aszArgs) {
     const int nFirst = nArgs > 3 ? atoi(aszArgs[2]) : 0, nEvery = nArgs > 3 ? atoi(aszArgs[3]) : 1;
     if (sWhat.empty() || sWhat == "guest") {
         TestGuest(nFirst, nEvery);
+        TestDeadFetched(nFirst, nEvery);
     }
     if (sWhat.empty() || sWhat == "host") {
         TestHost(nFirst, nEvery);

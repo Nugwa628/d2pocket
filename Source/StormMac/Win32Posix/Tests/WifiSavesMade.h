@@ -84,7 +84,7 @@ inline Bytes C(uint32_t nGold, const std::string& sName = "Bram", uint32_t nMade
     return Character(t);
 }
 // nItems on page 1, and one on page 2 if nOther.
-inline Bytes S(int nItems, int nOther = 0, int nRunes = 0, uint32_t nGold = 0) {
+inline Bytes S(int nItems, int nOther = 0, int nRunes = 0, uint32_t nGold = 0, StashFile::Kind eKind = StashFile::Kind::Softcore) {
     StashFile::Stash s;
     s.nTables = g_nTables;
     s.nGold = nGold;
@@ -103,7 +103,7 @@ inline Bytes S(int nItems, int nOther = 0, int nRunes = 0, uint32_t nGold = 0) {
         s.aStacks.push_back({{'r', '0', '1', ' '}, (uint8_t)nRunes});
     }
     Bytes a;
-    CHECK(StashFile::Build(s, "", StashFile::Kind::Softcore, &a));
+    CHECK(StashFile::Build(s, "", eKind, &a));
     return a;
 }
 

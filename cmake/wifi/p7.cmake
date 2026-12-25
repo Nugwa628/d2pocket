@@ -4,6 +4,7 @@
 #   d2_wifi_saves_kill_test     three phones as processes, one ended at every fifth step of each kind (all: "sweep"), and random rounds,
 #                               also with frames that come while others are written
 #   d2_wifi_saves_memory_test, d2_wifi_saves_threads_test  no memory at each allocation; all calls at once, also while a game ends
+#   d2_largest_character_test   the largest character of the game's own items may join. By hand also with a mod's files
 #   d2_wifi_kill_points_test    the kill points for the bench. Built into nothing else unless D2_WIFI_KILL_POINTS is on
 if(D2_WIFI_PLAY)
     option(D2_WIFI_KILL_POINTS "Test builds only: D2_WIFI_KILL ends the game at a named moment of saving" OFF)
@@ -43,7 +44,7 @@ if(D2_WIFI_PLAY)
     endforeach()
     _p7_test(d2_wifi_saves_test WifiSavesTest ${_p7_saves})
     d2_add_test(d2_wifi_saves_test_1 d2_wifi_saves_test ARGS own strange host kept held full uncertain checks refused notes ages begin)
-    d2_add_test(d2_wifi_saves_test_2 d2_wifi_saves_test ARGS ownfails give dead)
+    d2_add_test(d2_wifi_saves_test_2 d2_wifi_saves_test ARGS ownfails give dead final finalkilled toomuch)
     d2_add_test(d2_wifi_saves_test_3 d2_wifi_saves_test ARGS named collect)
     d2_add_test(d2_wifi_saves_test_4 d2_wifi_saves_test ARGS failure stays times)
     d2_add_test(d2_wifi_saves_test_5 d2_wifi_saves_test ARGS seats rejoins pending longfull ownwaits older restored ownpair late heard filepage filename)
@@ -77,4 +78,10 @@ if(D2_WIFI_PLAY)
     _p7_test(d2_wifi_kill_points_test WifiKillTest ${_p7_saves})
     target_compile_definitions(d2_wifi_kill_points_test PRIVATE D2_WIFI_KILL_POINTS=1)
     d2_add_test(d2_wifi_kill_points_test d2_wifi_kill_points_test)
+    find_package(Python3 COMPONENTS Interpreter)
+    if(Python3_FOUND AND TARGET d2_save_check_real_test)
+        add_test(NAME d2_largest_character_test COMMAND Python3::Interpreter -B "${_p7_dir}/Tests/largest_character.py" "$<TARGET_FILE:d2_save_check_real_test>")
+        set_tests_properties(d2_largest_character_test PROPERTIES LABELS data ENVIRONMENT "RD_TEST_DATA_DIR=${REDIVIVUS_TEST_DATA_DIR}"
+            SKIP_REGULAR_EXPRESSION "skipped:")
+    endif()
 endif()

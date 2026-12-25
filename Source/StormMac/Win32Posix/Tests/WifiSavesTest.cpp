@@ -1343,7 +1343,7 @@ void TestDead() {
         CHECK(c.t.Weigh(Returned(2, Bram(true, 2), StashKind::None, Bytes()), 0).eWhat == Collected::Delivered);
         CHECK(Get("Save/Bram.d2s") == Bram(true, 2));
     });
-    // Fetched later, also once more when it lies here dead already, and by the player's choice.
+    // Fetched later, also once more when it lies here dead already, and when another dead one does.
     On([&] {
         std::vector<NoteInfo> a;
         Secret tSecret;
@@ -1363,8 +1363,7 @@ void TestDead() {
         Print tCharacter, tStash;
         GuestSaves t;
         CHECK(AllNotes(&a) && a.size() == 1 && t.Open(a[0].nId, &tSecret, &nWritten, &tCharacter, &tStash));
-        CHECK(t.Weigh(Returned(4, Bram(true, 4), StashKind::None, Bytes()), 0).eWhat == Collected::AskCharacter);
-        CHECK(t.Decide(Choice::Take).eWhat == Collected::Delivered && Get("Save/Bram.d2s") == Bram(true, 4));
+        CHECK(t.Weigh(Returned(4, Bram(true, 4), StashKind::None, Bytes()), 0).eWhat == Collected::Delivered && Get("Save/Bram.d2s") == Bram(true, 4));
         t.AllConfirmed(4);
         CHECK(AllNotes(&a) && a.empty());
     });
@@ -1412,6 +1411,359 @@ void TestDead() {
         HostSaves t;
         CHECK(!t.Begin(kHosting + 1, "Maira", false, &tOwn, &e, &sWhy) && e == Verdict::BadSave && sWhy == "A dead character can't play.");
         CHECK(Get("Save/Maira.d2s") == Is("Maira", 0x5F000000, true, 1));
+    });
+}
+
+// ---- hardcore: death is final ----
+
+const char kHardcoreStash[] = "Save/SharedStash-Hardcore.d2pstash";
+Bytes Hard(bool bDead, uint32_t nGold, uint32_t nMade = 0x5F000001) {
+    Who t;
+    t.nMade = nMade;
+    t.nGold = nGold;
+    t.nStatusOn = bDead ? 0x0C : 0x04;
+    return Character(t);
+}
+Bytes HardStash(int nItems) { return S(nItems, 0, 0, 0, StashFile::Kind::Hardcore); }
+
+void JoinedHard(GuestSaves* pt, bool bStash) {
+    Bundle tZero;
+    Verdict e;
+    std::string sWhy;
+    Game tGame = GameOfMaira();
+    tGame.bHardcore = true;
+    CHECK(pt->Begin("Bram", bStash, &tZero, &e, &sWhy) && pt->MakeNote(tGame, kHosting, kSeat, SecretOf(3)));
+    const uint8_t aOpen[] = {0x4F, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00};
+    CHECK(pt->BeforeSending(aOpen, sizeof(aOpen)));
+}
+bool OpenOnly(GuestSaves* pt, uint32_t* pnWritten) {
+    std::vector<NoteInfo> a;
+    Secret tSecret;
+    Print tCharacter, tStash;
+    return AllNotes(&a) && a.size() == 1 && pt->Open(a[0].nId, &tSecret, pnWritten, &tCharacter, &tStash);
+}
+size_t CopiesWith(const std::string& sFile, const Bytes& a) {
+    size_t n = 0;
+    for (const std::string& s : List("Save backup", "Bram Wi-Fi")) {
+        n += Get("Save backup/" + s + "/" + sFile) == a;
+    }
+    return n;
+}
+
+// Every state at home, against a living and a dead one that waits. Only the stash is ever asked about, and what is dead stays so.
+void TestDeathIsFinal() {
+    enum Home { AsNoted, Changed, Dead, Gone, kHomes };
+    for (int eHome = AsNoted; eHome < kHomes; eHome++) {
+        for (const bool bComesDead : {false, true}) {
+            if (eHome != Dead && !bComesDead) {
+                continue;  // nobody died: TestCollectRows
+            }
+            for (const StashKind eStash : {StashKind::Whole, StashKind::Same, StashKind::None}) {
+                for (const bool bStashChanged : {false, true}) {
+                    for (const Choice eChoice : {Choice::NotNow, Choice::Drop, Choice::Take}) {
+                        const bool bAlong = eStash != StashKind::None, bAsks = eStash == StashKind::Whole && bStashChanged;
+                        NewPhone();
+                        Put("Save/Bram.d2s", Hard(false, 0));
+                        Put(kHardcoreStash, HardStash(3));
+                        On([&] {
+                            GuestSaves t;
+                            JoinedHard(&t, bAlong);
+                            CHECK(t.Arrived(Returned(1, Hard(false, 1), bAlong ? StashKind::Whole : StashKind::None, HardStash(4))) == SaveState::Written);
+                        });
+                        const Bytes aHome = eHome == AsNoted ? Hard(false, 1) : eHome == Gone ? Bytes() : Hard(eHome == Dead, 50);
+                        Put("Save/Bram.d2s", aHome);
+                        if (bStashChanged) {
+                            Put(kHardcoreStash, HardStash(9));
+                        }
+                        const Bytes aStash = Get(kHardcoreStash), aComes = Hard(bComesDead, 2), aLeft = bComesDead ? aComes : aHome;
+                        {
+                            const int nItems = 5;
+                            const Bundle tKept = Returned(2, aComes, eStash, HardStash(eStash == StashKind::Whole ? nItems : 4));
+                            const size_t nCopies = Copies(), nAside = bComesDead && eHome != AsNoted;
+                            On([&] {
+                                GuestSaves t;
+                                uint32_t nWritten;
+                                CHECK(OpenOnly(&t, &nWritten) && nWritten == 1);
+                                Collected c = t.Weigh(tKept, kHosting + 1);
+                                CHECK(c.bDied && c.sWhy.empty());
+                                CHECK(c.eWhat == (bAsks ? Collected::AskStash : bComesDead || eStash == StashKind::Whole ? Collected::Delivered : Collected::Dropped));
+                                CHECK(Get("Save/Bram.d2s") == aLeft && Copies() == nCopies + nAside);
+                                CHECK(!nAside || CopiesWith(eHome == Gone ? "SharedStash-Hardcore.d2pstash" : "Bram.d2s", eHome == Gone ? aStash : aHome) >= 1);
+                                if (!bAsks) {
+                                    t.AllConfirmed(2);
+                                    return;
+                                }
+                                CHECK(c.bStash && c.bMayDrop && Get(kHardcoreStash) == aStash);
+                                c = t.Weigh(tKept, kHosting + 1);  // once more: nothing is written or kept twice
+                                CHECK(c.bDied && c.eWhat == Collected::AskStash && Copies() == nCopies + nAside);
+                                c = t.Decide(eChoice);
+                                CHECK(c.bDied && c.eWhat == (eChoice == Choice::Take ? Collected::Delivered : eChoice == Choice::Drop ? Collected::Dropped : Collected::NotNow));
+                                if (eChoice != Choice::NotNow) {
+                                    t.AllConfirmed(2);
+                                }
+                            });
+                            CHECK(Get("Save/Bram.d2s") == aLeft);
+                            CHECK(Get(kHardcoreStash) == (eStash == StashKind::Whole && (!bAsks || eChoice == Choice::Take) ? HardStash(nItems) : aStash));
+                            CHECK(!bAsks || eChoice != Choice::Take || CopiesWith("SharedStash-Hardcore.d2pstash", aStash) >= 1);
+                            On([&] {
+                                std::vector<NoteInfo> a;
+                                CHECK(AllNotes(&a) && a.size() == (bAsks && eChoice == Choice::NotNow ? 1u : 0u));
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // What went from the stash to the living one is nowhere where it can be used.
+    NewPhone();
+    Put("Save/Bram.d2s", Hard(false, 0));
+    Put(kHardcoreStash, HardStash(3));
+    On([] {
+        GuestSaves t;
+        JoinedHard(&t, true);
+    });
+    Put("Save/Bram.d2s", Hard(true, 50));
+    On([] {
+        GuestSaves t;
+        uint32_t nWritten;
+        CHECK(OpenOnly(&t, &nWritten) && t.Weigh(Returned(1, Hard(false, 1), StashKind::Whole, HardStash(1)), 0).eWhat == Collected::Delivered);
+        CHECK(Get("Save/Bram.d2s") == Hard(true, 50) && Get(kHardcoreStash) == HardStash(1));
+    });
+    // Another one of the same name that died is not this one: asked as ever.
+    NewPhone();
+    Put("Save/Bram.d2s", Hard(false, 0));
+    On([] {
+        GuestSaves t;
+        JoinedHard(&t, false);
+    });
+    Put("Save/Bram.d2s", Hard(true, 50, 0x5F000009));
+    On([] {
+        GuestSaves t;
+        uint32_t nWritten;
+        CHECK(OpenOnly(&t, &nWritten));
+        const Collected c = t.Weigh(Returned(1, Hard(false, 1), StashKind::None, Bytes()), 0);
+        CHECK(c.eWhat == Collected::AskCharacter && !c.bDied && Get("Save/Bram.d2s") == Hard(true, 50, 0x5F000009));
+    });
+    // Softcore: having died once is nothing.
+    const auto Soft = [](uint32_t nGold) {
+        Who t;
+        t.nGold = nGold;
+        t.nStatusOn = 0x08;
+        return Character(t);
+    };
+    NewPhone();
+    PutGuest();
+    On([&] {
+        GuestSaves t;
+        Joined(&t);
+        Put("Save/Bram.d2s", Soft(50));
+        const Collected c = t.Weigh(Returned(1, Soft(1), StashKind::Same, S(3)), 0);
+        CHECK(c.eWhat == Collected::AskCharacter && !c.bDied && Get("Save/Bram.d2s") == Soft(50));
+    });
+    // In the running game: nobody comes back to life.
+    NewPhone();
+    Put("Save/Bram.d2s", Hard(false, 0));
+    On([] {
+        GuestSaves t;
+        JoinedHard(&t, false);
+        CHECK(t.Arrived(Returned(1, Hard(true, 1), StashKind::None, Bytes())) == SaveState::Written);
+        CHECK(t.Arrived(Returned(2, Hard(false, 2), StashKind::None, Bytes())) == SaveState::Refused && Get("Save/Bram.d2s") == Hard(true, 1));
+        CHECK(t.Arrived(Returned(3, Hard(true, 3), StashKind::None, Bytes())) == SaveState::Written);
+    });
+}
+
+// Killed at each step while the dead one is written and the stash is still to be asked about: the question comes again, and all is there.
+void TestDeathKilled() {
+    for (const bool bChanged : {false, true}) {
+        for (const Disk::Do eDo : {Disk::Do::KillBefore, Disk::Do::KillAfter, Disk::Do::Power}) {
+            bool bKilled = true;
+            int nAt = 0;
+            for (; bKilled && g_nFailures < 5; nAt++) {
+                NewPhone();
+                Put("Save/Bram.d2s", Hard(false, 0));
+                Put(kHardcoreStash, HardStash(3));
+                On([] {
+                    GuestSaves t;
+                    JoinedHard(&t, true);
+                });
+                const Bytes aHome = Hard(false, bChanged ? 50 : 0);
+                Put("Save/Bram.d2s", aHome);
+                Put(kHardcoreStash, HardStash(9));
+                const Bundle tKept = Returned(1, Hard(true, 1), StashKind::Whole, HardStash(5));
+                setenv("D2_INSTALL_DIR", g_sRoot.c_str(), 1);
+                bKilled = Disk::RunAndKill(Disk::Do::Nothing, 0, [&] {
+                    GuestSaves t;
+                    uint32_t nWritten;
+                    CHECK(OpenOnly(&t, &nWritten));
+                    Disk::Arm(eDo, nAt);
+                    return t.Weigh(tKept, 0).eWhat == Collected::AskStash ? 0 : 1;
+                });
+                On([&] {
+                    const Bytes aNow = Get("Save/Bram.d2s");
+                    CHECK((aNow == Hard(true, 1) || (bKilled && aNow == aHome)) && Get(kHardcoreStash) == HardStash(9));
+                    GuestSaves t;
+                    uint32_t nWritten = 9;
+                    CHECK(OpenOnly(&t, &nWritten) && nWritten == 0);
+                    CHECK(t.Weigh(tKept, 0).eWhat == Collected::AskStash && Get("Save/Bram.d2s") == Hard(true, 1) && Get(kHardcoreStash) == HardStash(9));
+                    CHECK(!bChanged || CopiesWith("Bram.d2s", aHome) >= 1);
+                    CHECK(t.Decide(Choice::Take).eWhat == Collected::Delivered && Get(kHardcoreStash) == HardStash(5));
+                    CHECK(CopiesWith("SharedStash-Hardcore.d2pstash", HardStash(9)) >= 1);
+                });
+            }
+            CHECK(nAt > 3);
+        }
+    }
+    // Each step fails once: said, and the next try does it.
+    for (const bool bChanged : {false, true}) {
+        bool bFailed = true;
+        for (int nAt = 0; bFailed && g_nFailures < 5; nAt++) {
+            NewPhone();
+            Put("Save/Bram.d2s", Hard(false, 0));
+            Put(kHardcoreStash, HardStash(3));
+            On([] {
+                GuestSaves t;
+                JoinedHard(&t, true);
+            });
+            const Bytes aHome = Hard(false, bChanged ? 50 : 0);
+            Put("Save/Bram.d2s", aHome);
+            Put(kHardcoreStash, HardStash(9));
+            const Bundle tKept = Returned(1, Hard(true, 1), StashKind::Whole, HardStash(5));
+            const std::string sMark = g_sBase + "/failed";
+            Disk::Remove(sMark);
+            On([&] {
+                GuestSaves t;
+                uint32_t nWritten;
+                CHECK(OpenOnly(&t, &nWritten));
+                Disk::Arm(Disk::Do::Fail, nAt);
+                const Collected c = t.Weigh(tKept, 0);
+                Disk::Arm(Disk::Do::Nothing, -1);
+                CHECK((c.eWhat == Collected::Failed && !c.sWhy.empty()) || (c.eWhat == Collected::AskStash && Get("Save/Bram.d2s") == Hard(true, 1)));
+                CHECK(Get(kHardcoreStash) == HardStash(9));
+                if (c.eWhat == Collected::Failed) {
+                    Disk::Put(sMark, "1");
+                }
+                CHECK(t.Weigh(tKept, 0).eWhat == Collected::AskStash && Get("Save/Bram.d2s") == Hard(true, 1));
+                CHECK(!bChanged || CopiesWith("Bram.d2s", aHome) >= 1);
+            });
+            bFailed = !Disk::Get(sMark).empty() || nAt < 40;
+        }
+    }
+}
+
+// Filled with things until it has just this size. The stash in the tables has 15 x 15 places.
+Bytes Filled(Made::Save s, size_t nBytes) {
+    const auto Thing = [](size_t nAt, int nProperties, size_t nName) {
+        Made::Item t = Made::At("cha ", 4, (int)nAt % 15, (int)nAt / 15);
+        t.aQuality = {{1, 1}, {1, 11}};
+        t.aLists[0].clear();
+        for (int i = 0; i < nProperties; i++) {
+            t.aLists[0].push_back({204, {1}, i << 6 | 1});
+        }
+        if (nName) {
+            t.nFlags |= 0x1000000;
+            t.sName = std::string(nName, 'a');
+        }
+        return t;
+    };
+    s.aItems.clear();
+    const size_t nFull = Thing(0, 40, 0).Write().size();
+    while (s.Write().size() + 2 * nFull < nBytes) {
+        s.aItems.push_back(Thing(s.aItems.size(), 40, 0));
+    }
+    s.aItems.push_back(Thing(s.aItems.size(), (int)(20 * (nBytes - s.Write().size()) / nFull), 0));  // half of what is left
+    const size_t nRest = s.Write().size();
+    for (int nProperties = 0; nProperties < 45; nProperties++) {
+        for (size_t nName = 2; nName < 16; nName++) {
+            const Made::Item t = Thing(s.aItems.size(), nProperties, nName);
+            if (nRest + t.Write().size() == nBytes) {
+                s.aItems.push_back(t);
+                return s.Write();
+            }
+        }
+    }
+    CHECK(false);
+    return {};
+}
+
+// Joining and hosting leave room for what is picked up in the game; a save that comes back may be larger.
+void TestTooMuch() {
+    Made::Files aFiles = Made::MakeTables();
+    aFiles["inventory.bin"][4 + 12 * 0xF0 + 0x10] = aFiles["inventory.bin"][4 + 12 * 0xF0 + 0x11] = 15;
+    std::string sNone;
+    const auto pBefore = std::exchange(g_pTables, Win32Posix::Check::ItemTables::Load(Made::ReadFrom(aFiles), &sNone));
+    CHECK(g_pTables != nullptr);
+    const auto Sized = [](size_t n, const std::string& sName, uint32_t nMade, uint8_t nStatus) {
+        Made::Save s;
+        memset(&s.aHeader[0x14], 0, 16);
+        memcpy(&s.aHeader[0x14], sName.c_str(), sName.size());
+        Made::Put(&s.aHeader, 0x2C, nMade, 4);
+        s.aHeader[0x24] |= nStatus;
+        return Filled(s, n);
+    };
+    for (const size_t nBytes : {kMostToJoin, kMostToJoin + 1}) {
+        const bool bFits = nBytes <= kMostToJoin;
+        const Bytes aBram = Sized(nBytes, "Bram", 0x5F000001, 0), aMaira = Sized(nBytes, "Maira", 0x5F000000, 0);
+        CHECK(aBram.size() == nBytes && aMaira.size() == nBytes);
+        NewPhone();
+        Put("Save/Bram.d2s", aBram);
+        On([&] {
+            GuestSaves t;
+            Bundle tZero;
+            Verdict e;
+            std::string sWhy;
+            CHECK(t.Begin("Bram", false, &tZero, &e, &sWhy) == bFits && e == (bFits ? Verdict::Welcome : Verdict::BadSave));
+            CHECK(bFits || sWhy == "Bram carries too much to join. Put some things into the shared stash.");
+            CHECK(Get("Save/Bram.d2s") == aBram);
+        });
+        NewPhone();
+        Put("Save/Maira.d2s", aMaira);
+        On([&] {
+            HostSaves t;
+            Bundle tOwn;
+            Verdict e;
+            std::string sWhy;
+            CHECK(t.Begin(kHosting, "Maira", false, &tOwn, &e, &sWhy) == bFits && (bFits || (e == Verdict::BadSave && sWhy.find("too much") != std::string::npos)));
+        });
+        Put("Save/Maira.d2s", C(0, "Maira", 0x5F000000));
+        On([&] {
+            HostSaves t;
+            Bundle tOwn;
+            Verdict e;
+            std::string sWhy;
+            Owner tOwner;
+            CHECK(t.Begin(kHosting, "Maira", false, &tOwn, &e, &sWhy));
+            CHECK(t.Check(Zero(aBram, Bytes()), &tOwner, &e) == bFits && e == (bFits ? Verdict::Welcome : Verdict::BadSave));
+        });
+    }
+    NewPhone();
+    Put("Save/Bram.d2s", C(0));
+    On([&] {
+        GuestSaves t;
+        Bundle tZero;
+        Verdict e;
+        std::string sWhy;
+        CHECK(t.Begin("Bram", false, &tZero, &e, &sWhy) && t.MakeNote(GameOfMaira(), kHosting, kSeat, SecretOf(3)));
+        const Bytes aLarge = Sized(kMostToJoin + 1000, "Bram", 0x5F000001, 0);
+        CHECK(t.Arrived(Returned(1, aLarge, StashKind::None, Bytes())) == SaveState::Written && Get("Save/Bram.d2s") == aLarge);
+    });
+    g_pTables = pBefore;
+    // Whoever leaves with too much for a save gets the one before, and the host says so to the end.
+    NewPhone();
+    PutHost();
+    On([] {
+        HostSaves t;
+        CHECK(Begin(&t));
+        Join(&t, 1);
+        CHECK(t.Frame({HostTaken(1), T(1, C(1), S(4))}) == 1 && OnDiskNow(&t, 1, 1));
+        Taken tLarge = T(1, Bytes(), S(5));
+        tLarge.bTooLarge = true;
+        CHECK(t.Frame({HostTaken(2), tLarge}) == 2);
+        t.Leaves(1);
+        CHECK(OwnDone(&t) && !t.AllConfirmed(1) && t.StateOf(1).eState == SaveState::TooLarge && t.StateOf(1).nWritten == 0);
+        CHECK(Opened(t.ToSend(1)).aCharacter == C(1));
+        t.Confirmed(1, 1);
+        CHECK(Until([&] { return t.AllConfirmed(1); }) && t.StateOf(1).eState == SaveState::TooLarge && t.StateOf(1).nWritten == 1);
     });
 }
 
@@ -2746,6 +3098,7 @@ int main(int nArgs, char** aszArgs) {
         {"notes", TestNotes},           {"ages", TestAges},                {"changed", TestChangedMeanwhile}, {"numbers", TestNumbers},
         {"notenumbers", TestNoteNumbers}, {"othernote", TestOtherNote},    {"clock", TestCopiesAndClock}, {"begin", TestBegin},
         {"times", TestTimes},           {"give", TestGive},                {"dead", TestDead},
+        {"final", TestDeathIsFinal},    {"finalkilled", TestDeathKilled},  {"toomuch", TestTooMuch},
     };
     for (const auto& t : aTests) {
         if (nArgs < 2 || std::any_of(aszArgs + 1, aszArgs + nArgs, [&](const char* sz) { return !strcmp(sz, t.szName); })) {

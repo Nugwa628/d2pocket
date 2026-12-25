@@ -91,6 +91,7 @@ constexpr seconds kEndWaitsForSaves{15};
 
 // ---- saves ----
 constexpr size_t kMostCharacter = D2_SAVE_FILE_MAX;
+constexpr size_t kMostToJoin = 0xC000;  // the rest is room for what is picked up in the game (Tests/largest_character.py)
 constexpr size_t kMostStash = 0x100000;
 constexpr seconds kSaveEvery{60};
 constexpr seconds kSavesBecomeOne{2};

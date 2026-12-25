@@ -999,6 +999,19 @@ void Real() {
     std::vector<uint8_t> aNone;
     CHECK(ReadResult::Missing == ReadArchiveFile("DATA\\GLOBAL\\EXCEL\\nothing.bin", &aNone), "a file that isn't there is read");
 
+    if (const char* szTo = getenv("D2_SAVE_CHECK_TABLES_TO"); szTo && *szTo) {  // for largest_character.py
+        for (const char* sz : {"itemtypes", "itemstatcost", "properties", "weapons", "armor", "misc", "uniqueitems", "setitems", "magicsuffix",
+                               "magicprefix", "automagic", "cubemain", "inventory", "skills", "monstats", "montype", "hireling"}) {
+            Bytes a;
+            FILE* f = fopen((std::string(szTo) + "/" + sz + ".bin").c_str(), "wb");
+            CHECK(f && ReadArchiveFile(("DATA\\GLOBAL\\EXCEL\\" + std::string(sz) + ".bin").c_str(), &a) == ReadResult::Read &&
+                      fwrite(a.data(), 1, a.size(), f) == a.size(), "%s.bin can't be written out", sz);
+            if (f) {
+                fclose(f);
+            }
+        }
+        return;
+    }
     const char* szFiles = getenv("D2_SAVE_CHECK_FILES");
     std::vector<Bytes> aSaves;
     if (DIR* pDir = szFiles ? opendir(szFiles) : nullptr) {
@@ -1015,7 +1028,7 @@ void Real() {
     }
     printf("%zu real characters\n", aSaves.size());
     std::sort(aSaves.begin(), aSaves.end(), [](const Bytes& a, const Bytes& b) { return a.size() < b.size(); });
-    if (!aSaves.empty()) {
+    if (!aSaves.empty() && !getenv("D2_SAVE_CHECK_ONCE")) {  // cutting a very large one at every byte takes minutes
         Threads(aSaves, *p);
         CutsAndFlips("the middle one", aSaves[aSaves.size() / 2], *p);
     }

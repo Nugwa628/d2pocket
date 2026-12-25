@@ -178,6 +178,7 @@ struct Collected {
     What eWhat = Failed;
     NoteInfo tNote;
     bool bStash = false, bMayDrop = false;
+    bool bDied = false;  // here or in that game: the character is settled, and a question is about the shared stash alone
     std::string sWhy;  // with Delivered or Dropped: the host hasn't confirmed it, a still newer save may wait there, the note stays
 };
 
