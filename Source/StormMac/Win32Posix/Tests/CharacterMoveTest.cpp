@@ -361,6 +361,7 @@ void TestExists() {
     const Move::Character tOne = t.tMove.Look()[0];
     CHECK(tOne.bHere && tOne.nSavedHere == 50 && tOne.nSavedThere == 100 && tOne.IsOffered());
     CHECK(t.tMove.Bring("Zann", false) == Brought::Exists && t.Now("Zann") == TestSave::Make(tMine) && t.Lines().empty());
+    CHECK(t.tMove.SaveOf("Zann") == t.aThere["Zann.d2s"] && t.tMove.SaveOf("Nobody").empty());
     CHECK(t.tMove.Keep("Zann") && t.Now("Zann") == TestSave::Make(tMine) && t.Backups() == 0);
     CHECK_IS(t.Ask(), "Zann keptback");
     t.Open("Zann");

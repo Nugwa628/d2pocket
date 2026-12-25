@@ -104,7 +104,7 @@ void DontRemind(uint64_t nNote);
 
 // ---- host ----
 
-enum class Event { Asks, Joined, Left, HostAway, HostBack, Weak, Lost, Ended, Removed, Save, PinIsLonger, PinsUsedUp, HostIsFull, CantLoad, LeftApp };
+enum class Event { Asks, Joined, Left, HostAway, HostBack, Weak, Lost, Ended, Removed, Save, PinIsLonger, PinsUsedUp, HostIsFull, CantLoad, LeftApp, BadSave };  // BadSave: the host sent one that is not right
 
 struct Seat {
     enum State { Free, You, Asks, Joining, Playing, Weak, Away, Leaving };  // Away: their app is; Leaving: out of the game, the last save isn't there yet

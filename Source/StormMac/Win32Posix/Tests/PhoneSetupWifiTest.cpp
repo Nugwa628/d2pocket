@@ -745,7 +745,7 @@ void TestAside() {
             Page t;
             const Reply r = t.Get("/api/kept");
             CHECK_REPLY(r, 200, bStash ? "\"text\":\"Maira and the shared stash, from a Wi-Fi game you hosted. " : "\"text\":\"Maira, from a Wi-Fi game you hosted. ");
-            CHECK(Has(r.sBody, "\"kept\":[]") && Has(r.sBody, "a copy of what is there now is kept on the phone") && !Has(r.sBody, "1700000000"));
+            CHECK(Has(r.sBody, "\"kept\":[]") && Has(r.sBody, "a copy of what is there now is kept inside D2Pocket, where a file manager or a cable can’t get to it. Use “Download all” first") && !Has(r.sBody, "1700000000"));
             CHECK(!Has(t.Get("/api/backup").sBody, Text(Host(5)).substr(0, 0x100)));
             const Files tBefore;
             CHECK(t.Send("/api/aside?k=1").nCode == 400 && t.Send("/api/aside?k=1&r=2").nCode == 400 && t.Send("/api/aside?k=2&r=1").nCode == 404);
@@ -1003,7 +1003,7 @@ void TestCopiesOfMod() {
         CHECK(Has(r.sBody, "{\"id\":2,\"text\":\"Bram, 1 May 2026, 14:05."));
         CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 200, "The characters are back.");
         CHECK(Get("Mods/other/Save/Bram.d2s") == Hero(2) && Get("Save/Bram.d2s") == Hero(0) && Get(kStashFile) == S(3));
-        CHECK_REPLY(t.Send("/api/restore?r=1", t.Get("/api/copy/file?k=1").sBody), 422, "not from Diablo II");
+        CHECK_REPLY(t.Send("/api/restore?r=1", t.Get("/api/copy/file?k=1").sBody), 422, "\"text\":\"This backup is not from Diablo II, so it can’t be restored.\"");
         CHECK(rename(Path("data/Mods/other").c_str(), Path("data/gone").c_str()) == 0);
         CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 409, "Add the mod again first.");
         CHECK_REPLY(t.Get("/api/copy/file?k=1"), 409, "Add the mod again first.");
@@ -1056,6 +1056,10 @@ void TestCopiesAsk() {
                     CHECK(Has(r.sBody, "In this save Cora is dead, and can’t play.") == bDeadCopy);
                     CHECK(!Has(r.sBody, "that death was final"));
                 }
+                const std::string sNote = BeforeReplaceText({Path("data"), g_sRoot}, "", "Cora", Text(Hard(1, bDeadCopy)));  // the app's own screens
+                CHECK(sNote == (bDeadCopy   ? "In this save Cora is dead, and can’t play."
+                                : bDeadHere ? "Cora has died since this save was made. Death is final for a hardcore character: if you go on, you bring Cora back to life."
+                                            : ""));
                 CHECK(Get("Save/Cora.d2s") == Hard(5, bDeadHere));
                 CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 200, "The characters and the shared stash are back.");
                 CHECK(Get("Save/Cora.d2s") == Hard(1, bDeadCopy) && Get(kHardStash) == SHard(2) && Get(kStashFile) == S(3));
@@ -1266,8 +1270,8 @@ void TestNotes() {
         CHECK_REPLY(tAsk, 200, sNewer);
         // The same words for the app's own screens.
         const ModPlace tPlace = {Path("data"), g_sRoot};
-        CHECK(Has(NewerElsewhereText(tPlace, "", "Bram"), sNewer) && Has(NewerElsewhereText(tPlace, "", "bRAM"), sNewer));
-        CHECK(NewerElsewhereText(tPlace, "", "Cora").empty() && NewerElsewhereText(tPlace, "other", "Bram").empty());
+        CHECK(Has(BeforeReplaceText(tPlace, "", "Bram", Text(Hero(9))), sNewer) && Has(BeforeReplaceText(tPlace, "", "bRAM", Text(Hero(9))), sNewer));
+        CHECK(BeforeReplaceText(tPlace, "", "Cora", Text(Hero(9, "Cora"))).empty() && BeforeReplaceText(tPlace, "other", "Bram", Text(Hero(9))).empty());
         CHECK(!Has(tAsk.sBody, "abab") && Get("Save/Bram.d2s") == Hero(0));
         // One that can't be read is said too.
         Put("private/WifiNote-0123456789abcdef.d2pnote", B("damaged"));
@@ -1407,7 +1411,7 @@ void TestBroken() {
                 CHECK_REPLY(t.Send("/api/restore?r=0", sZip), 200, sUnread);
                 CHECK_REPLY(t.Upload("Maira", Host(9), false), 409, "{\"error\":\"exists\",\"text\":\"" + sUnread);
                 CHECK_REPLY(t.Send("/api/aside?k=1&r=0"), 200, sUnread);
-                CHECK(Has(NewerElsewhereText({Path("data"), g_sRoot}, "", "Maira"), sUnread));
+                CHECK(Has(BeforeReplaceText({Path("data"), g_sRoot}, "", "Maira", ""), sUnread));
                 CHECK_REPLY(t.Upload("Maira", Host(9), true), 200, "\"saved\"");
                 CHECK_REPLY(t.Send("/api/restore?r=1", sZip), 200, "are back.");
                 CHECK(Get("Save/Maira.d2s") == Host(0));

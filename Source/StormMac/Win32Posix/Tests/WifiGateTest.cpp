@@ -642,6 +642,7 @@ void TestOtherHost() {
         Wire::Ended tEnded;
         CHECK(t.Get(Wire::Kind::Failed, &tFailed) && tFailed.nNumber == 6 && tFailed.eWhy == SaveState::Refused);
         CHECK(t.Get(Wire::Kind::Ended, &tEnded) && tEnded.eWhy == Wire::Ended::BadSave && FileValue("Maira") == 21);
+        CHECK(tMaira.Got(Event::BadSave) && !tMaira.Got(Event::Lost));
         fnOver();
     }
     // Collect: what isn't taken is not said to be; and a host that begins again after "done" changes nothing.

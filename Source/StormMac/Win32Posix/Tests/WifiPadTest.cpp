@@ -374,6 +374,31 @@ static void TestWords() {
     Check(IsSettled(c), "fetched and confirmed");
     c.eWhat = Collected::Nothing;
     Check(IsSettled(c), "nothing there");
+
+    Wifi::NoteInfo tGone;
+    tGone.sHost = "Maira";
+    tGone.sCharacter = "Bram";
+    tGone.bRemind = true;
+    Wifi::Game tThere;
+    tThere.sHost = "Maira";
+    c.eWhat = Collected::Unknown;
+    Check(AsksForNoteToGo(c, tGone, tThere), "the host's phone doesn't know of the save");
+    tThere.sHost = "Oskar";
+    Check(!AsksForNoteToGo(c, tGone, tThere), "another host never had it");
+    tThere.sHost = "Maira";
+    for (const auto e : {Collected::Nothing, Collected::Delivered, Collected::NotNow, Collected::Dropped, Collected::OtherVersion, Collected::Failed}) {
+        c.eWhat = e;
+        Check(!AsksForNoteToGo(c, tGone, tThere), "any other answer has its own way");
+    }
+    c.eWhat = Collected::Unknown;
+    tGone.bRemind = false;
+    Check(!AsksForNoteToGo(c, tGone, tThere), "nor once it reminds of nothing");
+    Check(Has(UnknownThereWords(tGone), "Maira's phone has no newer save of Bram for this phone. It may have been deleted there, D2Pocket may have been installed anew, "
+                                        "or you played with another phone.\nIs the Bram on this phone the only one now?") && !Has(UnknownThereWords(tGone), "stash"),
+          "what the host's phone may have done, and the question", All(UnknownThereWords(tGone)));
+    tGone.bStash = true;
+    Check(Has(UnknownThereWords(tGone), "Are the Bram and the shared stash on this phone the only ones now?") && Has(UnknownThereWords(tGone), "items can exist twice"),
+          "with the stash", All(UnknownThereWords(tGone)));
     for (const auto e : {Collected::AskStash, Collected::AskCharacter, Collected::NotNow, Collected::Unknown, Collected::OtherVersion, Collected::Failed}) {
         c.eWhat = e;
         Check(!IsSettled(c), "anything else leaves the note open");

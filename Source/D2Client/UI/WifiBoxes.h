@@ -48,6 +48,9 @@ bool StepPad(const Win32Posix::Pad::Intent& tIntent, uint64_t nNowMs);
 // The last box when the host's game can't take the character.
 std::string CantLoadText(const std::string& sHost, const std::string& sMe);
 
+// To the guest, when their phone's check refuses a save from the host.
+std::string BadSaveText(const std::string& sHost, const std::string& sMe);
+
 // ---- the report ----
 
 struct PhoneFacts {

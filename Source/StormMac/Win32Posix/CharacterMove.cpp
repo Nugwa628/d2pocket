@@ -273,6 +273,11 @@ std::string CharacterMove::DataOf(const There& t, const char* szType) const {
     return "";
 }
 
+std::string CharacterMove::SaveOf(const std::string& sName) const {
+    const There* const pt = Find(sName);
+    return pt ? DataOf(*pt, "d2s") : "";
+}
+
 std::vector<SaveFile> CharacterMove::FilesOf(const There& t, bool bMap) const {
     std::vector<SaveFile> aFiles;
     for (const File& tFile : t.aFiles) {

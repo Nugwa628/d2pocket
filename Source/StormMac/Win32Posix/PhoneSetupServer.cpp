@@ -759,6 +759,63 @@ std::string OneText(const std::vector<std::string>& as) {
     return sText;
 }
 
+bool ReadWhole(const std::string& sPath, std::string* ps) {
+    FILE* p = fopen(sPath.c_str(), "rbe");
+    char a[4096];
+    ps->clear();
+    for (size_t n; p && ps->size() <= static_cast<size_t>(kMaxCharacterBody) && (n = fread(a, 1, sizeof(a), p)) > 0;) {
+        ps->append(a, n);
+    }
+    const bool bOk = p && !ferror(p) && ps->size() <= static_cast<size_t>(kMaxCharacterBody);
+    const int nError = errno;
+    if (p) {
+        fclose(p);
+    }
+    errno = nError;
+    return bOk;
+}
+
+// Bits of the status: 4 hardcore, 8 died. 0 for what is no save.
+uint32_t StatusOf(const std::string& s) {
+    const auto At = [&](size_t n) { return static_cast<uint8_t>(s[n]); };
+    return s.size() < 0x28 ? 0 : At(5) || At(6) || At(7) || At(4) >= 0x5C ? At(0x24) : At(0x18);  // where ReadSaveHeader has it
+}
+// Said before these files take the place of what is there: hardcore characters that died since, may have, or are dead in them.
+void SayDeath(const std::vector<std::pair<std::string, std::string>>& aFiles, const std::string& sSaveDir, std::vector<std::string>* pasNotes) {
+    std::vector<std::string> asHere, asAlive, asDead, asUnknown;
+    (void)NamesIn(sSaveDir, &asHere);
+    for (const auto& [sFile, sData] : aFiles) {
+        std::string sName, sType;
+        const uint32_t nStatus = StatusOf(sData);
+        if (!SplitSaveName(sFile, &sName, &sType) || sType != "d2s" || !(nStatus & 4)) {
+            continue;
+        }
+        if (nStatus & 8) {
+            asDead.push_back(sName);
+            continue;
+        }
+        uint32_t nHere = 0;
+        for (const std::string& s : asHere) {
+            std::string sThere;
+            nHere |= strcasecmp(s.c_str(), sFile.c_str()) == 0 && ReadWhole(sSaveDir + "/" + s, &sThere) ? StatusOf(sThere) : 0;
+        }
+        if ((nHere & 12) == 12) {
+            asAlive.push_back(sName);
+        } else if (!(nHere & 4)) {
+            asUnknown.push_back(sName);
+        }
+    }
+    if (!asAlive.empty()) {
+        pasNotes->push_back(AliveAgainText(asAlive));
+    }
+    if (!asUnknown.empty()) {
+        pasNotes->push_back(MayHaveDiedText(asUnknown));
+    }
+    if (!asDead.empty()) {
+        pasNotes->push_back(DeadInItText(asDead));
+    }
+}
+
 // "WifiFrame[-<game>]-Aside-<seconds>[-<n>].d2pframe", as FrameFile names what it puts aside.
 bool IsAsideName(const std::string& s, std::string* psGame, int64_t* pnSince) {
     static const std::string sStart = "WifiFrame", sMark = "-Aside-", sEnd = ".d2pframe";
@@ -789,7 +846,7 @@ bool IsFrameName(const std::string& s, std::string* psGame) {
 
 }  // namespace
 
-std::string NewerElsewhereText(const ModPlace& tPlace, const std::string& sId, const std::string& sName) {
+std::string BeforeReplaceText(const ModPlace& tPlace, const std::string& sId, const std::string& sName, const std::string& sSave) {
     Config tConfig;
     tConfig.sDataDir = tPlace.sDataDir;
     tConfig.sSharedDir = tPlace.sSharedDir;
@@ -800,7 +857,9 @@ std::string NewerElsewhereText(const ModPlace& tPlace, const std::string& sId, c
     if (!FindGame(tConfig, sId, &tGame)) {
         return kNotesUnread;
     }
-    return OneText(NewerElsewhere(AllLocks(tConfig), tGame, {sName}, false));
+    std::vector<std::string> asNotes = NewerElsewhere(AllLocks(tConfig), tGame, {sName}, false);
+    SayDeath({{sName + ".d2s", sSave}}, tGame.sSaveDir, &asNotes);
+    return OneText(asNotes);
 }
 #endif
 
@@ -1619,49 +1678,6 @@ struct Server::Impl {
         return nAt == sBody.size();
     }
 
-#if D2_WIFI_PLAY
-    // Bits of the status: 4 hardcore, 8 died. 0 for what is no save.
-    static uint32_t StatusOf(const std::string& s) {
-        const auto At = [&](size_t n) { return static_cast<uint8_t>(s[n]); };
-        return s.size() < 0x28 ? 0 : At(5) || At(6) || At(7) || At(4) >= 0x5C ? At(0x24) : At(0x18);  // where ReadSaveHeader has it
-    }
-    // Said before these files take the place of what is there: hardcore characters that died since, may have, or are dead in them.
-    static void SayDeath(const std::vector<std::pair<std::string, std::string>>& aFiles, const std::string& sSaveDir, std::vector<std::string>* pasNotes) {
-        std::vector<std::string> asHere, asAlive, asDead, asUnknown;
-        (void)NamesIn(sSaveDir, &asHere);
-        for (const auto& [sFile, sData] : aFiles) {
-            std::string sName, sType;
-            const uint32_t nStatus = StatusOf(sData);
-            if (!SplitSaveName(sFile, &sName, &sType) || sType != "d2s" || !(nStatus & 4)) {
-                continue;
-            }
-            if (nStatus & 8) {
-                asDead.push_back(sName);
-                continue;
-            }
-            uint32_t nHere = 0;
-            for (const std::string& s : asHere) {
-                std::string sThere;
-                nHere |= strcasecmp(s.c_str(), sFile.c_str()) == 0 && ReadWhole(sSaveDir + "/" + s, &sThere) ? StatusOf(sThere) : 0;
-            }
-            if ((nHere & 12) == 12) {
-                asAlive.push_back(sName);
-            } else if (!(nHere & 4)) {
-                asUnknown.push_back(sName);
-            }
-        }
-        if (!asAlive.empty()) {
-            pasNotes->push_back(AliveAgainText(asAlive));
-        }
-        if (!asUnknown.empty()) {
-            pasNotes->push_back(MayHaveDiedText(asUnknown));
-        }
-        if (!asDead.empty()) {
-            pasNotes->push_back(DeadInItText(asDead));
-        }
-    }
-
-#endif
     Answer AskReplace(const RequestedGame& tGame, const std::string& sName, const std::vector<SaveFile>& aFiles) const {
 #if D2_WIFI_PLAY
         const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
@@ -1940,21 +1956,6 @@ struct Server::Impl {
         const bool bClosed = p && fclose(p) == 0;
         errno = bAll ? errno : nError;
         return bAll && bClosed;
-    }
-    static bool ReadWhole(const std::string& sPath, std::string* ps) {
-        FILE* p = fopen(sPath.c_str(), "rbe");
-        char a[4096];
-        ps->clear();
-        for (size_t n; p && ps->size() <= static_cast<size_t>(kMaxCharacterBody) && (n = fread(a, 1, sizeof(a), p)) > 0;) {
-            ps->append(a, n);
-        }
-        const bool bOk = p && !ferror(p) && ps->size() <= static_cast<size_t>(kMaxCharacterBody);
-        const int nError = errno;
-        if (p) {
-            fclose(p);
-        }
-        errno = nError;
-        return bOk;
     }
     // A folder for as long as a pair is made into a backup, so that it has to pass all of CheckBackup.
     struct CheckFolder {

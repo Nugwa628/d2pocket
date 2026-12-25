@@ -75,6 +75,7 @@ public:
     };
     // WRITES. One character, by the name that Look gave. Its line says Opened=0 before the file changes.
     Brought Bring(const std::string& sName, bool bReplace);
+    std::string SaveOf(const std::string& sName) const;  // the .d2s that Bring would bring
     // WRITES. The player keeps the phone's. False: moved.ini could not be written.
     bool Keep(const std::string& sName);
 

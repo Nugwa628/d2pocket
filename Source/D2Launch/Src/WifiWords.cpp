@@ -303,6 +303,19 @@ bool IsSettled(const Collected& c) {
     return c.eWhat == Collected::Nothing || ((c.eWhat == Collected::Delivered || c.eWhat == Collected::Dropped) && c.sWhy.empty());
 }
 
+bool AsksForNoteToGo(const Collected& c, const Wifi::NoteInfo& tNote, const Wifi::Game& tGame) {
+    return c.eWhat == Collected::Unknown && tNote.bRemind && tNote.sHost == tGame.sHost;
+}
+
+Words UnknownThereWords(const Wifi::NoteInfo& t) {
+    const std::string sHere = t.bStash ? "Are the " + t.sCharacter + " and the shared stash on this phone the only ones now?"
+                                       : "Is the " + t.sCharacter + " on this phone the only one now?";
+    return {"No newer save there", {t.sHost + "'s phone has no newer save of " + t.sCharacter + " for this phone. It may have been deleted there, D2Pocket may have been "
+                                    "installed anew, or you played with another phone.",
+                                    sHere + " Then you need no reminder. But if another phone still keeps something newer, items can exist twice.",
+                                    "If you are not sure, choose Continue."}};
+}
+
 Words DiedWords(const Collected& c) {
     const std::string& sWho = c.tNote.sCharacter;
     std::string sText = sWho + " has died.";

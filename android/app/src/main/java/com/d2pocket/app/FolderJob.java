@@ -95,7 +95,7 @@ final class FolderJob {
     private int[] mFiles;
     private List<PhoneSetup.FolderSave> mSaves = new ArrayList<>();
     private int mNextSave;
-    private String mNewer = "";       // what is known of a newer one of that name on another phone
+    private volatile String mNote = "";  // what to know before that one is replaced
     private final List<String> mNames = new ArrayList<>();
     private final List<Outcome> mOutcomes = new ArrayList<>();
 
@@ -240,8 +240,8 @@ final class FolderJob {
         return mSaves.get(mNextSave).name;
     }
 
-    String newerElsewhere() {
-        return mNewer;
+    String beforeReplace() {
+        return mNote;
     }
 
     List<String> doneNames() {
@@ -602,11 +602,8 @@ final class FolderJob {
             Outcome outcome = bringOne(mSaves.get(i), replaceFirst && i == first);
             int save = i;
             if (outcome == null) {
-                String newer = PhoneSetup.newerElsewhere(AppSupport.dataDir(mContext), AppSupport.sharedDir(mContext), "",
-                        mSaves.get(i).name);
                 tell(() -> {
                     mBusy = false;
-                    mNewer = newer;
                     mNextSave = save;
                     mStep = Step.REPLACE;
                 });
@@ -650,7 +647,10 @@ final class FolderJob {
         switch (result) {
             case "saved": return Outcome.ADDED;
             case "kept": return Outcome.REPLACED;
-            case "exists": return null;
+            case "exists":
+                mNote = PhoneSetup.beforeReplace(AppSupport.dataDir(mContext), AppSupport.sharedDir(mContext), "",
+                        save.name, data[Arrays.asList(save.types).indexOf("d2s")]);
+                return null;
             case "badsave": return Outcome.REFUSED;
             case "nospace": return Outcome.NO_SPACE;
             case "stale": throw new OperationCanceledException();

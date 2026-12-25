@@ -71,13 +71,13 @@
     <string name="folder_bring">Bring over</string>
     <string name="folder_bringing_title">Bringing your characters over…</string>
     <string name="folder_replace_title">%1$s is already on this phone</string>
-    <string name="folder_replace_text">Replace it? The old one is kept as a backup on the phone.</string>
+    <string name="folder_replace_text">Replace it? The old one is kept inside D2Pocket, where a file manager or a cable can’t get to it. If you may want it back, download it to a PC first, in Files and Characters.</string>
     <string name="folder_replace">Replace</string>
     <string name="folder_keep">Keep the phone’s</string>
 
     <string name="folder_done_title">Characters</string>
     <string name="folder_added">%1$s was added.</string>
-    <string name="folder_replaced">%1$s was replaced. The old one is kept on the phone.</string>
+    <string name="folder_replaced">%1$s was replaced. The old one is kept inside D2Pocket, where a file manager or a cable can’t get to it.</string>
     <string name="folder_skipped">%1$s was skipped. The one on your phone stays.</string>
     <string name="folder_refused">%1$s is damaged or not a Diablo II character, so it was refused.</string>
     <string name="folder_too_large">%1$s: the files are too large for a character.</string>
@@ -156,9 +156,9 @@
     <string name="move_to_open">Open %1$s once too.</string>
     <string name="move_keep_app_title">Keep the separate Median XL app for now</string>
     <string name="move_replace_title">%1$s is already in D2Pocket</string>
-    <string name="move_replace_text">Replace it? The one in D2Pocket is kept as a backup.</string>
+    <string name="move_replace_text">Replace it? The old one is kept inside D2Pocket, where a file manager or a cable can’t get to it. If you may want it back, download it to a PC first, in Files and Characters.</string>
     <string name="move_keep">Keep D2Pocket’s</string>
-    <string name="move_replaced">%1$s was replaced. The old one is kept as a backup.</string>
+    <string name="move_replaced">%1$s was replaced. The old one is kept inside D2Pocket, where a file manager or a cable can’t get to it.</string>
     <string name="move_skipped">%1$s was skipped. The one in D2Pocket stays.</string>
     <string name="move_all_opened">Press Check old app before you remove the separate Median XL app.</string>
     <string name="move_check_again">This check is no longer up to date. Press Check old app again.</string>

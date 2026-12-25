@@ -5,6 +5,7 @@
 
 #include "Source/D2Client/UI/WifiBoxes.h"
 
+using D2Client::UI::WifiBoxes::BadSaveText;
 using D2Client::UI::WifiBoxes::CantLoadText;
 using D2Client::UI::WifiBoxes::PhoneFacts;
 using D2Client::UI::WifiBoxes::OpenedText;
@@ -75,6 +76,7 @@ int main() {
          "Saves: 0 confirmed, 0 failed\n");
 
     Same("can't load", CantLoadText("Bram", "Maira"), "Bram's phone could not load Maira. Maira is unchanged.");
+    Same("a save that is not right", BadSaveText("Bram", "Maira"), "Bram's phone sent a save of Maira that is not right. It was not used, and the Maira on this phone is unchanged.");
     Same("the PIN when the game opens", OpenedText("4072"), "PIN: 4072. You find it again in the game menu, under Wi-Fi game.");
     Same("a long PIN", OpenedText("40729135"), "PIN: 4072 9135. You find it again in the game menu, under Wi-Fi game.");
     Same("no PIN", OpenedText(""), "Your game is open. Your phone asks you when somebody wants to join.");

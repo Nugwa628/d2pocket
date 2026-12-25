@@ -104,7 +104,7 @@ constexpr Name<Verdict> kVerdicts[] = {N(Welcome), N(WrongPin), N(WaitAMinute), 
 #undef N
 #define N(e) {#e, Event::e}
 constexpr Name<Event> kEvents[] = {N(Asks), N(Joined), N(Left), N(HostAway), N(HostBack), N(Weak), N(Lost), N(Ended), N(Removed), N(Save),
-    N(PinIsLonger), N(PinsUsedUp), N(HostIsFull), N(CantLoad), N(LeftApp)};
+    N(PinIsLonger), N(PinsUsedUp), N(HostIsFull), N(CantLoad), N(LeftApp), N(BadSave)};
 #undef N
 #define N(e) {#e, SaveState::e}
 constexpr Name<SaveState> kSaveStates[] = {N(None), N(Building), N(OnHost), N(Sent), N(Written), N(HostIsFull), N(NoSpace), N(WriteFailed),
@@ -1100,6 +1100,13 @@ bool DeleteUndelivered(const std::array<uint8_t, 16>& aId, const std::string& sG
         }
     }
     return false;
+}
+bool IsCopyName(const std::string&, PairCopy*) { return false; }
+PairCopy ReadCopy(const std::string&, const std::string&) { return {}; }
+std::vector<PairCopy> ListCopies(const std::string&, size_t, bool* pbAll, bool* pbMore) {
+    *pbAll = true;
+    *pbMore = false;
+    return {};
 }
 Recovered FinishFrameFile(const std::string&, bool) { return Recovered::Nothing; }
 NotesState LookAtNotes(const std::string& sPatchSha, std::vector<NoteInfo>* paNotes) { return Notes(sPatchSha, paNotes); }

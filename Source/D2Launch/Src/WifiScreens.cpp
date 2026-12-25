@@ -1125,6 +1125,7 @@ void EndNote(bool bStaysOut) {
 }
 
 void PollCollect();
+void AfterAskedCollect();
 
 void Choose(Wifi::Choice eChoice) {
     Wifi::TheGuest().Choose(eChoice);
@@ -1175,7 +1176,22 @@ void PollCollect() {
             gJoining.bDropped = true;
             return bSettled ? EndNote(false) : StaysOpen();
         case Collected::Nothing: return EndNote(false);
-        case Collected::Unknown: return EndNote(false);
+        case Collected::Unknown: {
+            // After CollectFirst the host does keep one, only not for this phone, and CantCollect says so.
+            if (gJoining.pfnCollected == AfterAskedCollect || !WifiWords::AsksForNoteToGo(t, tNote, gJoining.tGame)) {
+                return EndNote(false);
+            }
+            gJoining.aSettled.insert(tNote.nId);  // this box is the warning before joining
+            Asking tUnknown;
+            tUnknown.tWords = WifiWords::UnknownThereWords(tNote);
+            tUnknown.fnBack = CancelJoin;
+            tUnknown.aInPanel = {{"Yes, don't remind me again", [nId = tNote.nId] {
+                                      Wifi::DontRemind(nId);
+                                      EndNote(false);
+                                  }}};
+            tUnknown.tNext = {"CONTINUE", [] { EndNote(false); }};
+            return Ask(std::move(tUnknown));
+        }
         case Collected::NotNow: return EndNote(true);
         case Collected::OtherVersion:
         case Collected::Failed: return StaysOpen();

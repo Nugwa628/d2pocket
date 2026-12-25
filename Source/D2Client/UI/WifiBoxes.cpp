@@ -100,6 +100,10 @@ std::string SpacedPin(const std::string& sPin) { return sPin.size() == 8 ? sPin.
 
 std::string CantLoadText(const std::string& sHost, const std::string& sMe) { return sHost + "'s phone could not load " + sMe + ". " + sMe + " is unchanged."; }
 
+std::string BadSaveText(const std::string& sHost, const std::string& sMe) {
+    return sHost + "'s phone sent a save of " + sMe + " that is not right. It was not used, and the " + sMe + " on this phone is unchanged.";
+}
+
 std::string OpenedText(const std::string& sPin) {
     return sPin.empty() ? "Your game is open. Your phone asks you when somebody wants to join."
                         : "PIN: " + SpacedPin(sPin) + ". You find it again in the game menu, under Wi-Fi game.";
@@ -174,7 +178,7 @@ struct Box {
 enum Font { kFontSmall = 1, kFontTitle = 2, kFontPin = 3, kFontText = 5, kFontButton = 9 };
 enum Color { kWhite = 0, kRed = 1, kGrey = 5, kBlack = 6, kTan = 7, kGold = 9 };
 
-enum class Final { None, Lost, Ended, NotBack, Removed, Closed, CantLoad };
+enum class Final { None, Lost, Ended, NotBack, Removed, Closed, CantLoad, BadSave };
 
 enum Shown { kShownNone, kShownStrip, kShownPanel, kShownRemove, kShownAskLeave, kShownAway, kShownFinal, kShownLeaving, kShownClosing };
 
@@ -291,7 +295,7 @@ std::string SaveLine() {
     case SaveState::NoSpace: return "Your phone has no free space. " + s.sMe + " can't be saved here; " + s.sHost + "'s phone keeps the newest save of " + s.sMe + " until there is space.";
     case SaveState::WriteFailed: return "Your phone can't write to its storage. " + AsOf();
     case SaveState::TooLarge: return s.sMe + " carries too much to be saved. Drop or sell something. " + AsOf();
-    case SaveState::Refused: return s.sMe + " could not be checked. " + AsOf();
+    case SaveState::Refused: return BadSaveText(s.sHost, s.sMe) + " " + AsOf();
     case SaveState::KeptForLater: return "The newest save of " + s.sMe + " is still on " + s.sHost + "'s phone. Choose " + s.sHost + "'s game again to get it.";
     case SaveState::Building:
     case SaveState::OnHost:
@@ -357,6 +361,11 @@ Box FinalBox() {
     case Final::CantLoad:
         t.sTitle = "The game has ended";
         t.aText = {{CantLoadText(s.sHost, s.sMe), kWhite}};
+        break;
+    case Final::BadSave:
+        t.sTitle = "The game has ended";
+        t.aText = {{BadSaveText(s.sHost, s.sMe), kWhite}, {AsOf(), kWhite}};
+        t.aButtons.push_back({CopyLabel(), Act::Copy});
         break;
     case Final::Removed:
         t.sTitle = "Removed from the game";
@@ -988,6 +997,7 @@ void ReadGuest() {
         case Event::Lost: eFinal = Final::Lost; break;
         case Event::Removed: eFinal = Final::Removed; break;
         case Event::CantLoad: eFinal = Final::CantLoad; break;
+        case Event::BadSave: eFinal = Final::BadSave; break;
         case Event::Ended: eFinal = s.bAway ? Final::NotBack : Final::Ended; break;
         default: break;
         }

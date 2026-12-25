@@ -668,7 +668,7 @@ void GuestHalf::OnArrived(uint32_t nNumber, SaveState eState) {
     m_pLine->Send(Wire::Failed{nNumber, eState});
     if (eState == SaveState::Refused) {
         m_pLine->Send(Wire::Ended{Wire::Ended::BadSave});
-        Over(Event::Lost);
+        Over(Event::BadSave);
         Close();
     }
 }

@@ -836,13 +836,13 @@ final class ModPages {
         PhoneSetup.MoveCharacter one = move.asked();
         String title = mScreen.getString(R.string.move_replace_title, one.name);
         String dates = dateLine(R.string.move_saved_there, one.savedThere) + dateLine(R.string.move_saved_here, one.savedHere);
-        String newer = move.newerElsewhere();
-        if (!mScreen.begin(title, dates, newer)) {
+        String note = move.beforeReplace();
+        if (!mScreen.begin(title, dates, note)) {
             return;
         }
         mScreen.addText(mScreen.getString(R.string.move_replace_text));
-        if (!newer.isEmpty()) {
-            mScreen.addText(newer);
+        if (!note.isEmpty()) {
+            mScreen.addText(note);
         }
         mScreen.addDim(dates.trim());
         mScreen.addButton(R.string.folder_replace, false, () -> answer(true));

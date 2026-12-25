@@ -350,7 +350,7 @@ std::string BackupFaultText(BackupFault eFault, const std::string& sGame) {
         case BackupFault::None:
         case BackupFault::NoStash: return "";
         case BackupFault::Broken: return "This backup is damaged or was changed, so nothing was taken from it.";
-        case BackupFault::OtherGame: return "The shared stash in this backup is not from " + sGame + ", so it can’t be restored.";
+        case BackupFault::OtherGame: return "This backup is not from " + sGame + ", so it can’t be restored.";
         case BackupFault::NoCharacters: return "None of the characters in this backup can be read, so nothing was taken from it.";
         case BackupFault::StashDamaged: return "The shared stash in this backup is damaged, so it can’t be restored.";
         case BackupFault::StashTooNew:
@@ -519,7 +519,8 @@ AsideWords SayAside(const std::string& sName, const std::string& sGame, bool bSt
     t.sText = sWhat + (sGame.empty() ? "" : " of " + sGame) + ", from a Wi-Fi game you hosted. " + AgeText(nSince, nNow) +
               ". Put aside, because the files on your phone had changed.";
     t.sRestore = "Bring back " + sWhat + " from this save? " + (bStash ? "They replace the ones" : "It replaces the one") +
-                 " on your phone, and a copy of what is there now is kept on the phone. " +
+                 " on your phone, and a copy of what is there now is kept inside D2Pocket, where a file manager or a cable can’t get to it. "
+                 "Use “Download all” first if you may want it back. " +
                  (bStash ? "Items that other characters moved to or from the shared stash since then may exist twice or be missing."
                          : "The shared stash stays as it is now, so items that " + sName + " moved to or from it since then may exist twice or be missing.") +
                  " If you brought it back before, items that you moved or traded since then may exist twice.";
@@ -555,7 +556,8 @@ AsideWords SayCopy(const CopyFacts& t) {
                    (!t.bCharacter ? " " + t.sName + " was not on your phone then." : t.bStash ? "" : " Without a shared stash.");
     const std::string sTwice = " may exist twice or be missing.";
     tWords.sRestore = "Bring back " + sWhat + " as of " + sWhen + "? " + (t.bCharacter && t.bStash ? "They replace the ones" : "It replaces the one") +
-                      " on your phone, and a copy of what is there now is kept on the phone. " +
+                      " on your phone, and a copy of what is there now is kept inside D2Pocket, where a file manager or a cable can’t get to it. "
+                 "Use “Download all” first if you may want it back. " +
                       (!t.bCharacter ? "Your characters stay as they are now, so items that they moved to or from the shared stash since then" + sTwice
                        : t.bStash    ? "Items that other characters moved to or from the shared stash since then" + sTwice
                                      : "The shared stash stays as it is now, so items that " + t.sName + " moved to or from it since then" + sTwice) +

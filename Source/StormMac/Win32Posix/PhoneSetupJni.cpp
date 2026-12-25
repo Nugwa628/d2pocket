@@ -523,12 +523,12 @@ JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_savesProblemBytes(
     return ToBytes(pEnv, UnfinishedText(OpenSaves(ToString(pEnv, sSaveDir), ToString(pEnv, sId))));
 }
 
-JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_newerElsewhereBytes(JNIEnv* pEnv, jclass, jstring sDataDir,
-                                                                                  jstring sSharedDir, jstring sId, jstring sName) {
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_beforeReplaceBytes(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                                  jstring sSharedDir, jstring sId, jstring sName, jbyteArray aSave) {
 #if D2_WIFI_PLAY
-    return ToBytes(pEnv, NewerElsewhereText(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId), ToString(pEnv, sName)));
+    return ToBytes(pEnv, BeforeReplaceText(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId), ToString(pEnv, sName), FromBytes(pEnv, aSave)));
 #else
-    (void)sDataDir, (void)sSharedDir, (void)sId, (void)sName;
+    (void)sDataDir, (void)sSharedDir, (void)sId, (void)sName, (void)aSave;
     return ToBytes(pEnv, "");
 #endif
 }
@@ -692,6 +692,10 @@ JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_moveBring(JNIEnv* pEn
                                                                     jboolean bReplace) {
     const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
     return pEnv->NewStringUTF(ResultName(TheMove().Bring(ToString(pEnv, sName), bReplace)));
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_moveSave(JNIEnv* pEnv, jclass, jstring sName) {
+    return ToBytes(pEnv, TheMove().SaveOf(ToString(pEnv, sName)));
 }
 
 JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_moveKeep(JNIEnv* pEnv, jclass, jstring sName) {

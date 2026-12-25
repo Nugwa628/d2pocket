@@ -394,12 +394,12 @@ final class PhoneSetup {
 
     private static native byte[] savesProblemBytes(String saveDir, String id);
 
-    /** A worker, before a character is replaced: that another phone may keep a newer one, or that nobody can tell. Empty for nothing. */
-    static String newerElsewhere(String dataDir, String sharedDir, String id, String name) {
-        return text(newerElsewhereBytes(dataDir, sharedDir, id, name));
+    /** A worker, before a character is replaced: that another phone may keep a newer one, and of a Hardcore one's death. save: the new .d2s. Empty for nothing. */
+    static String beforeReplace(String dataDir, String sharedDir, String id, String name, byte[] save) {
+        return text(beforeReplaceBytes(dataDir, sharedDir, id, name, save));
     }
 
-    private static native byte[] newerElsewhereBytes(String dataDir, String sharedDir, String id, String name);
+    private static native byte[] beforeReplaceBytes(String dataDir, String sharedDir, String id, String name, byte[] save);
 
     static native String gameSaveDir(String dataDir, String sharedDir, String id);
 
@@ -593,6 +593,9 @@ final class PhoneSetup {
 
     /** MOVE_WHOLE or another word; after MOVE_EXISTS it comes again with replace, or moveKeep. */
     static native String moveBring(String name, boolean replace);
+
+    /** The .d2s that moveBring would bring. */
+    static native byte[] moveSave(String name);
 
     /** False: it could not be noted. */
     static native boolean moveKeep(String name);

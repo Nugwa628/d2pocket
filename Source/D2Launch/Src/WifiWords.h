@@ -107,6 +107,9 @@ struct Words {
 Words JoinWords(Wifi::Verdict eVerdict, const Names& tNames);
 Words HostWords(Wifi::Verdict eVerdict, const Names& tNames);
 Words CollectWords(const Wifi::Collected& tCollected);
+// The host's phone doesn't know of the save it was to keep, and the player can say that no other phone has it either.
+bool AsksForNoteToGo(const Wifi::Collected& tCollected, const Wifi::NoteInfo& tNote, const Wifi::Game& tGame);
+Words UnknownThereWords(const Wifi::NoteInfo& tNote);
 bool IsSettled(const Wifi::Collected& tCollected);  // nothing of that note can wait on the other phone any more
 
 // Before a character is played alone. Empty text: nothing to say. A note about the shared stash concerns every character.

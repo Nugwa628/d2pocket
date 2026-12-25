@@ -1451,7 +1451,7 @@ async function sendCharacter(name, body, game, replace) {
         return result(name + ": the connection was lost. Send it again.");
     }
     if (status === 200) {
-        result(name + (answer.kept ? " was replaced. The old one is kept on the phone." : " was added."));
+        result(name + (answer.kept ? " was replaced. The old one is kept inside D2Pocket, where a file manager or a cable can’t get to it." : " was added."));
         return "taken";
     } else if (status === 409 && answer.error === "exists" && !replace) {
         ask(name, body, game, answer.text);
@@ -1477,7 +1477,8 @@ async function sendCharacter(name, body, game, replace) {
 function ask(name, body, game, newer) {
     const where = games.length > 1 ? " in " + game.name : "";
     question(name, [name + " is already on your phone" + where +
-        ". Replace it? The old one is kept as a backup on the phone.", ...(newer ? [newer] : [])], "Replace", "Keep the phone’s", async () => {
+        ". Replace it? The old one is kept inside D2Pocket, where a file manager or a cable can’t get to it. " +
+        "Download it first if you may want it back.", ...(newer ? [newer] : [])], "Replace", "Keep the phone’s", async () => {
         await sendCharacter(name, body, game, true);
         await loadCharacters();
     }, () => result(name + " was skipped. The one on your phone stays."));

@@ -73,9 +73,10 @@ offers to add it as a [mod](#mods). Diablo II itself still needs the original fi
 ### Your characters
 
 Choose **Files and Characters** in the game's title menu. The same PC page then lists your characters: download them all
-as a zip, or drag save files in. When a name is already taken it asks first, and keeps the old one as a backup on the
-phone. The zip holds the [shared stash](#the-bigger-stash) too. Drag it in again and you choose: characters and shared stash
-as they were that day, or only the characters. With a mod installed, the page has a list to pick whose characters you see.
+as a zip, or drag save files in. When a name is already taken it asks first, and keeps the old one inside the app,
+where a file manager or a cable can't get to it: download it first if you may want it back. The zip holds the
+[shared stash](#the-bigger-stash) too. Drag it in again and you choose: characters and shared stash as they were that day,
+or only the characters. With a mod installed, the page has a list to pick whose characters you see.
 
 **Uninstalling the app deletes its characters and the shared stash,** those of mods too. Download them first.
 

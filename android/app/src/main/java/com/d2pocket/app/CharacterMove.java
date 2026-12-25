@@ -82,7 +82,7 @@ final class CharacterMove {
     private final List<PhoneSetup.MoveCharacter> mLeft = new ArrayList<>();
     private final String mDataDir;
     private final String mSharedDir;
-    private String mNewer = "";
+    private String mNote = "";
 
     private CharacterMove(String dataDir, String sharedDir, String game, PhoneSetup.MoveLook look) {
         mDataDir = dataDir;
@@ -235,7 +235,7 @@ final class CharacterMove {
             String name = mLeft.get(0).name;
             String how = PhoneSetup.moveBring(name, false);
             if (how.equals(PhoneSetup.MOVE_EXISTS)) {
-                mNewer = PhoneSetup.newerElsewhere(mDataDir, mSharedDir, game, name);
+                mNote = PhoneSetup.beforeReplace(mDataDir, mSharedDir, game, name, PhoneSetup.moveSave(name));
                 return;
             }
             settle(new Done(name, false, how));
@@ -265,9 +265,9 @@ final class CharacterMove {
         return mLeft.isEmpty() ? null : mLeft.get(0);
     }
 
-    /** What is known of a newer one of that name on another phone; empty for nothing. */
-    String newerElsewhere() {
-        return mNewer;
+    /** What to know before it is replaced; empty for nothing. */
+    String beforeReplace() {
+        return mNote;
     }
 
     boolean hasOffered() {
