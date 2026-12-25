@@ -22,7 +22,9 @@ std::vector<Interface> Interfaces();  // empty: no Wi-Fi
 bool Bind(int nSocket, const Interface& tInterface);  // a guest's socket, before it connects
 
 enum class Need { None, Looking, Playing, Hosting, Waiting, Ending };  // Playing: a guest in a game, only the Wi-Fi lock
-void Hold(Need eNeed, int nSecondsLeft);  // locks, service, notification
+enum class Holder { Finder, Host, Guest };
+void Hold(Holder eWho, Need eNeed, int nSecondsLeft);  // locks, service, notification; one need for each holder, and the highest counts
+bool NotificationsNeedAsking();  // true: AskNotifications would have Android show its question now, so say why first
 bool AskNotifications();  // true: a notification may be shown; hosting works without it
 std::string PrivateFolder();  // never in a backup; "": there is none, so nothing may be kept
 

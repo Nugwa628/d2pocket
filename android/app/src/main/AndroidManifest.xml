@@ -17,11 +17,22 @@
         android:name="android.hardware.usb.host"
         android:required="false" />
     <uses-feature
+        android:name="android.hardware.wifi"
+        android:required="false" />
+    <uses-feature
         android:name="android.hardware.type.pc"
         android:required="false" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.VIBRATE" />
+
+    <!-- Playing over the same Wi-Fi (WifiService). -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- A mod's separate app, which hands over its characters: found by what it answers to (CharacterMove). -->
     <queries>
@@ -63,6 +74,13 @@
                 android:name="android.app.shortcuts"
                 android:resource="@xml/shortcuts" />
         </activity>
+
+        <!-- In the game's process: it keeps that alive while the player hosts a Wi-Fi game. -->
+        <service
+            android:name="com.d2pocket.app.WifiService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="connectedDevice" />
 
         <!-- Its own process and task: no network code in the game's, and opening it leaves the game alone. -->
         <activity

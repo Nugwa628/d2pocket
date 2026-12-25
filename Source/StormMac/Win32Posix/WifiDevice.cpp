@@ -65,7 +65,8 @@ bool Bind(int nSocket, const Interface& tInterface) {
     return bind(nSocket, (const sockaddr*)&t, sizeof t) == 0;
 }
 
-void Hold(Need, int) {}
+void Hold(Holder, Need, int) {}
+bool NotificationsNeedAsking() { return false; }
 bool AskNotifications() { return false; }
 
 // From D2_WIFI_PRIVATE, for tests: a whole path. The folder is made if only it is missing, and closed to everybody else.

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Playing over the same Wi-Fi: the notification. -->
+<resources>
+    <string name="wifi_channel">Wi-Fi games</string>
+    <string name="wifi_playing">Your Wi-Fi game is open</string>
+    <string name="wifi_waiting">Your Wi-Fi game is waiting</string>
+    <string name="wifi_ending">Saving on everybody’s phone</string>
+    <string name="wifi_end_game">End game</string>
+</resources>

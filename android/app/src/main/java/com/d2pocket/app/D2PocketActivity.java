@@ -54,9 +54,11 @@ public class D2PocketActivity extends SDLActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         if (sCreated) {
+            WifiService.endGame(RESTART_WAIT_MS);
             restart(savedInstanceState != null);
         }
         sCreated = true;
+        WifiService.setContext(getApplicationContext());
         String choice = AppSupport.takeStartNext(this);
         AppSupport.exportMod(choice);
         sGame = choice != null ? choice : PhoneSetup.DIABLO_2;
@@ -123,6 +125,17 @@ public class D2PocketActivity extends SDLActivity {
         return !mBrokenLibraries && mSDLThread != null;
     }
 
+    /** False also while SDL's thread still ends the game, which it does when the activity is gone too. */
+    static boolean hasGameEnded() {
+        return mSDLThread == null || !mSDLThread.isAlive();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        WifiService.setVisible(true);
+    }
+
     @Override
     protected void onPause() {
         // SDL's thread runs on until onStop, so the save is normally over by then.
@@ -143,6 +156,7 @@ public class D2PocketActivity extends SDLActivity {
 
     @Override
     protected void onStop() {
+        WifiService.setVisible(false);
         if (!isGameRunning()) {
             super.onStop();
             return;
@@ -158,13 +172,26 @@ public class D2PocketActivity extends SDLActivity {
     @Override
     protected void onDestroy() {
         boolean finishing = isFinishing();  // SDL's ending thread finishes the activity, also when Android only makes it again
+        WifiService.closeGame();
         super.onDestroy();
+        if (finishing && WifiService.endsProcess()) {
+            return;
+        }
         // A game that is still ending keeps the lock; it goes with the process.
-        if (mSDLThread == null || !mSDLThread.isAlive()) {
+        if (hasGameEnded()) {
             OpenLock.release();
             if (finishing) {
                 Process.killProcess(Process.myPid());  // SDL can't start twice in one process: the next start gets a new one
             }
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        if (requestCode == WifiService.ASK_NOTIFICATIONS) {
+            WifiService.noteAnswer(this);
+        } else {
+            super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         }
     }
 

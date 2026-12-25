@@ -1,4 +1,4 @@
-// Wi-Fi play: the network and the folders off Android (WifiDevice.h). With an argument it only lists the interfaces.
+// Wi-Fi play: the network and the folders off Android (WifiDevice.h), and who needs what of Android (WifiHolders.h). With an argument it only lists the interfaces.
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <stdlib.h>
@@ -6,8 +6,14 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <set>
+#include <thread>
+#include <utility>
+#include <vector>
+
 #include "Source/StormMac/Win32Posix/Tests/WifiEmpty.h"
 #include "Source/StormMac/Win32Posix/WifiDevice.h"
+#include "Source/StormMac/Win32Posix/WifiHolders.h"
 
 using namespace Win32Posix::Wifi;
 
@@ -95,6 +101,65 @@ void TestFolder() {
     rmdir(szFolder);
 }
 
+void TestHolders() {
+    using namespace std::chrono_literals;
+    using namespace Device;
+    Holders t;
+    Holders::Time tNow{};
+    int nOrder = 0;
+    const auto Is = [&](Holder eWho, Need eNeed, int nSeconds, Need eWanted, int nWantedSeconds, bool bSearch) {
+        const Held tHeld = t.Set(eWho, eNeed, nSeconds, tNow);
+        const bool bNewer = tHeld.nOrder > std::exchange(nOrder, tHeld.nOrder);
+        return bNewer && tHeld.eNeed == eWanted && tHeld.nSecondsLeft == nWantedSeconds && tHeld.bSearch == bSearch;
+    };
+    // The list of games, then hosting: the search ends only after the game is open.
+    CHECK(Is(Holder::Finder, Need::Looking, 0, Need::Looking, 0, true));
+    CHECK(Is(Holder::Host, Need::Hosting, 0, Need::Hosting, 0, true));
+    CHECK(Is(Holder::Finder, Need::None, 0, Need::Hosting, 0, true));
+    // Away: a call of another holder leaves the time as it runs.
+    CHECK(Is(Holder::Host, Need::Waiting, 120, Need::Waiting, 120, true));
+    tNow += 30500ms;
+    CHECK(Is(Holder::Finder, Need::None, 0, Need::Waiting, 90, true));
+    tNow += 200s;
+    CHECK(Is(Holder::Finder, Need::None, 0, Need::Waiting, 0, true));
+    CHECK(Is(Holder::Host, Need::Hosting, 0, Need::Hosting, 0, true));
+    // Looking again while the last game still ends.
+    CHECK(Is(Holder::Host, Need::Ending, 0, Need::Ending, 0, false));
+    CHECK(Is(Holder::Finder, Need::Looking, 0, Need::Ending, 0, true));
+    CHECK(Is(Holder::Host, Need::None, 0, Need::Looking, 0, true));
+    // Joining from the list: the search ends late here too.
+    CHECK(Is(Holder::Guest, Need::Playing, 0, Need::Playing, 0, true));
+    CHECK(Is(Holder::Finder, Need::None, 0, Need::Playing, 0, false));
+    // Hosting right after: the guest's half closes late, and takes nothing from the host.
+    CHECK(Is(Holder::Host, Need::Hosting, 0, Need::Hosting, 0, true));
+    CHECK(Is(Holder::Guest, Need::None, 0, Need::Hosting, 0, true));
+    CHECK(Is(Holder::Host, Need::None, 0, Need::None, 0, false));
+}
+
+void TestHoldersThreads() {
+    // From several threads at once: every answer has its own number, and the highest one is what all need in the end.
+    using namespace Device;
+    for (int i = 0; i < 200; i++) {
+        Holders t;
+        std::array<Held, 3> aLast;
+        std::vector<std::thread> aThreads;
+        for (const Holder eWho : {Holder::Finder, Holder::Host, Holder::Guest}) {
+            aThreads.emplace_back([&t, &aLast, eWho] {
+                const Need eNeed = eWho == Holder::Finder ? Need::Looking : eWho == Holder::Guest ? Need::Playing : Need::Hosting;
+                t.Set(eWho, eNeed, 0, {});
+                t.Set(eWho, Need::None, 0, {});
+                aLast[(size_t)eWho] = t.Set(eWho, eWho == Holder::Host ? Need::Hosting : Need::None, 0, {});
+            });
+        }
+        for (std::thread& tThread : aThreads) {
+            tThread.join();
+        }
+        CHECK((std::set<int>{aLast[0].nOrder, aLast[1].nOrder, aLast[2].nOrder}).size() == 3);
+        const auto it = std::max_element(aLast.begin(), aLast.end(), [](const Held& a, const Held& b) { return a.nOrder < b.nOrder; });
+        CHECK(it->nOrder == 9 && it->eNeed == Need::Hosting && it->bSearch);
+    }
+}
+
 }  // namespace
 
 int main(int nArgs, char**) {
@@ -107,7 +172,10 @@ int main(int nArgs, char**) {
     TestInterfaces();
     TestBind();
     TestFolder();
+    TestHolders();
+    TestHoldersThreads();
+    CHECK(!Device::NotificationsNeedAsking());
     CHECK(!Device::AskNotifications());
-    Device::Hold(Device::Need::Hosting, 0);
+    Device::Hold(Device::Holder::Host, Device::Need::Hosting, 0);
     return Result();
 }
