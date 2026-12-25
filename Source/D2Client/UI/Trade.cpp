@@ -18,6 +18,10 @@
 #include "Source/Fog/Fog.h"
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include <algorithm>
+#include "Source/D2Client/UI/Inv.data.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -77,6 +81,9 @@ void __stdcall DrawTradePrompt() {
         }
 
         GAME::Msg::D2GSSendShortShortShort(0x4f, 2, 0, 0);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        Trade::g_nTradeWindowState = 0;  // first: while a player who has accepted waits (7), the reset leaves the screen's frame and handlers behind
+#endif
         SetUIFlag(UI_MPTRADE, UI_RESET, 0);
         Inv::ClearItemDescPending();
         Inv::ResetInventoryState();
@@ -443,5 +450,42 @@ void __stdcall CancelTrade() {
 void StaticInitGwszTradePartnerName() {
     memset(gwszTradePartnerName, 0, sizeof(gwszTradePartnerName));
 }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+int PadListTrade(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    if (!pItems || !ui::GetUIFlag(UI_MPTRADE) || g_nTradeWindowState < 3 || !pPlayer || D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory)) {
+      return 0;
+    }
+
+    int nCount = 0;
+    const auto Add = [&](const ::Win32Posix::Pad::PadRect& rc, ::Win32Posix::Pad::SnapGroup eGroup, int nId) {
+      if (nCount < nMax) {
+        pItems[nCount++] = {rc, eGroup, nId};
+      }
+    };
+    const int nLeft = Inv::gnPanelOffsetX, nRight = ui::ScreenSizeX - Inv::gnPanelOffsetX, nBottom = Inv::ScreenSizeY + Inv::gnPanelOffsetY;
+    Add({nLeft + 0xe0, nBottom - 0x5f, nLeft + 0xff, nBottom - 0x40}, ::Win32Posix::Pad::kSnapButton, kPlaceAccept);  // sIsMouseOverAcceptTradeBtn
+    Add({nLeft + 0x114, nBottom - 0x5f, nLeft + 0x133, nBottom - 0x40}, ::Win32Posix::Pad::kSnapButton, kPlaceClose);  // sIsMouseOverCancelTradeBtn
+    Add({nRight - 0xed, nBottom - 0x57, nRight - 0xd8, nBottom - 0x44}, ::Win32Posix::Pad::kSnapButton, kPlaceGold);  // sIsMouseOverGoldButton
+
+    const D2GridScreenCoordinates& tGrid = Inv::pTradePage1GridScreenCoordinates;
+    for (D2UnitStrc* pNode = D2Common::INVENTORY::Inventory::GetFirstItem(pPlayer->pInventory); pNode; pNode = D2Common::INVENTORY::Inventory::GetNextItem(pNode)) {
+      D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pNode);
+      if (!pItem || D2Common::ITEMS::Items::GetContainingInventoryPage(pItem) != INVPAGE_TRADEGRID1) {
+        continue;
+      }
+
+      uint8_t nWidth = 1, nHeight = 1;
+      D2Common::ITEMS::Items::GetItemsTxtWidthAndHeight(pItem, reinterpret_cast<char*>(&nWidth), reinterpret_cast<char*>(&nHeight), "", 0);
+      const int nCol = D2Common::Units::GetXPosFromDynamicPathUnit(pItem), nRow = D2Common::Units::GetYPosFromDynamicPathUnit(pItem);
+      const int nX = tGrid.nPixelLeft + nCol * tGrid.nCellWidth, nY = tGrid.nTop + nRow * tGrid.nCellHeight;
+      // The grid's first column of pixels takes no click, and its last cells end where the grid does.
+      Add({nCol ? nX : nX + 1, nY, std::min(nX + nWidth * tGrid.nCellWidth, tGrid.nRight), std::min(nY + nHeight * tGrid.nCellHeight, tGrid.nBottom + 1)},
+          ::Win32Posix::Pad::kSnapOther, nRow * tGrid.nGridCols + nCol);
+    }
+    return nCount;
+}
+#endif
 
 } // namespace D2Client::UI::Trade

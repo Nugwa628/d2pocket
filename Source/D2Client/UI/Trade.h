@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <cstdarg>
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
+#endif
 
 namespace D2Client::UI::Trade {
 
@@ -32,5 +35,12 @@ void __fastcall AcceptTrade(int32_t nUnused);
 void __stdcall CancelTrade();
 void StaticInitGwszTradePartnerName();
 #endif // D2_MODULE_D2Client
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// The trade screen's own places while the items lie open, as its click code tests them: accept (kSnapButton, nId kPlaceAccept), close, the
+// gold, and each item on the other player's side (kSnapOther, nId row * columns + column), which only shows itself. None with an item in the hand.
+enum { kPlaceAccept = 20, kPlaceClose, kPlaceGold };
+int PadListTrade(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+#endif
 
 } // namespace D2Client::UI::Trade

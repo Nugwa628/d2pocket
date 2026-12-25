@@ -61,6 +61,11 @@ DC6 * pMenu_partybar = 0; D2_GLOBAL_GUARD(pMenu_partybar, "D2Client::UI::Party::
 static int gpPartyAcceptButton = 0; D2_STATIC_GUARD(gpPartyAcceptButton, "gpPartyAcceptButton");
 namespace D2Client::UI::Party {
 static uint8_t cRed = 0; D2_STATIC_GUARD(cRed, "cRed");
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+constexpr int kLeaveHeight = 0x14;  // as it is drawn; the original takes a click on the lower half only
+#else
+constexpr int kLeaveHeight = 0xb;
+#endif
 } // namespace D2Client::UI::Party
 static int32_t gpWaypointButtonHover = 0; D2_STATIC_GUARD(gpWaypointButtonHover, "gpWaypointButtonHover");
 
@@ -589,7 +594,7 @@ void __stdcall DrawPartyWindowII() {
     if (GAME::Roster::GetRosterPartyId(pRoster) != 0xffff) {
       int nMouseX = Cursor::GetMouseX();
       int nMouseY = Cursor::GetMouseY();
-      if (nMouseX >= Inv::gnPanelOffsetX + 0xe3 && nMouseX <= Inv::gnPanelOffsetX + 0x118 && nMouseY >= 0x18 - Inv::gnPanelOffsetY && nMouseY <= 0x23 - Inv::gnPanelOffsetY) {
+      if (nMouseX >= Inv::gnPanelOffsetX + 0xe3 && nMouseX <= Inv::gnPanelOffsetX + 0x118 && nMouseY >= 0x23 - kLeaveHeight - Inv::gnPanelOffsetY && nMouseY <= 0x23 - Inv::gnPanelOffsetY) {
         sShowToolTipOnPartyButtons(0x1018, 0, 0xd5, 0);
         int nTextX = CalcCenteredTextXPosition(0x1018, 0xd5);
         D2Win::Src::D2WinFont::D2WinFontDrawText(D2Lang::StrTable::strtable::GetLocaleString(0x1018), nTextX + Inv::gnPanelOffsetX, 0x37 - Inv::gnPanelOffsetY, 0, 0);
@@ -990,6 +995,52 @@ static inline void ShowPartyButtonPressed(D2UiPartyStrc * pUiParty, int32_t nBut
     }
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+enum { kPlaceNone = -1, kPlaceClose = -2, kPlaceLeave = -3 };
+
+// What a click hits: a player's button (its nButtonType), or one of the screen's own.
+struct PartyPlace {
+    int nRosterGUID = 0;
+    int nButton = kPlaceNone;
+    bool operator==(const PartyPlace& t) const { return nRosterGUID == t.nRosterGUID && nButton == t.nButton; }
+};
+
+static PartyPlace s_tPressed;
+
+static bool IsButtonDrawn(const D2UiPartyBoxStrc& tBox) {
+    return tBox.nButtonType == 2 ? ClientModeInGame::IsHardcoreCharacter() != 0 : tBox.nButtonType || tBox.bIsActive != 1;
+}
+
+static PartyPlace PlaceUnderMouse() {
+    if (CheckMouseInRectangle(0x116, 0x1a5, 0x20, 0x20)) {
+      return {0, kPlaceClose};
+    }
+    if (CheckMouseInRectangle(0xe3, 0x23, 0x35, kLeaveHeight) && GAME::Roster::GetRosterPartyId(GAME::Roster::GetNextRosterPlayer(nullptr)) != 0xffff) {
+      return {0, kPlaceLeave};
+    }
+    for (const D2UiPartyStrc* pRow = pUiParty; pRow; pRow = pRow->pNext) {
+      for (const D2UiPartyBoxStrc& tBox : pRow->pPartyButtons) {
+        if (IsButtonDrawn(tBox) && CheckMouseInRectangle(tBox.nX, tBox.nY, tBox.bIsPartyButton ? 0x35 : 0x14, 0x14)) {
+          return {pRow->nRosterGUID, tBox.nButtonType};
+        }
+      }
+    }
+    return {};
+}
+
+static void LetGoOfButtons() {
+    gpWaypointButtonHover = 0;
+    for (D2UiPartyStrc* pRow = pUiParty; pRow; pRow = pRow->pNext) {
+      for (D2UiPartyBoxStrc& tBox : pRow->pPartyButtons) {
+        if (tBox.bIsPressed) {
+          tBox.nIndexDC6--;
+          tBox.bIsPressed = 0;
+        }
+      }
+    }
+}
+#endif
+
 // 1.14d mac: 000d4d9b
 void __stdcall InputPartyScreenLeftClick(D2UIMouseMsgStrc * pMsg) {
     int nMouseX = Cursor::GetMouseX();
@@ -999,6 +1050,12 @@ void __stdcall InputPartyScreenLeftClick(D2UIMouseMsgStrc * pMsg) {
     D2UnitStrc* pUnit = UNIT::Player::GetPlayerUnitUI();
     int nCursorX = Cursor::GetMouseX();
     int nCursorY = Cursor::GetMouseY();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    s_tPressed = PlaceUnderMouse();
+    if (s_tPressed.nButton == kPlaceNone) {
+      pRow = nullptr;
+    }
+#endif
     if (nCursorX >= Inv::gnPanelOffsetX + 0x116 && nCursorX <= Inv::gnPanelOffsetX + 0x136 && nCursorY >= 0x185 - Inv::gnPanelOffsetY && nCursorY <= 0x1a5 - Inv::gnPanelOffsetY) {
       gpPartyAcceptButton = 1;
       pMsg->bHandled = 1;
@@ -1085,6 +1142,19 @@ void __stdcall InputPartyScreenMouseUp(D2UIMouseMsgStrc * pMsg) {
     D2UiPartyStrc* pUiParty = Party::pUiParty;
     gpPartyAcceptButton = 0;
     D2UnitStrc* pUnit = UNIT::Player::GetPlayerUnitUI();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // Only the button that was pressed acts: while it was held, a player who left can have moved another one's row under the pointer.
+    const PartyPlace tPressed = s_tPressed;
+    s_tPressed = {};
+    if (nMouseX < ui::ScreenSizeX / 2 && !(PlaceUnderMouse() == tPressed)) {
+      LetGoOfButtons();
+      GAME::Game::ClearQueuedClicks();
+      pMsg->bHandled = 1;
+      pMsg->dwResult = 0;
+      Storm::SMsgBreakHandlerChain(pMsg);
+      return;
+    }
+#endif
     if (nMouseX < ui::ScreenSizeX / 2) {
       nMouseX = Cursor::GetMouseX();
       int nMouseY = Cursor::GetMouseY();
@@ -1097,7 +1167,7 @@ void __stdcall InputPartyScreenMouseUp(D2UIMouseMsgStrc * pMsg) {
         return;
       }
 
-      if (CheckMouseInRectangle(0xe3, 0x23, 0x35, 0xb) && GAME::Roster::GetRosterPartyId(pRosterPlayer) != 0xffff) {
+      if (CheckMouseInRectangle(0xe3, 0x23, 0x35, kLeaveHeight) && GAME::Roster::GetRosterPartyId(pRosterPlayer) != 0xffff) {
         GAME::Roster::LeaveParty();
       } else if (gpWaypointButtonHover) {
         pRosterPlayer = GAME::Roster::GetNextRosterPlayer(pRosterPlayer);
@@ -1339,11 +1409,14 @@ int PadListParty(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
     pItems[nCount++] = {{nOffX + 0x116, 0x185 + nOffY, nOffX + 0x136 + 1, 0x1a5 + nOffY + 1}, ::Win32Posix::Pad::kSnapButton, 0};
     D2RosterStrc* pRoster = GAME::Roster::GetNextRosterPlayer(nullptr);
     if (pRoster && nCount < nMax && GAME::Roster::GetRosterPartyId(pRoster) != 0xffff) {
-      pItems[nCount++] = {{nOffX + 0xe3, 0x18 + nOffY, nOffX + 0x118, 0x23 + nOffY}, ::Win32Posix::Pad::kSnapButton, 1};
+      pItems[nCount++] = {{nOffX + 0xe3, 0x23 - kLeaveHeight + nOffY, nOffX + 0x118 + 1, 0x23 + nOffY + 1}, ::Win32Posix::Pad::kSnapButton, 1};
     }
     for (D2UiPartyStrc* pRow = pUiParty; pRow; pRow = pRow->pNext) {
       for (int i = 0; i < (int)_countof(pRow->pPartyButtons) && nCount < nMax; ++i) {
         const D2UiPartyBoxStrc& tBox = pRow->pPartyButtons[i];
+        if (!IsButtonDrawn(tBox)) {
+          continue;
+        }
         const int nX = nOffX + tBox.nX;
         const int nY = nOffY + tBox.nY;
         pItems[nCount++] = {{nX, nY - 0x14, nX + (tBox.bIsPartyButton ? 0x35 : 0x14) + 1, nY + 1}, ::Win32Posix::Pad::kSnapOther, (int)tBox.nButtonType};
