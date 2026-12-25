@@ -98,6 +98,10 @@
 #include <string>
 #include <vector>
 
+namespace StashFile {
+class Lock;
+}
+
 namespace PhoneSetup {
 
 // ---- the files (PhoneSetupFiles.cpp) ----
@@ -182,6 +186,24 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
                              const std::vector<SaveFile>& aFiles, bool bReplace,
                              const SaveLimits& tLimits = SaveLimits());
+
+// ---- a restore under way (PhoneSetupSaves.cpp) ----
+
+struct RestoreFinish {
+    enum class Is : uint8_t {
+        Nothing,   // there was no restore under way
+        Finished,  // there was one, and all its files are in place now. Nothing to tell
+        NotNow,    // it can't be finished now; nothing is lost, and the next call goes on. nError says why
+    };
+    Is eIs = Is::Nothing;
+    int nError = 0;
+    // False: no character of this game, of neither kind, may be loaded, made, converted or deleted. The list still shows them.
+    bool MayLoad() const { return eIs != Is::NotNow; }
+};
+// Finishes a restore of characters and shared stash that was cut off. tLock: of the game's Save folder; one that is not held
+// changes nothing and gives NotNow with its Error(). Call it each time before StashFile::Recover, and not Recover after NotNow:
+// the files are of two days until it is done. May be called at any time and as often as wanted.
+RestoreFinish FinishRestore(const StashFile::Lock& tLock);
 
 // ---- the page (PhoneSetupPage.cpp) ----
 

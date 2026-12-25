@@ -8,6 +8,7 @@
 
 #include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -736,6 +737,15 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
         }
     }
     return aOld.empty() ? ImportResult::Saved : ImportResult::SavedAndKept;
+}
+
+RestoreFinish FinishRestore(const StashFile::Lock& tLock) {
+    RestoreFinish t;
+    if (!tLock.IsHeld()) {
+        t.eIs = RestoreFinish::Is::NotNow;
+        t.nError = tLock.Error();
+    }
+    return t;
 }
 
 }  // namespace PhoneSetup
