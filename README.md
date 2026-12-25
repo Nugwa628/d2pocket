@@ -22,7 +22,10 @@ Diablo II with Lord of Destruction, version 1.14d.
 - **Plays like a console game with a controller.** Skills go to the nearest monster, the right stick aims by hand, and
   the D-pad moves through the inventory, shops, stash, skill tree and menus. Every button can be changed.
 - **Less busywork.** Gold is picked up as you walk over it and item names on the ground stay visible. Both can be
-  switched off.
+  switched off. If you like, scrolls, arrows and potions refill your books, quiver and belt the same way.
+- **A loot filter.** Hide the names of junk on the ground, with two ready-made lists or your own. It is off until you
+  [switch it on](#loot-and-players).
+- **Players 1 to 8.** Tougher monsters with more experience and more drops, without typing `/players`.
 - **Shows you the controls.** A picture of what every button does opens the first time you are in town, and any time
   from the game menu.
 - **Gets the game from your PC over Wi-Fi.** Open a page in the PC's browser and drag your Diablo II folder in. No
@@ -110,7 +113,7 @@ Made for Xbox-style controllers. This is the default layout, as the game shows i
 |Right stick, pressed|Aim, swap weapons|
 |A|Talk, open or pick up what is near, else skill 1|
 |X, B, Y, RB, RT|Skills 2 to 6; with LT held, 7 to 12|
-|LB|Item names on the ground on or off|
+|LB|Item names on the ground on or off; with a loot filter, first shows everything for 10 seconds|
 |D-pad left, up, right, down|Potions 1 to 4; with LB held, for the mercenary|
 |LT + D-pad up, left, right, down|Inventory, character, skills, quests|
 |LT + View|Choose skills|
@@ -132,10 +135,31 @@ The touch buttons hide while a controller or a mouse is in use.
 ### Change it
 
 **Controls** in the game menu shows what every button does now. **Change buttons**, on that page and with a controller
-also in the menu, is where you change them. The switches for the button hints, automatic gold pickup, item names (always,
-or only while the button is held) and the touch buttons with their size and opacity are there too.
+also in the menu, is where you change them. The switches for the button hints and the touch buttons with their size and
+opacity are there too, under **Options**, and everything about items is under **Items**.
 
 A mouse and keyboard work as in the original game, with gold pickup and item names on for them too.
+
+### Loot and players
+
+All of this is off, or at 1 player, until you change it. **Reset to defaults** takes it back.
+
+**Loot filter,** under **Items**. **Hide junk** hides plain weapons and armor, arrows, chipped gems and the like.
+**Good stuff** leaves little more than rare items, bases with sockets, good gems and the best potions. **My own** lets you
+choose for each of 16 kinds.
+
+- A hidden item has no name and can't be picked up by accident. The **Item** button, LB or Alt shows everything for 10
+  seconds, and then you can pick it up.
+- Uniques, sets, runes, charms, jewels, quest items, Median's sacred items and whatever you dropped yourself always
+  keep their names. So does anything the filter does not know.
+
+**Pick up** scrolls, arrows and throwing weapons, or belt potions, under **Items**. They are taken as you walk by, and only
+when they fit into your book, an equal stack or a belt column of the same kind; never into free space in the bag. What you
+dropped stays on the ground. Throwing weapons fill only a stack in the bag, not the one in your hand: that is how the
+original game does it.
+
+**Players,** under **Options**, for single player. It counts for monsters in places you have not entered yet, and is
+remembered for Diablo II and for each mod. Typing `/players 3` still works too, but only until you leave that game.
 
 ## What to expect
 
@@ -147,7 +171,8 @@ This is an early version. It is for single player only.
 |Touch, controller, mouse and keyboard|Multiplayer|
 |Game files and characters over Wi-Fi, or from a folder on the phone, an SD card or a USB stick|Mods with their own program|
 |Saving by itself when you leave the app|Updating a mod in place|
-|Mods made only of data files||
+|Mods made only of data files|Loot filters from a file|
+|Loot filter, refilling and players 1 to 8||
 
 **How it was tested.** Mostly on the Android 15 emulator at a Pixel 6 Pro's screen size, and on Linux. Version 0.2.0 was
 also tried briefly on a Pixel 6 Pro: updating, saving when you leave, adding a mod, bringing characters over and backing
