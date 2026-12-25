@@ -178,10 +178,11 @@ bool ClassifyInteractable(D2UnitStrc* pPlayer, D2UnitStrc* pUnit, InteractClass*
     return false;
 }
 
-// What UpdateSelectedUnit passes over besides what HitTestScreen refuses: a rider, for the beast under it, and items under /nopickup without labels.
+// What UpdateSelectedUnit passes over besides what HitTestScreen refuses: a rider, for the beast under it, items under /nopickup without labels, and
+// what the loot filter hides.
 bool IsPassedOver(D2UnitStrc* pUnit) {
     if (UnitGetType(pUnit) == UNIT_ITEM) {
-        return GAME::Select::gbSuppressItemSelection && !AreLabelsShown();
+        return (GAME::Select::gbSuppressItemSelection && !AreLabelsShown()) || IsItemHidden(pUnit);
     }
     return UnitGetType(pUnit) == UNIT_MONSTER && D2Common::DATATBLS::ItemStats::StatsGetState(pUnit, STATE_attached);
 }
@@ -427,6 +428,9 @@ void SelectForClick(bool bRightHand) {
     }
     const bool bShown = s_bShown;
     s_bShown = false;
+    if (IsItemHidden(GAME::Select::GetSelectedUnit())) {
+        GAME::Select::ClearSelectedUnit();
+    }
     D2UnitStrc* pNow = GAME::Select::GetSelectedUnit();
     const UnitRef tNow = RefUnit(pNow);
     // While labels are shown UpdateSelectedUnit passes over items, so it would not find the one whose label was clicked.

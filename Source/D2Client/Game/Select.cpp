@@ -171,6 +171,9 @@
 #include "Source/D2Game/Monster/Ai/AI.h"
 #include "Source/D2Game/Skills/SkillAss.h"
 #include "Source/D2Headers/D2UnitAccess.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -603,6 +606,11 @@ static D2UnitStrc * __stdcall sSkillFindTargetInRange(D2SkillStrc * pSkill, D2Un
     for (nFindFlags = 0; nFindFlags < sUnitFindData.nCountedUnits; nFindFlags++) {
       int32_t nDistToUnit;
       pFoundUnit = sUnitFindData.pUnitsArray->aFoundUnitsList[nFindFlags];
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (Input::IsItemHidden(pFoundUnit)) {
+        continue;
+      }
+#endif
       nDistToUnit = D2Common::Collision::GetDistanceToXY(pFoundUnit, *pX, *pY);
       bHitTest = UNIT::CUnit::HitTestScreen(pFoundUnit, 0, 0, nullptr);
       if (bHitTest && nDistToUnit < nSkill) {
@@ -874,6 +882,11 @@ void __stdcall UpdateSelectedUnit() {
     }
 
     D2UnitStrc* pSelectedUnit = GetSelectedUnit();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (Input::IsItemHidden(pSelectedUnit)) {
+      pSelectedUnit = nullptr;
+    }
+#endif
     if (pSelectedUnit && UNIT::CUnit::HitTestScreen(pSelectedUnit, nMouseX, nMouseY, (D2ObjectsTxt*)0x1) && (UnitGetType(pSelectedUnit) != UNIT_ITEM || !gbSuppressItemSelection)) {
       sSetSelectedUnitI(pSelectedUnit);
       return;
@@ -934,6 +947,11 @@ void __stdcall UpdateSelectedUnit() {
         if (pUnit && UnitGetType(pUnit) == UNIT_ITEM && gbSuppressItemSelection) {
           continue;
         }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (Input::IsItemHidden(pUnit)) {
+          continue;
+        }
+#endif
 
         if (!UNIT::CUnit::HitTestScreen(pUnit, nMouseX, nMouseY, (D2ObjectsTxt*)0x1)) {
           continue;
