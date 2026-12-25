@@ -223,6 +223,9 @@ void TestTexts() {
     const LootList tOwn = HideAll();
     PAD_CHECK(&LootListOf(kFilterMyOwn, tOwn) == &tOwn && &LootListOf(kFilterHideJunk, tOwn) == &kHideJunkList &&
               &LootListOf(kFilterGoodStuff, tOwn) == &kGoodStuffList);
+    for (int i = 0; i < kLootKindCount; ++i) {
+        PAD_CHECK(LootListOf(kFilterOff, tOwn).anLeast[i] == 0);  // Off reads as shown, whatever My own says
+    }
 }
 
 }  // namespace

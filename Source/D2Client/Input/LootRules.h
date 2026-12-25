@@ -210,9 +210,14 @@ constexpr LootGrade GradeLoot(const LootItem& tItem) {
     return {tItem.nQuality == kQualityLow ? kLootLowQuality : tItem.nQuality == kQualityNormal ? kLootNormal : kLootSuperior, 0};
 }
 
-// The list a filter goes by, for the screen too; tOwn for kFilterMyOwn. Off has none and gives the player's own.
+inline constexpr LootList kShowAllList = {};
+
+// The list a filter goes by, for the screen too; tOwn for kFilterMyOwn.
 constexpr const LootList& LootListOf(LootFilter eFilter, const LootList& tOwn) {
-    return eFilter == kFilterHideJunk ? kHideJunkList : eFilter == kFilterGoodStuff ? kGoodStuffList : tOwn;
+    return eFilter == kFilterHideJunk    ? kHideJunkList
+           : eFilter == kFilterGoodStuff ? kGoodStuffList
+           : eFilter == kFilterMyOwn     ? tOwn
+                                         : kShowAllList;
 }
 
 constexpr bool IsLootShown(const LootItem& tItem, LootFilter eFilter, const LootList& tOwn) {
