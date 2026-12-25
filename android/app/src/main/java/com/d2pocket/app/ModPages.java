@@ -79,6 +79,7 @@ final class ModPages {
     private Page mNext = Page.ADD;
     private Page mBefore = Page.CHOOSE;  // KEPT
     private String mKept = "";
+    private static volatile String sMoveProblem = "";  // of the last bringing over
     private Runnable mAfter;
 
     private List<PhoneSetup.Game> mGames;     // read anew each time a page opens
@@ -463,7 +464,8 @@ final class ModPages {
     }
 
     private String characters(PhoneSetup.Game game) {
-        return game.characters == 0 ? mScreen.getString(R.string.mods_no_characters)
+        return game.characters < 0 ? mScreen.getString(R.string.mods_characters_unread)
+                : game.characters == 0 ? mScreen.getString(R.string.mods_no_characters)
                 : mScreen.getResources().getQuantityString(R.plurals.mods_characters, game.characters, game.characters);
     }
 
@@ -530,7 +532,7 @@ final class ModPages {
                 askApp(check, Page.MODS);
             }));
         }
-        if (game.characters > 0 || game.stash) {
+        if (game.characters != 0 || game.stash) {
             buttons.add(rowButton(R.string.mods_back_up, game, () -> backUp(game)));
         }
         buttons.add(rowButton(R.string.mods_remove, game, () -> {
@@ -765,6 +767,7 @@ final class ModPages {
             String result = CharacterMove.read(app, zip, dataDir, sharedDir, id, check);
             if (result.equals(PhoneSetup.MOVE_OK) && !check) {
                 CharacterMove.current().bringNext();
+                sMoveProblem = moveProblem(dataDir, sharedDir, id);
             }
             return result;
         }, (screen, result) -> screen.mods().moveRead(result));
@@ -809,7 +812,7 @@ final class ModPages {
             }
         }
         say(mScreen.getString(R.string.folder_done_title), String.join("\n", lines),
-                mScreen.getString(R.string.move_open_each), mNext);
+                sMoveProblem.isEmpty() ? mScreen.getString(R.string.move_open_each) : sMoveProblem, mNext);
     }
 
     private static int wordsFor(CharacterMove.Done one) {
@@ -858,10 +861,24 @@ final class ModPages {
     }
 
     private void bring(Runnable part) {
+        String dataDir = dataDir();
+        String sharedDir = sharedDir();
+        String id = mGame;
         mScreen.work(() -> {
             part.run();
+            sMoveProblem = moveProblem(dataDir, sharedDir, id);
             return true;
         }, (screen, done) -> screen.mods().brought());
+    }
+
+    /** A worker, after bringing some over: why the phone takes none now. Empty when nothing was turned away for that. */
+    private static String moveProblem(String dataDir, String sharedDir, String id) {
+        for (CharacterMove.Done one : CharacterMove.current().done) {
+            if (one.how.equals(PhoneSetup.MOVE_NO_SPACE) || one.how.equals("failed")) {
+                return PhoneSetup.savesProblem(PhoneSetup.gameSaveDir(dataDir, sharedDir, id), id);
+            }
+        }
+        return "";
     }
 
     private void showChecked() {

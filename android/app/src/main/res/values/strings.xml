@@ -101,6 +101,7 @@
         <item quantity="other">%1$d characters</item>
     </plurals>
     <string name="mods_no_characters">No characters yet</string>
+    <string name="mods_characters_unread">Its characters can’t be read now</string>
 
     <string name="mods_choose_title">What do you want to play?</string>
     <string name="mods_choose_note">Each one has its own characters.</string>
@@ -140,7 +141,7 @@
     <string name="mods_backed_up_text">You can bring them back with your PC, under “Files and characters”.</string>
     <string name="mods_stash_damaged">The shared stash is damaged or can’t be read. It is in the file as it is, and can’t be restored from it.</string>
     <string name="mods_one_by_one">Until then you can download the characters one by one with your PC, under “Files and characters”.</string>
-    <string name="mods_kept_title">The last save was not completed</string>
+    <string name="mods_kept_title">Something was not completed</string>
     <string name="mods_not_backed_up_title">The characters were not backed up</string>
     <string name="mods_not_backed_up_text">The file could not be written. Nothing was deleted. Try another place.</string>
 

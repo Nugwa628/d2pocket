@@ -89,6 +89,7 @@ final class FolderJob {
     private boolean mKeepPatch;       // the answer was to keep the phone's
     private boolean mAddMod;          // or to add the folder's as a mod, after the originals
     private String mKeptPatch = "";   // the words about the phone's own patch, when it stayed
+    private String mProblem = "";     // why the phone takes no characters now, and what helps
     private List<String> mElsewhere = new ArrayList<>();
     private List<FolderSource.Entry> mEntries;
     private int[] mFiles;
@@ -262,8 +263,9 @@ final class FolderJob {
         return mElsewhere;
     }
 
+    /** The words below what was done: about the phone's own patch, and why characters were not taken. */
     String keptPatch() {
-        return mKeptPatch;
+        return mProblem.isEmpty() || mKeptPatch.isEmpty() ? mKeptPatch + mProblem : mProblem + "\n" + mKeptPatch;
     }
 
     /** False when there may be more in the folder than was seen, or its patch is not the game's own. */
@@ -633,6 +635,10 @@ final class FolderJob {
         mSignal.throwIfCanceled();
         String result = PhoneSetup.folderImport(mRun, SetupActivity.saveDir(mContext),
                 SetupActivity.backupDir(mContext), save.name, save.types, data, replace);
+        if (result.equals("nospace") || result.equals("failed")) {
+            String problem = PhoneSetup.savesProblem(SetupActivity.saveDir(mContext), "");
+            tellAnyway(() -> mProblem = problem);
+        }
         switch (result) {
             case "saved": return Outcome.ADDED;
             case "kept": return Outcome.REPLACED;
