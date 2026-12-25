@@ -1,5 +1,6 @@
 // Saving and standing still when the app goes to the background: the running game's side, SDL's event watch and the calls from Android.
 #include "Source/D2Client/Input/Background.h"
+#include "Source/D2Client/Input/WifiBackground.h"
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
@@ -134,16 +135,29 @@ void WatchOnce() {
 }  // namespace
 
 int AskSave() {
+#if D2_WIFI_PLAY
+    if (const auto nAsk = AskWifiSave()) {
+        return *nAsk;
+    }
+#endif
     return TheBackground().Ask();
 }
 
 bool WaitSaved(int nAsk, int nMs) {
+#if D2_WIFI_PLAY
+    if (const auto bOver = WaitWifiSaved(nAsk, nMs)) {
+        return *bOver;
+    }
+#endif
     return TheBackground().Wait(nAsk, nMs);
 }
 
 void StepBackground() {
 #if !D2_TARGET_SERVER
     WatchOnce();
+#endif
+#if D2_WIFI_PLAY
+    StepWifi();
 #endif
     if (!IsSinglePlayer()) {
         return;
