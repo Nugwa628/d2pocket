@@ -183,7 +183,11 @@ void TestRefusedAfterLost(int nFirst, int nEvery) {
                     const uint32_t nNext = t.Frame(std::move(aNext));
                     CHECK(nNext == (n ? 3u : 2u) && OnDiskNow(&t, 0, nNext) && OwnDone(&t));
                     Packed tPacked;
-                    CHECK(Until([&] { return t.Kept(SecretOf(1).aId, 1, &tPacked) == Keeps::Bundle; }, 15));
+                    if (bLeaves) {
+                        CHECK(Until([&] { return t.Kept(SecretOf(1).aId, 1, &tPacked) == Keeps::Bundle; }, 15));
+                    } else {
+                        tPacked = t.ToSend(1);
+                    }
                     const Bundle tBram = Opened(tPacked), tCara = Opened(t.ToSend(2));
                     CHECK(tBram.aCharacter == C(bLeaves ? 2 : 4) && tBram.eStash == StashKind::Whole && tBram.aStash == S(bLeaves ? 5 : 6));
                     CHECK(tCara.aCharacter == C(4, "Cara") && tCara.eStash == StashKind::Whole && tCara.aStash == S(7));

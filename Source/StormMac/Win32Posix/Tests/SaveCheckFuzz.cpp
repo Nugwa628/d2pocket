@@ -77,7 +77,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* pData, size_t nSize) {
     std::copy(a.begin(), a.end(), p.get());
     SaveFacts facts;
     Fault fault = {nullptr, 0};
-    const bool bOk = CheckSave(p.get(), nSize, Tables(), &facts, &fault);
+    const bool bOk = CheckSave(p.get(), nSize, Tables(), Way::ComesBack, &facts, &fault);
     if (!std::equal(a.begin(), a.end(), p.get()) || (!bOk && (!fault.szRule || !*fault.szRule || fault.nAt > nSize))) {
         abort();
     }

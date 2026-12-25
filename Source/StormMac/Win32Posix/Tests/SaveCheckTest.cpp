@@ -32,15 +32,17 @@ int g_nFailed = 0;
 std::set<std::string> g_aNamed;
 
 // Exact copies on the heap, so that a read past the end is seen by the address checker.
-bool Run(const Bytes& a, const ItemTables& t, SaveFacts* pFacts, Fault* pFault) {
+bool Run(const Bytes& a, const ItemTables& t, SaveFacts* pFacts, Fault* pFault, Way eWay = Way::GoesIn) {
     std::unique_ptr<uint8_t[]> p(new uint8_t[a.size()]);
     std::copy(a.begin(), a.end(), p.get());
-    return CheckSave(p.get(), a.size(), t, pFacts, pFault);
+    return CheckSave(p.get(), a.size(), t, eWay, pFacts, pFault);
 }
 
 void Passes(const char* szWhat, const Bytes& a, const ItemTables& t) {
     Fault f = {"", 0};
-    CHECK(Run(a, t, nullptr, &f), "%s: refused for '%s' at %zu of %zu", szWhat, f.szRule, f.nAt, a.size());
+    for (const Way eWay : {Way::GoesIn, Way::ComesBack}) {
+        CHECK(Run(a, t, nullptr, &f, eWay), "%s: refused for '%s' at %zu of %zu", szWhat, f.szRule, f.nAt, a.size());
+    }
 }
 
 void Breaks(const char* szRule, const Bytes& a, const ItemTables& t, int nLine) {
@@ -49,6 +51,9 @@ void Breaks(const char* szRule, const Bytes& a, const ItemTables& t, int nLine) 
     g_aNamed.insert(szRule);
     CHECK(!bOk && !strcmp(f.szRule, szRule), "line %d: '%s' expected, was %s'%s'", nLine, szRule, bOk ? "accepted " : "", f.szRule);
     CHECK(bOk || f.nAt <= a.size(), "line %d: '%s' named at %zu of %zu", nLine, szRule, f.nAt, a.size());
+    Fault tBack = {"", 0};
+    const bool bBack = Run(a, t, nullptr, &tBack, Way::ComesBack);  // only being dead makes a difference
+    CHECK(strcmp(szRule, "dead") ? !bBack && !strcmp(tBack.szRule, szRule) : bBack, "line %d: '%s' in a save that comes back: '%s'", nLine, szRule, tBack.szRule);
 }
 
 using Change = std::function<void(Save&)>;
@@ -119,7 +124,8 @@ void HeaderRules() {
         Breaks("header name", s.Write(), *g_pTables, __LINE__);
     }
     BREAK_SAVE("header status", s.aHeader[0x24] |= 0x80);
-    BREAK_SAVE("header status", s.aHeader[0x24] |= 0xC);
+    BREAK_SAVE("dead", s.aHeader[0x24] |= 0xC);
+    BREAK_SAVE("header status", s.aHeader[0x24] |= 0x8C);
     PASS_SAVE("hardcore", s.aHeader[0x24] |= 4);
     PASS_SAVE("has died", s.aHeader[0x24] |= 8);
     BREAK_SAVE("header class", s.aHeader[0x28] = 7);
@@ -201,8 +207,10 @@ void PartRules() {
     BREAK_SAVE("mercenary mark", s.sMercenary = "jg");
     BREAK_SAVE("golem", s.sGolem = "kg");
     BREAK_SAVE("golem", s.nGolem = 2);
-    BREAK_SAVE("golem", s.aSkills[6] = 0);
-    BREAK_SAVE("golem", Save golem = s; s = Save(); s.aHeader[0x28] = 2; s.nGolem = 1; s.aGolem = golem.aGolem);
+    // The skill may come from what is worn.
+    PASS_SAVE("a golem without a point in its skill", s.aSkills[6] = 0);
+    PASS_SAVE("a golem of another class", Save golem = s; s = Save(); s.aHeader[0x28] = 2; s.nGolem = 1; s.aGolem = golem.aGolem);
+    BREAK_SAVE("item code", s.aSkills[6] = 0; s.aGolem[0].szCode = "zzz ");
     PASS_SAVE("a golem and nothing else", Save golem = s; s = Save(); s.nGolem = 1; s.aGolem = golem.aGolem);
     BREAK_SAVE("bytes left over", s.aTail = {0});
     BREAK_SAVE("bytes left over", s.nGolem = 0);
@@ -221,6 +229,9 @@ void PlaceRules() {
     BREAK_ITEM("item page", At("jew ", 2, 0, 0));
     BREAK_ITEM("item page", At("jew ", 5, 0, 0));
     BREAK_ITEM("item page", At("jew ", -1, 0, 0));
+    // The game reads no page where the item lies on none.
+    PASS_ITEM("a page on a worn item", Worn("hlm ", 1), i.nPage = 5);
+    PASS_ITEM("a page on an item in the belt", InBelt("hp1 ", 0), i.nPage = 5);
     PASS_ITEM("the last corner", At("hlm ", 4, 4, 6));
     BREAK_ITEM("item outside", At("hlm ", 4, 5, 6));
     BREAK_ITEM("item outside", At("hlm ", 4, 4, 7));
@@ -710,9 +721,11 @@ void OneItem() {
     for (int nSlot : {0, 13, 15}) {
         BreaksAlone("item body slot", Worn("hlm ", nSlot).Write());
     }
-    for (int nPage : {-1, 5, 6}) {
+    for (int nPage : {-1, 6}) {
         BreaksAlone("item page", At("hlm ", nPage, 0, 0).Write());
     }
+    const Bytes aShared = At("hlm ", 5, 0, 0).Write();
+    CHECK(CheckItem(aShared.data(), aShared.size(), *g_pTables, &facts, &f) && facts.nPage == 5, "on a shared page: %s", f.szRule);
     for (const char* sz : {"hlm ", "hp1 ", "ear ", "gld ", "swd "}) {
         for (Bytes aCut = At(sz, 0, 0, 0).Write(); !aCut.empty();) {
             aCut.pop_back();
@@ -894,7 +907,7 @@ void Threads(const std::vector<Bytes>& aSaves, const ItemTables& t) {
 
 void EveryRuleNamed() {
     const char* const aRules[] = {
-        "file size", "header mark", "header version", "header size", "header checksum", "header name", "header status", "header class",
+        "file size", "header mark", "header version", "header size", "header checksum", "header name", "header status", "dead", "header class",
         "header level", "header weapon set", "header counts", "header skill", "header act", "header mercenary", "quests", "waypoints",
         "waypoint mark", "npcs", "stats mark", "stats cut short", "stats number", "stats order", "stats level", "stats gold", "skills",
         "skill level", "items mark", "expansion item", "item place", "item belt", "item cursor", "item hands", "item page", "item outside",

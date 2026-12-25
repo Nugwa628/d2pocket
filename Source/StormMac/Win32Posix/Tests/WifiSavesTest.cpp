@@ -356,7 +356,7 @@ void TestUncertain() {
             }();
             Packed tPacked;
             CHECK(t.StateOf(1).nOnDisk == 1 && Get("Save/Maira.d2s") == C(1, "Maira", 0x5F000000));
-            CHECK(bThere == (t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Later) && bThere == !t.ToSend(1).pa && !t.AllConfirmed(1));
+            CHECK(t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Later && bThere == !t.ToSend(1).pa && !t.AllConfirmed(1));
             _exit(std::min(g_nFailures, 50) + (bThere ? 100 : 0));
         });
         // On() took the 100 for failures.
@@ -1236,6 +1236,182 @@ void TestHostChecks() {
         tBad = Zero(C(0), S(3));
         tBad.eStash = StashKind::Same;
         CHECK(Is(tBad) == Verdict::BadStash);
+    });
+}
+
+// Whoever plays, or whose newer save can't be written yet, gets no older one.
+void TestGive() {
+    NewPhone();
+    PutHost();
+    On([] {
+        HostSaves t;
+        CHECK(Begin(&t));
+        Join(&t, 1);
+        CHECK(t.Frame({HostTaken(1), T(1, C(1), S(4))}) == 1 && OnDiskNow(&t, 1, 1) && OwnDone(&t));
+        Packed tPacked;
+        const auto Later = [&] { return t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Later && !tPacked.pa; };
+        CHECK(Later());  // still in the world
+        Disk::Arm(Disk::Do::FailOn, 0, ENOSPC);
+        CHECK(t.Frame({HostTaken(2), T(1, C(2), S(5))}) == 2 && Until([&] { return t.IsFull(); }));
+        CHECK(Later());
+        t.Leaves(1);
+        CHECK(Later() && t.HasNewer({"Bram", (uint32_t)C(0)[0x28], 0x5F000001}));
+        Disk::Arm(Disk::Do::Nothing, -1);
+        CHECK(OnDiskNow(&t, 1, 2) && Until([&] { return t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Bundle; }));
+        CHECK(tPacked.nNumber == 2 && Opened(tPacked).aCharacter == C(2) && Opened(tPacked).aStash == S(5));
+    });
+    // Nor does anything go out while it isn't known what lies in the file.
+    int nUnsure = 0;
+    for (int nAt = 0; nAt < 5; nAt++) {
+        NewPhone();
+        PutHost();
+        PutKept({KeptOf(1, C(1), S(3)), KeptOf(2, C(2), S(3))});
+        On([&] {
+            HostSaves t;
+            Packed tPacked;
+            CHECK(Begin(&t) && t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Bundle);
+            Disk::Arm(Disk::Do::Fail, nAt, EIO);
+            CHECK(t.Kept(SecretOf(2).aId, 1, &tPacked) == Keeps::Later && Until([&] { return t.IsFull(); }));
+            const bool bGone = FrameFile::Parse(Get("private/WifiFrame.d2pframe"), "").tFrame.aKept.size() == 1;
+            tPacked = {};
+            CHECK(t.Kept(SecretOf(1).aId, 0, &tPacked) == (bGone ? Keeps::Later : Keeps::Bundle) && bGone == !tPacked.pa);
+            Put("unsure", bGone ? B("1") : Bytes());
+        });
+        nUnsure += !Get("unsure").empty();
+    }
+    CHECK(nUnsure == 1);
+    // A host that ends with a full disk: what is in the file is then the newest there is.
+    NewPhone();
+    PutHost();
+    On([] {
+        HostSaves t;
+        CHECK(Begin(&t));
+        Join(&t, 1);
+        CHECK(t.Frame({HostTaken(1), T(1, C(1), S(4))}) == 1 && OnDiskNow(&t, 1, 1) && OwnDone(&t));
+        Disk::Arm(Disk::Do::FailOn, 0, ENOSPC);
+        CHECK(t.Frame({HostTaken(2), T(1, C(2), S(5))}) == 2 && Until([&] { return t.IsFull(); }));
+        fflush(nullptr);
+        _exit(std::min(g_nFailures, 100));
+    });
+    On([] {
+        HostSaves t;
+        Packed tPacked;
+        CHECK(Begin(&t, kHosting + 1) && t.Kept(SecretOf(1).aId, 0, &tPacked) == Keeps::Bundle && tPacked.nNumber == 1);
+    });
+}
+
+// Hardcore, and dead in the game: that comes home and stays so, and nobody plays on with it.
+void TestDead() {
+    const auto Is = [](const std::string& sName, uint32_t nMade, bool bDead, uint32_t nGold) {
+        Who t;
+        t.sName = sName;
+        t.nMade = nMade;
+        t.nGold = nGold;
+        t.nStatusOn = bDead ? 0x0C : 0x04;
+        return Character(t);
+    };
+    const auto Bram = [&](bool bDead, uint32_t nGold) { return Is("Bram", 0x5F000001, bDead, nGold); };
+    const auto Enters = [](const Bytes& a) {
+        GuestSaves t;
+        Bundle tZero;
+        Verdict e;
+        std::string sWhy;
+        Put("Save/Bram.d2s", a);
+        const bool b = t.Begin("Bram", false, &tZero, &e, &sWhy);
+        CHECK(b || (e == Verdict::BadSave && sWhy == "A dead character can't play." && tZero.aCharacter.empty()));
+        return b;
+    };
+    const auto PutNote = [&] {
+        NewPhone();
+        Put("Save/Bram.d2s", Bram(false, 0));
+        On([&] {
+            GuestSaves t;
+            Bundle tZero;
+            Verdict e;
+            std::string sWhy;
+            Game tGame = GameOfMaira();
+            tGame.bHardcore = true;
+            CHECK(t.Begin("Bram", false, &tZero, &e, &sWhy) && t.MakeNote(tGame, kHosting, kSeat, SecretOf(3)));
+            CHECK(t.Arrived(Returned(1, Bram(false, 1), StashKind::None, Bytes())) == SaveState::Written);
+        });
+    };
+    // While playing.
+    PutNote();
+    On([&] {
+        CHECK(!Enters(Bram(true, 1)) && Enters(Bram(false, 1)));
+        Collecting c;
+        CHECK(c.t.Weigh(Returned(2, Bram(true, 2), StashKind::None, Bytes()), 0).eWhat == Collected::Delivered);
+        CHECK(Get("Save/Bram.d2s") == Bram(true, 2));
+    });
+    // Fetched later, also once more when it lies here dead already, and by the player's choice.
+    On([&] {
+        std::vector<NoteInfo> a;
+        Secret tSecret;
+        uint32_t nWritten;
+        Print tCharacter, tStash;
+        GuestSaves t;
+        CHECK(AllNotes(&a) && a.size() == 1 && t.Open(a[0].nId, &tSecret, &nWritten, &tCharacter, &tStash) && nWritten == 2);
+        CHECK(t.Weigh(Returned(2, Bram(true, 2), StashKind::None, Bytes()), 0).eWhat == Collected::Delivered);
+        CHECK(t.Weigh(Returned(3, Bram(true, 3), StashKind::None, Bytes()), 0).eWhat == Collected::Delivered);
+        CHECK(Get("Save/Bram.d2s") == Bram(true, 3));
+    });
+    On([&] {
+        Put("Save/Bram.d2s", Bram(true, 50));
+        std::vector<NoteInfo> a;
+        Secret tSecret;
+        uint32_t nWritten;
+        Print tCharacter, tStash;
+        GuestSaves t;
+        CHECK(AllNotes(&a) && a.size() == 1 && t.Open(a[0].nId, &tSecret, &nWritten, &tCharacter, &tStash));
+        CHECK(t.Weigh(Returned(4, Bram(true, 4), StashKind::None, Bytes()), 0).eWhat == Collected::AskCharacter);
+        CHECK(t.Decide(Choice::Take).eWhat == Collected::Delivered && Get("Save/Bram.d2s") == Bram(true, 4));
+        t.AllConfirmed(4);
+        CHECK(AllNotes(&a) && a.empty());
+    });
+    // In the running game, frame after frame; and all else is checked as ever.
+    PutNote();
+    On([&] {
+        std::filesystem::remove_all(Path("private"));
+        mkdir(Path("private").c_str(), 0755);
+        GuestSaves t;
+        Bundle tZero;
+        Verdict e;
+        std::string sWhy;
+        Game tGame = GameOfMaira();
+        tGame.bHardcore = true;
+        CHECK(t.Begin("Bram", false, &tZero, &e, &sWhy) && t.MakeNote(tGame, kHosting, kSeat, SecretOf(3)));
+        Who tOther;
+        tOther.nStatusOn = 0x0C;
+        tOther.nSeed = 0x01020304;
+        CHECK(t.Arrived(Returned(1, Character(tOther), StashKind::None, Bytes())) == SaveState::Refused);
+        tOther = Who();
+        tOther.nStatusOn = 0x0C;
+        tOther.nLevel = 1;
+        CHECK(t.Arrived(Returned(1, Character(tOther), StashKind::None, Bytes())) == SaveState::Refused);
+        CHECK(t.Arrived(Returned(1, Is("Cara", 0x5F000001, true, 1), StashKind::None, Bytes())) == SaveState::Refused);
+        CHECK(t.Arrived(Returned(1, Is("Bram", 0x5F000002, true, 1), StashKind::None, Bytes())) == SaveState::Refused);
+        CHECK(t.Arrived(Returned(1, Bram(true, 1), StashKind::None, Bytes())) == SaveState::Written);
+        CHECK(t.Arrived(Returned(2, Bram(true, 2), StashKind::None, Bytes())) == SaveState::Written && Get("Save/Bram.d2s") == Bram(true, 2));
+    });
+    // The host: its own death is saved, it hosts no more with that one, and nobody dead comes in.
+    NewPhone();
+    Put("Save/Maira.d2s", Is("Maira", 0x5F000000, false, 0));
+    Bundle tOwn;
+    Verdict e;
+    std::string sWhy;
+    On([&] {
+        HostSaves t;
+        CHECK(t.Begin(kHosting, "Maira", false, &tOwn, &e, &sWhy));
+        Owner tOwner;
+        CHECK(t.Check(Zero(Bram(false, 0), Bytes()), &tOwner, &e) && e == Verdict::Welcome);
+        CHECK(!t.Check(Zero(Bram(true, 0), Bytes()), &tOwner, &e) && e == Verdict::BadSave);
+        CHECK(t.Frame({T(0, Is("Maira", 0x5F000000, true, 1), Bytes())}) == 1 && OwnDone(&t));
+        CHECK(Get("Save/Maira.d2s") == Is("Maira", 0x5F000000, true, 1));
+    });
+    On([&] {
+        HostSaves t;
+        CHECK(!t.Begin(kHosting + 1, "Maira", false, &tOwn, &e, &sWhy) && e == Verdict::BadSave && sWhy == "A dead character can't play.");
+        CHECK(Get("Save/Maira.d2s") == Is("Maira", 0x5F000000, true, 1));
     });
 }
 
@@ -2569,7 +2745,7 @@ int main(int nArgs, char** aszArgs) {
         {"collect", TestCollectRows},   {"refused", TestRefused},          {"failure", TestOneFailure},   {"stays", TestNoteStays},
         {"notes", TestNotes},           {"ages", TestAges},                {"changed", TestChangedMeanwhile}, {"numbers", TestNumbers},
         {"notenumbers", TestNoteNumbers}, {"othernote", TestOtherNote},    {"clock", TestCopiesAndClock}, {"begin", TestBegin},
-        {"times", TestTimes},
+        {"times", TestTimes},           {"give", TestGive},                {"dead", TestDead},
     };
     for (const auto& t : aTests) {
         if (nArgs < 2 || std::any_of(aszArgs + 1, aszArgs + nArgs, [&](const char* sz) { return !strcmp(sz, t.szName); })) {

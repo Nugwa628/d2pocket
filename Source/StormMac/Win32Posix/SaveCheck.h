@@ -17,6 +17,9 @@ struct SaveFacts {
     bool bNeverPlayed;
 };
 
-bool CheckSave(const uint8_t* pBytes, size_t nBytes, const ItemTables& tables, SaveFacts* pFacts, Fault* pFault);
+// GoesIn: joins or hosts. ComesBack: what the game's server wrote; there a hardcore character may be dead.
+enum class Way { GoesIn, ComesBack };
+
+bool CheckSave(const uint8_t* pBytes, size_t nBytes, const ItemTables& tables, Way eWay, SaveFacts* pFacts, Fault* pFault);
 
 }  // namespace Win32Posix::Check

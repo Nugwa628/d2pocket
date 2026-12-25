@@ -38,8 +38,8 @@ enum class List { Player, Body, Mercenary };
 
 class Reader {
 public:
-    Reader(const uint8_t* pBytes, size_t nBytes, const ItemTables& tables, SaveFacts* pFacts, Fault* pFault)
-        : m_p(pBytes), m_nBytes(nBytes), m_tables(tables), m_t(tables.Rows()), m_pFacts(pFacts), m_pFault(pFault) {}
+    Reader(const uint8_t* pBytes, size_t nBytes, const ItemTables& tables, Way eWay, SaveFacts* pFacts, Fault* pFault)
+        : m_p(pBytes), m_nBytes(nBytes), m_tables(tables), m_t(tables.Rows()), m_eWay(eWay), m_pFacts(pFacts), m_pFault(pFault) {}
 
     bool Run() {
         if (m_nBytes < kHeaderSize || m_nBytes > D2_SAVE_FILE_MAX) {
@@ -99,7 +99,8 @@ private:
         m_nStatus = U32(0x24);
         m_nClass = U8(0x28);
         m_nLevel = U8(0x2B);
-        if ((m_nStatus & ~kKnownStatus) || (m_nStatus & kHardcoreDead) == kHardcoreDead) return Bad("header status", 0x24);
+        if (m_nStatus & ~kKnownStatus) return Bad("header status", 0x24);
+        if (m_eWay == Way::GoesIn && (m_nStatus & kHardcoreDead) == kHardcoreDead) return Bad("dead", 0x24);
         if (m_nClass > kAssassin || (m_nClass >= kDruid && !IsExpansion())) return Bad("header class", 0x28);
         if (m_nLevel < 1 || m_nLevel > m_t.aMaxLevel[m_nClass]) return Bad("header level", 0x2B);
         m_facts.nClass = m_nClass;
@@ -260,7 +261,6 @@ private:
             if (m_p[m_nAt] > (i < aHighest.size() ? aHighest[i] : 0)) {
                 return Bad("skill level");
             }
-            m_bIronGolem |= (int)i == m_t.aIronGolem[m_nClass] && m_p[m_nAt] > 0;
         }
         return true;
     }
@@ -423,7 +423,7 @@ private:
         return Items(List::Body);
     }
 
-    // The mercenary's things and the golem: only a character of the expansion has these parts.
+    // The mercenary's things and the golem: only a character of the expansion has these parts. The golem's skill may come from what is worn.
     bool Companions() {
         if (!IsExpansion()) {
             return true;
@@ -439,9 +439,6 @@ private:
             return Bad("golem");
         }
         const bool bGolem = U8(m_nAt + 2) == 1;
-        if (bGolem && !m_bIronGolem) {
-            return Bad("golem");  // the loader refuses it, and the game saves none without the skill
-        }
         m_nAt += 3;
         ItemFacts item;
         if (bGolem) {
@@ -457,6 +454,7 @@ private:
     const size_t m_nBytes;
     const ItemTables& m_tables;
     const TableRows& m_t;
+    const Way m_eWay;
     SaveFacts* m_pFacts;
     Fault* m_pFault;
     SaveFacts m_facts = {};
@@ -465,13 +463,12 @@ private:
     uint32_t m_nClass = 0;
     uint32_t m_nLevel = 0;
     int m_nMercenary = -1;  // its monster; -1 without one
-    bool m_bIronGolem = false;  // has a point in that skill
 };
 
 }  // namespace
 
-bool CheckSave(const uint8_t* pBytes, size_t nBytes, const ItemTables& tables, SaveFacts* pFacts, Fault* pFault) {
-    return Reader(pBytes, nBytes, tables, pFacts, pFault).Run();
+bool CheckSave(const uint8_t* pBytes, size_t nBytes, const ItemTables& tables, Way eWay, SaveFacts* pFacts, Fault* pFault) {
+    return Reader(pBytes, nBytes, tables, eWay, pFacts, pFault).Run();
 }
 
 }  // namespace Win32Posix::Check

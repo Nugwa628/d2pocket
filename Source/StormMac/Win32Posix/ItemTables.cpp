@@ -38,7 +38,6 @@ const char* const kFiles[] = {
 
 constexpr uint32_t kMissing = 0xFFFFFFFF;  // stands for the size in the checksum
 constexpr int kStateStat = 98;
-constexpr size_t kIronGolem = 90;  // the loader asks for this skill by its number
 constexpr int kPoisonMaxDamage = 58, kIndestructible = 152, kPoisonCount = 326;
 constexpr size_t kMaxRows = 0x7FFF;  // the largest table of a known mod has 11477
 constexpr size_t kMaxTypes = 0x400;  // squared in aTypeIsA; the largest known mod has 227
@@ -326,13 +325,9 @@ private:
             return false;
         }
         m_r.nSkills = t.Rows();
-        m_r.aIronGolem.fill(-1);
         for (size_t i = 0; i < t.Rows(); i++) {
             uint8_t nClass = t.U8(i, 0xC);
             if (nClass < m_r.aClassSkills.size()) {
-                if (i == kIronGolem) {
-                    m_r.aIronGolem[nClass] = (int)m_r.aClassSkills[nClass].size();
-                }
                 m_r.aClassSkills[nClass].push_back((uint8_t)std::clamp(t.S16(i, 300), 0, 255));
             }
         }

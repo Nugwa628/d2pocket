@@ -63,7 +63,6 @@ struct TableRows {
     std::vector<GridSize> aGrids;        // by GetInventoryRecordId's number
     std::vector<int> aBaseMonsters;      // by monster, the one it is a kind of
     std::array<std::vector<uint8_t>, 7> aClassSkills;  // the highest level of each, in the save's order
-    std::array<int, 7> aIronGolem;       // by class, that skill's place in aClassSkills; -1: the class doesn't have it
     std::array<uint32_t, 7> aMaxLevel;
     std::array<bool, 7> abClassicStart;  // by class, whether its first things are all there without the expansion
     std::vector<bool> abItemStates;      // by state, whether an item of this game can bring it

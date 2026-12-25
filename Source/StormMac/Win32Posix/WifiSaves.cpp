@@ -322,9 +322,10 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
         return No(Verdict::BadSave, strerror(nError ? nError : ENOENT));
     }
     Check::Fault tFault{};
-    if (!Check::CheckSave(aCharacter.data(), aCharacter.size(), *pTables, &pt->tFacts, &tFault)) {
+    if (!Check::CheckSave(aCharacter.data(), aCharacter.size(), *pTables, Check::Way::GoesIn, &pt->tFacts, &tFault)) {
         const bool bOld = aCharacter.size() >= 8 && ByteReader(aCharacter.data() + 4, 4).U32() < 0x60;
-        return No(bOld ? Verdict::OldSave : Verdict::BadSave, tFault.szRule ? tFault.szRule : "");
+        const std::string sRule = tFault.szRule ? tFault.szRule : "";
+        return No(bOld ? Verdict::OldSave : Verdict::BadSave, sRule == "dead" ? "A dead character can't play." : sRule);
     }
     pt->sName = pt->tFacts.sName;
     if (strcasecmp(pt->sName.c_str(), sCharacter.c_str()) != 0) {  // the next start and Collect look for its file by the name in it
@@ -885,7 +886,7 @@ public:
         Check::SaveFacts tFacts{};
         Check::Fault tFault{};
         *peVerdict = Verdict::BadSave;
-        if (!pTables || t.nNumber != 0 || !Check::CheckSave(t.aCharacter.data(), t.aCharacter.size(), *pTables, &tFacts, &tFault)) {
+        if (!pTables || t.nNumber != 0 || !Check::CheckSave(t.aCharacter.data(), t.aCharacter.size(), *pTables, Check::Way::GoesIn, &tFacts, &tFault)) {
             return false;
         }
         if (!HasRoom()) {
@@ -1079,18 +1080,15 @@ public:
         const Guard tGuard(m_t);
         ConfirmKept(aId, nWritten);
         const Kept* pKept = InFile(aId);
-        if (m_bUnsure) {
-            return Keeps::Later;
-        }
-        if (IsWaiting(aId) && !m_nError) {
-            return Keeps::Later;  // a newer one is there in a moment
+        if (m_bUnsure || IsPlaying(aId) || IsWaiting(aId)) {
+            return Keeps::Later;  // a newer one comes, on a full disk once there is space: an older one would let items exist twice
         }
         if (pKept && !IsGone(*pKept)) {
             *pt = {pKept->nNumber, pKept->pPacked};
             return Keeps::Bundle;
         }
         // One that was deleted here, or got too old, isn't in the list: the owner's note must not go without a word.
-        return IsPlaying(aId) || IsWaiting(aId) || !IsOut(aId) || !IsDone(aId) ? Keeps::Later : Keeps::Nothing;
+        return !IsOut(aId) || !IsDone(aId) ? Keeps::Later : Keeps::Nothing;
     }
     void KeptDone(const Id& aId, uint32_t nUpTo) {
         const Guard tGuard(m_t);
@@ -1923,7 +1921,7 @@ struct Playing {
         const auto pTables = Tables();
         Check::Fault tFault{};
         if (!pTables || !t.nNumber || t.nNumber > kMostSaveNumber || t.nHosting != tNote.nHosting || t.nSeat != tNote.nSeat || (t.eStash == StashKind::None) == tNote.bStash ||
-            !Check::CheckSave(t.aCharacter.data(), t.aCharacter.size(), *pTables, ptFacts, &tFault)) {
+            !Check::CheckSave(t.aCharacter.data(), t.aCharacter.size(), *pTables, Check::Way::ComesBack, ptFacts, &tFault)) {
             return false;
         }
         constexpr uint32_t kFixed = kStatusHardcore | kStatusExpansion;
