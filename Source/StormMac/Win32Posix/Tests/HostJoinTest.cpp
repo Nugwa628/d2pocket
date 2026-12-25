@@ -77,7 +77,7 @@ D2DataTableTxtStrc g_tTables;
 
 std::vector<int> g_aClosed, g_aRemoved, g_aRefused, g_aCreated, g_aListed, g_aJoined;
 std::vector<std::pair<int, std::string>> g_aFaults;  // Host::Fault
-bool g_bTokenValid = true, g_bChecksPass = true, g_bWifi = false;
+bool g_bTokenValid = true, g_bChecksPass = true, g_bWifi = false, g_bAlone = false;
 int g_nChecks = 0;
 int g_nStats = 0, g_nSkills = 0, g_nWrongSkills = 0;
 uint32_t g_nItemBytes = 0;
@@ -372,6 +372,19 @@ void OnlyTheHostCreates() {
     Check(g_aCreated == std::vector<int>{5} && g_aListed == std::vector<int>{5}, "the host's own client may");
 }
 
+// A single player game's client has no seat: no gate brought it, and refused it would wait forever.
+void AloneCreates() {
+    g_bWifi = g_bAlone = true;
+    Send(0, Logon(0x67, "Alone"));
+    Send(0, {0x6A});
+    Check(g_aCreated == std::vector<int>{0} && g_aListed == std::vector<int>{0}, "with the single player connection");
+    Check(g_aFaults.empty() && g_aClosed.empty(), "and nobody is removed");
+    g_bAlone = false;
+    Send(0, Logon(0x67, "Alone"));
+    Send(0, {0x6A});
+    Check(g_aCreated.size() == 1 && g_aListed.size() == 1, "not with the network's");
+}
+
 void SeatsWithoutTheGate() {
     Clients::SetSeat(6, 1);
     Send(6, Logon(0x67, "Guest"));
@@ -644,6 +657,7 @@ int gQServerClientTablesInitialized = 0;
 namespace D2Net::Game::Server {
 void __stdcall QServerKillConnection(int32_t nId) { g_aClosed.push_back(nId); }
 void __stdcall AddClientToHackList(int32_t, char*, int32_t) {}
+BOOL __stdcall CheckIfConnectionTypeIsSinglePlayer() { return g_bAlone; }
 }  // namespace D2Net::Game::Server
 
 namespace D2Game::GAME::Server {
@@ -897,6 +911,7 @@ int main() {
     Case("SetSaveData, wrong", HandInWrong);
     Case("seats", Seats);
     Case("0x67 and 0x6A in Wi-Fi play", OnlyTheHostCreates);
+    Case("0x67 and 0x6A of a single player game while a role is set", AloneCreates);
     Case("0x67 and 0x6A of a guest's seat, whatever the gate says", SeatsWithoutTheGate);
     Case("the seat while the character is saved", SeatWhileSaving);
     Case("a client number used again", NumberUsedAgain);

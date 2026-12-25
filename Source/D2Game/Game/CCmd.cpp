@@ -15,6 +15,7 @@
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2MaxPlayers.h"
 #if D2_WIFI_PLAY
+#include "Source/D2Net/Src/Server.h"
 #include "Source/StormMac/Win32Posix/WifiPlay.h"
 #endif
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -74,7 +75,8 @@ static int __stdcall sIsTokenFirstGame(int nMode, int nClientVersion, char * szC
 #if D2_WIFI_PLAY
 static bool sMayCreateGame(int32_t nClientId) {
     const int nSeat = Clients::SeatOf(nClientId);
-    if (nSeat == 0 || (nSeat < 0 && Win32Posix::Wifi::Now() == Win32Posix::Wifi::Role::None)) {
+    const bool bAlone = D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer();  // no gate brought that client: it has no seat
+    if (nSeat == 0 || (nSeat < 0 && (bAlone || Win32Posix::Wifi::Now() == Win32Posix::Wifi::Role::None))) {
       return true;
     }
     Clients::Fault(nClientId, "only the host creates games");
