@@ -193,6 +193,8 @@ public:
     void Choose(Choice eChoice);                 // then CollectResult again
     void Join(const Game& tGame, Entry eEntry, const std::string& sPin, const std::string& sCharacter, bool bStash);
     bool Result(Verdict* peVerdict, std::string* psWhy);  // false: no answer yet; true: Welcome, or why not
+    // To leave with everything saved: the client's 0x69, AskSave, WaitSave, Leave. What the client has sent before an ask goes to the host
+    // before it, so an ask after 0x69 means the last save of all. WaitSave and LastSave answer until the next Join or Collect, after Leave too.
     int AskSave();  // the ask's number; 0: no game to save
     SaveState WaitSave(int nAsk, int nMs);  // waits; never on the server thread
     void Leave();
