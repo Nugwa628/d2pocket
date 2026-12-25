@@ -11,41 +11,54 @@ namespace Win32Posix {
 namespace {
 
 using namespace Pad;
+using namespace D2Client::Input;
 
-enum Tab : uint8_t { kTabGame, kTabMenus, kTabOptions, kTabCount };
+enum Tab : uint8_t { kTabGame, kTabMenus, kTabItems, kTabOptions, kTabCount };
 
+// The rows of Options, then those of Items.
 enum Option : uint8_t {
+    kOptPlayers,
     kOptLeftDeadZone,
     kOptRightDeadZone,
     kOptTriggerPoint,
     kOptPointerSpeed,
     kOptSwapSticks,
-    kOptItemLabels,
     kOptHints,
     kOptShowControls,
-    kOptAutoGold,
     kOptTouchControls,
     kOptTouchSize,
     kOptTouchOpacity,
     kOptReset,
-    kOptionCount,
+    kOptItemLabels,
+    kOptLootFilter,
+    kOptAutoGold,
+    kOptRefillScrolls,
+    kOptRefillAmmo,
+    kOptRefillPotions,
+    kOptFirstKind,  // + a LootKind
+    kOptionCount = kOptFirstKind + kLootKindCount,
 };
 
-constexpr const char* kTabTitles[kTabCount] = {"Game", "Menus", "Options"};
-constexpr const char* kOptionTitles[kOptionCount] = {
+constexpr const char* kTabTitles[kTabCount] = {"Game", "Menus", "Items", "Options"};
+constexpr const char* kOptionTitles[kOptFirstKind] = {
+    "Players",
     "Left stick dead zone",
     "Right stick dead zone",
     "Trigger point",
     "Pointer speed",
     "Swap sticks",
-    "Item names",
     "Button hints",
     "Show controls the first time",
-    "Pick up gold",
     "Touch controls",
     "Touch control size",
     "Touch control opacity",
     "Reset to defaults",
+    "Item names",
+    "Loot filter",
+    "Pick up gold",
+    "Pick up scrolls",
+    "Pick up arrows, throwing weapons",
+    "Pick up belt potions",
 };
 
 constexpr int kRows = 6;  // of a list, on the screen at once
@@ -73,7 +86,10 @@ Screen s_tScreen;
 
 int RowCount(Tab eTab) {
     if (eTab == kTabOptions) {
-        return kOptionCount;
+        return kOptItemLabels;
+    }
+    if (eTab == kTabItems) {
+        return kOptionCount - kOptItemLabels;
     }
     return eTab == kTabGame ? (int)kFirstMenuCommand : (int)kCommandCount - (int)kFirstMenuCommand;
 }
@@ -82,9 +98,27 @@ Command CommandOfRow(Tab eTab, int nRow) {
     return (Command)(eTab == kTabGame ? nRow : (int)kFirstMenuCommand + nRow);
 }
 
+bool HasOptions(Tab eTab) {
+    return eTab == kTabItems || eTab == kTabOptions;
+}
+
+int OptionOfRow(Tab eTab, int nRow) {
+    return eTab == kTabItems ? kOptItemLabels + nRow : nRow;
+}
+
+const char* OptionTitle(int nOption) {
+    return nOption < kOptFirstKind ? kOptionTitles[nOption] : kLootKinds[nOption - kOptFirstKind].szTitle;
+}
+
 // The options with a minus and a plus; the others are one button.
 bool IsNumber(int nOption) {
-    return nOption <= kOptPointerSpeed || nOption == kOptTouchSize || nOption == kOptTouchOpacity;
+    return nOption <= kOptPointerSpeed || nOption == kOptTouchSize || nOption == kOptTouchOpacity || nOption == kOptLootFilter ||
+           (nOption >= kOptFirstKind && kLootKinds[nOption - kOptFirstKind].nValues > 2);
+}
+
+// Only the filter's own list can be changed, and the players only where they count.
+bool IsReadOnly(int nOption) {
+    return nOption == kOptPlayers ? ArePlayersFixed() : nOption >= kOptFirstKind && GetSettings().eLootFilter != kFilterMyOwn;
 }
 
 // ---- layout: drawing and tapping read the same rectangles ----
@@ -161,7 +195,7 @@ bool BuildLayout(const Screen& tScreen, Layout* pLayout) {
         int nRow = tScreen.nTop + i;
         float y = fTop + u * (0.215f + 0.1f * (float)i);
         Add(pLayout, kPartRow, x, y, w, u * 0.1f, nRow);
-        if (tScreen.eTab != kTabOptions) {
+        if (!HasOptions(tScreen.eTab)) {
             const Binding* pBindings = GetSettings().aaBindings[CommandOfRow(tScreen.eTab, nRow)];
             for (int s = 0; s < kBindingsPerCommand; ++s) {
                 Add(pLayout, kPartSlot, afSlotX[s], y, fSlot, u * 0.1f, nRow, s);
@@ -169,7 +203,7 @@ bool BuildLayout(const Screen& tScreen, Layout* pLayout) {
                     Add(pLayout, kPartClear, afSlotX[s] + fSlot, y, fClear, u * 0.1f, nRow, s);
                 }
             }
-        } else if (!IsNumber(nRow)) {
+        } else if (!IsNumber(OptionOfRow(tScreen.eTab, nRow)) || IsReadOnly(OptionOfRow(tScreen.eTab, nRow))) {
             Add(pLayout, kPartValue, fRight - u * 0.44f, y, u * 0.44f, u * 0.1f, nRow);
         } else {
             Add(pLayout, kPartMinus, fRight - u * 0.44f, y, u * 0.1f, u * 0.1f, nRow);
@@ -363,6 +397,12 @@ bool* FlagOf(Settings* pSettings, int nOption) {
             return &pSettings->bShowControls;
         case kOptAutoGold:
             return &pSettings->bAutoGold;
+        case kOptRefillScrolls:
+            return &pSettings->bRefillScrolls;
+        case kOptRefillAmmo:
+            return &pSettings->bRefillAmmo;
+        case kOptRefillPotions:
+            return &pSettings->bRefillPotions;
         case kOptTouchControls:
             return &pSettings->bTouchControls;
         default:
@@ -370,12 +410,54 @@ bool* FlagOf(Settings* pSettings, int nOption) {
     }
 }
 
+// An option that is one of a few whole values, 0 to nLast; nLast is 0 for the others.
+struct Choice {
+    int nValue;
+    int nLast;
+};
+
+Choice ChoiceOf(const Settings& tSettings, int nOption) {
+    if (nOption == kOptPlayers) {
+        return {(int)tSettings.nPlayers - 1, (int)kMaxPlayersOption - 1};
+    }
+    if (nOption == kOptLootFilter) {
+        return {tSettings.eLootFilter, kLootFilterCount - 1};
+    }
+    if (nOption >= kOptFirstKind) {
+        const int nKind = nOption - kOptFirstKind;
+        return {LootListOf(tSettings.eLootFilter, tSettings.tOwnLoot).anLeast[nKind], kLootKinds[nKind].nValues - 1};
+    }
+    return {};
+}
+
+void SetChoice(Settings* pSettings, int nOption, int nValue) {
+    if (nOption == kOptPlayers) {
+        pSettings->nPlayers = (uint32_t)nValue + 1;
+    } else if (nOption == kOptLootFilter) {
+        pSettings->eLootFilter = (LootFilter)nValue;
+    } else {
+        pSettings->tOwnLoot.anLeast[nOption - kOptFirstKind] = (uint8_t)nValue;
+    }
+}
+
 // One step of a number (bWrap: past the last comes the first); a switch flips whatever nStep is.
 void ChangeOption(int nOption, int nStep, bool bWrap = false) {
+    if (IsReadOnly(nOption)) {
+        return;
+    }
     Settings tNew = GetSettings();
     if (bool* pbValue = FlagOf(&tNew, nOption)) {
         *pbValue = !*pbValue;
         Accept(tNew);
+        return;
+    }
+    const Choice tChoice = ChoiceOf(tNew, nOption);
+    if (tChoice.nLast > 0) {
+        const int nNew = bWrap && tChoice.nValue + nStep > tChoice.nLast ? 0 : SDL_clamp(tChoice.nValue + nStep, 0, tChoice.nLast);
+        if (nNew != tChoice.nValue) {
+            SetChoice(&tNew, nOption, nNew);
+            Accept(tNew);
+        }
         return;
     }
     Number tNumber = NumberOf(&tNew, nOption);
@@ -423,7 +505,9 @@ void SwitchTab(int nTab) {
 }
 
 void TurnPage(int nStep) {
-    int nLast = SDL_max(RowCount(s_tScreen.eTab) - kRows, 0);
+    const int nRows = RowCount(s_tScreen.eTab);
+    // The kinds keep their places on the pages, so the last page of Items is a short one.
+    const int nLast = s_tScreen.eTab == kTabItems ? (nRows - 1) / kRows * kRows : SDL_max(nRows - kRows, 0);
     s_tScreen.nTop = SDL_clamp(s_tScreen.nTop + nStep * kRows, 0, nLast);
     if (s_tScreen.nRow != kTabRow) {
         s_tScreen.nRow = SDL_clamp(s_tScreen.nRow, s_tScreen.nTop, s_tScreen.nTop + kRows - 1);
@@ -434,26 +518,27 @@ void TurnPage(int nStep) {
 void Activate() {
     if (s_tScreen.nRow == kTabRow) {
         SwitchTab(s_tScreen.eTab + 1);
-    } else if (s_tScreen.eTab != kTabOptions) {
+    } else if (!HasOptions(s_tScreen.eTab)) {
         BeginCapture();
-    } else if (s_tScreen.nRow == kOptReset) {
+    } else if (OptionOfRow(s_tScreen.eTab, s_tScreen.nRow) == kOptReset) {
         AskReset();
     } else {
-        ChangeOption(s_tScreen.nRow, 1, true);
+        ChangeOption(OptionOfRow(s_tScreen.eTab, s_tScreen.nRow), 1, true);
     }
 }
 
 void Sideways(int nStep) {
     if (s_tScreen.nRow == kTabRow) {
         SwitchTab(s_tScreen.eTab + nStep);
-    } else if (s_tScreen.eTab != kTabOptions) {
+    } else if (!HasOptions(s_tScreen.eTab)) {
         s_tScreen.nSlot = SDL_clamp(s_tScreen.nSlot + nStep, 0, kBindingsPerCommand - 1);
     } else {
         // Off (or hold) is to the left of on (or toggle), so a switch already on that side stays.
         Settings tSettings = GetSettings();
-        const bool* pbValue = FlagOf(&tSettings, s_tScreen.nRow);
+        const int nOption = OptionOfRow(s_tScreen.eTab, s_tScreen.nRow);
+        const bool* pbValue = FlagOf(&tSettings, nOption);
         if (!pbValue || *pbValue != (nStep > 0)) {
-            ChangeOption(s_tScreen.nRow, nStep);
+            ChangeOption(nOption, nStep);
         }
     }
 }
@@ -523,11 +608,11 @@ void Line(SDL_Renderer* pRenderer, SDL_FPoint a, SDL_FPoint b, float fThick, SDL
     Triangle(pRenderer, {a.x + nx, a.y + ny}, {b.x - nx, b.y - ny}, {a.x - nx, a.y - ny}, tColor);
 }
 
-void Button(SDL_Renderer* pRenderer, const SDL_FRect& rc, const char* szText, float u, bool bChosen) {
+void Button(SDL_Renderer* pRenderer, const SDL_FRect& rc, const char* szText, float u, bool bChosen, SDL_FColor tText = kBone) {
     SDL_FRect rcIn = Inset(rc, u * 0.01f);
     Fill(pRenderer, rcIn, bChosen ? kChosen : kStripe);
     Border(pRenderer, rcIn, SDL_max(1.0f, u * (bChosen ? 0.004f : 0.002f)), bChosen ? kGold : kBronzeFaint);
-    TextCentred(pRenderer, szText, rc, u * 0.028f, bChosen ? kGold : kBone);
+    TextCentred(pRenderer, szText, rc, u * 0.028f, bChosen ? kGold : tText);
 }
 
 // The button of the command that holds eLayer; kPadNone when it has none.
@@ -580,8 +665,80 @@ void DrawValue(SDL_Renderer* pRenderer, int nOption, const SDL_FRect& rc, float 
         Button(pRenderer, rc, szValueName, u, bChosen);
         return;
     }
+    const Choice tChoice = ChoiceOf(tSettings, nOption);
+    if (tChoice.nLast > 0) {
+        const bool bReadOnly = IsReadOnly(nOption);
+        const bool bHides = nOption >= kOptFirstKind && tChoice.nValue == tChoice.nLast;
+        const char* szText = szValue;
+        if (nOption >= kOptFirstKind) {
+            szText = kLootKinds[nOption - kOptFirstKind].pValues[tChoice.nValue].szTitle;
+        } else if (nOption == kOptLootFilter) {
+            szText = kLootFilters[tChoice.nValue].szTitle;
+        } else if (bReadOnly) {
+            szText = "Single player only";
+        } else {
+            snprintf(szValue, sizeof(szValue), "%d", tChoice.nValue + 1);
+        }
+        if (bReadOnly) {
+            TextCentred(pRenderer, szText, rc, u * 0.028f, bHides ? kOff : kDim);
+        } else if (IsNumber(nOption)) {
+            TextCentred(pRenderer, szText, rc, u * 0.028f, bChosen ? kGold : bHides ? kDim : kBone);
+        } else {
+            Button(pRenderer, rc, szText, u, bChosen, bHides ? kDim : kBone);
+        }
+        return;
+    }
     snprintf(szValue, sizeof(szValue), "%d%%", (int)lroundf(*NumberOf(&tSettings, nOption).pfValue * 100.0f));
     TextCentred(pRenderer, szValue, rc, u * 0.028f, bChosen ? kGold : kBone);
+}
+
+// What the footer says about the chosen row, in one line or two.
+struct Note {
+    const char* szFirst;
+    const char* szSecond;
+};
+
+Note NoteOf(const Screen& tScreen) {
+    if (!HasOptions(tScreen.eTab) || tScreen.nRow == kTabRow) {
+        return {};
+    }
+    const int nOption = OptionOfRow(tScreen.eTab, tScreen.nRow);
+    const LootFilter eFilter = GetSettings().eLootFilter;
+    if (nOption >= kOptFirstKind) {
+        static constexpr Note kKindNotes[kLootFilterCount] = {{"Off, all shown. To change these,", "set Loot filter to My own"},
+                                                              {"Hide junk. To change these,", "set Loot filter to My own"},
+                                                              {"Good stuff. To change these,", "set Loot filter to My own"},
+                                                              {"My own", nullptr}};
+        return kKindNotes[eFilter];
+    }
+    if (nOption == kOptPlayers && !ArePlayersFixed()) {
+        return {"Stronger monsters, more loot", "in places not yet entered"};
+    }
+    if (nOption == kOptLootFilter && eFilter != kFilterOff) {
+        return {"Kinds shown and hidden:", "next pages"};
+    }
+    if (nOption == kOptRefillAmmo) {
+        return {"Throwing weapons fill only", "a stack in the bag"};
+    }
+    return {};
+}
+
+// Two lines, or with a pad one line above the legend.
+void DrawNote(SDL_Renderer* pRenderer, const Note& tNote, const SDL_FRect& rcStatus, float u, bool bPad) {
+    if (!tNote.szFirst) {
+        return;
+    }
+    const float x = rcStatus.x + u * 0.025f, cy = rcStatus.y + rcStatus.h * 0.5f, fMax = rcStatus.w - u * 0.05f;
+    if (bPad) {
+        char szLine[96];
+        snprintf(szLine, sizeof(szLine), "%s%s%s", tNote.szFirst, tNote.szSecond ? " " : "", tNote.szSecond ? tNote.szSecond : "");
+        Text(pRenderer, szLine, x, cy - u * 0.033f, u * 0.02f, fMax, kDim);
+        return;
+    }
+    Text(pRenderer, tNote.szFirst, x, tNote.szSecond ? cy - u * 0.023f : cy, u * 0.02f, fMax, kDim);
+    if (tNote.szSecond) {
+        Text(pRenderer, tNote.szSecond, x, cy + u * 0.022f, u * 0.02f, fMax, kDim);
+    }
 }
 
 // The pad's buttons and what they do here, from fX; returns the width, which is in proportion to u.
@@ -600,7 +757,7 @@ float Legend(SDL_Renderer* pRenderer, const Screen& tScreen, float fX, float cy,
                                             {kCmdMenuPrevTab, kCmdMenuNextTab, "Tabs"},
                                             {kCmdMenuBack, kNoCommand, "Back"}};
     float x = fX;
-    for (const Entry& tEntry : tScreen.eTab == kTabOptions ? kOptionKeys : kBindingKeys) {
+    for (const Entry& tEntry : HasOptions(tScreen.eTab) ? kOptionKeys : kBindingKeys) {
         const Command aeDrawn[] = {tEntry.eFirst, tEntry.eSecond};
         for (Command eCommand : aeDrawn) {
             if (eCommand == kNoCommand) {
@@ -661,10 +818,11 @@ void DrawList(SDL_Renderer* pRenderer, const Screen& tScreen, const Layout& tLay
                 } else if (tWidget.nIndex & 1) {
                     Fill(pRenderer, rcIn, kStripe);
                 }
-                const char* szTitle = tScreen.eTab == kTabOptions ? kOptionTitles[tWidget.nIndex]
-                                                                  : CommandTitle(CommandOfRow(tScreen.eTab, tWidget.nIndex));
-                float fMax = tScreen.eTab == kTabOptions ? rc.w - u * 0.5f : rc.w - u * 0.89f;
-                Text(pRenderer, szTitle, rc.x + u * 0.025f, cy, u * 0.028f, fMax, bRow ? kGold : kBone);
+                const bool bOptions = HasOptions(tScreen.eTab);
+                const int nOption = OptionOfRow(tScreen.eTab, tWidget.nIndex);
+                const char* szTitle = bOptions ? OptionTitle(nOption) : CommandTitle(CommandOfRow(tScreen.eTab, tWidget.nIndex));
+                float fMax = bOptions ? rc.w - u * 0.5f : rc.w - u * 0.89f;
+                Text(pRenderer, szTitle, rc.x + u * 0.025f, cy, u * 0.028f, fMax, bRow ? kGold : bOptions && IsReadOnly(nOption) ? kDim : kBone);
                 break;
             }
             case kPartSlot: {
@@ -691,7 +849,7 @@ void DrawList(SDL_Renderer* pRenderer, const Screen& tScreen, const Layout& tLay
                 break;
             }
             case kPartValue:
-                DrawValue(pRenderer, tWidget.nIndex, rc, u, bRow);
+                DrawValue(pRenderer, OptionOfRow(tScreen.eTab, tWidget.nIndex), rc, u, bRow);
                 break;
             case kPartPageUp:
             case kPartPageDown: {
@@ -712,11 +870,12 @@ void DrawList(SDL_Renderer* pRenderer, const Screen& tScreen, const Layout& tLay
     }
     const SDL_FRect& rcColumns = tLayout.rcColumns;
     float fColumnsY = rcColumns.y + rcColumns.h * 0.5f;
-    Text(pRenderer, tScreen.eTab == kTabOptions ? "Option" : "Action", rcColumns.x + u * 0.025f, fColumnsY, u * 0.02f, rcColumns.w,
-         kDim);
-    if (tScreen.eTab == kTabOptions) {
+    const bool bOptions = HasOptions(tScreen.eTab);
+    const bool bKinds = bOptions && OptionOfRow(tScreen.eTab, tScreen.nRow == kTabRow ? tScreen.nTop : tScreen.nRow) >= kOptFirstKind;
+    Text(pRenderer, bKinds ? "On the ground" : bOptions ? "Option" : "Action", rcColumns.x + u * 0.025f, fColumnsY, u * 0.02f, rcColumns.w, kDim);
+    if (bOptions) {
         SDL_FRect rcHead = {rcColumns.x + rcColumns.w - u * 0.44f, rcColumns.y, u * 0.44f, rcColumns.h};
-        TextCentred(pRenderer, "Value", rcHead, u * 0.02f, kDim);
+        TextCentred(pRenderer, bKinds ? "Name" : "Value", rcHead, u * 0.02f, kDim);
     } else {
         for (int i = 0; i < tLayout.nWidgets; ++i) {
             const Widget& tWidget = tLayout.aWidgets[i];
@@ -796,11 +955,15 @@ void DrawRemapScreen(SDL_Renderer* pRenderer) {
     }
     DrawList(pRenderer, tScreen, tLayout);
     const SDL_FRect& rcStatus = tLayout.rcStatus;
-    if (tScreen.szMessage[0] && NowMs() < tScreen.nMessageEnd) {
+    const bool bMessage = tScreen.szMessage[0] && NowMs() < tScreen.nMessageEnd;
+    if (bMessage) {
         Text(pRenderer, tScreen.szMessage, rcStatus.x + u * 0.025f, rcStatus.y + rcStatus.h * 0.5f, u * 0.028f, rcStatus.w - u * 0.05f,
              kGold);
-    } else if (ActiveDevice() == kDevicePad) {
-        float x = rcStatus.x + u * 0.01f, cy = rcStatus.y + rcStatus.h * 0.5f;
+    } else {
+        DrawNote(pRenderer, NoteOf(tScreen), rcStatus, u, ActiveDevice() == kDevicePad);
+    }
+    if (!bMessage && ActiveDevice() == kDevicePad) {
+        float x = rcStatus.x + u * 0.01f, cy = rcStatus.y + rcStatus.h * 0.5f + (HasOptions(tScreen.eTab) ? u * 0.023f : 0.0f);
         float fWidth = Legend(pRenderer, tScreen, x, cy, u, false);
         float fMax = rcStatus.w - u * 0.02f;
         Legend(pRenderer, tScreen, x, cy, fWidth > fMax ? u * fMax / fWidth : u, true);
@@ -893,7 +1056,7 @@ void StepRemapScreen(const Intent& tIntent, uint64_t nNowMs) {
         Sideways(bRight ? 1 : -1);
     } else if (bSelect) {
         Activate();
-    } else if (IsPressed(tIntent, kCmdMenuUse) && s_tScreen.eTab != kTabOptions && s_tScreen.nRow != kTabRow) {
+    } else if (IsPressed(tIntent, kCmdMenuUse) && !HasOptions(s_tScreen.eTab) && s_tScreen.nRow != kTabRow) {
         ClearSlot();
     }
 }
@@ -937,17 +1100,14 @@ void TapRemapScreen(float fX, float fY) {
         case kPartMinus:
         case kPartPlus:
             s_tScreen.nRow = pHit->nIndex;
-            ChangeOption(pHit->nIndex, pHit->ePart == kPartPlus ? 1 : -1);
+            ChangeOption(OptionOfRow(s_tScreen.eTab, pHit->nIndex), pHit->ePart == kPartPlus ? 1 : -1);
             break;
         case kPartValue:
             s_tScreen.nRow = pHit->nIndex;
-            if (pHit->nIndex == kOptReset) {
+            if (OptionOfRow(s_tScreen.eTab, pHit->nIndex) == kOptReset) {
                 AskReset();
-            } else {
-                Settings tSettings = GetSettings();
-                if (FlagOf(&tSettings, pHit->nIndex)) {
-                    ChangeOption(pHit->nIndex, 1);
-                }
+            } else if (!IsNumber(OptionOfRow(s_tScreen.eTab, pHit->nIndex))) {
+                ChangeOption(OptionOfRow(s_tScreen.eTab, pHit->nIndex), 1, true);
             }
             break;
         case kPartPageUp:
