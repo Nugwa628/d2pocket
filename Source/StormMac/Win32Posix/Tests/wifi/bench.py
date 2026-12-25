@@ -4,31 +4,201 @@
 import argparse
 import atexit
 from dataclasses import dataclass, field
+import fcntl
 import json
 import os
 import pathlib
 import re
+import resource
 import shutil
 import signal
 import struct
 import subprocess
 import sys
+import threading
 import time
 
 from PIL import Image
 
+import disk
 import items
 import net
 
 MAX_CLIENTS = 10
 MIN_MEM_GIB = 12
 SKIP_EXIT_CODE = 77
+NOT_PROVEN_EXIT_CODE = 3
 DEFAULT_PORT = 4000
 ESC_SAVE_EXIT_XY = (400, 260)
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+PLAYER_NAME_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_-]{1,14}$")
+BENCH_MARKER = ".d2bench-owned"
+LOCK_FILE = ".d2bench.lock"
+MEM_LIMIT_MB = 4000
+MEM_LIMIT_BYTES = 4000 * 1000 * 1000
+
+
+def validate_player_name(name: str) -> str:
+    """Rejects path traversal, absolute paths, and invalid character names before touching disk."""
+    if not isinstance(name, str) or not PLAYER_NAME_RE.fullmatch(name):
+        raise ValueError(f"Invalid player name {name!r}; must match {PLAYER_NAME_RE.pattern}")
+    return name
+
+
+def _has_mount_at_or_below(path: pathlib.Path) -> bool:
+    prefix = os.path.realpath(path).rstrip("/") + "/"
+    return any((m + "/").startswith(prefix) for m in disk.mount_points())
+
+
+def safe_remove_bench_dir(out_dir: pathlib.Path, target: pathlib.Path) -> None:
+    """Deletes target only if it lies directly inside out_dir, has BENCH_MARKER, and has no mounts below it."""
+    if not target.exists() and not target.is_symlink():
+        return
+    if target.is_symlink():
+        raise BenchError(f"Refusing to delete symlink {target}")
+    if target.parent.resolve() != out_dir.resolve():
+        raise BenchError(f"Refusing to delete {target}: not directly inside {out_dir}")
+    if not (target / BENCH_MARKER).is_file():
+        raise BenchError(f"Refusing to delete {target}: missing bench marker {BENCH_MARKER}")
+    if _has_mount_at_or_below(target):
+        raise BenchError(f"Refusing to delete {target}: active mount exists at or below it")
+    shutil.rmtree(target)
+
+
+def acquire_out_lock(out_dir: pathlib.Path) -> int:
+    """Takes a non-blocking exclusive flock on out_dir/.d2bench.lock so two runs cannot share --out."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = out_dir / LOCK_FILE
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError as exc:
+        try:
+            holder = os.pread(fd, 64, 0).decode("ascii", errors="replace").strip()
+        except OSError:
+            holder = ""
+        os.close(fd)
+        raise OutLockError(f"Output folder {out_dir} is locked by another bench run ({holder or 'busy'})") from exc
+    os.ftruncate(fd, 0)
+    os.pwrite(fd, f"pid={os.getpid()}\n".encode("ascii"), 0)
+    return fd
+
+
+def release_out_lock(fd: int | None) -> None:
+    if fd is None:
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+    except OSError:
+        pass
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def is_asan_binary(program: str | os.PathLike) -> bool:
+    p = shutil.which(str(program)) or str(program)
+    try:
+        with open(p, "rb") as fp:
+            while chunk := fp.read(1 << 20):
+                if b"__asan_init" in chunk:
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def limited_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+    """Sets ASAN_OPTIONS hard_rss_limit_mb=4000 without overwriting other options."""
+    env = dict(os.environ if base_env is None else base_env)
+    asan = env.get("ASAN_OPTIONS", "")
+    if "hard_rss_limit_mb=" not in asan:
+        env["ASAN_OPTIONS"] = f"{asan}:hard_rss_limit_mb={MEM_LIMIT_MB}" if asan else f"hard_rss_limit_mb={MEM_LIMIT_MB}"
+    return env
+
+
+def limit_preexec(program: str | os.PathLike):
+    """Returns a preexec_fn applying a 4 GB RLIMIT_AS for non-ASan programs."""
+    if is_asan_binary(program):
+        return None
+
+    def _apply():
+        try:
+            soft, hard = resource.getrlimit(resource.RLIMIT_AS)
+            lim = MEM_LIMIT_BYTES if hard == resource.RLIM_INFINITY else min(MEM_LIMIT_BYTES, hard)
+            resource.setrlimit(resource.RLIMIT_AS, (lim, lim if hard == resource.RLIM_INFINITY else hard))
+        except (OSError, ValueError):
+            pass
+
+    return _apply
+
+
+def run_limited(
+    cmd: list[str],
+    *,
+    env: dict[str, str] | None = None,
+    timeout: float = 60.0,
+    cwd: str | os.PathLike | None = None,
+) -> subprocess.CompletedProcess:
+    """Runs cmd in its own session with 4 GB memory limit and kills the whole process group on timeout."""
+    proc = subprocess.Popen(
+        cmd,
+        env=limited_env(env),
+        preexec_fn=limit_preexec(cmd[0]),
+        start_new_session=True,
+        cwd=str(cwd) if cwd else None,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        out, err = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        proc.wait()
+        raise
+    return subprocess.CompletedProcess(cmd, proc.returncode, out, err)
+
+
+def pick_saves(saves_dir: pathlib.Path, game: str, count: int) -> list[pathlib.Path]:
+    found = sorted((saves_dir / game).glob("*.d2s"))
+    if not found:
+        raise BenchError(f"No .d2s files found in {saves_dir / game}")
+    return [found[i % len(found)] for i in range(count)]
+
+
+def serialize_item_diff(diff: dict) -> dict:
+    def fmt_key(k):
+        return [k[0], None if k[1] is None else f"0x{k[1]:08x}"]
+
+    def fmt_val(v):
+        if isinstance(v, (list, tuple)):
+            return [fmt_val(x) for x in v]
+        if isinstance(v, dict):
+            return {str(k): fmt_val(val) for k, val in v.items()}
+        return v
+
+    return {
+        "ok": diff["ok"],
+        "lost": [{**e, "item": fmt_key(e["item"])} for e in diff["lost"]],
+        "doubled": [{**e, "item": fmt_key(e["item"])} for e in diff["doubled"]],
+        "moved": [{**e, "item": fmt_key(e["item"])} for e in diff["moved"]],
+        "changed": [{**e, "item": fmt_key(e["item"]), "what": fmt_val(e["what"])} for e in diff.get("changed", [])],
+        "amounts": diff["amounts"],
+        "ambiguous": [fmt_key(k) for k in diff["ambiguous"]],
+    }
 
 
 class BenchError(RuntimeError):
     """Raised on bench operational failures."""
+
+
+class OutLockError(BenchError):
+    """Raised when --out is already locked by another running bench."""
 
 
 class BenchSkipped(Exception):
@@ -59,28 +229,30 @@ def check_memory(min_gib: int = MIN_MEM_GIB) -> float:
 
 
 def is_loopback_only_netns() -> bool:
-    proc = subprocess.run(["ip", "-o", "link", "show"], capture_output=True, text=True)
-    if proc.returncode != 0:
-        return False
-    lines = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
-    if len(lines) != 1:
-        return False
-    m = re.match(r"^\d+:\s+([^:]+):\s+<([^>]+)>", lines[0])
-    return bool(m and m.group(1) == "lo" and "UP" in m.group(2).split(","))
+    return net.is_loopback_only()
 
 
-def ensure_loopback_netns(argv: list[str] | None = None) -> None:
-    """Re-executes the current Python process inside `unshare -rn` with only `lo` up."""
-    if is_loopback_only_netns():
+def ensure_loopback_netns(argv: list[str] | None = None, *, mount: bool = False) -> None:
+    """Re-executes inside unshare -rmnp --fork --mount-proc --kill-child so SIGKILL/SIGHUP leaves no games."""
+    in_pidns = os.getpid() == 1 or os.environ.get("_D2BENCH_PIDNS") == "1"
+    need_mount = mount and os.environ.get("_D2BENCH_MOUNTNS") != "1"
+    if is_loopback_only_netns() and in_pidns and not need_mount:
         return
-    if os.environ.get("_D2BENCH_NETNS") == "1":
-        raise BenchError("unshare -rn did not give a loopback-only network namespace")
+    if os.environ.get("_D2BENCH_NETNS") == "1" and in_pidns and not need_mount:
+        raise BenchError("unshare did not give a loopback-only network namespace")
     cmd_argv = sys.argv if argv is None else argv
     env = dict(os.environ)
     env["_D2BENCH_NETNS"] = "1"
+    env["_D2BENCH_MOUNTNS"] = "1"
+    env["_D2BENCH_PIDNS"] = "1"
+    # Ensure SIGHUP terminates unshare even if inherited as SIG_IGN, triggering --kill-child.
+    signal.signal(signal.SIGHUP, signal.SIG_DFL)
     os.execvpe(
         "unshare",
-        ["unshare", "-rn", "/bin/sh", "-c", 'ip link set lo up && exec "$@"', "_", sys.executable, *cmd_argv],
+        [
+            "unshare", "-rmnp", "--fork", "--mount-proc", "--kill-child",
+            "/bin/sh", "-c", 'ip link set lo up && exec "$@"', "_", sys.executable, *cmd_argv,
+        ],
         env,
     )
 
@@ -114,8 +286,11 @@ class BenchConfig:
     out_dir: pathlib.Path
     record: bool = False
     relay_args: tuple[str, ...] = ()
+    mod_dir: pathlib.Path | None = None
 
     def data_dir_for(self, game: str) -> pathlib.Path:
+        if self.mod_dir is not None:
+            return self.mod_dir
         if game == "d2":
             if self.data_d2 is None:
                 raise BenchSkipped(["D2BENCH_DATA_D2 (--data-d2)"])
@@ -161,6 +336,20 @@ def add_common_args(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--data-median", dest="data_median", help="Median XL 2012 MPQ directory (or D2BENCH_DATA_MEDIAN)")
     parser.add_argument("--saves", dest="saves", help="Read-only saves directory (or D2BENCH_SAVES)")
     parser.add_argument("--out", dest="out", help="Output directory for run files (or D2BENCH_OUT)")
+
+
+def _bmp_complete(path: pathlib.Path) -> bool:
+    if not path.exists():
+        return False
+    sz = path.stat().st_size
+    if sz < 54:
+        return False
+    with path.open("rb") as fp:
+        hdr = fp.read(6)
+    if len(hdr) < 6 or hdr[:2] != b"BM":
+        return False
+    expected = struct.unpack_from("<I", hdr, 2)[0]
+    return expected > 54 and sz >= expected
 
 
 def _image_signature(path: pathlib.Path) -> bytes:
@@ -246,6 +435,9 @@ class Client:
     shot_seq: int = 0
     frozen: bool = False
     meta: dict = field(default_factory=dict)
+    small_disk: disk.SmallDisk | None = None
+    data_root: pathlib.Path | None = None
+    private_dir: pathlib.Path | None = None
 
     @property
     def pid(self) -> int | None:
@@ -280,9 +472,11 @@ class Bench:
         self.clients: dict[str, Client] = {}
         self._closed = False
         self._prev_handlers: dict[int, object] = {}
+        self._out_lock_fd: int | None = None
         self.config.out_dir.mkdir(parents=True, exist_ok=True)
+        self._out_lock_fd = acquire_out_lock(self.config.out_dir)
         atexit.register(self.stop_all)
-        for sig in (signal.SIGINT, signal.SIGTERM):
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             self._prev_handlers[sig] = signal.getsignal(sig)
             signal.signal(sig, self._on_signal)
         self.relay: subprocess.Popen | None = None
@@ -328,12 +522,16 @@ class Bench:
         if self._active_count() >= MAX_CLIENTS:
             raise BenchError(f"Refusing to start {client.name}: already at max {MAX_CLIENTS} live clients")
         mpq_dir = self.config.data_dir_for(client.game)
+        data_root = client.data_root or client.run_dir
+        priv_dir = client.private_dir or (data_root / "private")
+        priv_dir.mkdir(parents=True, exist_ok=True)
         env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
         env.update(
             HOME=str(client.run_dir),
-            XDG_DATA_HOME=str(client.run_dir / "data"),
-            XDG_CONFIG_HOME=str(client.run_dir / "config"),
-            D2_INSTALL_DIR=str(client.run_dir / "data" / "Diablo II"),
+            XDG_DATA_HOME=str(data_root / "data"),
+            XDG_CONFIG_HOME=str(data_root / "config"),
+            D2_INSTALL_DIR=str(data_root / "data" / "Diablo II"),
+            D2_WIFI_PRIVATE=str(priv_dir),
             D2_MPQ_DIR=str(mpq_dir),
             D2_POSIX_SCRIPT=str(client.script_path),
             SDL_VIDEO_DRIVER="dummy",
@@ -341,10 +539,13 @@ class Bench:
             SDL_RENDER_DRIVER="software",
             **client.meta.get("env", {}),
         )
+        env = limited_env(env)
         log_fp = client.log_path.open("wb")
+        client.meta.pop("died_at", None)
         proc = subprocess.Popen(
             [str(self.config.binary), "-nogl", "-ns", "-seed", str(seed)],
             env=env,
+            preexec_fn=limit_preexec(self.config.binary),
             stdout=log_fp,
             stderr=subprocess.STDOUT,
             cwd=str(client.run_dir),
@@ -353,6 +554,13 @@ class Bench:
         client.log_fp = log_fp
         client.frozen = False
 
+        def _watch_exit(c: Client = client, p: subprocess.Popen = proc) -> None:
+            p.wait()
+            if c.proc is p:
+                c.meta.setdefault("died_at", time.monotonic())
+
+        threading.Thread(target=_watch_exit, daemon=True).start()
+
     def _wait_cond(self, predicate, timeout: float, desc: str, clients: list[Client] | None = None, interval: float = 0.05):
         deadline = time.monotonic() + timeout
         while True:
@@ -360,13 +568,32 @@ class Bench:
             if val:
                 return val
             if clients:
-                for c in clients:
+                # Track death timestamps across all clients so the process that died first is reported first.
+                now_t = time.monotonic()
+                watch = list(clients) + [c for c in self.clients.values() if c not in clients and c.proc is not None and not c.meta.get("expected_dead")]
+                dead = []
+                for c in watch:
                     if not c.alive():
                         rc = c.proc.returncode if c.proc else None
-                        tail = c.read_log()[-400:]
-                        raise BenchError(f"Client {c.name} exited (rc={rc}) while waiting for {desc}:\n{tail}")
+                        c.meta.setdefault("died_at", now_t)
+                        if c.meta.get("may_die_by_kill") and rc in (-signal.SIGKILL, 128 + signal.SIGKILL):
+                            continue
+                        dead.append(c)
+                if dead:
+                    dead.sort(key=lambda c: c.meta.get("died_at", now_t))
+                    parts = []
+                    for c in dead:
+                        rc = c.proc.returncode if c.proc else None
+                        tail = c.read_log()[-200:].strip()
+                        parts.append(f"{c.name} (rc={rc}): {tail}")
+                    exc = BenchError(f"Client(s) exited while waiting for {desc}: " + " | ".join(parts))
+                    exc.player = dead[0].name
+                    raise exc
             if time.monotonic() >= deadline:
-                raise TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}")
+                exc = TimeoutError(f"Timed out after {timeout:.1f}s waiting for {desc}")
+                if clients:
+                    exc.player = clients[0].name
+                raise exc
             time.sleep(interval)
 
     def say(self, client: Client, steps: str | list[str]) -> None:
@@ -404,21 +631,8 @@ class Bench:
         log_off = client.log_size()
         self.say(client, f"+0 shot {bmp_path}")
 
-        def bmp_complete():
-            if not bmp_path.exists():
-                return False
-            sz = bmp_path.stat().st_size
-            if sz < 54:
-                return False
-            with bmp_path.open("rb") as fp:
-                hdr = fp.read(6)
-            if len(hdr) < 6 or hdr[:2] != b"BM":
-                return False
-            expected = struct.unpack_from("<I", hdr, 2)[0]
-            return expected > 54 and sz >= expected
-
         self._wait_cond(
-            lambda: (f"shot {bmp_path}" in client.read_log(log_off)) and bmp_complete(),
+            lambda: (f"shot {bmp_path}" in client.read_log(log_off)) and _bmp_complete(bmp_path),
             timeout,
             f"shot {bmp_path.name} on {client.name}",
             [client],
@@ -512,8 +726,92 @@ class Bench:
                 f"TCP connection for {c.name} (pid={c.pid}) to :{self.port}",
                 [c],
             )
-            self.wait_ingame(c, timeout=timeout)
+        self.wait_ingame_parallel(clist, timeout=timeout)
         return tcp_state(self.port)
+
+    def wait_ingame_parallel(self, clients: list[Client], timeout: float = 45.0) -> None:
+        """Waits until every client in clients renders the live in-game HUD, probing concurrently."""
+        pending = list(clients)
+        deadline = time.monotonic() + timeout
+        while pending:
+            if time.monotonic() >= deadline:
+                raise TimeoutError(f"Clients {[c.name for c in pending]} did not reach in-game HUD within {timeout:.1f}s")
+            probes: list[tuple[Client, pathlib.Path, int]] = []
+            for c in pending:
+                if not c.alive():
+                    rc = c.proc.returncode if c.proc else None
+                    raise BenchError(f"Client {c.name} exited (rc={rc}) while waiting for in-game HUD:\n{c.read_log()[-400:]}")
+                p = c.run_dir / "_ingame_probe.bmp"
+                p.unlink(missing_ok=True)
+                off = c.log_size()
+                self.say(c, f"+0 shot {p}")
+                probes.append((c, p, off))
+            still: list[Client] = []
+            for c, p, off in probes:
+                rem = max(1.0, deadline - time.monotonic())
+                self._wait_cond(
+                    lambda c=c, p=p, off=off: (f"shot {p}" in c.read_log(off)) and _bmp_complete(p),
+                    rem,
+                    f"in-game probe on {c.name}",
+                    [c],
+                )
+                if is_ingame_image(p):
+                    p.unlink(missing_ok=True)
+                else:
+                    still.append(c)
+            pending = still
+            if pending:
+                time.sleep(0.1)
+
+    def _prepare_client(
+        self,
+        name: str,
+        *,
+        role: str,
+        game: str,
+        save: str | os.PathLike | None,
+        addr: str,
+        seed: int,
+        env: dict[str, str] | None = None,
+        disk_bytes: int | None = None,
+    ) -> Client:
+        validate_player_name(name)
+        run_dir = self.config.out_dir / name
+        safe_remove_bench_dir(self.config.out_dir, run_dir)
+        run_dir.mkdir(parents=True)
+        (run_dir / BENCH_MARKER).write_text(f"pid={os.getpid()}\nname={name}\n", encoding="ascii")
+        sd: disk.SmallDisk | None = None
+        if disk_bytes is not None:
+            data_root = run_dir / "disk"
+            sd = disk.mount_small_fs(data_root, disk_bytes)
+        else:
+            data_root = run_dir
+        save_dir = data_root / "data" / "Diablo II" / "Save"
+        save_dir.mkdir(parents=True)
+        private_dir = data_root / "private"
+        private_dir.mkdir(parents=True)
+        src_save = pathlib.Path(save) if save else find_default_save(self.config.saves_dir, game)
+        save_path = save_dir / f"{name}.d2s"
+        save_bytes = rename_save_bytes(src_save.read_bytes(), name)
+        save_path.write_bytes(save_bytes)
+        script_path = run_dir / "script.txt"
+        script_path.write_text("", encoding="ascii")
+        client = Client(
+            name=name,
+            role=role,
+            game=game,
+            addr=addr,
+            run_dir=run_dir,
+            save_path=save_path,
+            script_path=script_path,
+            log_path=run_dir / "log",
+            meta={"seed": seed, "start_save": save_bytes, "env": dict(env or {})},
+            small_disk=sd,
+            data_root=data_root,
+            private_dir=private_dir,
+        )
+        self.clients[name] = client
+        return client
 
     def start(
         self,
@@ -527,45 +825,106 @@ class Bench:
         wait_ready: bool = True,
         timeout: float = 60.0,
         env: dict[str, str] | None = None,
+        disk_bytes: int | None = None,
     ) -> Client:
         """Prepares an isolated client directory, starts the process, and navigates it into the game."""
         if role not in ("host", "guest"):
             raise ValueError(f"role must be 'host' or 'guest', got {role!r}")
         if name in self.clients and self.clients[name].alive():
             raise BenchError(f"Client {name} is already running")
-
-        run_dir = self.config.out_dir / name
-        if run_dir.exists():
-            shutil.rmtree(run_dir)
-        save_dir = run_dir / "data" / "Diablo II" / "Save"
-        save_dir.mkdir(parents=True)
-
-        src_save = pathlib.Path(save) if save else find_default_save(self.config.saves_dir, game)
-        save_path = save_dir / f"{name}.d2s"
-        save_bytes = rename_save_bytes(src_save.read_bytes(), name)
-        save_path.write_bytes(save_bytes)
-
-        script_path = run_dir / "script.txt"
-        script_path.write_text("", encoding="ascii")
-        log_path = run_dir / "log"
-
-        client = Client(
-            name=name,
-            role=role,
-            game=game,
-            addr=addr,
-            run_dir=run_dir,
-            save_path=save_path,
-            script_path=script_path,
-            log_path=log_path,
-            meta={"seed": seed, "start_save": save_bytes, "env": env or {}},
-        )
-        self.clients[name] = client
+        client = self._prepare_client(name, role=role, game=game, save=save, addr=addr, seed=seed, env=env, disk_bytes=disk_bytes)
         self._spawn_process(client, seed)
         self._drive_to_game(client, timeout=timeout)
         if wait_ready:
             self.wait_connected(client, timeout=timeout)
         return client
+
+    def start_all_players(self, specs: list[dict], *, game: str = "d2", seed: int = 12345, timeout: float = 60.0) -> list[Client]:
+        """Starts host and all guests in parallel so 2 players finish well under 30s and 8 under 120s."""
+        names = [s["name"] for s in specs]
+        busy = [n for n in names if n in self.clients and self.clients[n].alive()]
+        if busy or len(set(names)) != len(names):
+            raise BenchError(f"Client names already running or duplicated: {busy or names}")
+        all_clients: list[Client] = []
+        for idx, sp in enumerate(specs):
+            role = sp.get("role", "host" if idx == 0 else "guest")
+            addr = sp.get("addr", "127.0.0.1" if role == "host" else f"127.0.0.{idx + 1}")
+            c = self._prepare_client(
+                sp["name"],
+                role=role,
+                game=sp.get("game", game),
+                save=sp.get("save"),
+                addr=addr,
+                seed=sp.get("seed", seed),
+                env=sp.get("env"),
+                disk_bytes=sp.get("disk_bytes"),
+            )
+            self._spawn_process(c, sp.get("seed", seed))
+            all_clients.append(c)
+
+        hosts = [c for c in all_clients if c.role == "host"]
+        guests = [c for c in all_clients if c.role == "guest"]
+
+        for c in all_clients:
+            self.wait_log(c, r"SDLEnsureDevice: Renderer", timeout=20.0)
+            self.wait_log(c, r"d2intro640x292\.bik|script .* steps", timeout=20.0)
+        for c in all_clients:
+            c.meta["off"] = c.log_size()
+            self.say(c, "+30 click 465 307")
+        for c in all_clients:
+            self.wait_log(c, r"Disconnect from BNET", timeout=15.0, start_offset=c.meta["off"])
+            c.meta["s1"] = self.shot(c, c.run_dir / "_m1.bmp", timeout=15.0, as_png=False)
+            self.say(c, "+30 click 400 415")
+        for c in all_clients:
+            s1 = c.meta["s1"]
+            self._wait_cond(
+                lambda c=c, s1=s1: image_diff_ratio(s1, self.shot(c, c.run_dir / "_probe.bmp", timeout=10.0, as_png=False)) > 0.05,
+                15.0,
+                f"Other Multiplayer on {c.name}",
+                [c],
+            )
+            c.meta["off"] = c.log_size()
+            self.say(c, "+30 click 400 345")
+        for c in all_clients:
+            self.wait_log(c, r"Disconnect from BNET", timeout=15.0, start_offset=c.meta["off"])
+            c.meta["s3"] = self.shot(c, c.run_dir / "_m3.bmp", timeout=15.0, as_png=False)
+
+        # Hosts enter immediately while guests wait at TCP/IP Options for the port to listen.
+        for h in hosts:
+            self.say(h, "+30 click 400 193")
+        for h in hosts:
+            s3 = h.meta["s3"]
+            self._wait_cond(
+                lambda h=h, s3=s3: image_diff_ratio(s3, self.shot(h, h.run_dir / "_probe.bmp", timeout=10.0, as_png=False)) > 0.05,
+                15.0,
+                f"CharSel on host {h.name}",
+                [h],
+            )
+            self.say(h, ["+60 click 180 140", "+260 click 690 570"])
+
+        if guests:
+            self._wait_cond(lambda: tcp_state(self.port)["listening"], timeout=timeout, desc=f"host listening on :{self.port}", clients=hosts)
+            for g in guests:
+                self.say(g, "+30 click 400 251")
+            for g in guests:
+                s3 = g.meta["s3"]
+                self._wait_cond(
+                    lambda g=g, s3=s3: image_diff_ratio(s3, self.shot(g, g.run_dir / "_probe.bmp", timeout=10.0, as_png=False)) > 0.05,
+                    15.0,
+                    f"Join IP box on {g.name}",
+                    [g],
+                )
+                g.meta["off"] = g.log_size()
+                self.say(g, [f"+30 type {g.addr}", "+150 key Return"])
+            for g in guests:
+                self.wait_log(g, r"Client thread close #2", timeout=25.0, start_offset=g.meta["off"])
+                self.say(g, ["+60 click 180 140", "+260 click 690 570"])
+
+        self.wait_connected(all_clients, timeout=timeout)
+        for c in all_clients:
+            for nm in ("_m1.bmp", "_m3.bmp", "_probe.bmp"):
+                (c.run_dir / nm).unlink(missing_ok=True)
+        return all_clients
 
     def start_guests_parallel(
         self,
@@ -584,30 +943,10 @@ class Bench:
             raise BenchError(f"Client names already running or given twice: {busy or names}")
         guests: list[Client] = []
         for idx, name in enumerate(names):
+            validate_player_name(name)
             src_save = (saves[idx] if (saves and saves[idx]) else find_default_save(self.config.saves_dir, game))
             addr = addrs[idx] if addrs else f"127.0.0.{idx + 2}"
-            run_dir = self.config.out_dir / name
-            if run_dir.exists():
-                shutil.rmtree(run_dir)
-            save_dir = run_dir / "data" / "Diablo II" / "Save"
-            save_dir.mkdir(parents=True)
-            save_path = save_dir / f"{name}.d2s"
-            save_bytes = rename_save_bytes(pathlib.Path(src_save).read_bytes(), name)
-            save_path.write_bytes(save_bytes)
-            script_path = run_dir / "script.txt"
-            script_path.write_text("", encoding="ascii")
-            c = Client(
-                name=name,
-                role="guest",
-                game=game,
-                addr=addr,
-                run_dir=run_dir,
-                save_path=save_path,
-                script_path=script_path,
-                log_path=run_dir / "log",
-                meta={"seed": seed, "start_save": save_bytes},
-            )
-            self.clients[name] = c
+            c = self._prepare_client(name, role="guest", game=game, save=src_save, addr=addr, seed=seed)
             self._spawn_process(c, seed)
             guests.append(c)
 
@@ -750,20 +1089,216 @@ class Bench:
         if client.script_path.exists():
             client.script_path.rename(client.run_dir / f"script.{prev_n}.txt")
         client.script_path.write_text("", encoding="ascii")
+        # Kill env applies only to the original process, never after a restart.
+        client.meta.setdefault("env", {}).pop("D2_WIFI_KILL", None)
+        client.meta["expected_dead"] = False
         self._spawn_process(client, client.meta.get("seed", 12345))
         self._drive_to_game(client, timeout=timeout)
         self.wait_connected(client, timeout=timeout)
         return client
 
-    def client_port(self, client: Client) -> int | None:
-        """Returns the client's local ephemeral TCP port connected to the host, if connected."""
-        if not client.pid:
+    def _client_killed_as_requested(self, client: Client) -> bool:
+        return bool(
+            client.meta.get("may_die_by_kill")
+            and not client.alive()
+            and client.proc is not None
+            and client.proc.returncode in (-signal.SIGKILL, 128 + signal.SIGKILL)
+        )
+
+    def leave_parallel(self, clients: list[Client], timeout: float = 30.0) -> dict[str, dict]:
+        """Cleanly leaves multiple clients concurrently; a player with --kill may die by SIGKILL while others finish."""
+        now_t = time.monotonic()
+        watch = list(clients) + [
+            c for c in self.clients.values()
+            if c not in clients and c.proc is not None and not c.meta.get("expected_dead")
+        ]
+        unexpected_dead = []
+        for c in watch:
+            if not c.alive() and not c.meta.get("expected_dead") and not self._client_killed_as_requested(c):
+                c.meta.setdefault("died_at", now_t)
+                unexpected_dead.append(c)
+        if unexpected_dead:
+            unexpected_dead.sort(key=lambda c: c.meta.get("died_at", now_t))
+            parts = [f"{c.name} (rc={c.proc.returncode if c.proc else None})" for c in unexpected_dead]
+            exc = BenchError("Client(s) exited before leaving: " + ", ".join(parts))
+            exc.player = unexpected_dead[0].name
+            raise exc
+
+        info: dict[str, dict] = {}
+        live: list[Client] = []
+        for c in clients:
+            if not c.alive():
+                rc = c.proc.returncode if c.proc else None
+                info[c.name] = {
+                    "exit_code": rc,
+                    "save_modified": False,
+                    "left_properly": False,
+                    "save_attempt_seen": False,
+                    "error": None if self._client_killed_as_requested(c) else f"{c.name} was already dead before leaving (rc={rc})",
+                }
+            else:
+                live.append(c)
+        now_esc = time.monotonic()
+        for c in live:
+            c.meta["leave_off"] = c.log_size()
+            c.meta["old_save_stat"] = c.save_path.stat() if c.save_path.exists() else None
+            self.say(c, "+0 key Escape")
+            c.meta["esc_sent_at"] = now_esc
+        deadline = time.monotonic() + 20.0
+        pending = list(live)
+        leaving: list[Client] = []
+        while pending:
+            if time.monotonic() >= deadline:
+                exc = TimeoutError(f"Esc menu did not open on {[c.name for c in pending]}")
+                exc.player = pending[0].name
+                raise exc
+            still = []
+            for c in pending:
+                if self._client_killed_as_requested(c):
+                    info[c.name] = {"exit_code": c.proc.returncode, "save_modified": False, "left_properly": False, "save_attempt_seen": False, "error": None}
+                    continue
+                esc_probe = c.run_dir / "_esc.bmp"
+                try:
+                    esc_open = is_esc_menu_image(self.shot(c, esc_probe, timeout=10.0, as_png=False))
+                except TimeoutError:
+                    if not self._client_killed_as_requested(c):
+                        raise
+                    still.append(c)
+                    continue
+                if esc_open:
+                    ex, ey = ESC_SAVE_EXIT_XY
+                    self.say(c, f"+30 click {ex} {ey}")
+                    leaving.append(c)
+                else:
+                    # Wait 1.5s after each Escape before re-pressing so we never toggle an opening menu closed.
+                    if time.monotonic() - c.meta.get("esc_sent_at", 0.0) >= 1.5:
+                        self.say(c, "+0 key Escape")
+                        c.meta["esc_sent_at"] = time.monotonic()
+                    still.append(c)
+            pending = still
+            if pending:
+                time.sleep(0.1)
+
+        quit_sent: list[Client] = []
+        for c in leaving:
+            self._wait_cond(
+                lambda c=c: self._client_killed_as_requested(c) or (c.pid not in tcp_state(self.port)["client_pids"]),
+                timeout,
+                f"{c.name} disconnecting from :{self.port}",
+                [c],
+            )
+            if self._client_killed_as_requested(c):
+                info[c.name] = {"exit_code": c.proc.returncode, "save_modified": False, "left_properly": False, "save_attempt_seen": False, "error": None}
+                continue
+            if c.role == "host":
+                self._wait_cond(
+                    lambda: not tcp_state(self.port)["listening"],
+                    timeout,
+                    f"host {c.name} closing :{self.port}",
+                    [c],
+                )
+            self._wait_cond(
+                lambda c=c: self._client_killed_as_requested(c) or bool(re.search(r"Client thread close", c.read_log(c.meta["leave_off"]))),
+                15.0,
+                f"Client thread close on {c.name}",
+                [c],
+            )
+            if self._client_killed_as_requested(c):
+                info[c.name] = {"exit_code": c.proc.returncode, "save_modified": False, "left_properly": False, "save_attempt_seen": False, "error": None}
+                continue
+            self._wait_cond(
+                lambda c=c: self._client_killed_as_requested(c) or bool(re.search(r"Disconnect from BNET", c.read_log(c.meta["leave_off"]))),
+                15.0,
+                f"Disconnect from BNET on {c.name}",
+                [c],
+            )
+            if self._client_killed_as_requested(c):
+                info[c.name] = {"exit_code": c.proc.returncode, "save_modified": False, "left_properly": False, "save_attempt_seen": False, "error": None}
+                continue
+            c.meta["expected_dead"] = True
+            self.say(c, "+0 quit")
+            quit_sent.append(c)
+
+        for c in quit_sent:
+            try:
+                c.proc.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                self.kill(c)
+                info[c.name] = {
+                    "exit_code": -9,
+                    "save_modified": False,
+                    "left_properly": False,
+                    "save_attempt_seen": False,
+                    "error": "did not quit after leaving",
+                }
+                continue
+            if c.log_fp:
+                c.log_fp.close()
+                c.log_fp = None
+            old_st = c.meta.get("old_save_stat")
+            new_st = c.save_path.stat() if c.save_path.exists() else None
+            modified = bool(
+                old_st and new_st and (new_st.st_ino, new_st.st_mtime_ns) != (old_st.st_ino, old_st.st_mtime_ns)
+            )
+            # No save-failure log line exists yet before P7; never guess from generic substrings.
+            info[c.name] = {
+                "exit_code": c.proc.returncode,
+                "save_modified": modified,
+                "left_properly": c.proc.returncode == 0,
+                "save_attempt_seen": False,
+                "error": None,
+            }
+            for nm in ("_esc.bmp", "_post_leave.bmp"):
+                (c.run_dir / nm).unlink(missing_ok=True)
+        return info
+
+    def sample_memory(self, client: Client) -> dict | None:
+        """Reads RSS, PSS, and Private_Dirty in MiB from /proc/<pid>/smaps_rollup."""
+        if not client.alive() or not client.pid:
             return None
-        eps = tcp_state(self.port)["client_pids"].get(client.pid, [])
-        if not eps:
+        try:
+            text = pathlib.Path(f"/proc/{client.pid}/smaps_rollup").read_text(encoding="ascii")
+        except OSError:
             return None
-        local_ep = eps[0][0]
-        return int(local_ep.rsplit(":", 1)[1])
+        out = {}
+        for key in ("Rss", "Pss", "Private_Dirty"):
+            m = re.search(key + r":\s+(\d+)", text)
+            if m:
+                out[key.lower() + "_mb"] = round(int(m.group(1)) / 1024.0, 2)
+        return out
+
+    def sample_threads(self, client: Client) -> dict[str, float]:
+        """Reads cumulative CPU seconds per thread from /proc/<pid>/task/*/stat."""
+        if not client.alive() or not client.pid:
+            return {}
+        out: dict[str, float] = {}
+        task_dir = pathlib.Path(f"/proc/{client.pid}/task")
+        try:
+            tids = os.listdir(task_dir)
+        except OSError:
+            return {}
+        for tid in tids:
+            try:
+                raw = (task_dir / tid / "stat").read_text(encoding="utf-8", errors="replace")
+                lpar = raw.index("(")
+                rpar = raw.rindex(")")
+                tname = raw[lpar + 1:rpar]
+                fields = raw[rpar + 2:].split()
+                out[f"{tid}:{tname}"] = (int(fields[11]) + int(fields[12])) / CLK_TCK
+            except (OSError, ValueError, IndexError):
+                continue
+        return out
+
+    def count_visible_players(self, client: Client) -> int:
+        """Counts PLAYER units visible in client memory via hands.Hands; raises BenchError on failure."""
+        if not client.alive():
+            raise BenchError(f"Cannot inspect visible players: {client.name} is not running")
+        try:
+            import hands
+            h = hands.Hands(self, client)
+            return len(h.units(hands.PLAYER))
+        except Exception as exc:
+            raise BenchError(f"Failed to read visible players from {client.name} memory: {exc}") from exc
 
     def stop_all(self) -> None:
         """Stops and reaps only processes started by this Bench instance."""
@@ -813,6 +1348,21 @@ class Bench:
             except subprocess.TimeoutExpired:
                 self.relay.kill()
                 self.relay.wait()
+        for c in list(self.clients.values()):
+            if c.small_disk is not None:
+                try:
+                    c.small_disk.unmount()
+                except Exception:
+                    pass
+                c.small_disk = None
+        for sig, prev in list(self._prev_handlers.items()):
+            try:
+                signal.signal(sig, prev)
+            except Exception:
+                pass
+        self._prev_handlers.clear()
+        release_out_lock(self._out_lock_fd)
+        self._out_lock_fd = None
 
 
 def _main(argv: list[str]) -> int:

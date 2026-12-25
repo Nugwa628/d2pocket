@@ -12,13 +12,6 @@ import items
 import net
 
 
-def _pick_saves(saves_dir: pathlib.Path, game: str, count: int) -> list[pathlib.Path]:
-    found = sorted((saves_dir / game).glob("*.d2s"))
-    if not found:
-        raise bench.BenchError(f"No .d2s files found in {saves_dir / game}")
-    return [found[i % len(found)] for i in range(count)]
-
-
 def _start_items(client: bench.Client, tables: items.GameTables) -> items.ParsedSave:
     """What the client was given, not what lies on disk after joining: a loss while joining must show."""
     return items.parse_d2s(client.meta["start_save"], tables)
@@ -31,22 +24,8 @@ def _check_nothing_changed(clients: list[bench.Client], tables: items.GameTables
         {c.name: items.read_d2s(c.save_path, tables) for c in clients},
     )
     if not diff["ok"] or diff["moved"]:
-        raise bench.BenchError(f"Item mismatch after leave: {_serialize_item_diff(diff)}")
+        raise bench.BenchError(f"Item mismatch after leave: {bench.serialize_item_diff(diff)}")
     return diff
-
-
-def _serialize_item_diff(diff: dict) -> dict:
-    def fmt_key(k):
-        return [k[0], None if k[1] is None else f"0x{k[1]:08x}"]
-
-    return {
-        "ok": diff["ok"],
-        "lost": [{**e, "item": fmt_key(e["item"])} for e in diff["lost"]],
-        "doubled": [{**e, "item": fmt_key(e["item"])} for e in diff["doubled"]],
-        "moved": [{**e, "item": fmt_key(e["item"])} for e in diff["moved"]],
-        "amounts": diff["amounts"],
-        "ambiguous": [fmt_key(k) for k in diff["ambiguous"]],
-    }
 
 
 def run_two_players(cfg: bench.BenchConfig, *, game: str = "d2", delay_ms: float = 0.0, loss_pct: float = 0.0) -> dict:
@@ -56,7 +35,7 @@ def run_two_players(cfg: bench.BenchConfig, *, game: str = "d2", delay_ms: float
     """
     t0 = time.monotonic()
     tables = items.GameTables.from_data_dir(cfg.data_dir_for(game))
-    saves = _pick_saves(cfg.saves_dir, game, 2)
+    saves = bench.pick_saves(cfg.saves_dir, game, 2)
     net_report = None
 
     with bench.Bench(cfg) as b:
@@ -102,7 +81,7 @@ def run_two_players(cfg: bench.BenchConfig, *, game: str = "d2", delay_ms: float
             "Hosta": {"bytes": after_host.size, "items": sum(items.item_multiset(after_host).values())},
             "Joinb": {"bytes": after_guest.size, "items": sum(items.item_multiset(after_guest).values())},
         },
-        "item_diff": _serialize_item_diff(diff),
+        "item_diff": bench.serialize_item_diff(diff),
         "ok": True,
     }
     (cfg.out_dir / "result.json").write_text(json.dumps(result, indent=2), encoding="utf-8")
@@ -114,7 +93,7 @@ def run_eight_players(cfg: bench.BenchConfig, *, game: str = "d2") -> dict:
     t0 = time.monotonic()
     names = ["Hosta", "Joinb", "Joinc", "Joind", "Joine", "Joinf", "Joing", "Joinh"]
     tables = items.GameTables.from_data_dir(cfg.data_dir_for(game))
-    saves = _pick_saves(cfg.saves_dir, game, len(names))
+    saves = bench.pick_saves(cfg.saves_dir, game, len(names))
 
     with bench.Bench(cfg) as b:
         host = b.start(names[0], role="host", game=game, save=saves[0], addr="127.0.0.1")
@@ -160,7 +139,7 @@ def run_eight_players(cfg: bench.BenchConfig, *, game: str = "d2") -> dict:
         "connected_initial": st_all["estab_count"],
         "alive_after_kill": len(alive_after_kill),
         "connected_after_rejoin": st_rejoin["estab_count"],
-        "item_diff": _serialize_item_diff(diff),
+        "item_diff": bench.serialize_item_diff(diff),
         "shots": {
             "host_all8": str(shot_host_8),
             "joinc_all8": str(shot_joinc_8),

@@ -18,6 +18,10 @@ import time
 
 import wire
 
+# When run as __main__, register as "relay" so external filters importing relay share the same Refused class.
+if __name__ == "__main__":
+    sys.modules.setdefault("relay", sys.modules[__name__])
+
 GAME_PORT = 4000
 RELAY_PORT = 4001
 _MARK = 0x50
@@ -95,6 +99,7 @@ class Relay:
         self._changed = threading.Condition(self._lock)
         self._t0 = time.monotonic()
         self._opened = self._ended = 0
+        self.failed = False
         self._pumps: list[threading.Thread] = []
         self._live: set[socket.socket] = set()
         self._srv = socket.create_server(listen)
@@ -150,6 +155,13 @@ class Relay:
             self._ended += 1
             self._changed.notify_all()
 
+    def _why(self, exc: Exception) -> str:
+        """A filter that breaks closes the connection like one that refuses, and the relay ends with an error."""
+        if isinstance(exc, Refused):
+            return str(exc) or "refused"
+        self.failed = True
+        return f"filter failed: {type(exc).__name__}: {exc}"
+
     def _recv(self, sock: socket.socket) -> bytes:
         return sock.recv(65536)
 
@@ -172,8 +184,8 @@ class Relay:
                     if passed != data:
                         rec["passed"] = passed.hex()
                     self._write(rec)
-            except Refused as exc:
-                refused = str(exc)
+            except Exception as exc:
+                refused = self._why(exc)
                 self._write({"conn": conn, "way": way, "hex": data.hex(), "passed": ""})
                 break
             if passed and dst_open:
@@ -181,6 +193,17 @@ class Relay:
                     dst.sendall(passed)
                 except OSError:
                     dst_open = False
+        if refused is None and hasattr(guard, "end"):
+            try:
+                with flock:
+                    tail = guard.end(way)
+                    if tail:
+                        self._write({"conn": conn, "way": way, "hex": "", "passed": tail.hex()})
+                if tail and dst_open:
+                    with contextlib.suppress(OSError):
+                        dst.sendall(tail)
+            except Exception as exc:
+                refused = self._why(exc)
         end = {"conn": conn, "way": way, "end": how, "bytes": count, "sha256": digest.hexdigest()}
         # The end mark of the other side counts as one byte in the kernel.
         end["kernel"] = _kernel_received(src) - (how == "eof" and refused is None)
@@ -331,11 +354,11 @@ def _main(argv: list[str]) -> int:
     factory = load_filter(args.filter) if args.filter else PassAll if args.upload == "pass" else lambda: UploadSwitch(False)
     stop = {signal.SIGTERM, signal.SIGINT}
     signal.pthread_sigmask(signal.SIG_BLOCK, stop)
-    with Relay(("127.0.0.1", RELAY_PORT), ("127.0.0.1", GAME_PORT), args.out, factory):
+    with Relay(("127.0.0.1", RELAY_PORT), ("127.0.0.1", GAME_PORT), args.out, factory) as r:
         redirect_game_port()
         print("ready", flush=True)
         signal.sigwait(stop)
-    return 0
+    return 1 if r.failed else 0
 
 
 if __name__ == "__main__":
