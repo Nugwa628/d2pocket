@@ -194,6 +194,8 @@ bool IsItemHidden(D2UnitStrc* pItem);
 // a dropped cube is noted too.
 void NoteDropped(D2UnitStrc* pItem);
 bool WasDropped(int nItemGUID);
+// Every frame of a game, before anything can take the client's items away: learns where the noted ones lie.
+void StepDropped();
 // From StartGame.
 void ResetDropped();
 

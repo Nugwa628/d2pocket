@@ -139,6 +139,9 @@ void Frame() {
     if (bPlaying) {
         ShowFailedSave(nNowMs);
     }
+    if (bPlaying) {
+        StepDropped();
+    }
     StepPlayersOption(bPlaying);
     StepTextEntry(bPlaying);
     StepHints(bPlaying);

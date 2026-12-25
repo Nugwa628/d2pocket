@@ -3,6 +3,8 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
+#include <stdlib.h>
+
 #include <vector>
 
 #include "Source/D2Client/Input/LootRules.h"
@@ -24,10 +26,10 @@ namespace {
 
 // Where an item lies, and what it is.
 struct GroundPlace {
-    int nLevel = 0;  // 0: not on the ground, as far as the client knows
+    int nLevel = 0;  // 0: not seen on the ground yet, nX and nY are the player's at the drop
     int nX = 0;
     int nY = 0;
-    int nClass = -1;
+    int nClass = -1;  // -1: with the player again, no place
     int nQuality = 0;
 
     bool operator==(const GroundPlace&) const = default;
@@ -38,10 +40,17 @@ struct DroppedItem {
     GroundPlace tPlace;
 };
 
+constexpr int kDropReach = 10;  // tiles from the player: the server looks for a free one
+
 std::vector<DroppedItem> s_aDropped;
 
+bool IsOnGround(D2UnitStrc* pItem) {
+    const int nMode = UnitGetMode(pItem);
+    return nMode == eD2ItemAnimMode_ns::Ground || nMode == eD2ItemAnimMode_ns::Dropped;
+}
+
 GroundPlace PlaceOf(D2UnitStrc* pItem) {
-    D2RoomStrc* pRoom = pItem && UnitGetMode(pItem) == eD2ItemAnimMode_ns::Ground ? D2Common::Units::UnitGetRoom(pItem) : nullptr;
+    D2RoomStrc* pRoom = pItem && IsOnGround(pItem) ? D2Common::Units::UnitGetRoom(pItem) : nullptr;
     if (!pRoom) {
         return {};
     }
@@ -49,40 +58,48 @@ GroundPlace PlaceOf(D2UnitStrc* pItem) {
             D2Common::Units::GetYPosFromDynamicPathUnit(pItem), static_cast<int>(UnitGetClass(pItem)), D2Common::ITEMS::Items::GetItemQuality(pItem)};
 }
 
+bool IsNearDrop(const GroundPlace& tDrop, const GroundPlace& tPlace) {
+    return tDrop.nLevel == 0 && tDrop.nClass == tPlace.nClass && tDrop.nQuality == tPlace.nQuality && abs(tDrop.nX - tPlace.nX) <= kDropReach &&
+           abs(tDrop.nY - tPlace.nY) <= kDropReach;
+}
+
 // The server saves an area left behind and makes its items anew, with new GUIDs: a dropped one is then known by its place.
 bool IsDropped(int nItemGUID, D2UnitStrc* pItem) {
-    if (s_aDropped.empty()) {
-        return false;
-    }
-    const GroundPlace tPlace = PlaceOf(pItem);
-    for (DroppedItem& tItem : s_aDropped) {
+    for (const DroppedItem& tItem : s_aDropped) {
         if (tItem.nGUID == nItemGUID) {
-            if (tPlace.nLevel) {
-                tItem.tPlace = tPlace;
-            }
             return true;
         }
     }
+    const GroundPlace tPlace = s_aDropped.empty() ? GroundPlace{} : PlaceOf(pItem);
     if (!tPlace.nLevel) {
         return false;
     }
+    bool bNear = false;
     for (DroppedItem& tItem : s_aDropped) {
-        if (tItem.tPlace == tPlace && !UNIT::CUnit::UnitGetFromId(tItem.nGUID, UNIT_ITEM)) {
+        const bool bThere = tItem.tPlace == tPlace;
+        if ((!bThere && !IsNearDrop(tItem.tPlace, tPlace)) || UNIT::CUnit::UnitGetFromId(tItem.nGUID, UNIT_ITEM)) {
+            continue;
+        }
+        if (bThere) {
             tItem.nGUID = nItemGUID;
             return true;
         }
+        bNear = true;
     }
-    return false;
+    return bNear;
 }
 
-void Note(int nItemGUID) {
+void Note(D2UnitStrc* pItem, D2UnitStrc* pPlayer) {
+    const int nGUID = static_cast<int>(UnitGetId(pItem));
+    const GroundPlace tPlace = {0, D2Common::Units::GetXPosFromDynamicPathUnit(pPlayer), D2Common::Units::GetYPosFromDynamicPathUnit(pPlayer),
+                                static_cast<int>(UnitGetClass(pItem)), D2Common::ITEMS::Items::GetItemQuality(pItem)};
     for (DroppedItem& tItem : s_aDropped) {
-        if (tItem.nGUID == nItemGUID) {
-            tItem.tPlace = {};
+        if (tItem.nGUID == nGUID) {
+            tItem.tPlace = tPlace;
             return;
         }
     }
-    s_aDropped.push_back({nItemGUID, {}});
+    s_aDropped.push_back({nGUID, tPlace});
 }
 
 // False when the client does not know enough about the item to judge it.
@@ -113,12 +130,7 @@ bool IsItemHidden(D2UnitStrc* pItem) {
     if (!pItem || UnitGetType(pItem) != UNIT_ITEM) {
         return false;
     }
-    const int nMode = UnitGetMode(pItem);
-    if (nMode != eD2ItemAnimMode_ns::Ground && nMode != eD2ItemAnimMode_ns::Dropped) {
-        return false;
-    }
-    // Also with the filter off: this is where a dropped item's place is learned.
-    if (IsDropped(static_cast<int>(UnitGetId(pItem)), pItem)) {
+    if (!IsOnGround(pItem)) {
         return false;
     }
     const Pad::Settings& tSettings = Pad::GetSettings();
@@ -127,26 +139,54 @@ bool IsItemHidden(D2UnitStrc* pItem) {
         IsLootShown(tItem, tSettings.eLootFilter, tSettings.tOwnLoot)) {
         return false;
     }
-    // The name last: only what would be hidden needs it.
+    // The name and the dropped ones last: only what would be hidden needs them.
     if (tItem.bWeapon || tItem.bArmor) {
         const uint16_t* pwName = UNIT::CUnit::GetName(pItem);
-        return pwName && *pwName && !IsSacredName(pwName);
+        if (!pwName || !*pwName || IsSacredName(pwName)) {
+            return false;
+        }
     }
-    return true;
+    return !IsDropped(static_cast<int>(UnitGetId(pItem)), pItem);
 }
 
 void NoteDropped(D2UnitStrc* pItem) {
     namespace Inventory = D2Common::INVENTORY::Inventory;
-    Note(static_cast<int>(UnitGetId(pItem)));
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    if (!pItem || !pPlayer) {
+        return;
+    }
+    Note(pItem, pPlayer);
     const D2ItemsTxt* pRecord = D2Common::DATATBLS::ItemTbls::ItemsGetLine(UnitGetClass(pItem));
-    const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
-    if (!pRecord || static_cast<uint32_t>(pRecord->dwCode) != LootCode("box") || !pPlayer) {
+    if (!pRecord || static_cast<uint32_t>(pRecord->dwCode) != LootCode("box")) {
         return;
     }
     // The server empties a dropped cube into the bag, and onto the ground when that is full.
     for (D2UnitStrc* pInside = Inventory::GetFirstItem(pPlayer->pInventory); pInside; pInside = Inventory::GetNextItem(pInside)) {
         if (D2Common::ITEMS::Items::GetContainingInventoryPage(pInside) == INVPAGE_CUBE) {
-            Note(static_cast<int>(UnitGetId(pInside)));
+            Note(pInside, pPlayer);
+        }
+    }
+}
+
+void StepDropped() {
+    for (DroppedItem& tItem : s_aDropped) {
+        D2UnitStrc* pItem = UNIT::CUnit::UnitGetFromId(tItem.nGUID, UNIT_ITEM);
+        if (!pItem) {
+            continue;
+        }
+        if (IsOnGround(pItem)) {
+            const GroundPlace tPlace = tItem.tPlace.nLevel ? GroundPlace{} : PlaceOf(pItem);
+            if (tPlace.nLevel) {
+                tItem.tPlace = tPlace;
+            }
+            continue;
+        }
+        const int nMode = UnitGetMode(pItem);
+        const bool bInHand = nMode == eD2ItemAnimMode_ns::Cursor;
+        const bool bInCube = nMode == eD2ItemAnimMode_ns::Container && D2Common::ITEMS::Items::GetContainingInventoryPage(pItem) == INVPAGE_CUBE;
+        // In the hand or the cube without a level it is still on its way to the ground.
+        if (tItem.tPlace.nLevel || (!bInHand && !bInCube)) {
+            tItem.tPlace = {};
         }
     }
 }
