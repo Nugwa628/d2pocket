@@ -793,7 +793,11 @@ int32_t __fastcall ParseHeaderAndCreateUnit(::SGAMEDATA * pGame, D2ClientStrc * 
       return nResult;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (pSaveFile->nPlayerClassId > 6) {
+#else
     if (pSaveFile->nPlayerClassId > 7) {
+#endif
       return 4;
     }
 
@@ -962,6 +966,11 @@ int __fastcall ReadStatsLong(::SGAMEDATA * pGame, D2UnitStrc * pUnit, short * * 
         nValue = Fog::BitBuffer::ReadUnsigned(&bitBuf, (uint8_t)pStatCostTxt->csvbits);
       }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (bitBuf.bEnd) {
+        return 0x12;
+      }
+#endif
       D2Common::Stats::StatsEx::SetUnitStat(pUnit, eUnitStat, nValue, nLayer);
     }
 
@@ -1045,7 +1054,11 @@ int __fastcall LoadHardSkills(::SGAMEDATA * pGameStrc, D2UnitStrc * pUnit, short
     uint32_t nClassId = GAME::Clients::GetPlayerClassId(pClient);
     for (int iSkill = 0; iSkill < nSkillCount; iSkill++) {
       eD2Skills eSkill = D2Common::Skills::GetClassSkillByIndex(nClassId, iSkill);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (iSkill >= D2Common::Skills::AmountOfSkillsByClassId(nClassId)) {
+#else
       if (iSkill > D2Common::Skills::AmountOfSkillsByClassId(nClassId)) {
+#endif
         break;
       }
       if (pData[iSkill]) {
@@ -1064,6 +1077,14 @@ int __fastcall PlrSaveLoadItemsFromBuffer(::SGAMEDATA * pGame, D2UnitStrc * pUni
     uint8_t** ppReadPos = ppItemList; // steer-ok: generated form, kept as emitted (body pinned for x64 typing)
     uint8_t* pBufStart = *ppItemList;
     int nItemList = 0x0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nItemMode - pBufStart < 4) {
+      if (pnLoadResult) {
+        *pnLoadResult = 0xe;
+      }
+      return 0x14;
+    }
+#endif
     int32_t nLoadResult = PlayerSave::PlrSaveDispatchItemLoadByFormat(pGame, pUnit, pBufStart, nFormat, (int32_t)((intptr_t)nItemMode - (intptr_t)pBufStart), 0, (uint32_t*)&nItemList);
     if (nLoadResult) {
       if (pnLoadResult) {
@@ -1073,6 +1094,14 @@ int __fastcall PlrSaveLoadItemsFromBuffer(::SGAMEDATA * pGame, D2UnitStrc * pUni
       return 0x14;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nItemList < 0 || nItemList > nItemMode - pBufStart) {
+      if (pnLoadResult) {
+        *pnLoadResult = 0xe;
+      }
+      return 0x14;
+    }
+#endif
     *ppReadPos = (uint8_t*)(nItemList + (char*)pBufStart);
     return 0;
 }
@@ -1164,6 +1193,9 @@ int __fastcall PlrSaveLoadCorpseFromBuffer(::SGAMEDATA * pGame, D2UnitStrc * pUn
           *pnErrorCode = sFrame.nItemLoadError;
         }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        UNIT::SUnit::FreeServerUnit(pGame, pCorpseUnit);
+#endif
         return 0x15;
       }
 
@@ -1305,6 +1337,9 @@ BOOL __fastcall CreateItemIronGolemItem(::SGAMEDATA * pGame, D2UnitStrc * pUnit,
     *ppGolemItem = nullptr;
     uint32_t nSize = (uint32_t)(nEndOffset - pReadPos);
     D2UnitDataItemDetailsStrc sItemDetails;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    sItemDetails.classId = -1;
+#endif
     D2Common::ITEMS::Items::ITEMSReadInfoFromStreamVersioned(pReadPos, nSize, 1, &sItemDetails, nVersion);
     if (sItemDetails.classId == -1) {
       return FALSE;
@@ -1316,11 +1351,20 @@ BOOL __fastcall CreateItemIronGolemItem(::SGAMEDATA * pGame, D2UnitStrc * pUnit,
     }
 
     pReadPos += nSize;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (pReadPos > nEndOffset) {
+      UNIT::SUnit::FreeServerUnit(pGame, pItem);
+      return FALSE;
+    }
+#endif
     GAME::Task::Unknown3(pItem);
     int nUsedSockets = sItemDetails.usedSockets;
     D2UnitStrc* pGolemItem = pItem;
     for (int i = 0; i < nUsedSockets; ++i) {
       nSize = (uint32_t)(nEndOffset - pReadPos);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      sItemDetails.classId = -1;
+#endif
       D2Common::ITEMS::Items::ITEMSReadInfoFromStreamVersioned(pReadPos, nSize, 1, &sItemDetails, nVersion);
       pItem = ITEMS::Items::Drop::ITEMSCreateEx(pGame, nullptr, pReadPos, nSize, 1, &sItemDetails, (int*)&nSize, nVersion);
       if (!pItem) {
@@ -1329,18 +1373,37 @@ BOOL __fastcall CreateItemIronGolemItem(::SGAMEDATA * pGame, D2UnitStrc * pUnit,
       }
 
       pReadPos += nSize;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (pReadPos > nEndOffset) {
+        UNIT::SUnit::FreeServerUnit(pGame, pItem);
+        UNIT::SUnit::FreeServerUnit(pGame, pGolemItem);
+        return FALSE;
+      }
+#endif
       GAME::Task::Unknown3(pItem);
       D2Common::Units::ChangeAnimMode(pItem, eD2ItemAnimMode_ns::Cursor);
       DWORD dwSocketedGUID = UnitGetId(pItem);
       int32_t nPutResult;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      // The original clears the cursor here, and with it the item the character held.
+      if (!ITEMS::ItemMode::PutItemInItem(pGame, pUnit, dwSocketedGUID, D2Common::Units::GetGUID(pGolemItem), &nPutResult, 0, 0, 0, 0)) {
+#else
       if (!ITEMS::ItemMode::PutItemInItem(pGame, pUnit, dwSocketedGUID, D2Common::Units::GetGUID(pGolemItem), &nPutResult, 0, 1, 0, 0)) {
+#endif
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        UNIT::SUnit::FreeServerUnit(pGame, pItem);
+#endif
         UNIT::SUnit::FreeServerUnit(pGame, pGolemItem);
         return FALSE;
       }
     }
 
     if (D2Common::ITEMS::Items::GetItemDataD2ItemFlag(pGolemItem) & ITEMFLAG_RUNEWORD && !D2Common::ITEMS::Items::CalcRunewordByItem(pGolemItem)) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      UNIT::SUnit::FreeServerUnit(pGame, pGolemItem);
+#else
       ITEMS::ItemMode::RemoveItemFromCurrentLocation(pGame, pUnit, pGolemItem);
+#endif
       pGolemItem = nullptr;
     }
 
@@ -1369,6 +1432,11 @@ int __fastcall LoadGolem(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint8_t * * pp
       return 0x17;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (pReadPos + 3 > pEndBuf) {
+      return 0x17;
+    }
+#endif
     uint8_t* pItemReadPtr = pReadPos + 2;
     const uint8_t bHasGolem = *pItemReadPtr++;
     if (bHasGolem) {

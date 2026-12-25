@@ -14,7 +14,9 @@
 #include "Source/D2Game/Game/Server.data.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2MaxPlayers.h"
-#include "Source/D2Headers/D2SaveSize.h"
+#if D2_WIFI_PLAY
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
+#endif
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
 
@@ -69,6 +71,29 @@ static int __stdcall sIsTokenFirstGame(int nMode, int nClientVersion, char * szC
     return nResult;
 }
 
+#if D2_WIFI_PLAY
+static bool sMayCreateGame(int32_t nClientId) {
+    const int nSeat = Clients::SeatOf(nClientId);
+    if (nSeat == 0 || (nSeat < 0 && Win32Posix::Wifi::Now() == Win32Posix::Wifi::Role::None)) {
+      return true;
+    }
+    Clients::Fault(nClientId, "only the host creates games");
+    return false;
+}
+#endif
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static void sCloseRefused(int32_t nClientId) {
+    ::SGAMEDATA* pGame = Server::FindGameByClientId(nClientId);
+    if (pGame) {
+      Server::Unlock(pGame);
+      Clients::Fault(nClientId, "joins from inside a game");
+    } else {
+      D2Net::Game::Server::QServerKillConnection(nClientId);
+    }
+}
+#endif
+
 // D2GS server-side dispatcher for the game-setup / session control packet family (opcodes 0x67..0x70, indexed by pPacket[1]-0x67). Reads the client id from pPacket[0] and routes: 0=GAMELOGON_SP (single-player create via CreateSingleplayerGame), 1=GAMELOGON_MULTI (token-first-game anti-cheat check, IsValidChecks then SrvJoinGame), 2=LEAVEGAME, 3=REQUESTHOSTEDGAMES, 4=JOINGAME (SrvJoinAct), 5=UPLOADSAVE (halts unrecoverably if save size >0x1fff), 6=PING (SendPong), 7=FINDME_6E, 9=force-disconnect (sets QServer nForceTimeoutDisconnect). Most branches gate the action behind a per-command validity/allowed check. Returns via Fog::Debug::GuardStack. pCritSec is the clients-list critical section (released on the force-disconnect path). NOTE: several gate booleans (bSetupCheckResult, bServerValidRequest, bFindMeCheckResult) read as uninitialized in decompile due to lost register-param/inlined-return storage.
 // @sourcefile .\GAME\CCmd.cpp
 // Registers: pPacket in ECX; nPacketSize in EDX (the received length) is passed but not read.
@@ -79,6 +104,11 @@ void __fastcall ProcessClientMessageGameSetup(D2GSClientMsgEnvelopeStrc * pPacke
     pPacket = (D2GSClientMsgEnvelopeStrc*)((char*)pPacket + 4);
     switch (((D2GSGameSetupMsgUnion*)pPacket)->nOpcode) {
       case 'g':
+#if D2_WIFI_PLAY
+        if (!sMayCreateGame(nClientId)) {
+          break;
+        }
+#endif
         /* D2GS_GAMELOGON_SP */ if (Server::InitGameChecks(nClientId, &((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP)) {
           Server::CreateSingleplayerGame(nClientId, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.szGameName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.eHostGameType, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.ePlayerClass, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.szCharName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.nArena, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.eArenaFlags, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.nTemplate, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.nArenaReserved1, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.nArenaReserved2, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.nDifficulty, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonSP.nLanguageCode, 0, 0);
         }
@@ -97,6 +127,10 @@ void __fastcall ProcessClientMessageGameSetup(D2GSClientMsgEnvelopeStrc * pPacke
           if (nReason) {
             Server::ServerCmd::SendConnectionRefused(nClientId, nReason);
             D2Net::Game::Server::AddClientToHackList(nClientId, ".\\GAME\\CCmd.cpp", 0x14b);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            sCloseRefused(nClientId);
+            break;
+#endif
           }
         }
 
@@ -108,6 +142,12 @@ void __fastcall ProcessClientMessageGameSetup(D2GSClientMsgEnvelopeStrc * pPacke
         if (Server::IsValidChecks(nClientId, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nCharClass, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.szCharName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwGameHash, szCharName, &nValidCheckResult, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nLanguage, &dwJoinParam3, &dwJoinParam2, &dwJoinParam0, &dwJoinParam1, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwClientVersion)) {
           Server::SrvJoinGame(nClientId, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nGameToken, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nCharClass, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.szCharName, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwGameHash, szCharName, nValidCheckResult, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.nLanguage, dwJoinParam3, dwJoinParam2, dwJoinParam0, dwJoinParam1, ((D2GSGameSetupMsgUnion*)pPacket)->sGameLogonMulti.dwClientVersion);
         }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        else if (!BattleNetServerService) {
+          Server::ServerCmd::SendConnectionRefused(nClientId, 6);
+          sCloseRefused(nClientId);
+        }
+#endif
         break;
       }
 
@@ -118,6 +158,11 @@ void __fastcall ProcessClientMessageGameSetup(D2GSClientMsgEnvelopeStrc * pPacke
         break;
 
       case 'j':
+#if D2_WIFI_PLAY
+        if (!sMayCreateGame(nClientId)) {
+          break;
+        }
+#endif
         /* D2GS_REQUESTHOSTEDGAMES */ if (Server::IsHostedGamesRequestAllowed(nClientId)) {
           Server::RequestHostedGames2(nClientId);
         }
@@ -130,12 +175,7 @@ void __fastcall ProcessClientMessageGameSetup(D2GSClientMsgEnvelopeStrc * pPacke
         break;
 
       case 'l':
-#if !defined(_WIN32) && D2_BACKEND_POSIX
-        if (((D2GSGameSetupMsgUnion*)pPacket)->sUploadSave.nTotalSize > D2_SAVE_FILE_MAX) {
-          Server::QServerAlternativeDisconnect(nClientId, 0);
-          break;
-        }
-#else
+#if defined(_WIN32) || !D2_BACKEND_POSIX
         /* D2GS_UPLOADSAVE: a total size of 0x2000 or more halts the server */ if (((D2GSGameSetupMsgUnion*)pPacket)->sUploadSave.nTotalSize >= 0x2000) {
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x1a8);
           exit(-1);
@@ -161,6 +201,9 @@ void __fastcall ProcessClientMessageGameSetup(D2GSClientMsgEnvelopeStrc * pPacke
         break;
       }
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Clients::RemoveFaulty();
+#endif
 }
 
 // IN-GAME PACKET HANDLER: Processes player actions (movement, skills, items).
@@ -196,6 +239,9 @@ void __fastcall ProcessClientMessage(char * pBytes, uint32_t nSize) {
     }
 
     Server::Unlock(pGame);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Clients::RemoveFaulty();
+#endif
 }
 
 } // namespace D2Game::GAME::CCmd
