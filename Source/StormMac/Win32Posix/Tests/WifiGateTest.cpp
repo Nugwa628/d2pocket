@@ -2339,6 +2339,33 @@ void TestSilence() {
 }
 
 // Trouble with saving, on both sides.
+// Too much for a save while the one before is still being written: that is the last the player hears, not "saved". Also when they leave then.
+void TestLargeAfter() {
+    for (const bool bLeaves : {false, true}) {
+        Hosting tHost;
+        tHost.Start();
+        Phone tMaira("Maira");
+        CHECK(tMaira.Join(tHost) && tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
+        const uint32_t nValue = bLeaves ? 51 : 50;
+        CHECK(tMaira.tClient.Walk(nValue) && Soon([&] { return tHost.pServer->ValueOf("Maira") == nValue; }));
+        const uint32_t nBefore = tMaira.p->LastSave().nOnDisk;
+        With([] { g.nWriteMs = 2000; });
+        tHost.Jump(seconds(3));
+        CHECK(tHost.p->WaitSave(tHost.p->AskSave(), 8000) == SaveState::Written);  // the host asks: the guest's own ask would wait for the write
+        CHECK(Soon([&] { return tMaira.p->LastSave().nOnDisk > nBefore; }));
+        tHost.pServer->m_nTooLargeSeat = 1;
+        tHost.Jump(seconds(3));
+        CHECK(tHost.p->WaitSave(tHost.p->AskSave(), 8000) == SaveState::Written);
+        CHECK(FileValue("Maira") != nValue);
+        CHECK(!bLeaves || tMaira.Leave() == SaveState::TooLarge);
+        CHECK(Soon([&] { return FileValue("Maira") == nValue; }));
+        CHECK(Soon([&] { return tMaira.p->LastSave().eState == SaveState::TooLarge; }));
+        usleep(300000);
+        CHECK(tMaira.p->LastSave().eState == SaveState::TooLarge && tMaira.p->LastSave().nWritten > nBefore);
+        With([] { g.nWriteMs = 0; });
+    }
+}
+
 void TestSaving() {
     Hosting tHost;
     tHost.Start();
@@ -2937,7 +2964,7 @@ int main(int nArgs, char** aszArgs) {
                  {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile}, {"endmeanwhile", TestEndMeanwhile},
                 {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"unconfirmed", TestUnconfirmed}, {"waits", TestWaits}, {"checks", TestChecks}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
                  {"forged", TestForged}, {"players", TestManyPlayers}, {"doors", TestManyDoors}, {"pause", TestPause}, {"edges", TestPauseEdges}, {"end", TestEnd}, {"after", TestAfter}, {"order", TestOrder},
-                {"silence", TestSilence}, {"saving", TestSaving}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cut", TestCut},
+                {"silence", TestSilence}, {"saving", TestSaving}, {"largeafter", TestLargeAfter}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cut", TestCut},
                 {"flood", TestFlood}, {"delay", TestDelay}};
     setvbuf(stdout, nullptr, _IOLBF, 0);
     Fog::Src::D2Net::SentPacketLogClear();  // builds the game's tables

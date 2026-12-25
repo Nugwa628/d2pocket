@@ -106,6 +106,7 @@ Words AloneWords(Wifi::NotesState eState, const std::vector<Wifi::NoteInfo>& aNo
 // The notes that still matter before joining: all but those the game's host has answered for good.
 std::vector<Wifi::NoteInfo> OpenNotes(std::vector<Wifi::NoteInfo> aNotes, const std::set<uint64_t>& aSettled);
 std::vector<Wifi::NoteInfo> WithoutStash(std::vector<Wifi::NoteInfo> aNotes);  // for a game the shared stash stays out of
+Words DiedWords(const Wifi::Collected& tCollected);  // of tNote.sCharacter, after a Collect or without one
 Words FetchedWords(const Names& tNames, bool bDelivered);  // after CollectFirst; not delivered: the player dropped it
 
 }  // namespace D2Launch::Src::WifiWords

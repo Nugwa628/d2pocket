@@ -1490,6 +1490,9 @@ void TestDeathIsFinal() {
                                 CHECK(Get("Save/Bram.d2s") == aLeft && Copies() == nCopies + nAside);
                                 CHECK(!nAside || CopiesWith(eHome == Gone ? "SharedStash-Hardcore.d2pstash" : "Bram.d2s", eHome == Gone ? aStash : aHome) >= 1);
                                 if (!bAsks) {
+                                    const auto eWhat = c.eWhat;
+                                    c = t.Weigh(tKept, kHosting + 1);  // the host hasn't heard, and gives it again
+                                    CHECK(c.bDied && c.eWhat == eWhat && Get("Save/Bram.d2s") == aLeft && Copies() == nCopies + nAside);
                                     t.AllConfirmed(2);
                                     return;
                                 }

@@ -209,6 +209,14 @@ Words WithWhy(std::string sTitle, std::string sText, const std::string& sWhy) {
     return t;
 }
 
+// A reason that is a sentence is the whole answer; the name of a broken rule isn't one.
+Words BadSaveWords(const char* szTitle, const Names& n) {
+    if (!n.sWhy.empty() && n.sWhy.back() == '.') {
+        return {szTitle, {n.sWhy}};
+    }
+    return WithWhy(szTitle, n.sCharacter + " could not be checked, so " + n.sCharacter + " stays here, unchanged.", n.sWhy);
+}
+
 std::string StashStays(const std::string& sWhy) {
     return "Your shared stash can't be read, so it stays at home. " + (sWhy.empty() ? "" : sWhy + " ");
 }
@@ -244,7 +252,7 @@ Words JoinWords(Verdict eVerdict, const Names& n) {
         case Verdict::OldSave:
             return {sTitle, {sWho + " was last saved by an older version of the game. Play " + sWho + " once in Single Player, then join."}};
         case Verdict::NameTaken: return {sTitle, {"Somebody in this game is already called " + sWho + "."}};
-        case Verdict::BadSave: return WithWhy(sTitle, sWho + " could not be checked, so " + sWho + " stays here, unchanged.", n.sWhy);
+        case Verdict::BadSave: return BadSaveWords(sTitle.c_str(), n);
         case Verdict::BadStash: return {"Your shared stash", {"Your shared stash could not be checked. Join without it?"}};
         case Verdict::StashUnreadable: return {"Your shared stash", {StashStays(n.sWhy) + "Join with " + sWho + " alone?"}};
         case Verdict::CollectFirst: return {sTitle, {n.sHost + "'s phone keeps a newer " + sWho + "."}};
@@ -269,7 +277,7 @@ Words HostWords(Verdict eVerdict, const Names& n) {
         case Verdict::NoWifi: return {szTitle, {kNoWifi}};
         case Verdict::OldSave:
             return {szTitle, {n.sCharacter + " was last saved by an older version of the game. Play " + n.sCharacter + " once in Single Player, then host."}};
-        case Verdict::BadSave: return WithWhy(szTitle, n.sCharacter + " could not be checked, so " + n.sCharacter + " stays here, unchanged.", n.sWhy);
+        case Verdict::BadSave: return BadSaveWords(szTitle, n);
         case Verdict::BadStash: return {"Your shared stash", {"Your shared stash could not be checked. Host without it?"}};
         case Verdict::StashUnreadable:
             return {"Your shared stash", {StashStays(n.sWhy) + "Host with " + n.sCharacter + " alone?"}};
@@ -283,11 +291,25 @@ bool IsSettled(const Collected& c) {
     return c.eWhat == Collected::Nothing || ((c.eWhat == Collected::Delivered || c.eWhat == Collected::Dropped) && c.sWhy.empty());
 }
 
+Words DiedWords(const Collected& c) {
+    const std::string& sWho = c.tNote.sCharacter;
+    std::string sText = sWho + " has died.";
+    if (c.eWhat == Collected::Dropped) {
+        sText += c.bStash ? " The newer shared stash was dropped." : " The living " + sWho + " on " + c.tNote.sHost + "'s phone is not taken.";
+    }
+    return {sWho + " has died", {sText}};
+}
+
 Words CollectWords(const Collected& c) {
     const std::string sPhone = c.tNote.sHost + "'s phone", &sWho = c.tNote.sCharacter;
     Words t{"A newer " + sWho, {}};
     switch (c.eWhat) {
         case Collected::AskStash:
+            if (c.bDied) {
+                t = {sWho + " has died", {sWho + " has died. A newer shared stash waits on " + sPhone + ". Since then your shared stash was changed here. It belongs to all "
+                     "your characters. Taking it replaces only the shared stash; the present one goes to the backup.", kTwice}};
+                break;
+            }
             t.aText = {sPhone + " keeps a newer " + sWho + " and a newer shared stash. Since then your shared stash was changed here. It belongs to all your "
                        "characters. Taking them replaces it; the present one goes to the backup.", kTwice};
             break;
@@ -301,6 +323,15 @@ Words CollectWords(const Collected& c) {
         case Collected::Delivered:
         case Collected::Dropped: {
             const bool bStash = c.tNote.bStash;
+            if (c.bDied) {
+                const bool bStashDropped = c.eWhat == Collected::Dropped && c.bStash;
+                t = WithWhy("Not finished yet", bStashDropped ? sWho + " has died. The newer shared stash is not dropped on " + sPhone + " yet." : DiedWords(c).aText[0], c.sWhy);
+                if (bStash) {
+                    t.aText.push_back("A still newer shared stash may wait there. Don't play anybody who uses the shared stash before you have chosen " + c.tNote.sHost +
+                                      "'s game again: items could then exist twice.");
+                }
+                return t;
+            }
             t = WithWhy("Not finished yet", c.eWhat == Collected::Delivered ? "The newer " + sWho + " from " + sPhone + " is saved here."
                                                                           : "The newer " + sWho + " is not dropped on " + sPhone + " yet.", c.sWhy);
             t.aText.push_back("A still newer " + sWho + (bStash ? " and shared stash" : "") + " may wait there. Don't play " + sWho +
@@ -311,7 +342,8 @@ Words CollectWords(const Collected& c) {
         case Collected::OtherVersion: return {t.sTitle, {sPhone + " keeps a newer " + sWho + ". Update D2Pocket on both phones to get it."}};
         default: return WithWhy(t.sTitle, sPhone + " keeps a newer " + sWho + ", but it could not be fetched.", c.sWhy);
     }
-    t.aText.push_back(std::string("Until you take ") + (c.eWhat == Collected::AskStash ? "them, " : "it, ") + sWho + " can't enter " + c.tNote.sHost + "'s games.");
+    t.aText.push_back(c.bDied ? "If you choose Not now, you are asked again the next time you choose " + c.tNote.sHost + "'s game."
+                              : std::string("Until you take ") + (c.eWhat == Collected::AskStash ? "them, " : "it, ") + sWho + " can't enter " + c.tNote.sHost + "'s games.");
     if (c.bMayDrop) {
         t.aText.push_back("If you choose Drop it, what was traded in the lost minutes can then exist twice.");
     }

@@ -269,6 +269,18 @@ static void TestWords() {
     Check(Has(HostWords(Verdict::Failed, n), "The game could not be opened on this Wi-Fi.") && Has(HostWords(Verdict::Failed, n), "The reason."),
           "and to the host");
 
+    const char* const szTooMuch = "Bram carries too much to join. Put some things into the shared stash.";
+    for (const char* const szWhy : {szTooMuch, "A dead character can't play."}) {
+        n.sWhy = szWhy;
+        for (const Words& t : {JoinWords(Verdict::BadSave, n), HostWords(Verdict::BadSave, n)}) {
+            Check(t.aText == std::vector<std::string>{szWhy}, "a sentence of its own stands alone", All(t));
+        }
+    }
+    n.sWhy = "its file has another name";
+    for (const Words& t : {JoinWords(Verdict::BadSave, n), HostWords(Verdict::BadSave, n)}) {
+        Check(Has(t, "Bram could not be checked, so Bram stays here, unchanged.") && Has(t, n.sWhy), "a rule's name doesn't", All(t));
+    }
+
     Collected c;
     c.tNote.sHost = "Maira";
     c.tNote.sCharacter = "Bram";
@@ -305,6 +317,43 @@ static void TestWords() {
               !Has(CollectWords(c), "saved here"), "dropped, but not confirmed", All(CollectWords(c)));
     c.sWhy.clear();
     Check(IsSettled(c), "dropped and confirmed");
+
+    Collected d;  // a character that has died
+    d.tNote.sHost = "Maira";
+    d.tNote.sCharacter = "Bram";
+    d.tNote.bStash = d.bStash = d.bDied = true;
+    d.eWhat = Collected::AskStash;
+    Check(CollectWords(d).sTitle == "Bram has died" &&
+              Has(CollectWords(d), "Bram has died. A newer shared stash waits on Maira's phone. Since then your shared stash was changed here. It belongs to all your "
+                                   "characters. Taking it replaces only the shared stash; the present one goes to the backup.") && Has(CollectWords(d), szTwice),
+          "a dead one's stash question, word for word", All(CollectWords(d)));
+    Check(!Has(CollectWords(d), "enter") && Has(CollectWords(d), "If you choose Not now, you are asked again the next time you choose Maira's game."),
+          "a dead one enters no game anyway", All(CollectWords(d)));
+    Check(!Has(CollectWords(d), "Drop"), "nor is Drop it spoken of here");
+    d.bMayDrop = true;
+    Check(Has(CollectWords(d), "If you choose Drop it, what was traded"), "unless it is offered", All(CollectWords(d)));
+    d.sWhy = "The reason.";
+    for (const bool bStash : {false, true}) {
+        for (const auto e : {Collected::Delivered, Collected::Dropped}) {
+            d.eWhat = e;
+            d.bStash = d.tNote.bStash = bStash;
+            const Words t = CollectWords(d);
+            Check(Has(t, "Bram has died.") && Has(t, "The reason.") && !Has(t, "join") && !Has(t, "Don't play Bram") && !Has(t, "newer Bram"), "a dead one can't join", All(t));
+            Check(Has(t, "A still newer shared stash may wait there. Don't play anybody who uses the shared stash before you have chosen Maira's game again: items "
+                         "could then exist twice.") == bStash, "only the stash can still matter", All(t));
+            Check(Has(t, "The living Bram on Maira's phone is not taken.") == (e == Collected::Dropped && !bStash), "the living one", All(t));
+            Check(Has(t, "The newer shared stash is not dropped on Maira's phone yet.") == (e == Collected::Dropped && bStash), "the dropped stash", All(t));
+        }
+    }
+    d.sWhy.clear();
+    d.bStash = d.tNote.bStash = false;
+    d.eWhat = Collected::Delivered;
+    Check(DiedWords(d).aText == std::vector<std::string>{"Bram has died."}, "fetched, and dead", All(DiedWords(d)));
+    d.eWhat = Collected::Dropped;
+    Check(DiedWords(d).aText == std::vector<std::string>{"Bram has died. The living Bram on Maira's phone is not taken."}, "dead here", All(DiedWords(d)));
+    d.bStash = true;
+    Check(DiedWords(d).aText == std::vector<std::string>{"Bram has died. The newer shared stash was dropped."}, "the player dropped a stash, not a living one", All(DiedWords(d)));
+
     c.eWhat = Collected::Delivered;
     Check(IsSettled(c), "fetched and confirmed");
     c.eWhat = Collected::Nothing;

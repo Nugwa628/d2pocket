@@ -2206,6 +2206,9 @@ Collected Playing::WeighIt(const Bundle& tBundle, uint64_t nHostingNow) {
         return Say(Collected::Failed, tNote.sHost + "'s phone sent a save that is not right.");
     }
     if (tBundle.nNumber <= tNote.tWritten.nNumber) {
+        Bytes aDead;
+        int nError = 0;
+        bDied = IsDead(tFacts.nStatus) || (ReadDead(tNote, &aDead, &nError) && !aDead.empty());
         return Say(Collected::Delivered);
     }
     return Take(tNote, tBundle, tFacts, false, nHostingNow);

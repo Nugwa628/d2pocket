@@ -989,6 +989,7 @@ struct Joining {
     std::vector<Wifi::NoteInfo> aNotes;
     size_t nNote = 0;
     bool bTaken = false, bDropped = false;  // a kept save came, or was dropped
+    Collected tDied;                        // the last answer about a character that has died
     std::set<uint64_t> aSettled;        // notes this host has answered for good; any other may still mean a newer save
     std::set<std::string> aStayOut;     // characters whose newer save was not taken
     void (*pfnCollected)() = nullptr;   // what goes on after the last note
@@ -1122,6 +1123,9 @@ void PollCollect() {
     t.tNote.sHost = t.tNote.sHost.empty() ? tNote.sHost : t.tNote.sHost;
     t.tNote.sCharacter = t.tNote.sCharacter.empty() ? tNote.sCharacter : t.tNote.sCharacter;
     t.tNote.bStash |= tNote.bStash;
+    if (t.bDied) {
+        gJoining.tDied = t;
+    }
     const bool bSettled = WifiWords::IsSettled(t);
     if (bSettled) {
         gJoining.aSettled.insert(tNote.nId);
@@ -1158,7 +1162,7 @@ void PollCollect() {
         tAsking.aInPanel.push_back({"Drop it", [] { Choose(Wifi::Choice::Drop); }});
     }
     if (t.eWhat == Collected::AskStash) {
-        tAsking.tNext = {"TAKE BOTH", [] { Choose(Wifi::Choice::Take); }};
+        tAsking.tNext = {t.bDied ? "TAKE THE STASH" : "TAKE BOTH", [] { Choose(Wifi::Choice::Take); }};
     } else {
         tAsking.aInPanel.push_back({"Take the " + t.tNote.sCharacter + " from " + t.tNote.sHost + "'s game", [] { Choose(Wifi::Choice::Take); }});
     }
@@ -1186,6 +1190,7 @@ void PollNotes() {
     }
     gJoining.nNote = 0;
     gJoining.bTaken = gJoining.bDropped = false;
+    gJoining.tDied = {};
     NextNote();
 }
 
@@ -1228,6 +1233,13 @@ void ReadJoinerThen(void (*pfnThen)()) {
     void (*const pfnBack)() = gJoining.bAgain ? ToGames : ToCharacters;
     ReadThen([pfnThen, pfnBack](std::vector<Character> aCharacters) {
         gJoining.aCharacters = std::move(aCharacters);
+        const auto& a = gJoining.aCharacters;
+        Collected tDied = gJoining.tDied.tNote.sCharacter == gJoining.sCharacter ? gJoining.tDied : Collected();
+        if (tDied.bDied || std::any_of(a.begin(), a.end(), [](const Character& t) { return t.sName == gJoining.sCharacter && t.bDead; })) {
+            tDied.tNote.sHost = gJoining.tGame.sHost;
+            tDied.tNote.sCharacter = gJoining.sCharacter;
+            return Tell(WifiWords::DiedWords(tDied), pfnBack);
+        }
         gJoining.nChosen = FirstThatFits(gJoining.aCharacters, gJoining.sCharacter, WhyNotJoin);
         if (gJoining.nChosen >= 0 && gJoining.aCharacters[gJoining.nChosen].sName == gJoining.sCharacter) {
             gJoining.bStash = gJoining.bStash && HasStash(gJoining.aCharacters[gJoining.nChosen]);

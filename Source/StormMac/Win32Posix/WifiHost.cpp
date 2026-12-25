@@ -1244,6 +1244,7 @@ void HostHalf::StepSaves() {
         if (t.eState != Slot::Plays && t.eState != Slot::Delivers) {
             continue;
         }
+        const bool bAll = m_tSaves.AllConfirmed(i);  // first: what StateOf says then is the last word about a leaver
         const SaveInfo tSave = m_tSaves.StateOf(i);
         bSoon |= tSave.nOnDisk < t.nLast && !bFull && tSave.eState != SaveState::TooLarge;
         if (i == 0 && tSave.nOnDisk != m_nSeenOnDisk) {
@@ -1252,7 +1253,8 @@ void HostHalf::StepSaves() {
             Tell(Event::Save);
             m_tNews.notify_all();
         }
-        if (tSave.eState == SaveState::TooLarge && t.pCaller && std::exchange(t.nTooLarge, t.nLast) != t.nLast) {
+        // After the older one has been written, else "saved" would be the last the player hears.
+        if (tSave.eState == SaveState::TooLarge && t.pCaller && tSave.nWritten >= tSave.nOnDisk && std::exchange(t.nTooLarge, t.nLast) != t.nLast) {
             t.pCaller->tLine.Send(Wire::Notice{Wire::Notice::TooLarge, ""});
         }
         if (i == 0 || !t.pCaller || t.pCaller->eAt != At::Play) {
@@ -1264,7 +1266,7 @@ void HostHalf::StepSaves() {
         if (t.eState != Slot::Delivers) {
             continue;
         }
-        if (m_tSaves.AllConfirmed(i)) {
+        if (bAll) {
             t.pCaller->tLine.Send(Wire::AllConfirmed{tSave.nWritten});
             m_nConfirmed += !t.bMissed;
             Close(CallerPtr(t.pCaller));

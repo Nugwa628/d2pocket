@@ -25,7 +25,7 @@
 //   games <n>                          n games at once, ids 101 and up, hosts with names of 15 letters
 //   asked <Verdict> [game=<id>] [after=<ms>]        the answers to Ask, one after the other; the last one stays
 //   opened <Verdict> [why=<text>] [after=<ms>]      the same for Host::Open
-//   collect <What> [host=] [character=] [stash] [maydrop] [why=] [after=]        for Collect
+//   collect <What> [host=] [character=] [stash] [maydrop] [died] [why=] [after=]        for Collect
 //   choose <What> [the same]           for Choose; without a line: Take Delivered, NotNow NotNow, Drop Dropped
 //   join <Verdict> [why=] [after=]     for Join. Without a line for one of these four: no answer ever comes
 //   pin <digits>                       Join with Entry::Pin and another PIN gets WrongPin, before any join line is used up
@@ -464,6 +464,7 @@ Answer<Collected> ToCollected(Line& t) {
     t.Take("why", &tAnswer.tWhat.sWhy);
     tAnswer.tWhat.bStash = tAnswer.tWhat.tNote.bStash = t.Flag("stash");
     tAnswer.tWhat.bMayDrop = t.Flag("maydrop");
+    tAnswer.tWhat.bDied = t.Flag("died");
     tAnswer.nAfterMs = t.Ms("after");
     return tAnswer;
 }
