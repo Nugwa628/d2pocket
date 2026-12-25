@@ -69,6 +69,7 @@ bool g_bFastSync = false;       // the loops over every byte do not wait for the
 bool g_bFailSync = false;
 int g_nSyncError = EIO;
 bool g_bFailRename = false;
+int g_nRenameError = EIO;
 bool g_bChoppyWrite = false;    // every other write is interrupted, the rest take 1000 bytes at most
 int g_nReadsLeft = -1;          // reads until one finds the end of the file
 void (*g_pfnAtSync)() = nullptr;
@@ -115,7 +116,7 @@ extern "C" int fsync(int fd) {
 extern "C" int rename(const char* szOld, const char* szNew) noexcept {
     g_sLog += 'n';
     if (g_bFailRename) {
-        errno = EIO;
+        errno = g_nRenameError;
         return -1;
     }
     return (int)syscall(SYS_renameat2, AT_FDCWD, szOld, AT_FDCWD, szNew, 0);
@@ -347,6 +348,28 @@ void TestReplace() {
     CHECK(Replace(sFile, sNext) && ReadAll(sFile) == sNext);
 }
 
+// A character in a folder that takes no new file: refused, where another file is written over, and told.
+void TestReplaceSave() {
+    const std::string sDir = g_sDir + "/r", sFile = sDir + "/Kept.d2s", sOld(3000, 'o'), sNext(8192, 'n');
+    const auto Save = [&] { return Win32Posix_ReplaceSave(sFile.c_str(), sNext.data(), sNext.size()); };
+    for (int nError : {EACCES, EPERM, EROFS, EBUSY}) {
+        WriteRaw(sFile, sOld);
+        g_bFailRename = true;
+        g_nRenameError = nError;
+        CHECK_AT(!Save() && errno == nError && ReadAll(sFile) == sOld && !Exists(sFile + ".d2pnew"), nError);
+        CHECK_AT(Replace(sFile, sNext) && ReadAll(sFile) == sNext, nError);
+        g_bFailRename = false;
+        g_nRenameError = EIO;
+    }
+    WriteRaw(sFile, sOld);
+    if (geteuid() != 0) {
+        chmod(sDir.c_str(), 0555);
+        CHECK(!Save() && errno == EACCES && ReadAll(sFile) == sOld);
+        chmod(sDir.c_str(), 0755);
+    }
+    CHECK(Save() && ReadAll(sFile) == sNext && !Exists(sFile + ".d2pnew"));
+}
+
 double g_nReplaceMs = 0;  // the median
 
 void TimeReplace() {
@@ -486,6 +509,12 @@ void TestSaveSizes() {
     g_bFailSync = false;
     g_nSyncError = EIO;
     CHECK(ReadAll(sFile) == sLast && !Exists(sFile + ".d2pnew") && Told("no free space"));
+    if (geteuid() != 0) {
+        chmod(g_sSave.c_str(), 0555);
+        Save();
+        chmod(g_sSave.c_str(), 0755);
+        CHECK(ReadAll(sFile) == sLast && Told("writing failed"));
+    }
     // A good save takes back what was not told yet.
     SetFileLimit(8192);
     Save();
@@ -508,6 +537,12 @@ void TestSaveCharacter() {
     D2Client::GAME::SCmd::SaveCharacter();
     SetFileLimit(RLIM_INFINITY);
     CHECK(!sBefore.empty() && ReadAll(sFile) == sBefore && Told("writing failed"));
+    if (geteuid() != 0) {
+        chmod(g_sSave.c_str(), 0555);
+        D2Client::GAME::SCmd::SaveCharacter();
+        chmod(g_sSave.c_str(), 0755);
+        CHECK(ReadAll(sFile) == sBefore && Told("writing failed"));
+    }
     D2Client::GAME::SCmd::SaveCharacter();
     CHECK(ReadAll(sFile) == sData && !Phone::TakeFailedSave());
     D2Game::Save::pRawSaveBuffer = nullptr;
@@ -813,6 +848,7 @@ int main() {
     g_sMap = g_sSave + "/Hero.ma0";
 
     TestReplace();
+    TestReplaceSave();
     TimeReplace();
     TestKillReplace();
     TestSaveToFile();

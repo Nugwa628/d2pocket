@@ -1002,7 +1002,7 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
       if ((int)nSize > 0) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
         // The system can kill the game at any moment: the old save stays until the new one is whole.
-        const BOOL bSaved = Win32Posix_ReplaceFile(szFilePath, saveFileBuffer, nBytesWritten);
+        const BOOL bSaved = Win32Posix_ReplaceSave(szFilePath, saveFileBuffer, nBytesWritten);
         Phone::NoteSaved(bSaved);
         if (bSaved) {
           gnReplacedSaves++;

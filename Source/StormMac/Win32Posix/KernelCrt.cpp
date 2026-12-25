@@ -193,7 +193,9 @@ int Win32Posix_rename(const char* szOld, const char* szNew) {
     return (rename)(Path_ToPosix(szOld).c_str(), sNew.c_str());
 }
 
-BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize) {
+namespace {
+
+BOOL ReplaceFile(const char* szPath, const void* pBytes, size_t nSize, bool bMayOverwrite) {
     if (!szPath || (!pBytes && nSize > 0)) {
         errno = EINVAL;
         return FALSE;
@@ -213,7 +215,7 @@ BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize
     const std::string sNew = sPath + kNewSuffix;
     int fd = open(sNew.c_str(), O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0666);
     if (fd < 0) {
-        return bExists && FolderRefuses(errno) && OverwriteFile(sPath, (const char*)pBytes, nSize);
+        return bMayOverwrite && bExists && FolderRefuses(errno) && OverwriteFile(sPath, (const char*)pBytes, nSize);
     }
     if (bExists) {
         (void)fchmod(fd, tOld.st_mode & 0777);  // not every file system has modes
@@ -232,7 +234,7 @@ BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize
     }
     if (!bOk) {
         unlink(sNew.c_str());
-        if (bExists && bRefused) {
+        if (bMayOverwrite && bExists && bRefused) {
             return OverwriteFile(sPath, (const char*)pBytes, nSize);
         }
         errno = nError;
@@ -245,6 +247,16 @@ BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize
         close(nDir);
     }
     return TRUE;
+}
+
+}  // namespace
+
+BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize) {
+    return ReplaceFile(szPath, pBytes, nSize, true);
+}
+
+BOOL Win32Posix_ReplaceSave(const char* szPath, const void* pBytes, size_t nSize) {
+    return ReplaceFile(szPath, pBytes, nSize, false);
 }
 
 int _mkdir(const char* szPath) {

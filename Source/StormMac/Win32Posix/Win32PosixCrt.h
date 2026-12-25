@@ -76,6 +76,8 @@ int Win32Posix_rename(const char* szOld, const char* szNew);
 // Puts a file in place whole: after a kill or a full disk it holds the old bytes or the new ones. FALSE leaves the
 // old file as it was, with the reason in errno. Only where the folder takes no new file is the old one written over.
 BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize);
+// The same for a character, which is never written over: where the folder takes no new file it fails.
+BOOL Win32Posix_ReplaceSave(const char* szPath, const void* pBytes, size_t nSize);
 
 // stdio.h, io.h, direct.h, stdlib.h: the Microsoft CRT's own.
 FILE* _fsopen(const char* szPath, const char* szMode, int nShare);

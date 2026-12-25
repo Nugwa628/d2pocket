@@ -720,7 +720,7 @@ uint32_t __fastcall WriteSaveFileToD2s(char * szCharacterName) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     SAVEFILE.dwChecksum = Fog::Save::CalcChecksum((uint8_t*)&SAVEFILE, 0x14f);
     Phone::NoteNew(szCharacterName, &SAVEFILE, 0x14f);
-    return Win32Posix_ReplaceFile(szFullFilePath, &SAVEFILE, 0x14f);
+    return Win32Posix_ReplaceSave(szFullFilePath, &SAVEFILE, 0x14f);
 #else
     HANDLE hFile = Fog::Source::SFile::CreateFileAThunk(szFullFilePath, 0x40000000, 0, (LPSECURITY_ATTRIBUTES)0x0, 2, 0x8000000, (HANDLE)0x0);
     if (!hFile) {
@@ -924,7 +924,7 @@ BOOL __fastcall UpdateSaveFileToExpansion(char * szCharname) {
         pHeader->dwCharacterStatus |= 0x20;
         pHeader->dwChecksum = 0;
         pHeader->dwChecksum = Fog::Save::CalcChecksum(aSave.data(), __frame0.dwBytesRead);
-        bWriteSuccess = Win32Posix_ReplaceFile(szFilePath, aSave.data(), __frame0.dwBytesRead);
+        bWriteSuccess = Win32Posix_ReplaceSave(szFilePath, aSave.data(), __frame0.dwBytesRead);
       }
 #else
       sSaveFile.sHeader.dwCharacterStatus |= 0x20;
