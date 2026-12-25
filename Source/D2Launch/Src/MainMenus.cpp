@@ -7184,6 +7184,14 @@ static void sShowCharacterTrouble() {
     ShowPopupNoCancel(awText, FormsFreeList);
     // Its one button says Cancel. The box with OK has no Escape key, by which the controller finds a box's answer.
     D2Win::Src::D2WinButton::SetTextWithFont((::D2WinButton*)FORMS_pList[1], 10, D2Lang::StrTable::strtable::GetLocaleString(0x13ee), 0);
+    ::D2WinTextBox* pTextBox = (::D2WinTextBox*)FORMS_pList[2];
+    if (D2Win::Src::D2WinTextBox::GetScrollPosition(pTextBox) > 0) {
+      // Its first lines were scrolled away: the same text in small letters.
+      D2Win::Src::D2WinTextBox::ClearAllLines(pTextBox);
+      pTextBox = (::D2WinTextBox*)FormsCreateAnyFormFromList(0xd0);
+      D2Win::Src::D2WinMain::SetUnsetFlag0x08((D2ControlStrc*)pTextBox, 1);
+      sSetMultilineText(awText, pTextBox, 0, false);
+    }
 }
 #endif
 
