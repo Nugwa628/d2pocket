@@ -58,8 +58,8 @@ D2UnitStrc* GetPlayer() {
     return pPlayer && D2Common::Units::UnitGetRoom(pPlayer) ? pPlayer : nullptr;
 }
 
-bool IsInTown(D2UnitStrc* pPlayer) {
-    return D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(D2Common::Units::UnitGetRoom(pPlayer));
+bool IsInTown(D2UnitStrc* pUnit) {
+    return D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(D2Common::Units::UnitGetRoom(pUnit));
 }
 
 // HitTestScreen's flag stays set on a unit that has left the screen, so the place is tested here.
@@ -86,7 +86,8 @@ bool IsEnemy(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
     if (!(pUnit->eUnitFlags & UNITFLAG_CANBEATTACKED) || UNIT::CUnit::IsActive(pUnit) || !UNIT::CUnit::CanInteractWith(pPlayer, pUnit)) {
         return false;
     }
-    return UnitGetType(pUnit) == UNIT_PLAYER || !IsTownNpc(pUnit);
+    // Nothing hurts a unit that stands in the town, so a hostile player there is no enemy to someone outside.
+    return !IsInTown(pUnit) && (UnitGetType(pUnit) == UNIT_PLAYER || !IsTownNpc(pUnit));
 }
 
 // Attract refuses bosses and monsters that are attracted already, as the server's CheckCorpseTarget tests it.
@@ -146,9 +147,16 @@ bool IsUsableItem(int nSkillId, D2UnitStrc* pUnit) {
     return true;
 }
 
-bool IsOwnCorpse(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
-    const D2RosterStrc* pRoster = GAME::Roster::GetRosterByGUID(UnitGetId(pUnit));
-    return pRoster && UNIT::CUnit::IsActive(pUnit) && pRoster == GAME::Roster::GetRosterByGUID(UnitGetId(pPlayer));
+// The own body, or another player's with leave to loot it. The dead player, who lies there too, has the roster's own number and holds nothing.
+bool IsLootableBody(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
+    D2RosterStrc* pRoster = GAME::Roster::GetRosterByGUID(UnitGetId(pUnit));
+    return pRoster && UNIT::CUnit::IsActive(pUnit) && GAME::Roster::GetRosterGUID(pRoster) != static_cast<int32_t>(UnitGetId(pUnit)) &&
+           GAME::Roster::CheckPlayerCanLoot(UnitGetId(pPlayer), UnitGetId(pUnit));
+}
+
+// Another living player, while both are in a town: interacting asks for a trade.
+bool IsTradePartner(D2UnitStrc* pPlayer, D2UnitStrc* pUnit) {
+    return UnitGetType(pUnit) == UNIT_PLAYER && !UNIT::CUnit::IsActive(pUnit) && IsInTown(pPlayer) && IsInTown(pUnit);
 }
 
 // What a unit is to PickInteractable; false when it is nothing to interact with.
@@ -156,7 +164,7 @@ bool ClassifyInteractable(D2UnitStrc* pPlayer, D2UnitStrc* pUnit, InteractClass*
     switch (UnitGetType(pUnit)) {
         case UNIT_PLAYER:
             *pClass = kInteractObject;
-            return IsOwnCorpse(pPlayer, pUnit);
+            return IsLootableBody(pPlayer, pUnit);
         case UNIT_MONSTER: {
             const D2MonStatsTxt* pStats = D2Common::DATATBLS::MonsterTbls::MonStatsGetLine(UnitGetClass(pUnit));
             *pClass = kInteractNpc;
@@ -353,7 +361,25 @@ D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst) {
     tInput.fTieTiles = kTieTiles;
     tInput.bItemsFirst = bItemsFirst;
     const int nPick = PickInteractable(tList.aCandidates, tList.nCount, tInput);
-    return nPick < 0 ? nullptr : tList.apUnits[nPick];
+    D2UnitStrc* pThing = nPick < 0 ? nullptr : tList.apUnits[nPick];
+
+    // Players stand around the same trader: one of them counts only without anything else in reach, or when the character faces that player alone.
+    CandidateList tPlayers;
+    ListCandidates(pPlayer, kInteractTiles, &tPlayers, [&](D2UnitStrc* pUnit, Candidate*) { return IsTradePartner(pPlayer, pUnit); });
+    if (!tPlayers.nCount || (pThing && bItemsFirst && UnitGetType(pThing) == UNIT_ITEM)) {
+        return pThing;
+    }
+    if (!pThing) {
+        const int nPlayer = PickInteractable(tPlayers.aCandidates, tPlayers.nCount, tInput);
+        return nPlayer < 0 ? nullptr : tPlayers.apUnits[nPlayer];
+    }
+    tInput.tAim = tInput.tFacing;
+    tInput.fConeDegrees = kConeDegrees;
+    if (PickTarget(tList.aCandidates, tList.nCount, tInput) >= 0) {
+        return pThing;
+    }
+    const int nFaced = PickTarget(tPlayers.aCandidates, tPlayers.nCount, tInput);
+    return nFaced < 0 || tPlayers.aCandidates[nFaced].bBlocked ? pThing : tPlayers.apUnits[nFaced];
 }
 
 bool IsEnemyWithin(int nTiles) {
