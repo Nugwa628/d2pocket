@@ -1909,6 +1909,7 @@ extern "C" int32_t __stdcall WinMain(HINSTANCE hInstance, HINSTANCE hPrevInstanc
 #endif
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX && D2_TARGET_CLIENT
+#include "Source/D2Launch/Launcher.h"
 #ifdef __ANDROID__
 #include <SDL3/SDL_main.h>
 #include <android/log.h>
@@ -2012,6 +2013,7 @@ int main(int argc, char** argv) {
     }
     char* aszArgv[2] = {argv[0], szCommandLine};
     Game::Main::PreInitApplication(2, aszArgv);
+    D2Launch::Launcher::ReleaseSaves();  // the last save was on this thread, before the game mode ended
     return 0;
 }
 #endif

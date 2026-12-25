@@ -25,7 +25,6 @@
 #include "Source/StormMac/Win32Posix/StashFile.h"
 #include <errno.h>
 #include <strings.h>
-#include <memory>
 #include <string>
 #include <vector>
 namespace Win32Posix { const std::string& ModId(); }  // its header clashes with d2_platform.h
@@ -720,15 +719,22 @@ void __fastcall MarkCharacterHardcore(int32_t bHardcore) {
 static std::vector<std::string> gaSavesPutAside;
 static bool gbSaveBoxOverNewCharacter = false;
 
-// The first one stays until the process ends, so nobody else changes the folder while the game runs.
+// Held until ReleaseSaves, so nobody else changes the folder while the game runs. No destructor: exit() ends other threads later.
+static const StashFile::Lock* gpSaveLock = nullptr;
+
 static const StashFile::Lock& sSaveLock() {
-    static std::unique_ptr<StashFile::Lock>* s_ppLock = new std::unique_ptr<StashFile::Lock>;
-    if (!*s_ppLock || !(*s_ppLock)->IsHeld()) {
+    if (!gpSaveLock || !gpSaveLock->IsHeld()) {
       char szSavePath[1024];
       Fog::Source::SFile::GetAndCreateSavePath(szSavePath, sizeof(szSavePath));
-      *s_ppLock = std::make_unique<StashFile::Lock>(szSavePath, Win32Posix::ModId());
+      ReleaseSaves();
+      gpSaveLock = new StashFile::Lock(szSavePath, Win32Posix::ModId());
     }
-    return **s_ppLock;
+    return *gpSaveLock;
+}
+
+void ReleaseSaves() {
+    delete gpSaveLock;
+    gpSaveLock = nullptr;
 }
 
 // Null, or why no character of this kind may be started or changed.

@@ -76,6 +76,8 @@ void ShowSavesPutAside();
 // Before a character of this kind is started, made, converted or deleted. False: not now, and a box says why.
 // bNew: over the screen for a new character, which stays usable.
 bool MayChangeCharacter(bool bHardcore, bool bNew = false);
+// When main ends: Android can keep the process, and the setup needs the lock. The next FinishSaves takes it again.
+void ReleaseSaves();
 #endif
 #endif // D2_MODULE_D2Launch
 // 2 internal functions (defined in .cpp)
