@@ -871,7 +871,7 @@ void DrawList(SDL_Renderer* pRenderer, const Screen& tScreen, const Layout& tLay
     const SDL_FRect& rcColumns = tLayout.rcColumns;
     float fColumnsY = rcColumns.y + rcColumns.h * 0.5f;
     const bool bOptions = HasOptions(tScreen.eTab);
-    const bool bKinds = bOptions && OptionOfRow(tScreen.eTab, tScreen.nRow == kTabRow ? tScreen.nTop : tScreen.nRow) >= kOptFirstKind;
+    const bool bKinds = bOptions && OptionOfRow(tScreen.eTab, tScreen.nTop) >= kOptFirstKind;
     Text(pRenderer, bKinds ? "On the ground" : bOptions ? "Option" : "Action", rcColumns.x + u * 0.025f, fColumnsY, u * 0.02f, rcColumns.w, kDim);
     if (bOptions) {
         SDL_FRect rcHead = {rcColumns.x + rcColumns.w - u * 0.44f, rcColumns.y, u * 0.44f, rcColumns.h};
