@@ -1896,6 +1896,9 @@ void __fastcall RecalcEquippedItemStates(::SGAMEDATA * pGame, D2UnitStrc * pUnit
       }
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    uint32_t nReenabledLocs = 0;
+#endif
     int bAnyItemReenabled;
     do {
       bAnyItemReenabled = 0;
@@ -1931,7 +1934,14 @@ void __fastcall RecalcEquippedItemStates(::SGAMEDATA * pGame, D2UnitStrc * pUnit
           }
         }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (!(nReenabledLocs >> nBodyLoc & 1)) {
+          nReenabledLocs |= 1u << nBodyLoc;
+          bAnyItemReenabled = 1;
+        }
+#else
         bAnyItemReenabled = 1;
+#endif
       }
     } while (bAnyItemReenabled);
 
@@ -2035,8 +2045,12 @@ static eD2Skills sGetItemCastSkill(D2UnitStrc * pUnit) {
       D2BooksTxt* pBookTxt;
       pBookTxt = D2Common::DATATBLS::ItemTbls::BooksGetLine(D2Common::ITEMS::Items::GetMagicSuffix(pUnit, 0));
       if (!pBookTxt) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        return ~SKILL_Attack;
+#else
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0xfa4);
         exit(-1);
+#endif
       }
 
       eSkillId = pBookTxt->bookskill;
@@ -2045,8 +2059,12 @@ static eD2Skills sGetItemCastSkill(D2UnitStrc * pUnit) {
       if (bIsType) {
         pBooksTxtLine = D2Common::DATATBLS::ItemTbls::BooksGetLine(D2Common::ITEMS::Items::GetMagicSuffix(pUnit, 0));
         if (!pBooksTxtLine) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          return ~SKILL_Attack;
+#else
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0xfab);
           exit(-1);
+#endif
         }
 
         eSkillId = pBooksTxtLine->scrollskill;
@@ -2545,6 +2563,14 @@ BOOL __fastcall BeltSwapItem(::SGAMEDATA * pGame, D2UnitStrc * pUnit, DWORD nIte
       }
 
       pInventory = pUnit->pInventory;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      char nWidth;
+      char nHeight;
+      D2Common::ITEMS::Items::GetItemsTxtWidthAndHeight(pNewItem, &nWidth, &nHeight, __FILE__, __LINE__);
+      if (nWidth != 1 || nHeight != 1) {
+        return 0;
+      }
+#endif
       pInvOwner = D2Common::INVENTORY::Inventory::RemoveItem(pInventory, pExistingBeltItem);
       if (!pInvOwner) {
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x12b8);
@@ -2772,8 +2798,12 @@ BOOL __fastcall InsertScrollIntoBook(::SGAMEDATA * pGame, D2UnitStrc * pUnit, DW
       return 1;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    return 0;
+#else
     Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", (void*)Fog::Src::ErrorManager::GetInstructionPointer(), 0x149c);
     exit(-1);
+#endif
 }
 
 // 1.14d mac: 001bfb7a
@@ -4641,6 +4671,15 @@ int __fastcall ExchangeInventoryItem(::SGAMEDATA * pGame, D2UnitStrc * pUnit, DW
       return 0;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // Asked before the other item is taken: afterwards the pointer's own one would be nowhere.
+    D2UnitStrc* pThere = nullptr;
+    if (!D2Common::INVENTORY::Inventory::CheckGridOccupancy(pUnit->pInventory, pSrcItem, nDestX, nDestY, D2Common::Units::GetInventoryRecordId(pUnit, eSrcInvPage, pGame->bExpansion), &pThere, eSrcInvPage, 0) || pThere && pThere != pDestItem) {
+      *pbBadParams = 1;
+      return 0;
+    }
+
+#endif
     D2InventoryStrc* pInventory = pUnit->pInventory;
     D2UnitStrc* pRemovedItem = D2Common::INVENTORY::Inventory::RemoveItem(pInventory, pDestItem);
     if (!pRemovedItem) {
@@ -5124,8 +5163,13 @@ BOOL __fastcall PutItemInItem(::SGAMEDATA * pGame, D2UnitStrc * pUnit, DWORD nIt
       return 1;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    *pnOutResult = 1;
+    return 0;
+#else
     Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x1444);
     exit(-1);
+#endif
 }
 
 using ::D2Common::Units::GetGUIDInline;
@@ -5183,8 +5227,16 @@ BOOL __fastcall PlaceItemInCube(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int32_t
         return 0;
       }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      const eInventoryPage eOldPage = D2Common::ITEMS::Items::GetContainingInventoryPage(pCursorItem);
+      D2Common::ITEMS::Items::SetItemDataPage(pCursorItem, INVPAGE_CUBE);
+      if (!ItemToInventory(".\\ITEMS\\ItemMode.cpp", 0x14ec, pGame, pUnit, GetGUIDInline(pCursorItem), 0, 0, 1, 1, nullptr)) {
+        D2Common::ITEMS::Items::SetItemDataPage(pCursorItem, eOldPage);
+      }
+#else
       D2Common::ITEMS::Items::SetItemDataPage(pCursorItem, INVPAGE_CUBE);
       ItemToInventory(".\\ITEMS\\ItemMode.cpp", 0x14ec, pGame, pUnit, GetGUIDInline(pCursorItem), 0, 0, 1, 1, nullptr);
+#endif
       return 1;
     }
 
@@ -5586,6 +5638,11 @@ BOOL __fastcall ProcessCorpsePickup(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2U
       for (D2UnitStrc* pInvIterNode = D2Common::INVENTORY::Inventory::GetFirstItem(pCorpse->pInventory); pInvIterNode; pInvIterNode = D2Common::INVENTORY::Inventory::GetNextItem(pInvIterNode)) {
         D2UnitStrc* pClonedItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pInvIterNode);
         D2UnitStrc* pNewItem = Items::Drop::DuplicateFromSerializedData(pGame, pClonedItem, nullptr, 1);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (!pNewItem) {
+          return 0;
+        }
+#endif
         D2Common::Units::ChangeAnimMode(pNewItem, 4);
         int nCoord;
         eD2UnitType eUnitType = UnitGetType(pClonedItem);
@@ -5605,6 +5662,9 @@ BOOL __fastcall ProcessCorpsePickup(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2U
 
         D2Common::Units::SetYForStaticUnit(pNewItem, nCoord);
         if (!PutItemInItem(pGame, pUnit, !pNewItem ? -1 : UnitGetId(pNewItem), D2Common::Units::GetGUID(pItem), &nPutItemResult, bApplyRuneword, 0, 1, 0)) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          Items::Drop::DeleteItemAndFreeUnit(pGame, pNewItem);
+#endif
           return 0;
         }
       }
@@ -6046,19 +6106,31 @@ BOOL __fastcall Transmorgify(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2UnitStrc
     if (pItemTxt->bTransmogrify) {
       int nTmogClassId;
       if (!D2Common::DATATBLS::ItemTbls::ConvertItemCodeToClassIdAndGetItemsTxtLine(pItemTxt->dwTMogType, &nTmogClassId)) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        return 0;
+#else
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x1627);
         exit(-1);
+#endif
       }
 
       if (UnitGetMode(pItem) == eD2ItemAnimMode_ns::Container) {
         D2ItemGenContextStrc sItemGenCtx;
         sInitItemCreateContext(nTmogClassId, pGame, pItem, &sItemGenCtx);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        D2UnitStrc* pNewItem = Items::Drop::CreateItemInstance(pGame, &sItemGenCtx, 0);
+        if (!pNewItem) {
+          return 0;
+        }
+        sConsumeItem(pGame, pUnit, pItem);
+#else
         sConsumeItem(pGame, pUnit, pItem);
         D2UnitStrc* pNewItem = Items::Drop::CreateItemInstance(pGame, &sItemGenCtx, 0);
         if (!pNewItem) {
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x162d);
           exit(-1);
         }
+#endif
 
         if (pItemTxt->bTMogMin > 0 && pItemTxt->bTMogMax > 0) {
           const int32_t nQuantity = D2Common::Seed::RandomRandomNumberSelector(&pUnit->sSeed, pItemTxt->bTMogMax - pItemTxt->bTMogMin) + pItemTxt->bTMogMin;

@@ -328,6 +328,12 @@ void __fastcall CreateStarterItems(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2Ch
 
     for (int i = 0; i < pCharItem->nItemCount; ++i) {
       D2UnitStrc* pItem = sCreateStartItemUnit(pGame, nItemIndex, nItemTxtLine, pCharStatsTxt, pUnit);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (!pItem) {
+        Fog::Src::LogManager::LogFileWriteStringToFile("[Player] starting item %d of class %d was not made", nItemIndex, pUnit ? (int)UnitGetClass(pUnit) : -1);
+        return;
+      }
+#endif
       D2Common::ITEMS::Items::EditItemDataItemFlag(pItem, ITEMFLAG_BEGINNER, 1);
       D2Common::ITEMS::Items::SetBodyLoc(pItem, pCharItem->nBodyLoc);
       if (D2Common::ITEMS::Items::GetTxtItemTypesBeltable(pItem)) {

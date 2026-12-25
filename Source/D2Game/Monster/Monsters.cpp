@@ -870,16 +870,16 @@ static D2_FORCEINLINE uint32_t MONSTER_TestMonStatsFlagInline(int32_t nClassId, 
 }
 
 // 1.14d mac: 001e6acb
-static BOOL __stdcall sCanApplyUniqueModifier(D2MonUModTxt * pD2MonUModTxt, int32_t bExpansion, D2UnitStrc * pUnit) {
-    if (!pD2MonUModTxt->enabled) {
+static BOOL __stdcall sCanApplyUniqueModifier(D2MonUModTxt * pMonUModTxt, int32_t bExpansion, D2UnitStrc * pUnit) {
+    if (!pMonUModTxt->enabled) {
       return 0;
     }
-    if (!bExpansion && pD2MonUModTxt->version >= 100) {
+    if (!bExpansion && pMonUModTxt->version >= 100) {
       return 0;
     }
 
-    for (int i = 0; i < (int)_countof(pD2MonUModTxt->exclude); ++i) {
-      const short nExcludeMonType = pD2MonUModTxt->exclude[i];
+    for (int i = 0; i < (int)_countof(pMonUModTxt->exclude); ++i) {
+      const short nExcludeMonType = pMonUModTxt->exclude[i];
       if (nExcludeMonType <= 0) {
         break;
       }
@@ -889,7 +889,7 @@ static BOOL __stdcall sCanApplyUniqueModifier(D2MonUModTxt * pD2MonUModTxt, int3
       }
     }
 
-    switch (pD2MonUModTxt->fpick) {
+    switch (pMonUModTxt->fpick) {
       case 1:
         if (!D2Common::DATATBLS::MonsterTbls::GetSomeMonsterStatFlag(!pUnit ? -1 : UnitGetClass(pUnit), 4)) {
           return 0;
@@ -962,7 +962,7 @@ static int32_t sSelectChampionMod(D2UnitStrc * pUnit, ::SGAMEDATA * pGame) {
     return 0;
 }
 
-// Randomly selects one unique/champion modifier index from pTxtMonUmod for pUnit. Filters candidates by difficulty-tier cpick weight, champion flag, sCanApplyUniqueModifier eligibility, and whether the slot in pD2MonUModTxt is already occupied. Performs a weighted random draw using the unit's seed; returns the selected modifier index (0-based) or 0 on failure.
+// Randomly selects one unique/champion modifier index from pTxtMonUmod for pUnit. Filters candidates by difficulty-tier cpick weight, champion flag, sCanApplyUniqueModifier eligibility, and whether the slot in pMonUModTxt is already occupied. Performs a weighted random draw using the unit's seed; returns the selected modifier index (0-based) or 0 on failure.
 // 1.14d mac: 001e47d4
 static int32_t __stdcall sMonumodRollRandomModifier(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint8_t * pUsedUModFlags) {
     int aCandidateTable[512];
@@ -2719,13 +2719,23 @@ void __fastcall StealPotionFromBelt(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uin
         }
 
         D2UnitStrc* pClonedItem = ITEMS::Items::Drop::DuplicateFromSerializedData(pGame, pBeltItem, pTargetPlayer, 1);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (!pClonedItem) {
+          return;
+        }
+#endif
         POINT ptOwnerPos;
         D2Common::Units::GetCoords(pTargetPlayer, &ptOwnerPos);
         POINT ptDropPos;
         D2RoomStrc* pDropRoom = ITEMS::Items::Drop::FindBestSpotToSpawnItem(D2Common::Units::UnitGetRoom(pTargetPlayer), &ptOwnerPos, &ptDropPos, 1, 1);
         if (!pDropRoom) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          ITEMS::Items::Drop::DeleteItemAndFreeUnit(pGame, pClonedItem);
+          return;
+#else
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0xaca);
           exit(-1);
+#endif
         }
 
         D2Common::ITEMS::Items::EditItemDataItemFlag(pClonedItem, ITEMFLAG_NEW, 1);

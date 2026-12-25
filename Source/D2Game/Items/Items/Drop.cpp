@@ -2031,6 +2031,12 @@ int32_t __fastcall CalcDespawnTimer(::SGAMEDATA * pGame, D2UnitStrc * pUnit) {
 
 // 1.14d mac: 001c5f1c
 void __fastcall DropItem(::SGAMEDATA * pGame, D2UnitStrc * pSourceUnit, D2UnitStrc * pUnit, D2RoomStrc * pRoom, int32_t x, int32_t y) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pUnit) {
+      return;
+    }
+
+#endif
     if (!pRoom) {
       return;
     }
@@ -2877,11 +2883,26 @@ using ::D2Common::Units::GetGUIDInline;
 // Two explicit GuardStack tails: GuardStack((int)pClonedItem) on success, GuardStack(0) on failure. Returns the cloned item unit or NULL.
 // 1.14d mac: 001c6400
 D2UnitStrc * __fastcall DuplicateFromSerializedData(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2UnitStrc * pSourceItem, BOOL bCloneSockets) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    std::vector<uint8_t> tSerialized(0xffff);  // 1024 bytes are too few for an item with many filled sockets
+    uint8_t* const aSerializedItemData = tSerialized.data();
+    D2UnitDataItemDetailsStrc stItemDetails;
+    int nBytesConsumed;
+#else
     uint8_t aSerializedItemData[1024];
     D2UnitDataItemDetailsStrc stItemDetails;
     int nBytesConsumed;
+#endif
     D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(pUnit);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    size_t nSerializedSize = D2Common::ITEMS::Items::SerializeItem(pUnit, aSerializedItemData, 0xffff, (D2StatListExStrc*)0x1, 1, 0);
+    if (!nSerializedSize) {
+      return nullptr;
+    }
+
+#else
     size_t nSerializedSize = D2Common::ITEMS::Items::SerializeItem(pUnit, aSerializedItemData, 0x400, (D2StatListExStrc*)0x1, 1, 0);
+#endif
     D2Common::ITEMS::Items::ExtractItemDetails(aSerializedItemData, nSerializedSize, 1, &stItemDetails);
     D2UnitStrc* pClonedItem = ITEMSCreateEx(pGame, pRoom, aSerializedItemData, nSerializedSize, 1, &stItemDetails, &nBytesConsumed, 0x60);
     if (!pClonedItem) {
@@ -2898,6 +2919,9 @@ D2UnitStrc * __fastcall DuplicateFromSerializedData(::SGAMEDATA * pGame, D2UnitS
         D2Common::ITEMS::Items::ExtractItemDetails(pSocketDataCursor, nSerializedSize, 1, &stItemDetails);
         D2UnitStrc* pSocketedGem = ITEMSCreateEx(pGame, nullptr, pSocketDataCursor, nSerializedSize, 1, &stItemDetails, &nBytesConsumed, 0x60);
         if (!pSocketedGem) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          DeleteItemAndFreeUnit(pGame, pClonedItem);
+#endif
           return nullptr;
         }
 
@@ -2906,8 +2930,14 @@ D2UnitStrc * __fastcall DuplicateFromSerializedData(::SGAMEDATA * pGame, D2UnitS
         D2Common::Units::ChangeAnimMode(pSocketedGem, 4);
         int32_t nPutResult;
         if (!ItemMode::PutItemInItem(pGame, pClonedItem, GetGUIDInline(pSocketedGem), D2Common::Units::GetGUID(pClonedItem), &nPutResult, 0, 1, 0, 0)) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          DeleteItemAndFreeUnit(pGame, pSocketedGem);
+          DeleteItemAndFreeUnit(pGame, pClonedItem);
+          return nullptr;
+#else
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0xdd4);
           exit(-1);
+#endif
         }
 
         D2Common::ITEMS::Items::EditItemDataItemFlag(pSocketedGem, ITEMFLAG_SERVER, 1);
@@ -2931,6 +2961,19 @@ D2UnitStrc * __fastcall DuplicateFromSerializedData(::SGAMEDATA * pGame, D2UnitS
     D2Common::ITEMS::Items::EditItemDataD2ItemCmd(pClonedItem, ITEMCMD_DELETE, 0);
     return pClonedItem;
 }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+bool CanDuplicate(::SGAMEDATA * pGame, D2UnitStrc * pItem) {
+    D2UnitStrc* pCopy = pItem ? DuplicateFromSerializedData(pGame, pItem, nullptr, 1) : nullptr;
+    if (!pCopy) {
+      Fog::Src::LogManager::LogFileWriteStringToFile("[Items] an item of class %d can't be copied and stays where it is", pItem ? (int)UnitGetClass(pItem) : -1);
+      return false;
+    }
+
+    DeleteItemAndFreeUnit(pGame, pCopy);
+    return true;
+}
+#endif
 
 // Three explicit GuardStack tails: GuardStack(0) on two early-out failure paths, GuardStack((int)pNewItem) on success. Matches its own doc comment: "Returns D2UnitStrc* or NULL on failure."
 static D2UnitStrc * __stdcall sCreateItemFromClassIdAndQuality(int32_t nItemClassId, D2UnitStrc * pUnit, ::SGAMEDATA * pGame, eD2ItemQuality eQuality, int32_t dwFileIndex, int32_t nFlags) {

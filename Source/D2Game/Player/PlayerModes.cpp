@@ -573,6 +573,11 @@ static void __stdcall sPlrModesDropAllEquipmentAndGold(::SGAMEDATA * pGame, D2Un
       }
 
       if (pItem) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (!ITEMS::Items::Drop::CanDuplicate(pGame, pItem)) {
+          continue;
+        }
+#endif
         if (nBodyLoc == -1) {
           D2InventoryStrc* pHandInventory = pUnit->pInventory;
           D2ClientStrc* pClient = UNIT::SUnit::UnitGetClient(pUnit, ".\\PLAYER\\PlrModes.cpp", 0x27d);
@@ -697,6 +702,12 @@ D2UnitStrc * __fastcall PlrModesCreateDeadBody(::SGAMEDATA * pGame, D2UnitStrc *
       if (!pItem) {
         continue;
       }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (!ITEMS::Items::Drop::CanDuplicate(pGame, pItem)) {
+        continue;
+      }
+#endif
 
       if (nBodyLoc == -1) {
         sPlrModesClearCursorAndDeleteItem(pItem, pUnit);

@@ -140,6 +140,10 @@ void __fastcall RemoveTradeItemMabye(::SGAMEDATA * pGame, struct D2UnitStrc * pU
 void __fastcall PlrTradeCancelTradeAndCleanup(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2UnitStrc * pUnit2, struct D2UnitDataPlayerStrc * pPlayerData, struct D2UnitDataPlayerStrc * pPlayerData2, uint32_t dwTradeStateForUnit);
 // Several exits go through GuardStack tails with the status (0, 1 or 3) in AL.
 eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, uint16_t nButtonId, uint32_t nGoldAmount);
+#if D2_WIFI_PLAY
+// Whether a trade was completed since the last call: both sides have their items and gold by then, and everybody is saved. Server thread.
+bool TakeTradeCompleted();
+#endif
 // Finalises a mutual player-to-player trade. Verifies pUnit is interacting with a player partner who is also interacting back with pUnit (mutual lock). If valid: sets dwTradeState=9 on pUnit, fires update event, calls RemoveTradeItemMaybe for both sides, frees both trade-copy inventories, sends trade-action 0xC (accept/complete) to the partner's client, and clears both interact infos.
 // @sourcefile .\PLAYER\PlrTrade.cpp
 void __fastcall PlrTradeAbortTrade(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit);

@@ -1081,6 +1081,10 @@ eD2ServerIncomingStatus __fastcall ReceiveMercEquipItem(::SGAMEDATA * pGame, str
 // @sourcefile .\PLAYER\PlrMsg.cpp
 eD2ServerIncomingStatus __fastcall ReceiveItemToBeltAuto(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2CCmdGridToBeltStrc * pPacket, uint32_t nSize);
 eD2ServerIncomingStatus __fastcall ReceiveWardenResponseReturnOk(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2CCmdWardenResponseStrc * pPacket, uint32_t nSize);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// What no client of the game can send, or nullptr. A sender of it is removed; anything else that is impossible is ignored.
+const char * FaultOf(const char * pBytes, uint32_t nSize);
+#endif
 // C->S PACKET DISPATCHER - PlrMsg.cpp
 // Dispatch table: NET_D2GS_SERVER_INCOMING at 0x006E0D18 (103 entries, 8 bytes each)
 // Entry: {fpHandler:4, bRequiresAlive:4}

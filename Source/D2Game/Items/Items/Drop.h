@@ -158,6 +158,10 @@ void __fastcall SpawnGoldPiles(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, u
 void __fastcall DropEarOnPvpDeath(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit);
 // Two explicit GuardStack tails: GuardStack((int)pClonedItem) on success, GuardStack(0) on failure. Returns the cloned item unit or NULL.
 struct D2UnitStrc * __fastcall DuplicateFromSerializedData(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2UnitStrc * pSourceItem, BOOL bCloneSockets);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Asked before an original is taken away for its copy.
+bool CanDuplicate(::SGAMEDATA * pGame, struct D2UnitStrc * pItem);
+#endif
 // TC iteration engine. 64-deep stack for nested TCs. NoDrop scales exponentially with party size (ratio^players). Classic: linear weight scan. Expansion: binary search on cumulative weights. Quality modifiers propagate through nesting (max of parent/child). Handles gold (0x01), quiver (0x02), nested TC (0x04) flags. Item generation via sCreateItemFromClassIdAndQuality.
 void __fastcall RollItemToDrop(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2UnitStrc * pAttacker, struct D2ParsedTreasureClassStrc * pTreasure, eD2ItemQuality eQuality, int32_t nVictimLevel, int32_t bIsItemFindDrop, struct D2UnitStrc * * pUnitTable, int * pUnitIndex, int32_t nItemsCountToGenerate);
 void __fastcall RollItemAndGetTreasureClass(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2UnitStrc * pAttacker, uint16_t nSelectedTC, eD2ItemQuality eQuality, int32_t nVictimLevel, BOOL bIsItemFindDrop, struct D2UnitStrc * * pUnitTable, int * pUnitIndex, int32_t nItemsCountToGenerate);

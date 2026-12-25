@@ -16,8 +16,10 @@
 #include "Source/D2Common/D2Common.h"
 #include "Source/D2Common/D2InventoryStrc.h"
 #include "Source/D2Common/D2Common.globals.h"
+#include "Source/D2Common/D2SkillStrc.h"
 #include "Source/D2Common/D2UnitStrc.h"
 #include "Source/D2Common/DataTbls/DataTbls.h"
+#include "Source/D2Common/DataTbls/ItemStats.h"
 #include "Source/D2Common/DataTbls/ItemTbls.h"
 #include "Source/D2Common/DataTbls/MonsterTbls.h"
 #include "Source/D2Common/Inventory/Inventory.h"
@@ -28,7 +30,11 @@
 #include "Source/D2Common/Units/Units.h"
 #include "Source/D2Game/D2Game.h"
 #include "Source/D2Game/D2UnknownItemRelatedStruct.h"
+#include "Source/D2Game/Game/Event.h"
 #include "Source/D2Game/Game/SCmd.h"
+#include "Source/D2Game/Items/ItemMode.h"
+#include "Source/D2Game/Items/Items/Drop.h"
+#include "Source/D2Game/Player/Player.h"
 #include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Unit/SUNITNPC.h"
 #include "Source/D2Game/Unit/SUnitInactive.h"
@@ -136,6 +142,7 @@ void MakeTables() {
         memcpy(&pItems->pItems[i].dwCode, kItems[i].aCode, 4);
         pItems->pItems[i].wType = (short)kItems[i].nType;
         pItems->pItems[i].dwCost = 80;
+        pItems->pItems[i].bInvWidth = pItems->pItems[i].bInvHeight = 1;
         pItems->pItems[i].bHasInv = i == kSword;
         Fog::Src::Excel::AddTxtLinkRecord(t.sTxtItemsLink, (uint32_t)pItems->pItems[i].dwCode);
     }
@@ -483,6 +490,88 @@ void SellScroll(int nClass) {
     Check(!LastPacket().empty(), "the player isn't told");
 }
 
+// The copy a trade, a mercenary or a corpse makes of an item with full sockets. From 326 on some properties are stored in pairs.
+void Copies() {
+    g_pGame->bExpansion = 1;
+    D2Game::GAME::Event::AllocTimerQueue(g_pGame);
+    ((uint32_t*)MonsterTbls::sgtDataTable.pTxtItemTypesUnknown)[ITEMTYPE_Rune * kTypes / 32 + ITEMTYPE_SocketFiller / 32] |= 1u << (ITEMTYPE_SocketFiller % 32);
+    ItemTbls::ItemsGetSize()->pItems[kSword].bGemSockets = 6;
+    ItemTbls::ItemsGetSize()->pItems[kSword].bInvWidth = 2;
+    ItemTbls::ItemsGetSize()->pItems[kSword].bInvHeight = 3;
+    auto& tType = MonsterTbls::sgtDataTable.pTxtItemTypes[kSwordType];
+    tType.maxsock1 = tType.maxsock25 = tType.maxsock40 = 6;
+    for (int nRunes : {0, 1, 6}) {
+        D2UnitStrc* pItem = MakeItem(kSword);
+        AddStats(pItem, 120);
+        Items::EditItemDataItemFlag(pItem, ITEMFLAG_SOCKETED, 1);
+        StatsEx::SetUnitStat(pItem, UNITSTAT_item_numsockets, 6, 0);
+        Inventory::CreatePlayerInventory(nullptr, pItem);
+        for (int i = 0; i < nRunes; i++) {
+            D2UnitStrc* pRune = MakeItem(kRune1);
+            AddStats(pRune, 120);
+            Inventory::PutItemInInventory(pItem->pInventory, pRune, 1);
+        }
+        const auto aWhole = Whole(pItem);
+        D2UnitStrc* pCopy = D2Game::ITEMS::Items::Drop::DuplicateFromSerializedData(g_pGame, pItem, nullptr, 1);
+        const std::string sWhat = "an item of " + std::to_string(aWhole.size()) + " bytes";
+        Check(pCopy, sWhat + " has no copy");
+        Check(pCopy && StatsEx::StatsGetCurrentStat(pCopy, 319, 0) == StatsEx::StatsGetCurrentStat(pItem, 319, 0), sWhat + ": other properties in the copy");
+        int nFound = 0;
+        for (D2UnitStrc* p = pCopy && pCopy->pInventory ? Inventory::GetFirstItem(pCopy->pInventory) : nullptr; p; p = Inventory::GetNextItem(p)) {
+            ++nFound;
+        }
+        Check(nFound == nRunes, sWhat + ": " + std::to_string(nFound) + " runes in the copy");
+    }
+}
+
+// Worn while the player is only a body: the item stays without an owner for its properties.
+void WornByABody() {
+    D2UnitStrc* pItem = MakeItem(kSword);
+    pItem->eAnimMode.eItemMode = eD2ItemAnimMode_ns::Equipment;
+    Inventory::GetItemAtBodyLoc(g_pPlayer->pInventory, pItem, BODYLOC_R_ARM);
+    g_pPlayer->pSkillsList = Zeroed<D2SkillListStrc>();
+    for (eD2UnitStat eStat : {UNITSTAT_strength, UNITSTAT_dexterity, UNITSTAT_level}) {
+        StatsEx::SetUnitStat(g_pPlayer, eStat, 50, 0);
+    }
+    D2Common::DATATBLS::ItemStats::SetState(g_pPlayer, STATE_playerbody, 1);
+    alarm(10);
+    D2Game::ITEMS::ItemMode::RecalcEquippedItemStates(g_pGame, g_pPlayer, 0);
+    Check(Inventory::GetItemByGridOffset(g_pPlayer->pInventory, BODYLOC_R_ARM) == pItem, "the item isn't worn");
+}
+
+void ReadScroll() {
+    auto& tTxt = ItemTbls::ItemsGetSize()->pItems[kScroll];
+    tTxt.dwPSpell = 1;  // identify
+    D2UnitStrc* pScroll = MakeItem(kScroll);
+    D2UnitStrc* pItem = MakeItem(kSword);
+    Items::SetMagicSuffix(pScroll, 31, 0);
+    Items::EditItemDataItemFlag(pScroll, ITEMFLAG_CURSOR, 1);
+    Items::EditItemDataItemFlag(pItem, ITEMFLAG_IDENTIFIED, 0);
+    for (D2UnitStrc* p : {pScroll, pItem}) {
+        g_pGame->pUnitList[3][p->nUnitGUID & 0x7f] = p;
+        p->eAnimMode.eItemMode = eD2ItemAnimMode_ns::Container;
+        Inventory::GetItemAtBodyLoc(g_pPlayer->pInventory, p, p == pItem ? BODYLOC_R_ARM : BODYLOC_L_ARM);
+    }
+    g_pPlayer->pSkillsList = Zeroed<D2SkillListStrc>();
+    BOOL bResult = 0;
+    D2Game::ITEMS::ItemMode::UseItemOnItem(g_pGame, g_pPlayer, (int)pItem->nUnitGUID, (int)pScroll->nUnitGUID, &bResult);
+    Check(Items::CheckItemFlag(pItem, ITEMFLAG_IDENTIFIED, 0, (char*)"test"), "the scroll wasn't read");
+}
+
+// An expansion item among the first items of a classic character.
+void FirstItems() {
+    g_pGame->bExpansion = 0;
+    ItemTbls::ItemsGetSize()->pItems[kSword].wVersion = 100;
+    for (uint8_t nBodyLoc : {0, 4}) {
+        D2CharItemStrc tItem{};
+        memcpy(&tItem.dwItemCode, "swo ", 4);
+        tItem.nBodyLoc = (decltype(tItem.nBodyLoc))nBodyLoc;
+        tItem.nItemCount = 1;
+        D2Game::PLAYER::Player::CreateStarterItems(g_pGame, g_pPlayer, nullptr, 0, &tItem);
+    }
+    Check(!Inventory::GetFirstItem(g_pPlayer->pInventory), "the item was made after all");
+}
+
 template <class Do>
 void Case(const char* szName, const Do& fnDo) {
     fflush(stdout);
@@ -528,6 +617,10 @@ int main() {
     Case("an item left on the ground is kept whole", [] { OnGround(); });
     Case("a scroll of no kind can be sold", [] { SellScroll(kScroll); });
     Case("a book of no kind can be sold", [] { SellScroll(kBook); });
+    Case("an item with full sockets can be copied", [] { Copies(); });
+    Case("an item worn by a body is looked at once", [] { WornByABody(); });
+    Case("a scroll of no kind can be read", [] { ReadScroll(); });
+    Case("a first item that can't be made is left out", [] { FirstItems(); });
     printf("%d failure(s)\n", g_nFailures);
     fflush(stdout);
     _exit(g_nFailures ? 1 : 0);  // the made-up tables are never freed
