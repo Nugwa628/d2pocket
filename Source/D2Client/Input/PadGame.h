@@ -190,8 +190,9 @@ void ResetAutoPickup();
 // Whether the loot filter hides pItem, an item on the ground, now: it then has no name and cannot be chosen by A, a tap or a click. Never
 // while all labels are shown (Pad::AreAllLabelsShown).
 bool IsItemHidden(D2UnitStrc* pItem);
-// The player puts an item on the ground: it is never hidden nor picked up by itself until the game ends.
-void NoteDropped(int nItemGUID);
+// The player puts an item on the ground: it is never hidden nor picked up by itself until the game ends. Call it before the drop is sent: what is in
+// a dropped cube is noted too.
+void NoteDropped(D2UnitStrc* pItem);
 bool WasDropped(int nItemGUID);
 // From StartGame.
 void ResetDropped();

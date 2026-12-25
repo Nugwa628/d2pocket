@@ -170,6 +170,15 @@ void TestAlwaysShown() {
         CheckKind(tWeapon, kLootNormal, false, false);
         CheckAlwaysShown(Quest(tWeapon));
     }
+    for (const int nQuality : {kQualityLow, kQualityNormal, kQualitySuperior}) {
+        for (const bool bWeapon : {true, false}) {
+            LootItem tRuneword = Gear(nQuality, bWeapon);
+            tRuneword.bSockets = true;
+            CheckKind(tRuneword, kLootSockets, true, true);
+            tRuneword.bRuneword = true;
+            CheckAlwaysShown(tRuneword);
+        }
+    }
     for (const LootItem& tItem : {Gear(kQualityLow), Gear(kQualityNormal, false), Small("hp1"), Small("key"), Gold(1)}) {
         CheckAlwaysShown(Quest(tItem));
         LootItem tDropped = tItem;

@@ -117,6 +117,7 @@ struct LootItem {
     bool bEthereal = false;
     bool bSacred = false;  // IsSacredName of the base name
     bool bQuest = false;    // the item table's quest field is not 0 (IsQuestItem), or the item type is Quest: Wirt's Leg is a plain weapon otherwise
+    bool bRuneword = false;  // finished
     bool bDropped = false;  // by the player
     uint32_t nGold = 0;
 };
@@ -179,7 +180,7 @@ inline constexpr LootCodeGrade kLootCodes[] = {
 constexpr LootGrade GradeLoot(const LootItem& tItem) {
     constexpr LootGrade kShown = {kLootNoKind, 0};
     const bool bPlain = tItem.nQuality >= 0 && tItem.nQuality <= kQualitySuperior;
-    if (tItem.bDropped || tItem.bQuest || tItem.bSacred ||
+    if (tItem.bDropped || tItem.bQuest || tItem.bRuneword || tItem.bSacred ||
         (!bPlain && tItem.nQuality != kQualityMagic && tItem.nQuality != kQualityRare)) {
         return kShown;
     }

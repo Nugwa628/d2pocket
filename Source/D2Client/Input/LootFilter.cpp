@@ -7,9 +7,11 @@
 
 #include "Source/D2Client/Input/LootRules.h"
 #include "Source/D2Client/Unit/CUnit.h"
+#include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Common/D2UnitStrc.h"
 #include "Source/D2Common/DataTbls/ItemTbls.h"
 #include "Source/D2Common/Dungeon/Dungeon.h"
+#include "Source/D2Common/Inventory/Inventory.h"
 #include "Source/D2Common/Items/Items.h"
 #include "Source/D2Common/Stats/StatsEx.h"
 #include "Source/D2Common/Units/Units.h"
@@ -73,6 +75,16 @@ bool IsDropped(int nItemGUID, D2UnitStrc* pItem) {
     return false;
 }
 
+void Note(int nItemGUID) {
+    for (DroppedItem& tItem : s_aDropped) {
+        if (tItem.nGUID == nItemGUID) {
+            tItem.tPlace = {};
+            return;
+        }
+    }
+    s_aDropped.push_back({nItemGUID, {}});
+}
+
 // False when the client does not know enough about the item to judge it.
 bool DescribeLoot(D2UnitStrc* pUnit, LootItem* pItem) {
     using namespace D2Common::ITEMS::Items;
@@ -86,6 +98,7 @@ bool DescribeLoot(D2UnitStrc* pUnit, LootItem* pItem) {
     pItem->bArmor = ITEMSIsA(pUnit, ITEMTYPE_AnyArmor) != 0;
     pItem->bSockets = CheckItemFlag(pUnit, ITEMFLAG_SOCKETED, __LINE__, (char*)"LootFilter.cpp") != 0;
     pItem->bEthereal = CheckItemFlag(pUnit, ITEMFLAG_ETHEREAL, __LINE__, (char*)"LootFilter.cpp") != 0;
+    pItem->bRuneword = CheckItemFlag(pUnit, ITEMFLAG_RUNEWORD, __LINE__, (char*)"LootFilter.cpp") != 0;
     pItem->bQuest = pRecord->bQuest != 0 || ITEMSIsA(pUnit, ITEMTYPE_Quest);
     if (ITEMSIsA(pUnit, ITEMTYPE_Gold)) {
         pItem->nGold = static_cast<uint32_t>(D2Common::Stats::StatsEx::GetUnitStat(pUnit, UNITSTAT_gold, 0));
@@ -122,14 +135,20 @@ bool IsItemHidden(D2UnitStrc* pItem) {
     return true;
 }
 
-void NoteDropped(int nItemGUID) {
-    for (DroppedItem& tItem : s_aDropped) {
-        if (tItem.nGUID == nItemGUID) {
-            tItem.tPlace = {};
-            return;
+void NoteDropped(D2UnitStrc* pItem) {
+    namespace Inventory = D2Common::INVENTORY::Inventory;
+    Note(static_cast<int>(UnitGetId(pItem)));
+    const D2ItemsTxt* pRecord = D2Common::DATATBLS::ItemTbls::ItemsGetLine(UnitGetClass(pItem));
+    const D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    if (!pRecord || static_cast<uint32_t>(pRecord->dwCode) != LootCode("box") || !pPlayer) {
+        return;
+    }
+    // The server empties a dropped cube into the bag, and onto the ground when that is full.
+    for (D2UnitStrc* pInside = Inventory::GetFirstItem(pPlayer->pInventory); pInside; pInside = Inventory::GetNextItem(pInside)) {
+        if (D2Common::ITEMS::Items::GetContainingInventoryPage(pInside) == INVPAGE_CUBE) {
+            Note(static_cast<int>(UnitGetId(pInside)));
         }
     }
-    s_aDropped.push_back({nItemGUID, {}});
 }
 
 bool WasDropped(int nItemGUID) {
