@@ -175,7 +175,7 @@ template <class A, class T> void Fields(A& a, T& t) {
         a.Text(t.sWho, 0, kMostCharacterName);
         a.Check((t.eWhat == Notice::Left || t.eWhat == Notice::LeftApp) != t.sWho.empty());
     } else if constexpr (std::is_same_v<M, Ended>) {
-        a.Enum(t.eWhy, Ended::ServerFault);
+        a.Enum(t.eWhy, Ended::CantLoad);
     } else if constexpr (std::is_same_v<M, Alive>) {
         a.N(t.nMine);
         a.N(t.nYours);

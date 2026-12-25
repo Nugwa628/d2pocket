@@ -45,6 +45,9 @@ uint64_t ScreenNumber();
 // One frame of the controller: directions, A, B and Menu. False: no box is open. The mouse, fingers, Escape and Android's Back come here by themselves.
 bool StepPad(const Win32Posix::Pad::Intent& tIntent, uint64_t nNowMs);
 
+// The last box when the host's game can't take the character.
+std::string CantLoadText(const std::string& sHost, const std::string& sMe);
+
 // ---- the report ----
 
 struct PhoneFacts {

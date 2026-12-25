@@ -104,10 +104,10 @@ void DontRemind(uint64_t nNote);
 
 // ---- host ----
 
-enum class Event { Asks, Joined, Left, HostAway, HostBack, Weak, Lost, Ended, Removed, Save, PinIsLonger, PinsUsedUp, HostIsFull };
+enum class Event { Asks, Joined, Left, HostAway, HostBack, Weak, Lost, Ended, Removed, Save, PinIsLonger, PinsUsedUp, HostIsFull, CantLoad };
 
 struct Seat {
-    enum State { Free, You, Asks, Joining, Playing, Weak, Away };
+    enum State { Free, You, Asks, Joining, Playing, Weak, Away, Leaving };  // Away: their app is; Leaving: out of the game, the last save isn't there yet
     int nSeat = 0;
     State eState = Free;
     std::string sName;
@@ -165,6 +165,7 @@ public:
     bool IsFull();  // nothing can be saved, so no trade; often the host's disk
     World Wanted();
     void HasStopped();  // after Stop and End
+    void CantLoad(int nSeat);  // why this player is going to be removed: the game can't take the character
     void Fault(int nSeat, const char* szRule);  // this player is removed
 
 private:

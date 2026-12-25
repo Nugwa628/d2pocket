@@ -30,6 +30,7 @@ constexpr seconds kUploadTime{60};
 constexpr seconds kReadyTime{15};  // the guest's phone writes its note
 constexpr seconds kCloseTime{2};
 constexpr seconds kServerStops{10};
+constexpr size_t kMostThrownAway = 16 * kMostQueued;  // far more than can be on its way when the server lets a guest go
 constexpr minutes kCollectTime{2};  // the player reads a question
 constexpr milliseconds kLookForSaves{20}, kLookForKept{100};
 constexpr seconds kLookForKeptFor{3};
@@ -614,7 +615,7 @@ void HostHalf::ReadLine(const CallerPtr& p) {
             p->tLine.SetHeard(tNow);
             return;
         }
-        if (p->tPace.IsTooMuch()) {
+        if (p->tPace.IsTooMuch() || p->nThrownAway > kMostThrownAway) {
             return End(p, Wire::Ended::TooMany);
         }
         if (p->tPace.NextAt() > tNow) {
@@ -916,8 +917,12 @@ bool HostHalf::OnPlay(const CallerPtr& p) {
             if (a.empty()) {
                 return false;
             }
+            if (t.bGone) {
+                p->nThrownAway += Wire::kFrameHead + a.size();
+                return true;
+            }
             p->tPace.Count(a[0], Now());
-            if (t.bLeaving || t.bGone) {
+            if (t.bLeaving) {
                 return true;
             }
             const Phase eBefore = t.pFromClient->Now();
@@ -1173,7 +1178,7 @@ void HostHalf::ReadServer(int nSeat) {
         if (!t.pFromServer->Why() && !t.pFromServer->Take(a, (size_t)n, fnPass)) {
             fprintf(stderr, "Win32Posix: the server's message is refused: %s\n", t.pFromServer->Why());
             if (t.pCaller) {
-                End(CallerPtr(t.pCaller), Wire::Ended::ServerFault);
+                End(CallerPtr(t.pCaller), t.Reason(Wire::Ended::ServerFault));
             } else {
                 BeginLeave(nSeat);
             }
@@ -1199,8 +1204,11 @@ void HostHalf::OnServerEnded(int nSeat) {
         return;
     }
     Answered(&t);
+    if (t.pCaller) {
+        t.pCaller->tPace = {};  // their word for the last save may wait behind what the brake holds up
+    }
     if (t.pCaller && !bExpected) {
-        t.pCaller->tLine.Send(Wire::Ended{Wire::Ended::ServerFault});
+        t.pCaller->tLine.Send(Wire::Ended{t.Reason(Wire::Ended::ServerFault)});
     }
     Tell(Event::Left, nSeat);
     if (!m_bEnding) {
@@ -1728,7 +1736,8 @@ Seat HostHalf::SeatOf(int nSeat) {
     tSeat.nClass = (uint8_t)t.tOwner.nClass;
     tSeat.nLevel = t.nLevel;
     const bool bPlays = t.eState == Slot::Plays && t.pFromClient->Now() >= Phase::Playing;
-    tSeat.eState = nSeat == 0 ? Seat::You : t.eState == Slot::Asks ? Seat::Asks : t.bAway || t.eState == Slot::Delivers ? Seat::Away
+    const bool bLeaves = t.eState == Slot::Delivers || t.bLeaving || (bPlays && t.pFromClient->Now() == Phase::Leaving);
+    tSeat.eState = nSeat == 0 ? Seat::You : t.eState == Slot::Asks ? Seat::Asks : bLeaves ? Seat::Leaving : t.bAway ? Seat::Away
                    : !bPlays ? Seat::Joining : t.bWeak ? Seat::Weak : Seat::Playing;
     tSeat.nSecondsLeft = t.eState == Slot::Asks ? SecondsUntil(t.pCaller->tEnd, Now()) : 0;
     tSeat.nAsk = t.eState == Slot::Asks ? t.nOrder : 0;
@@ -1851,14 +1860,38 @@ void HostHalf::HasStopped() {
         m_tNews.notify_all();
     });
 }
+void HostHalf::CantLoad(int nSeat) {
+    Post([this, nSeat] {
+        if (nSeat > 0 && nSeat < kMostPlayers) {
+            m_aSlots[nSeat].bCantLoad = true;
+        }
+    });
+}
+
 void HostHalf::Fault(int nSeat, const char* szRule) {
     fprintf(stderr, "Win32Posix: a player is removed: %s\n", szRule);
-    Post([this, nSeat] {
+    if (nSeat < 0 || nSeat >= kMostPlayers) {
+        return;
+    }
+    uint32_t nOrder;
+    {
+        const std::lock_guard<std::mutex> tLock(m_t);
+        const Slot& t = m_aSlots[nSeat];
+        const bool bNew = std::any_of(m_aArrivals.begin(), m_aArrivals.end(), [nSeat](const Arrival& a) { return a.nSeat == nSeat; });
+        if (bNew || (t.eState != Slot::Plays && t.eState != Slot::Delivers)) {
+            return;  // the server can't mean whoever has the seat now
+        }
+        nOrder = t.nOrder;
+    }
+    Post([this, nSeat, nOrder] {
+        if (m_aSlots[nSeat].nOrder != nOrder) {
+            return;
+        }
         if (nSeat == 0 && m_aSlots[0].eState == Slot::Plays) {
             m_aSlots[0].tClient.Close();
             BeginLeave(0);
-        } else if (nSeat > 0 && nSeat < kMostPlayers && m_aSlots[nSeat].pCaller) {
-            End(CallerPtr(m_aSlots[nSeat].pCaller), Wire::Ended::BadMessage);
+        } else if (nSeat > 0 && m_aSlots[nSeat].pCaller) {
+            End(CallerPtr(m_aSlots[nSeat].pCaller), m_aSlots[nSeat].Reason(Wire::Ended::BadMessage));
         }
     });
 }

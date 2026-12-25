@@ -414,8 +414,10 @@ void Refused() {
         const Bytes aBefore = ReadAll(a[size_t(i) + 1]->CharacterFile());
         a[0]->OnServer(Spoil, i);
         CHECK(!a[size_t(i) + 1]->Join(*a[0], true));
-        CHECK(Soon([&] { return a[size_t(i) + 1]->Look().bEnded; }));
-        printf("    kind %d: refused with %d\n", i, a[size_t(i) + 1]->Last().nRefused);
+        CHECK(Soon([&] { return a[size_t(i) + 1]->Look().bEnded && a[size_t(i) + 1]->Last().nEvent >= 0; }));
+        printf("    kind %d: refused with %d, event %d\n", i, a[size_t(i) + 1]->Last().nRefused, a[size_t(i) + 1]->Last().nEvent);
+        CHECK(a[size_t(i) + 1]->Last().nEvent == int(Wifi::Event::CantLoad));
+        CHECK(Soon([&] { return a[size_t(i) + 1]->Collect(*a[0]) == 0; }));  // nothing to fetch
         CHECK(Soon([&] { return a[0]->OnServer(Players) == 2; }));
         CHECK(ReadAll(a[size_t(i) + 1]->CharacterFile()) == aBefore);
     }

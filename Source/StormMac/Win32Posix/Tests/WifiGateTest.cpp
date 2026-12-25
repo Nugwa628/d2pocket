@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <new>
 
+#include "mbedtls/ssl.h"
 #include "Source/StormMac/Win32Posix/Tests/WifiGateBed.h"
 
 static void* Give(size_t n) {
@@ -38,10 +39,33 @@ static void CountToMoment() {
     if (g_nToMoment > 0 && std::this_thread::get_id() != g_tTest && --g_nToMoment == 0)
         g_fnMoment();
 }
+
+// The n-th step of the library's handshake from now, or its n-th request for memory, fails on the host's side.
+enum class Breaks { Nothing, Step, Memory };
+static std::atomic<Breaks> g_eBreaks{Breaks::Nothing};
+static std::atomic<int> g_nToBreak{0};
+static thread_local bool t_bHostShakes = false;
+static bool BreaksNow(Breaks e) { return t_bHostShakes && g_eBreaks == e && g_nToBreak > 0 && --g_nToBreak == 0; }
+extern "C" void* __real_calloc(size_t, size_t);
+extern "C" void* __wrap_calloc(size_t n, size_t nSize) { return BreaksNow(Breaks::Memory) ? nullptr : __real_calloc(n, nSize); }
+extern "C" int __real_mbedtls_ssl_handshake_step(mbedtls_ssl_context*);
+extern "C" int __wrap_mbedtls_ssl_handshake_step(mbedtls_ssl_context* p) { return BreaksNow(Breaks::Step) ? MBEDTLS_ERR_SSL_INTERNAL_ERROR : __real_mbedtls_ssl_handshake_step(p); }
+using ChannelPtr = std::unique_ptr<Tls::Channel>;
+ChannelPtr RealForHost(Tls::HostSide, Tls::Io&, Tls::Limits) __asm__("__real__ZN10Win32Posix4Wifi3Tls7Channel7ForHostENS1_8HostSideERNS1_2IoENS1_6LimitsE");
+ChannelPtr ForHost(Tls::HostSide, Tls::Io&, Tls::Limits) __asm__("__wrap__ZN10Win32Posix4Wifi3Tls7Channel7ForHostENS1_8HostSideERNS1_2IoENS1_6LimitsE");
+ChannelPtr ForHost(Tls::HostSide tSide, Tls::Io& tIo, Tls::Limits tLimits) {
+    t_bHostShakes = std::this_thread::get_id() != g_tTest;
+    ChannelPtr p = RealForHost(std::move(tSide), tIo, tLimits);
+    t_bHostShakes = false;
+    return p;
+}
+
 extern "C" Tls::Channel::Step __real__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(Tls::Channel*);
 extern "C" Tls::Channel::Step __wrap__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(Tls::Channel* p) {
     CountToMoment();
+    t_bHostShakes = std::this_thread::get_id() != g_tTest;
     const Tls::Channel::Step e = __real__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(p);
+    t_bHostShakes = false;
     if (e == Tls::Channel::Step::Done) {
         g_bHostDone = g_bHostDone || std::this_thread::get_id() != g_tTest;
         CountToMoment();
@@ -1209,6 +1233,79 @@ void TestEndMeanwhile() {
     }
 }
 
+// A handshake that breaks on the host's side concerns that connection alone: two guests play on, and the saves under way arrive.
+// The library overlooks a failed request for memory while it checks the last message; the right PIN gets in then, a wrong one never.
+void BreakEach(Breaks eBreaks) {
+    Hosting tHost;
+    tHost.Start();
+    tHost.pServer->m_bEcho = true;
+    Phone tMaira("Maira"), tAnna("Anna");
+    CHECK(tMaira.Join(tHost) && tAnna.Join(tHost));
+    With([] { g.nWriteMs = 60; });
+    uint32_t nValue = 1000;
+    int nWorst = 0;
+    for (const char* szWay : {"with the PIN", "with a wrong PIN", "again"}) {
+        const bool bAgain = szWay[0] == 'a', bWrong = !bAgain && szWay[5] == 'a';
+        Secret tEntry;
+        if (bAgain) {
+            Phone tCleo("Cleo");
+            Relay tWay(tHost.Show().nPort);
+            CHECK(tCleo.Join(tHost, tWay.Port()));
+            tEntry = *tCleo.p->EntrySecret();
+            tWay.m_bCutNow = true;
+            CHECK(Soon([&] { return tHost.Got(Event::Lost) && tHost.Seated() == 3; }));
+            tHost.aEvents.clear();
+        }
+        int nBroken = 0, nWhileSaving = 0, nAllTheSame = 0;
+        for (int n = 1 + int(g_nPart);; n += int(g_nParts)) {
+            const std::string sOld = tHost.Show().sPin;
+            tHost.p->NewPin();  // broken ones count as tries
+            CHECK(Soon([&] { return tHost.Show().sPin != sOld; }));
+            tHost.Jump(seconds(3));
+            tMaira.p->ClockChanged(), tAnna.p->ClockChanged();
+            nValue++;
+            CHECK(tMaira.tClient.Walk(nValue) && tAnna.tClient.Walk(nValue));
+            CHECK(Soon([&] { return tMaira.tClient.Heard(std::to_string(nValue)) && tAnna.tClient.Heard(std::to_string(nValue)); }));
+            const int nMairas = tMaira.p->AskSave(), nAnnas = tAnna.p->AskSave();
+            {
+                Stranger t(tHost.Show().nPort);
+                g_nToBreak = n;
+                g_eBreaks = eBreaks;
+                const bool bIn = bAgain ? t.In(Wire::Case::Again, {Tls::Entry::Again, "", tEntry}) : t.InWithPin(bWrong ? Wrong(tHost.Show().sPin) : tHost.Show().sPin);
+                if (bIn)
+                    t.Say(Stranger::Hello("Cleo"));
+                const Verdict e = bIn ? t.Answer() : Verdict::Silent;
+                g_eBreaks = Breaks::Nothing;
+                if (g_nToBreak != 0) {
+                    CHECK(n > 1 && e == (bWrong ? Verdict::Silent : Verdict::Welcome));
+                    break;
+                }
+                CHECK(e == Verdict::Silent || (e == Verdict::Welcome && !bWrong && eBreaks == Breaks::Memory));
+                nAllTheSame += e == Verdict::Welcome;
+            }
+            nBroken++;
+            nWhileSaving += FileValue("Maira") != nValue || FileValue("Anna") != nValue;
+            const Time tAsked = BootNow();
+            CHECK(tMaira.tClient.Walk(++nValue) && Soon([&] { return tMaira.tClient.Heard(std::to_string(nValue)); }));
+            nWorst = std::max(nWorst, int(std::chrono::duration_cast<milliseconds>(BootNow() - tAsked).count()));
+            CHECK(tMaira.p->WaitSave(nMairas, 8000) == SaveState::Written && tAnna.p->WaitSave(nAnnas, 8000) == SaveState::Written);
+            CHECK(FileValue("Maira") >= nValue - 1 && FileValue("Anna") == nValue - 1);
+            CHECK(tHost.StateOf("Maira") == Seat::Playing && tHost.StateOf("Anna") == Seat::Playing && Soon([&] { return tHost.StateOf("Cleo") == Seat::Free; }));
+            if (g_nFailures)
+                return void(printf("  broken at %d\n", n));
+        }
+        printf("  %s: broken at %d places, %d while a save was under way, in all the same %d times\n", szWay, nBroken, nWhileSaving, nAllTheSame);
+        CHECK(nBroken > 2 && nWhileSaving > 0);
+        CHECK(Soon([&] { return tHost.Seated() == 3; }));
+    }
+    printf("  a guest's slowest answer: %d ms, while their own phone writes for 60\n", nWorst);
+    CHECK(!tHost.Got(Event::Lost) && !tHost.Got(Event::Weak) && !tMaira.Got(Event::Lost) && !tAnna.Got(Event::Lost));
+    With([] { g.nWriteMs = 0; });
+    CHECK(tMaira.Leave(7001) == SaveState::Written && FileValue("Maira") == 7001 && tAnna.Leave(7002) == SaveState::Written && FileValue("Anna") == 7002);
+}
+void TestBrokenStep() { BreakEach(Breaks::Step); }
+void TestBrokenMemory() { BreakEach(Breaks::Memory); }
+
 // Each connection that goes away while its character is checked keeps its seat until the check is over.
 void TestChecks() {
     Hosting tHost;
@@ -2241,7 +2338,7 @@ void TestAfter() {
         usleep(60000);
     }
     const auto fnThere = [&](const Seat& t, const char* sz) {
-        return t.sName == sz && t.nClass == 3 && t.nLevel == 30 && (t.eState == Seat::Playing || t.eState == Seat::Weak || t.eState == Seat::Away);
+        return t.sName == sz && t.nClass == 3 && t.nLevel == 30 && (t.eState == Seat::Playing || t.eState == Seat::Weak || t.eState == Seat::Leaving);
     };
     const auto fnNames = [&] {
         const std::vector<Seat> a = tHost.p->Seats();
@@ -2441,7 +2538,7 @@ void TestSaving() {
     // One that leaves and never says that its save is written: fifteen seconds, then the seat is free.
     CHECK(tMaira.Join(tHost) && tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
     With([] { g.nWriteMs = 1500; });
-    CHECK(tMaira.tClient.Walk(45) && tMaira.tClient.Leave() && Soon([&] { return tHost.StateOf("Maira") == Seat::Away; }));
+    CHECK(tHost.Got(Event::Joined) && (tHost.aEvents.clear(), true) && tMaira.tClient.Walk(45) && tMaira.tClient.Leave() && Soon([&] { return tHost.Got(Event::Left); }));
     tHost.Jump(seconds(14));
     usleep(50000);
     CHECK(tHost.Seated() == 2);
@@ -2601,6 +2698,225 @@ void TestFaults() {
     CHECK(tMaira.Join(tHost));
     tHost.pServer->m_nKickSeat = 1;
     CHECK(Soon([&] { return tMaira.Got(Event::Lost) && tHost.Seated() == 1; }) && !tMaira.Got(Event::Ended));
+}
+
+// The host's game can't take a character: the guest hears that, and nothing is left of it on either phone.
+void TestCantLoad() {
+    Hosting tHost;
+    tHost.Start();
+    Phone tMaira("Maira", 33);
+    for (const int nMs : {0, 50, -1, 51}) {
+        tHost.pServer->m_bSaysSo = nMs == 51;
+        tHost.pServer->m_bWordFirst = nMs < 0;
+        tHost.pServer->m_nRefuseSeat = 1;
+        tHost.pServer->m_nRefusedMs = std::max(nMs, 0);
+        CHECK(tMaira.Try(tHost.Show().nPort, Entry::Pin, tHost.Show().sPin) == Verdict::Welcome && Notes() == 1);
+        tMaira.tClient.Open(tMaira.p->TakeClientSocket());
+        CHECK(tMaira.tClient.Logon("Maira", false) && tMaira.tClient.Enter());
+        CHECK(Soon([&] { return tMaira.Got(Event::CantLoad) && tMaira.tClient.HasEnded() && tHost.Seated() == 1; }));
+        CHECK(Soon([&] { return tMaira.p->IsOver() && Notes() == 0; }));
+        CHECK(!tMaira.Got(Event::Lost) && !tMaira.Got(Event::Ended));
+        CHECK(FileValue("Maira") == 33);
+        CHECK(KeptSaves() == 0);
+    }
+    CHECK(tMaira.Join(tHost) && tMaira.Leave(34) == SaveState::Written && FileValue("Maira") == 34);
+}
+// What another host may say: the same after a save isn't believed, and a reason this version doesn't know is a lost connection.
+void TestStrangeEnds() {
+    Socket tListen(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0));
+    CHECK(BindTo(tListen.Get(), kHere) && listen(tListen.Get(), 8) == 0);
+    sockaddr_in tAt{};
+    socklen_t nAt = sizeof tAt;
+    CHECK(getsockname(tListen.Get(), reinterpret_cast<sockaddr*>(&tAt), &nAt) == 0);
+    for (const bool bUnknown : {false, true}) {
+        Phone tMaira("Maira");
+        tMaira.Begin(ntohs(tAt.sin_port), Entry::HostAsks);
+        Stranger t(tListen);
+        t.AsHost();
+        CHECK(tMaira.Result() == Verdict::Welcome);
+        tMaira.tClient.Open(tMaira.p->TakeClientSocket());
+        if (bUnknown) {
+            Bytes a;
+            CHECK(Wire::Write(Wire::Ended{Wire::Ended::CantLoad}, &a));
+            a.back()++;
+            CHECK(t.p->Channel().Write(a.data(), a.size()) == int(a.size()));
+        } else {
+            t.SayBundle(Character("Maira", 20), 1);
+            Wire::Written tWritten;
+            CHECK(t.Get(Wire::Kind::Written, &tWritten));
+            t.Say(Wire::Ended{Wire::Ended::CantLoad});
+        }
+        CHECK(Soon([&] { return tMaira.Got(Event::Lost) && tMaira.tClient.HasEnded(); }) && !tMaira.Got(Event::CantLoad));
+        t.p.reset();
+        CHECK(Soon([&] { return tMaira.p->IsOver(); }) && Notes() == 1 && FileValue("Maira") == (bUnknown ? 5u : 20u));
+        With([] { g.aNotes.clear(); });
+    }
+}
+
+// A guest who never stops sending: engine messages without a pause, and their word for every save behind them.
+struct Flooder : Stranger {
+    using Stranger::Stranger;
+    Bytes aSends;  // one message of the engine, else Away and Back
+    bool bConfirms = true;
+    uint32_t nNumber = 0, nLeft = 0;
+    int nEnds = 0;
+    Wire::Ended::Why eWhy = Wire::Ended::Leaves;
+
+    void In(Hosting& tHost) {
+        const int nIn = tHost.pServer->m_nIn;
+        Wire::SeatGiven tSeat;
+        CHECK(InWithPin(tHost.Show().sPin));
+        Say(Hello("Rogue"));
+        CHECK(Answer() == Verdict::Welcome && Upload(Character("Rogue"), &tSeat));
+        Say(Wire::Ready{});
+        p->SetStage(Wire::Stage::Play);
+        Bytes aLogon(37);
+        aLogon[0] = 0x68, aLogon[5] = 1, aLogon[7] = 3, aLogon[8] = 14;
+        memcpy(&aLogon[0x15], "Rogue", 5);
+        for (const Bytes& a : {aLogon, Bytes{0x6B}})
+            CHECK(p->SendEngine(Wire::Side::Guest, a.data(), a.size()));
+        CHECK(Soon([&] { return Step(), tHost.StateOf("Rogue") == Seat::Playing && tHost.pServer->m_nIn > nIn; }));
+    }
+    // False: the connection is over.
+    bool Step() {
+        for (int i = 0; i < 1000 && p->Waiting() < 0x10000; i++) {
+            if (!aSends.empty())
+                p->SendEngine(Wire::Side::Guest, aSends.data(), aSends.size());
+            else if (bAway)
+                p->Send(Wire::Away{}), p->Send(Wire::Back{});
+        }
+        const bool bOpen = p->Flush();
+        size_t nBudget = 0x10000;
+        Line::Got e;
+        while ((e = p->Next(&nBudget, BootNow())) == Line::Got::Frame) {
+            const Bytes& a = p->Content();
+            Wire::BundleHead tHead;
+            Wire::Ended tEnded;
+            if (p->Is() == Wire::Kind::Bundle && Wire::Read(a.data(), a.size(), &tHead)) {
+                nNumber = tHead.nNumber;
+                nLeft = tHead.nPacked;
+            } else if (p->Is() == Wire::Kind::Piece && (nLeft -= uint32_t(a.size())) == 0 && bConfirms) {
+                p->Send(Wire::Written{nNumber});
+            } else if (p->Is() == Wire::Kind::Ended && Wire::Read(a.data(), a.size(), &tEnded)) {
+                eWhy = tEnded.eWhy;
+                nEnds++;
+            }
+        }
+        return bOpen && e != Line::Got::Over;
+    }
+    bool bAway = false;
+};
+const Bytes kPing(13, 0x6D);
+
+// What the host reads about a player: "away" only if their app said so, not when they left or were lost.
+void TestSeatStates() {
+    Hosting tHost;
+    tHost.Start();
+    const auto fnGoes = [&](const std::string& sName, Seat::State eBefore) {
+        std::vector<Seat::State> a;
+        CHECK(Soon([&] {
+            const Seat::State e = tHost.StateOf(sName);
+            if (a.empty() || a.back() != e)
+                a.push_back(e);
+            tHost.pServer->m_bStuck = a.back() == eBefore;  // else the seat could be free before anybody looks
+            return e == Seat::Free;
+        }));
+        CHECK((a == std::vector<Seat::State>{eBefore, Seat::Leaving, Seat::Free}) || (a == std::vector<Seat::State>{Seat::Leaving, Seat::Free}));
+    };
+    for (const bool bLost : {false, true}) {
+        Phone tMaira("Maira");
+        Relay tWay(tHost.Show().nPort);
+        CHECK(tMaira.Join(tHost, tWay.Port()));
+        With([] { g.nWriteMs = 200; });
+        tHost.pServer->Stick();
+        if (bLost)
+            tWay.m_bCutNow = true;
+        else
+            CHECK(tMaira.tClient.Leave());
+        fnGoes("Maira", Seat::Playing);
+        With([] { g.nWriteMs = 0; });
+    }
+    for (const bool bLost : {false, true}) {
+        Flooder t(tHost.Show().nPort);
+        t.In(tHost);
+        t.Say(Wire::Away{});
+        CHECK(Soon([&] { return tHost.StateOf("Rogue") == Seat::Away; }));
+        t.Say(Wire::Back{});
+        CHECK(Soon([&] { return tHost.StateOf("Rogue") == Seat::Playing; }));
+        t.Say(Wire::Away{});
+        CHECK(Soon([&] { return tHost.StateOf("Rogue") == Seat::Away; }));
+        tHost.pServer->Stick();
+        if (bLost)
+            t.p.reset();
+        else
+            t.Say(Wire::Ended{Wire::Ended::Leaves});
+        fnGoes("Rogue", Seat::Away);
+    }
+}
+
+// The end of the game doesn't wait for one.
+void TestFloodEnd() {
+    Hosting tHost;
+    tHost.Start();
+    Phone tMaira("Maira");
+    CHECK(tMaira.Join(tHost));
+    Flooder t(tHost.Show().nPort);
+    t.In(tHost);
+    t.aSends = kPing;
+    for (const Time tEnd = BootNow() + milliseconds(3500); BootNow() < tEnd;)
+        CHECK(t.Step());  // from now on the brake holds for seconds
+    CHECK(tHost.StateOf("Rogue") == Seat::Playing && tMaira.tClient.Walk(77) && Soon([&] { return t.Step(), tHost.pServer->ValueOf("Maira") == 77; }));
+    const Time tStart = BootNow();
+    tHost.p->Close(Event::Ended);
+    int nSaved = 0, nAll = 0;
+    CHECK(Soon([&] { return t.Step(), tHost.p->IsClosing(&nSaved, &nAll) || nAll > 0; }) && Soon([&] { return t.Step(), !tHost.p->IsClosing(&nSaved, &nAll); }, 20000));
+    const int nMs = int(std::chrono::duration_cast<milliseconds>(BootNow() - tStart).count());
+    printf("  the end took %d ms, %d of %d saved\n", nMs, nSaved, nAll);
+    CHECK(nMs < 2000 && nSaved == 2 && nAll == 2 && FileValue("Maira") == 77 && KeptSaves() == 0);
+}
+
+// One the server has let go, while the others play: whatever they send, it is over soon, and nobody notices.
+void TestFloodGone() {
+    Hosting tHost;
+    tHost.Start();
+    tHost.pServer->m_bEcho = true;
+    Phone tMaira("Maira");
+    CHECK(tMaira.Join(tHost));
+    uint32_t n = 1000;
+    for (const bool bOwn : {false, true}) {
+        Flooder t(tHost.Show().nPort);
+        t.In(tHost);
+        t.bConfirms = false;
+        CHECK(t.p->SendEngine(Wire::Side::Guest, Bytes{0x69}.data(), 1) && Soon([&] { return t.Step(), tHost.Got(Event::Left); }));
+        tHost.aEvents.clear();
+        t.aSends = bOwn ? Bytes{} : kPing;
+        t.bAway = bOwn;
+        const Time tStart = BootNow();
+        std::atomic<bool> bOver{false};
+        std::thread tSender([&] {
+            while (t.Step()) {
+                pollfd tPoll{t.p->Get(), POLLIN | POLLOUT, 0};
+                poll(&tPoll, 1, 20);
+            }
+            bOver = true;
+        });
+        int nWorst = 0, nMs = 0;
+        timespec tBefore, tAfter;
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &tBefore);
+        while (!bOver && nMs < 20000) {
+            const Time tAsked = BootNow();
+            CHECK(tMaira.tClient.Walk(++n) && Soon([&] { return tMaira.tClient.Heard(std::to_string(n)); }));
+            nWorst = std::max(nWorst, int(std::chrono::duration_cast<milliseconds>(BootNow() - tAsked).count()));
+            nMs = int(std::chrono::duration_cast<milliseconds>(BootNow() - tStart).count());
+            usleep(20000);
+        }
+        clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &tAfter);
+        tSender.join();
+        printf("  %s: over after %d ms, %d ms of processor time, the others' slowest answer %d ms\n", bOwn ? "the gate's own" : "the engine's", nMs, int((tAfter.tv_sec - tBefore.tv_sec) * 1000 + (tAfter.tv_nsec - tBefore.tv_nsec) / 1000000), nWorst);
+        CHECK(t.eWhy == Wire::Ended::TooMany && nMs < (bOwn ? 13000 : 5000) && nWorst < 1000);
+        CHECK(Soon([&] { return tHost.Seated() == 2; }) && tHost.StateOf("Maira") == Seat::Playing && KeptSaves() == 1);
+        With([] { g.aKept.clear(); });
+    }
 }
 
 // One that doesn't read: the others go on, and after ten seconds with a megabyte waiting it is over.
@@ -2899,6 +3215,101 @@ void TestFound() {
         CHECK(tMaira.Result() == Verdict::Welcome);
     }
 }
+
+// What of this network the phone would take a connection or a packet on, as the kernel says it: "tcp 41140".
+std::vector<std::string> OpenPorts() {
+    std::vector<std::string> a;
+    for (const char* szKind : {"tcp", "tcp6", "udp", "udp6"}) {
+        FILE* const p = fopen((std::string("/proc/net/") + szKind).c_str(), "r");
+        CHECK(p != nullptr);
+        char aLine[512];
+        unsigned nPort, nState;
+        while (p && fgets(aLine, sizeof aLine, p))
+            if (sscanf(aLine, " %*d: %*[0-9A-Fa-f]:%x %*[0-9A-Fa-f]:%*x %x", &nPort, &nState) == 2 && (szKind[0] == 'u' || nState == 0x0A))
+                a.push_back(szKind + (" " + std::to_string(nPort)));
+        if (p)
+            fclose(p);
+    }
+    std::sort(a.begin(), a.end());
+    return a;
+}
+bool AreOpen(const std::vector<std::string>& aWanted) {
+    const bool bRight = Soon([&] { return OpenPorts() == aWanted; }, 3000);
+    if (!bRight)
+        for (const std::string& s : OpenPorts())
+            printf("  open: %s\n", s.c_str());
+    return bRight;
+}
+
+// The phone listens while it hosts, only on the game's port and the search's, and never else.
+void TestNothingOpen() {
+    constexpr uint32_t kHost = 0x0A2A0001;
+    CHECK(AddAddress(1, kHost) && AddAddress(2, kHost + 1));
+    With([] { g.aInterfaces = {{"lo", kHost, 0xFFFFFF00, false, 0}}; });
+    g.nFixedAddress = kHost + 1;
+    const std::string sPort = std::to_string(kPort);
+    const std::vector<std::string> aGame = {"tcp " + sPort, "udp " + sPort};
+    CHECK(AreOpen({}));
+    const auto fnFails = [&](const char* szCharacter, Verdict eWanted, const std::vector<std::string>& aOthers) {
+        HostHalf t(OurGame(), true, szCharacter, false, TestNow);
+        Verdict e{};
+        std::string sWhy;
+        CHECK(Soon([&] { return t.Opened(&e, &sWhy); }) && e == eWanted && AreOpen(aOthers));
+    };
+    fnFails("Nobody", Verdict::BadSave, {});
+    With([] { g.aFiles["Bram"] = Character("Bram", 1); });
+    {
+        std::vector<Socket> aTaken;
+        std::vector<std::string> aOthers;
+        for (int i = 0; i < 20; i++) {
+            aTaken.emplace_back(socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0));
+            sockaddr_in t{};
+            t.sin_family = AF_INET;
+            t.sin_addr.s_addr = htonl(INADDR_ANY);
+            t.sin_port = htons(uint16_t(kPort + i));
+            CHECK(bind(aTaken.back().Get(), reinterpret_cast<const sockaddr*>(&t), sizeof t) == 0 && listen(aTaken.back().Get(), 1) == 0);
+            aOthers.push_back("tcp " + std::to_string(kPort + i));
+        }
+        fnFails("Bram", Verdict::Failed, aOthers);
+    }
+    CHECK(AreOpen({}));
+    for (int nRound = 0; nRound < 2; nRound++) {
+        Phone tMaira("Maira");
+        {
+            Hosting tHost;
+            CHECK(AreOpen(aGame));
+            tHost.Start();
+            {
+                Finder tFinder;
+                tFinder.Start();
+                CHECK(Soon([&] { return tFinder.List().size() == 1; }));
+                const std::vector<std::string> aBoth = OpenPorts();  // the search has a port of its own for the answers
+                CHECK(aBoth.size() == 3 && aBoth[0] == aGame[0] && aBoth[1].compare(0, 4, "udp ") == 0 && aBoth[2].compare(0, 4, "udp ") == 0);
+                tFinder.Stop();
+                CHECK(AreOpen(aGame));
+            }
+            GuestHalf::Wish tWish = tMaira.Wish(kPort);
+            tWish.tGame.nAddress = kHost;
+            tWish.sPin = tHost.Show().sPin;
+            tWish.sCharacter = "Maira";
+            tMaira.p = std::make_shared<GuestHalf>(std::move(tWish), TestNow);
+            CHECK(tMaira.Result() == Verdict::Welcome && tMaira.Enter() && AreOpen(aGame));
+            With([] { g.nWriteMs = 500; });
+            tHost.p->Close(Event::Ended);
+            CHECK(AreOpen({}) && !tHost.p->IsOver());  // the last saves are still on their way
+            With([] { g.nWriteMs = 0; });
+            CHECK(Soon([&] { return tHost.p->IsOver(); }) && AreOpen({}));
+        }
+        tMaira.p->Leave();
+        CHECK(Soon([&] { return tMaira.p->IsOver(); }) && AreOpen({}));
+    }
+    // A guest's search with nobody there.
+    Finder tFinder;
+    tFinder.Start();
+    CHECK(Soon([&] { return OpenPorts().size() == 1; }) && OpenPorts()[0].compare(0, 4, "udp ") == 0 && OpenPorts()[0] != aGame[1]);
+    tFinder.Stop();
+    CHECK(AreOpen({}));
+}
 #endif
 
 #if D2_WIFI_KILL_POINTS
@@ -2956,15 +3367,15 @@ int main(int nArgs, char** aszArgs) {
         void (*fnTest)();
     } kAll[] = {{"ready", TestReady}, {"play", TestPlay}, {"one", TestOne}, {"asks", TestAsks}, {"verdicts", TestVerdicts}, {"pin", TestPin}, {"rules", TestRules}, {"joins", TestPauseJoin}, {"other", TestOtherHost}, {"once", TestOnce}, {"network", TestNetwork}, {"ports", TestPorts}, {"there", TestAgainThere},
 #if D2_WIFI_GATE_FINDS
-                {"found", TestFound},
+                {"found", TestFound}, {"nothingopen", TestNothingOpen},
 #endif
 #if D2_WIFI_KILL_POINTS
                 {"points", TestPoints},
 #endif
                  {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile}, {"endmeanwhile", TestEndMeanwhile},
-                {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"unconfirmed", TestUnconfirmed}, {"waits", TestWaits}, {"checks", TestChecks}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
+                {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"unconfirmed", TestUnconfirmed}, {"waits", TestWaits}, {"checks", TestChecks}, {"brokenstep", TestBrokenStep}, {"brokenmemory", TestBrokenMemory}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
                  {"forged", TestForged}, {"players", TestManyPlayers}, {"doors", TestManyDoors}, {"pause", TestPause}, {"edges", TestPauseEdges}, {"end", TestEnd}, {"after", TestAfter}, {"order", TestOrder},
-                {"silence", TestSilence}, {"saving", TestSaving}, {"largeafter", TestLargeAfter}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cut", TestCut},
+                {"silence", TestSilence}, {"seatstates", TestSeatStates}, {"saving", TestSaving}, {"largeafter", TestLargeAfter}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cantload", TestCantLoad}, {"strangeends", TestStrangeEnds}, {"floodend", TestFloodEnd}, {"floodgone", TestFloodGone}, {"cut", TestCut},
                 {"flood", TestFlood}, {"delay", TestDelay}};
     setvbuf(stdout, nullptr, _IOLBF, 0);
     Fog::Src::D2Net::SentPacketLogClear();  // builds the game's tables

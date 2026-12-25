@@ -570,8 +570,16 @@ public:
         m_tThread.join();
     }
     std::atomic<bool> m_bEcho{false}, m_bQuit{false}, m_bOver{false}, m_bEnded{false}, m_bStuck{false}, m_bDeaf{false};  // deaf: it saves, but reads nothing
-    std::atomic<int> m_nPlayers{0}, m_nIn{0}, m_nStops{0}, m_nCommits{0}, m_nLeft{0}, m_nTooLargeSeat{-1}, m_nKickSeat{-1}, m_nNoMemoryAt{0};
+    std::atomic<int> m_nPlayers{0}, m_nIn{0}, m_nStops{0}, m_nCommits{0}, m_nLeft{0}, m_nTooLargeSeat{-1}, m_nKickSeat{-1}, m_nRefuseSeat{-1}, m_nNoMemoryAt{0};
     std::atomic<bool> m_bAskedForMemory{false};
+    std::atomic<int> m_nRefusedMs{0}, m_nStuckTurns{0};
+    // Returns once the turn that was under way is over.
+    void Stick() {
+        const int nBefore = m_nStuckTurns;
+        m_bStuck = true;
+        CHECK(Soon([&] { return m_nStuckTurns > nBefore; }));
+    }
+    std::atomic<bool> m_bWordFirst{false}, m_bSaysSo{false};
     std::atomic<int> m_nFlood{0};  // chat lines for everybody at once
     static inline std::function<void(Bytes*, uint32_t)> m_fnPlay = [](Bytes* pa, uint32_t n) { SetNumber(pa, kValueAt, n); };
     int SocketOf(const std::string& sName) {
@@ -615,6 +623,21 @@ private:
         t_nNoMemoryAt = 0;
         m_nCommits += nNumber != 0;
     }
+    // As the server does it when the game can't load a character; the gate may see the refusal, the closed socket or the word first.
+    void Refuse(std::vector<Player>::iterator it) {
+        const int nSeat = m_nRefuseSeat.exchange(-1);
+        m_tHost.CantLoad(nSeat);
+        if (m_bSaysSo)
+            Say(&*it, Frame({0xB4, 1, 0, 0, 0}));
+        if (m_bWordFirst) {
+            m_tHost.Fault(nSeat, "test");
+            usleep(50000);
+        }
+        m_a.erase(it);
+        usleep(useconds_t(m_nRefusedMs * 1000));
+        if (!m_bWordFirst)
+            m_tHost.Fault(nSeat, "test");
+    }
     // False: this player leaves.
     bool Read(Player* pt) {
         uint8_t a[4096];
@@ -652,8 +675,10 @@ private:
         World eBefore = World::Runs;
         while (!m_bQuit) {
             usleep(2000);
-            if (m_bStuck)
+            if (m_bStuck) {
+                m_nStuckTurns++;
                 continue;
+            }
             const World eNow = m_tHost.Wanted();
             const Guard tLock(m_t);
             for (Arrival t = m_tHost.TakeArrival(); t.nSocket >= 0; t = m_tHost.TakeArrival()) {
@@ -662,6 +687,8 @@ private:
                 Say(&m_a.back(), {0xAF, 1});
             }
             if (eNow != World::Stop || eBefore != World::Stop) {
+                if (const auto it = std::find_if(m_a.begin(), m_a.end(), [this](Player& p) { return p.nSeat == m_nRefuseSeat && Read(&p) && p.bIn; }); it != m_a.end())
+                    Refuse(it);
                 std::vector<int> aLeave;
                 for (Player& p : m_a)
                     if ((!m_bDeaf && !Read(&p)) || m_nKickSeat == p.nSeat)

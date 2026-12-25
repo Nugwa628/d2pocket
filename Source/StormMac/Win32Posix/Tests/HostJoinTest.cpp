@@ -860,6 +860,7 @@ namespace Win32Posix::Wifi {
 struct Host::Impl {};
 Host::Host() = default;
 Host::~Host() = default;
+void Host::CantLoad(int) {}
 void Host::Fault(int nSeat, const char* szRule) { g_aFaults.push_back({nSeat, szRule}); }
 Host& TheHost() {
     static Host t;

@@ -102,7 +102,7 @@ constexpr Name<Verdict> kVerdicts[] = {N(Welcome), N(WrongPin), N(WaitAMinute), 
 #undef N
 #define N(e) {#e, Event::e}
 constexpr Name<Event> kEvents[] = {N(Asks), N(Joined), N(Left), N(HostAway), N(HostBack), N(Weak), N(Lost), N(Ended), N(Removed), N(Save),
-    N(PinIsLonger), N(PinsUsedUp), N(HostIsFull)};
+    N(PinIsLonger), N(PinsUsedUp), N(HostIsFull), N(CantLoad)};
 #undef N
 #define N(e) {#e, SaveState::e}
 constexpr Name<SaveState> kSaveStates[] = {N(None), N(Building), N(OnHost), N(Sent), N(Written), N(HostIsFull), N(NoSpace), N(WriteFailed),
@@ -112,7 +112,7 @@ constexpr Name<SaveState> kSaveStates[] = {N(None), N(Building), N(OnHost), N(Se
 constexpr Name<Loss::What> kLosses[] = {N(Nothing), N(Items), N(OnStacks), N(Stacks)};
 #undef N
 #define N(e) {#e, Seat::e}
-constexpr Name<Seat::State> kSeatStates[] = {N(Free), N(You), N(Asks), N(Joining), N(Playing), N(Weak), N(Away)};
+constexpr Name<Seat::State> kSeatStates[] = {N(Free), N(You), N(Asks), N(Joining), N(Playing), N(Weak), N(Away), N(Leaving)};
 #undef N
 #define N(e) {#e, Collected::e}
 constexpr Name<Collected::What> kWhats[] = {N(Nothing), N(Delivered), N(AskStash), N(AskCharacter), N(NotNow), N(Dropped), N(Unknown),
@@ -885,6 +885,7 @@ World Host::Wanted() {
     return s->eWorld;
 }
 void Host::HasStopped() { Say("Host::HasStopped"); }
+void Host::CantLoad(int nSeat) { Say("Host::CantLoad seat=%d", nSeat); }
 void Host::Fault(int nSeat, const char* szRule) { Say("Host::Fault seat=%d %s", nSeat, szRule); }
 
 struct Guest::Impl {};

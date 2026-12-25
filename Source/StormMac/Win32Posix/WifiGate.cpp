@@ -299,6 +299,11 @@ void Host::HasStopped() {
         p->HasStopped();
     }
 }
+void Host::CantLoad(int nSeat) {
+    if (const auto p = m_p->Half()) {
+        p->CantLoad(nSeat);
+    }
+}
 void Host::Fault(int nSeat, const char* szRule) {
     if (const auto p = m_p->Half()) {
         p->Fault(nSeat, szRule);

@@ -131,6 +131,7 @@ struct Reply {
     bool bEnded;                           // the server has closed the client's connection
     int nServerMs;                         // Do::End: until the server had stopped; the guests' last saves come after it
     char szWhy[200];
+    int nEvent;  // the last one of the guest's gate, -1 without one
 };
 
 inline void Anchor() {}
@@ -154,7 +155,7 @@ struct Inside {
     int nSocket = -1;
     Wifi::ServerStream tStream;
     int anSeen[0xB5] = {};
-    int nRefused = -1;
+    int nRefused = -1, nEvent = -1;
     bool bEnded = false, bDeaf = false;
     // the server
     std::thread tServer;
@@ -194,7 +195,7 @@ enum Upto : int { kLoaded, kWelcome, kLogon };  // how far a guest comes before 
 inline bool LogOn(const std::string& sName, uint8_t nClass, bool bHost, Upto eUpto = kLoaded) {
     in.tStream = {};
     memset(in.anSeen, 0, sizeof in.anSeen);
-    in.nRefused = -1;
+    in.nRefused = in.nEvent = -1;
     in.bEnded = false;
     in.nSocket = Wifi::TakeClientSocket();
     const auto fnSeen = [](int n) { return Soon([n] { return Pump(), in.anSeen[n] > 0 || in.bEnded; }) && in.anSeen[n] > 0; };
@@ -333,7 +334,7 @@ inline void Answer(const Order& o, Reply* pr, const std::string& sName, uint8_t 
     }
     case Do::Look:
         for (Wifi::Event e; Wifi::TheGuest().Next(&e, &sWhy);)
-            fprintf(stderr, "    the guest's gate: event %d %s\n", int(e), sWhy.c_str());
+            fprintf(stderr, "    the guest's gate: event %d %s\n", in.nEvent = int(e), sWhy.c_str());
         in.bDeaf = o.t.a[0] != 0;
         Pump();
         break;
@@ -355,6 +356,7 @@ inline void Answer(const Order& o, Reply* pr, const std::string& sName, uint8_t 
     pr->nVerdict = int(eVerdict);
     snprintf(pr->szWhy, sizeof pr->szWhy, "%s", sWhy.c_str());
     pr->nRefused = in.nRefused;
+    pr->nEvent = in.nEvent;
     pr->bEnded = in.bEnded;
     memcpy(pr->anSeen, in.anSeen, sizeof pr->anSeen);
 }

@@ -307,12 +307,12 @@ void TestMessages() {
     }
     CHECK(Writes(Notice{Notice::Left, std::string(15, 'x')}) && !Writes(Notice{Notice::Left, std::string(16, 'x')}) && !Writes(Notice{(Notice::What)5, ""}));
 
-    for (int n = 0; n <= Ended::ServerFault; n++) {
+    for (int n = 0; n <= Ended::CantLoad; n++) {
         a = ONE(Ended, Ended{(Ended::Why)n});
         Ended tBack;
         CHECK(Read(a.data(), a.size(), &tBack) && tBack.eWhy == n);
     }
-    CHECK(!Reads<Ended>(a, 0, Ended::ServerFault + 1) && !Writes(Ended{(Ended::Why)(Ended::ServerFault + 1)}));
+    CHECK(!Reads<Ended>(a, 0, Ended::CantLoad + 1) && !Writes(Ended{(Ended::Why)(Ended::CantLoad + 1)}));
 
     a = ONE(Alive, (Alive{1, 2, 3, true}));
     Alive tAlive;

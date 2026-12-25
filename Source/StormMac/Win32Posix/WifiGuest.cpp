@@ -416,9 +416,10 @@ bool GuestHalf::OnFrame() {
             Refused(t.eWhy == Wire::Ended::Removed ? Verdict::Removed : Verdict::Closed);
             return true;
         }
-        m_bPlayed &= t.eWhy != Wire::Ended::ServerFault || m_bAnyEngine;
+        const bool bCantLoad = t.eWhy == Wire::Ended::CantLoad && m_nComing == 0;  // with a save they were in the game
+        m_bPlayed &= !bCantLoad && (t.eWhy != Wire::Ended::ServerFault || m_bAnyEngine);
         const bool bEnded = t.eWhy == Wire::Ended::HostEnded || t.eWhy == Wire::Ended::HostStayedAway || t.eWhy == Wire::Ended::Leaves;
-        Over(bEnded ? Event::Ended : t.eWhy == Wire::Ended::Removed ? Event::Removed : Event::Lost);
+        Over(bEnded ? Event::Ended : bCantLoad ? Event::CantLoad : t.eWhy == Wire::Ended::Removed ? Event::Removed : Event::Lost);
         return true;
     }
     switch (m_eAt) {

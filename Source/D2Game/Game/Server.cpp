@@ -3199,6 +3199,7 @@ void __fastcall SrvJoinAct(int32_t nClientId) {
 #if D2_WIFI_PLAY
           const int nSeat = Clients::SeatOf(nClientId);
           if (D2Net::Game::Server::QServerIsWifi()) {
+            Win32Posix::Wifi::TheHost().CantLoad(nSeat);  // first: the gate ends the connection at the refusal
             ServerCmd::SendConnectionRefused(nClientId, pDrlgActNull);
             Clients::CleanUpClient(pGame, nClientId, 0);
             Server::Unlock(pGame);
@@ -3746,6 +3747,7 @@ static bool sWifiGiveCharacter(int32_t nClientId) {
     std::vector<uint8_t> aCharacter;
     aCharacter.swap(tSeat.tBundle.aCharacter);
     if (!Clients::SetSaveData(nClientId, aCharacter.data(), (uint32_t)aCharacter.size())) {
+      Win32Posix::Wifi::TheHost().CantLoad(nSeat);
       Clients::Fault(nClientId, "came without a character");
       return false;
     }

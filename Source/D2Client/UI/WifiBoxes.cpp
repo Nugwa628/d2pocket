@@ -96,6 +96,8 @@ std::string Count(int n, const char* szOne, const char* szMany) { return std::to
 
 }  // namespace
 
+std::string CantLoadText(const std::string& sHost, const std::string& sMe) { return sHost + "'s phone could not load " + sMe + ". " + sMe + " is unchanged."; }
+
 std::string ReportText(const Wifi::Facts& t, const PhoneFacts& tPhone) {
     std::string sOthers;
     for (const std::string& s : t.aAppVersions) {
@@ -161,7 +163,7 @@ struct Box {
 enum Font { kFontSmall = 1, kFontTitle = 2, kFontPin = 3, kFontText = 5, kFontButton = 9 };
 enum Color { kWhite = 0, kRed = 1, kGrey = 5, kBlack = 6, kTan = 7, kGold = 9 };
 
-enum class Final { None, Lost, Ended, NotBack, Removed, Closed };
+enum class Final { None, Lost, Ended, NotBack, Removed, Closed, CantLoad };
 
 enum Shown { kShownNone, kShownStrip, kShownPanel, kShownRemove, kShownAskLeave, kShownAway, kShownFinal, kShownLeaving, kShownClosing };
 
@@ -337,6 +339,10 @@ Box FinalBox() {
         }
         break;
     }
+    case Final::CantLoad:
+        t.sTitle = "The game has ended";
+        t.aText = {{CantLoadText(s.sHost, s.sMe), kWhite}};
+        break;
     case Final::Removed:
         t.sTitle = "You have left the game";
         t.aText = {{s.sHost + " has removed " + s.sMe + " from the game.", kWhite}, {SaveLine(), kWhite}};
@@ -413,6 +419,7 @@ std::string SeatNote(const Seat& t) {
     case Seat::Joining: return "Joining ...";
     case Seat::Weak: return "Weak Wi-Fi";
     case Seat::Away: return "Away";
+    case Seat::Leaving: return "Leaving";
     case Seat::Free: return "";
     case Seat::Playing: break;
     }
@@ -962,6 +969,7 @@ void ReadGuest() {
         case Event::Weak: Say("The connection is weak ...", true); break;
         case Event::Lost: eFinal = Final::Lost; break;
         case Event::Removed: eFinal = Final::Removed; break;
+        case Event::CantLoad: eFinal = Final::CantLoad; break;
         case Event::Ended: eFinal = s.bAway ? Final::NotBack : Final::Ended; break;
         default: break;
         }

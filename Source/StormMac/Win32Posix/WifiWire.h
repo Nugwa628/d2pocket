@@ -127,7 +127,7 @@ struct Notice {
     std::string sWho;  // for Left and LeftApp; else ""
 };
 struct Ended {
-    enum Why : uint8_t { Leaves, HostEnded, HostStayedAway, Removed, BadMessage, TooSlow, TooMany, BadSave, CantWriteNote, ServerFault };
+    enum Why : uint8_t { Leaves, HostEnded, HostStayedAway, Removed, BadMessage, TooSlow, TooMany, BadSave, CantWriteNote, ServerFault, CantLoad };
     Why eWhy = Leaves;
 };
 struct Alive {

@@ -54,6 +54,7 @@ public:
     bool IsFull() { return m_tSaves.IsFull(); }
     World Wanted();
     void HasStopped();
+    void CantLoad(int nSeat);
     void Fault(int nSeat, const char* szRule);
 
 private:
@@ -77,6 +78,7 @@ private:
         Secret tEntry, tCollect;
         int nSeat = -1;
         Pace tPace;
+        size_t nThrownAway = 0;  // sent to a server that has let them go
         // Alive
         Time tNextAlive{}, tTheirs{};
         uint32_t nTheirs = 0;
@@ -108,6 +110,8 @@ private:
         bool bServerEnded = false, bGone = false;
         bool bWeak = false, bAway = false, bSaidEnd = false;
         bool bChecks = false;  // a worker looks at the character: the seat stays taken
+        bool bCantLoad = false;  // the server says so, and removes them
+        Wire::Ended::Why Reason(Wire::Ended::Why eElse) const { return bCantLoad ? Wire::Ended::CantLoad : eElse; }
         bool bMissed = false;  // the last frame with this player wasn't taken
         uint32_t nLast = 0;      // of the last frame this player was in
         uint32_t nTooLarge = 0;  // the last one this player was told about

@@ -5,6 +5,7 @@
 
 #include "Source/D2Client/UI/WifiBoxes.h"
 
+using D2Client::UI::WifiBoxes::CantLoadText;
 using D2Client::UI::WifiBoxes::PhoneFacts;
 using D2Client::UI::WifiBoxes::ReportText;
 using Win32Posix::Wifi::Facts;
@@ -70,6 +71,8 @@ int main() {
          "Delay: 0 ms in the middle, 0 ms at worst\n"
          "Lost connections: 0 (0 came back, 0 did not)\n"
          "Saves: 0 confirmed, 0 failed\n");
+
+    Same("can't load", CantLoadText("Bram", "Maira"), "Bram's phone could not load Maira. Maira is unchanged.");
 
     // The versions come from the other phones, so they are the way in for anything else.
     for (const char* sz : {"Maira", "192.0.2.24", "198.51.100.7:41140", "2001:db8::1", "4072", "407", "1234.5.6", "0.4567", "MyHomeWifi", "0.4.0 Bram", "0.4.0-Bram", "0.4.0\nBram", "0.4.0-test4072", "", "0.4."}) {
