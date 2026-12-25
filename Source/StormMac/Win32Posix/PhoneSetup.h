@@ -139,6 +139,7 @@ struct Character {
     int nLevel = 0;
     bool bHardcore = false;
     int64_t nModifiedMs = 0;
+    int64_t nSize = 0;     // of the .d2s
 };
 struct SaveFile {
     std::string sType;     // "d2s", "key", "map", "ma0" to "ma3"
@@ -160,6 +161,8 @@ struct SaveLimits {
 //   App=<kBackupApp, or the id of the app that made it>
 //   Game=<name for the player>
 //   PatchSha=<64 small hex digits; empty for Diablo II>
+//   Id=<the mod's id on that phone; empty for Diablo II>
+//   StashSoftcore=<none|file>, StashHardcore=<none|file>            whether there was a shared stash; not for a single character
 //   Characters=<number of .d2s files in the zip>
 //   File=<name in the zip> <size> <CRC-32, 8 small hex digits>      for each other entry
 // A reader skips lines that it does not know.
@@ -167,6 +170,7 @@ struct BackupLabel {
     std::string sApp;
     std::string sGame;
     std::string sPatchSha;
+    std::string sId;
 };
 constexpr const char* kBackupLabelFile = "d2pocket.txt";
 constexpr const char* kBackupApp = "com.d2pocket.app";
@@ -177,15 +181,19 @@ enum class ImportResult { Saved, SavedAndKept, Exists, BadSave, NoSpace, Failed 
 bool IsCharacterName(const std::string& sName);
 // The characters that the game with these limits can open; one it can't is left out.
 std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLimits& tLimits = SaveLimits());
-// All the characters' files as one zip, also of those that ListCharacters leaves out. False when they can't be read or
-// come to more than nMaxBytes. ptLabel: goes in as kBackupLabelFile and counts too; without one the zip has no label.
-bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel = nullptr);
+// All the characters' files as one zip, also of those that ListCharacters leaves out, and the shared stashes as they are, also
+// damaged ones. False when they can't be read or come to more than nMaxBytes. ptLabel: goes in as kBackupLabelFile and counts
+// too; without one the zip has no label. sOnly: this character alone, without a stash. The caller has the folder open
+// (OpenSaves in PhoneSetupInternal.h) and whole; for a single character it need not be whole.
+bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel = nullptr,
+                const std::string& sOnly = "");
 // Puts a character in the save folder. One that is there already is left alone unless bReplace; then all its
 // files go to a new folder under sBackupDir first. BadSave for one that goes beyond the limits. With a mod's folders its
-// own limits have to be given: the default is Diablo II's.
+// own limits and its id have to be given: the defaults are Diablo II's. Finishes first what was cut off (OpenSaves); while
+// that can't be done for its kind, it is NoSpace or Failed.
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
                              const std::vector<SaveFile>& aFiles, bool bReplace,
-                             const SaveLimits& tLimits = SaveLimits());
+                             const SaveLimits& tLimits = SaveLimits(), const std::string& sGame = "");
 
 // ---- a restore under way (PhoneSetupSaves.cpp) ----
 

@@ -591,11 +591,11 @@ bool LimitsOf(const ModPlace& tPlace, const std::string& sId, SaveLimits* ptLimi
 
 BackupLabel LabelOf(const ModPlace& tPlace, const std::string& sId) {
     if (sId.empty()) {
-        return {kBackupApp, "Diablo II", ""};
+        return {kBackupApp, "Diablo II", "", ""};
     }
     ModIni tIni;
     ReadModIni(tPlace, sId, &tIni);
-    return {kBackupApp, NameOf(tPlace, sId), tIni.sPatchSha};
+    return {kBackupApp, NameOf(tPlace, sId), tIni.sPatchSha, sId};
 }
 
 OriginalsHere LookAtOriginals(const std::string& sDataDir) {
@@ -1611,7 +1611,7 @@ ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, cons
             }
         }
     }
-    const ImportResult eResult = ImportCharacter(sSaveDir, GameBackupDir(tPlace, sId), sName, aFiles, bReplace, tLimits);
+    const ImportResult eResult = ImportCharacter(sSaveDir, GameBackupDir(tPlace, sId), sName, aFiles, bReplace, tLimits, sId);
     if (eResult != ImportResult::Saved && eResult != ImportResult::SavedAndKept && bKnown &&
         ReadCharacter(sSaveDir, sName, &aAfter) && aAfter == aBefore) {
         for (const MovedCharacter& t : aMoved) {
@@ -1619,6 +1619,35 @@ ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, cons
                 (void)MarkOpened(tPlace, sId, t.sName, t.nCrc);  // where that fails it only has to be opened again
             }
         }
+    }
+    return eResult;
+}
+
+RestoreResult RestoreIntoGame(const ModPlace& tPlace, const RequestedGame& tGame, const OpenSaves& tSaves, const Backup& tBackup) {
+    std::vector<MovedCharacter> aOpened;
+    const auto Undo = [&] {
+        for (const MovedCharacter& t : aOpened) {
+            (void)MarkOpened(tPlace, tGame.sId, t.sName, t.nCrc);  // where that fails it only has to be opened again
+        }
+    };
+    if (!tGame.sId.empty()) {
+        for (const MovedCharacter& t : ReadMoved(tPlace, tGame.sId)) {
+            const auto it = std::find_if(tBackup.aFiles.begin(), tBackup.aFiles.end(),
+                                         [&](const auto& tFile) { return SameText(tFile.first, t.sName + ".d2s"); });
+            if (!t.bOpened || it == tBackup.aFiles.end()) {
+                continue;
+            }
+            aOpened.push_back(t);
+            if (!ForgetOpened(tPlace, tGame.sId, t.sName, Crc32(0, it->second.data(), it->second.size()))) {
+                const int nError = errno;
+                Undo();
+                return nError == ENOSPC || nError == EDQUOT ? RestoreResult::NoSpace : RestoreResult::Failed;
+            }
+        }
+    }
+    const RestoreResult eResult = RestoreBackup(tSaves, tGame.sBackupDir, tBackup);
+    if (eResult == RestoreResult::NoSpace || eResult == RestoreResult::Failed) {
+        Undo();
     }
     return eResult;
 }

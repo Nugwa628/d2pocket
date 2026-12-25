@@ -69,12 +69,13 @@ std::string ReadFile(const std::string& sPath) {
     return sData;
 }
 
+// Without the lock of StashFile.h, which stays in a Save folder.
 std::vector<std::string> Names(const std::string& sDir) {
     std::vector<std::string> as;
     if (DIR* p = opendir(sDir.c_str())) {
         while (struct dirent* pEntry = readdir(p)) {
             std::string s = pEntry->d_name;
-            if (s != "." && s != "..") {
+            if (s != "." && s != ".." && s != "SharedStash.lock") {
                 as.push_back(s);
             }
         }
@@ -100,6 +101,7 @@ void RemoveTree(const std::string& sPath) {
         for (const std::string& s : Names(sPath)) {
             RemoveTree(sPath + "/" + s);
         }
+        unlink((sPath + "/SharedStash.lock").c_str());
         rmdir(sPath.c_str());
     } else {
         unlink(sPath.c_str());
@@ -616,15 +618,15 @@ void TestBackup() {
     CHECK(!MakeBackup(g_sSaves, (int64_t)sZip.size() - 1, &sSame) && sSame.empty());
 
     // The label comes last, and has every file with its size and CRC-32. The damaged character counts.
-    const BackupLabel tLabel = {kBackupApp, "Méd ian", std::string(64, 'a')};
+    const BackupLabel tLabel = {kBackupApp, "Méd ian", std::string(64, 'a'), "median"};
     CHECK(MakeBackup(g_sSaves, 1 << 20, &sZip, &tLabel));
     Files aLabelled = Unzip(sZip);
     const std::string sText = aLabelled[kBackupLabelFile];
     CHECK_FOR(sText.find("App=com.d2pocket.app\nGame=Méd ian\nPatchSha=" + std::string(64, 'a') +
-                         "\nCharacters=2\nFile=Ab.D2S 7 ") == 0, sText);
+                         "\nId=median\nStashSoftcore=none\nStashHardcore=none\nCharacters=2\nFile=Ab.D2S 7 ") == 0, sText);
     CHECK_FOR(sText.find("\nFile=Hero.key 9 cbf43926\n") != std::string::npos, sText);
     CHECK_FOR(sText.find("\nFile=Hero.ma0 0 00000000\n") != std::string::npos, sText);
-    CHECK_FOR(std::count(sText.begin(), sText.end(), '\n') == 4 + (long)aIn.size() && sText.back() == '\n', sText);
+    CHECK_FOR(std::count(sText.begin(), sText.end(), '\n') == 7 + (long)aIn.size() && sText.back() == '\n', sText);
     CHECK(sZip.rfind(kBackupLabelFile) + strlen(kBackupLabelFile) + 22 == sZip.size());
     aLabelled.erase(kBackupLabelFile);
     CHECK(aLabelled == aIn);

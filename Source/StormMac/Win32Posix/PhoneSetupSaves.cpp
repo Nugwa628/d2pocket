@@ -7,8 +7,7 @@
 #if !defined(_WIN32)
 
 #include "Source/D2Headers/D2SaveSize.h"
-#include "Source/StormMac/Win32Posix/PhoneSetup.h"
-#include "Source/StormMac/Win32Posix/StashFile.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -28,6 +27,8 @@ namespace PhoneSetup {
 // For the test: asked before each change on the disk; an errno other than 0 makes that change fail.
 int (*g_pfnSaveFault)() = nullptr;
 
+const char* const kStashFiles[2] = {"SharedStash-Softcore.d2pstash", "SharedStash-Hardcore.d2pstash"};
+
 namespace {
 
 // The files the game keeps for a character. The .d2s is the last, and is put in place last.
@@ -45,11 +46,15 @@ constexpr size_t kMapSize = 0x18;
 const char* const kNewSuffix = ".d2pnew";
 const char* const kOldSuffix = ".d2pold";
 
+// The label's lines for the shared stashes.
+const char* const kStashKeys[] = {"StashSoftcore", "StashHardcore"};
+
 const char* const kClasses[] = {"Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin"};
 constexpr uint32_t kClassCount = 7;
 
 bool IsLetter(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'); }
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
+bool SameText(const std::string& a, const std::string& b) { return strcasecmp(a.c_str(), b.c_str()) == 0; }
 
 uint32_t U8(const std::string& s, size_t n) { return (uint8_t)s[n]; }
 uint32_t U16(const std::string& s, size_t n) { return U8(s, n) | U8(s, n + 1) << 8; }
@@ -201,6 +206,24 @@ bool MapIsSafe(const std::string& sData, const SaveLimits& tLimits) {
     return true;
 }
 
+// The files of one character by type; null: it has none of that type.
+using ByType = std::array<const std::string*, kTypeCount>;
+
+bool CharacterIsSafe(const std::string& sName, const ByType& apFiles, const SaveLimits& tLimits, SaveHeader* ptHeader) {
+    int64_t nTotal = 0;
+    for (int i = 0; i < kTypeCount; i++) {
+        if (!apFiles[i]) {
+            continue;
+        }
+        const std::string& s = *apFiles[i];
+        nTotal += (int64_t)s.size();
+        if (!(i == kKey ? KeysAreSafe(s) : i == kMap ? MapListIsSafe(s) : i == kD2s || MapIsSafe(s, tLimits))) {
+            return false;
+        }
+    }
+    return nTotal <= kMaxCharacterBody && apFiles[kD2s] && ReadSaveHeader(*apFiles[kD2s], sName, tLimits, ptHeader);
+}
+
 // ---- files ----
 
 class Fd {
@@ -301,7 +324,11 @@ int OpenRegular(int nDir, const std::string& sFile, struct stat* ptStat) {
 
 bool ReadRegular(int nDir, const std::string& sFile, int64_t nMax, std::string* psData, struct stat* ptStat) {
     Fd tFile(OpenRegular(nDir, sFile, ptStat));
-    if (!tFile.Ok() || ptStat->st_size > nMax) {
+    if (!tFile.Ok()) {
+        return false;
+    }
+    if (ptStat->st_size > nMax) {
+        errno = EFBIG;
         return false;
     }
     psData->resize((size_t)ptStat->st_size);
@@ -312,6 +339,7 @@ bool ReadRegular(int nDir, const std::string& sFile, int64_t nMax, std::string* 
             continue;
         }
         if (n <= 0) {
+            errno = n == 0 ? EIO : errno;
             return false;
         }
         nDone += (size_t)n;
@@ -475,16 +503,7 @@ bool CopyToBackup(int nSaves, const std::string& sBackupDir, const std::string& 
 
 // ---- zip ----
 
-uint32_t Crc32(const std::string& sData) {
-    uint32_t nCrc = 0xFFFFFFFF;
-    for (char c : sData) {
-        nCrc ^= (uint8_t)c;
-        for (int i = 0; i < 8; i++) {
-            nCrc = nCrc >> 1 ^ (nCrc & 1 ? 0xEDB88320 : 0);
-        }
-    }
-    return ~nCrc;
-}
+uint32_t CrcOf(const std::string& sData) { return Crc32(0, sData.data(), sData.size()); }
 
 void Put(std::string* psOut, uint32_t n, int nBytes) {
     for (int i = 0; i < nBytes; i++) {
@@ -540,12 +559,14 @@ std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLim
         tCharacter.nLevel = tHeader.nLevel;
         tCharacter.bHardcore = tHeader.bHardcore;
         tCharacter.nModifiedMs = (int64_t)tStat.st_mtime * 1000;
+        tCharacter.nSize = (int64_t)tStat.st_size;
         aCharacters.push_back(tCharacter);
     }
     return aCharacters;
 }
 
-bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel) {
+bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel,
+                const std::string& sOnly) {
     psZip->clear();
     std::vector<Entry> aEntries;
     Fd tDir(OpenFolder(sSaveDir));
@@ -567,7 +588,7 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
     const auto Add = [&](const std::string& sFile, const std::string& sData, time_t nTime) {
         nTotal += 30 + 46 + 2 * (int64_t)sFile.size() + (int64_t)sData.size();
         nCount++;
-        const uint32_t nCrc = Crc32(sData);
+        const uint32_t nCrc = CrcOf(sData);
         char szLine[32];
         snprintf(szLine, sizeof(szLine), " %u %08x\n", (unsigned)sData.size(), nCrc);
         sFiles += "File=" + sFile + szLine;
@@ -601,7 +622,7 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
         if (fstatat(tDir.Get(), tEntry.sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) != 0) {
             return false;
         }
-        if (!S_ISREG(tStat.st_mode)) {
+        if (!S_ISREG(tStat.st_mode) || (!sOnly.empty() && !SameText(tEntry.sName, sOnly))) {
             continue;
         }
         std::string sData;
@@ -612,9 +633,27 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
         Add(tEntry.sFile, sData, tStat.st_mtime);
         nCharacters += tEntry.nType == kD2s;
     }
+    std::string sStashes;  // the label's lines
+    for (int i = 0; i < 2 && sOnly.empty(); i++) {
+        const std::string sFile = kStashFiles[i];
+        struct stat tStat;
+        const bool bThere = tDir.Ok() && fstatat(tDir.Get(), sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) == 0;
+        if (!bThere && tDir.Ok() && errno != ENOENT) {
+            return false;
+        }
+        if (bThere) {
+            std::string sData;
+            const int64_t nRoom = RoomFor(sFile);
+            if (nRoom < 0 || !ReadRegular(tDir.Get(), sFile, nRoom, &sData, &tStat)) {
+                return false;
+            }
+            Add(sFile, sData, tStat.st_mtime);
+        }
+        sStashes += std::string("\n") + kStashKeys[i] + (bThere ? "=file" : "=none");
+    }
     if (ptLabel) {
         const std::string sText = "App=" + ptLabel->sApp + "\nGame=" + ptLabel->sGame + "\nPatchSha=" + ptLabel->sPatchSha +
-                                  "\nCharacters=" + std::to_string(nCharacters) + "\n" + sFiles;
+                                  "\nId=" + ptLabel->sId + sStashes + "\nCharacters=" + std::to_string(nCharacters) + "\n" + sFiles;
         if (RoomFor(kBackupLabelFile) < (int64_t)sText.size()) {
             return false;
         }
@@ -637,11 +676,12 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
 }
 
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
-                             const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits) {
+                             const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits,
+                             const std::string& sGame) {
     if (!IsCharacterName(sName)) {
         return ImportResult::BadSave;
     }
-    const std::string* apNew[kTypeCount] = {};
+    ByType apNew = {};
     int64_t nTotal = 0;
     for (const SaveFile& tFile : aFiles) {
         int nType = 0;
@@ -653,21 +693,18 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
             return ImportResult::BadSave;
         }
         apNew[nType] = &tFile.sData;
-        bool bSafe = nType == kKey   ? KeysAreSafe(tFile.sData)
-                     : nType == kMap ? MapListIsSafe(tFile.sData)
-                     : nType != kD2s ? MapIsSafe(tFile.sData, tLimits)
-                                     : true;
-        if (!bSafe) {
-            return ImportResult::BadSave;
-        }
     }
     SaveHeader tHeader;
-    if (!apNew[kD2s] || !ReadSaveHeader(*apNew[kD2s], sName, tLimits, &tHeader)) {
+    if (!CharacterIsSafe(sName, apNew, tLimits, &tHeader)) {
         return ImportResult::BadSave;
     }
 
     if (!MakeFolder(sSaveDir)) {
         return ResultOf(errno);
+    }
+    const OpenSaves tSaves(sSaveDir, sGame);
+    if (!tSaves.IsWhole(tHeader.bHardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore)) {
+        return ResultOf(tSaves.Error());
     }
     Fd tDir(OpenFolder(sSaveDir));
     std::vector<Entry> aOld;
@@ -680,6 +717,18 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
                aOld.end());
     if (!aOld.empty() && !bReplace) {
         return ImportResult::Exists;
+    }
+    // The one that is replaced can be of the other kind, or not readable.
+    if (!tSaves.IsWhole() && !aOld.empty()) {
+        for (const Entry& tOld : aOld) {
+            std::string sData;
+            struct stat tStat;
+            SaveHeader tThere;
+            if (tOld.nType == kD2s && (!ReadRegular(tDir.Get(), tOld.sFile, D2_SAVE_FILE_MAX, &sData, &tStat) ||
+                                       !ReadSaveHeader(sData, tOld.sName, tLimits, &tThere) || tThere.bHardcore != tHeader.bHardcore)) {
+                return ResultOf(tSaves.Error());
+            }
+        }
     }
     // Nothing is lost here: an old file gets this suffix only once its copy is in the backup folder.
     for (const std::string& sLeft : asLeft) {
@@ -739,13 +788,669 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
     return aOld.empty() ? ImportResult::Saved : ImportResult::SavedAndKept;
 }
 
-RestoreFinish FinishRestore(const StashFile::Lock& tLock) {
-    RestoreFinish t;
-    if (!tLock.IsHeld()) {
-        t.eIs = RestoreFinish::Is::NotNow;
-        t.nError = tLock.Error();
+// ---- the Save folder, with what was cut off finished ----
+
+namespace {
+
+std::recursive_mutex g_tSaves;
+std::vector<std::string> g_asKept;  // under g_tSaves
+
+// Beside Save, on the same file system: a restore that is not finished. See FinishRestore.
+const char* const kRestoreSuffix = " restore";
+const char* const kRestoreList = "list";
+const char* const kNewRestoreList = "list.new";
+
+}  // namespace
+
+OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool bMake) : m_tGuard(g_tSaves) {
+    struct stat tStat;
+    if (bMake ? !MakeFolder(sSaveDir) : false) {
+        m_nError = errno;
+        m_abWhole = {{false, false}};
+        return;
+    }
+    if (stat(sSaveDir.c_str(), &tStat) != 0 && errno == ENOENT &&
+        stat((sSaveDir + kRestoreSuffix + "/" + kRestoreList).c_str(), &tStat) != 0 && errno == ENOENT) {
+        return;
+    }
+    m_ptLock.reset(new StashFile::Lock(sSaveDir, sGame));
+    const RestoreFinish tFinish = FinishRestore(*m_ptLock);
+    if (!tFinish.MayLoad()) {
+        m_nError = tFinish.nError;
+        m_abWhole = {{false, false}};
+        return;
+    }
+    for (int i = 0; i < 2; i++) {
+        const StashFile::Recovered t = StashFile::Recover(*m_ptLock, static_cast<StashFile::Kind>(i));
+        if (!t.sFile.empty()) {
+            g_asKept.push_back(t.sName);
+        }
+        if (!t.MayLoad()) {
+            m_abWhole[i] = false;
+            // Space can be made at once, so that is what the player is told of the two.
+            if (t.eAnswer != StashFile::Recovery::TooNew) {
+                m_nError = t.nError;
+            }
+            m_bTooNew = m_nError == 0;
+        }
+    }
+}
+
+std::vector<std::string> TakeKeptSaves() {
+    const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
+    std::vector<std::string> as;
+    as.swap(g_asKept);
+    return as;
+}
+
+bool HasStash(const std::string& sSaveDir) {
+    struct stat tStat;
+    return std::any_of(std::begin(kStashFiles), std::end(kStashFiles),
+                       [&](const char* sz) { return lstat((sSaveDir + "/" + sz).c_str(), &tStat) == 0; });
+}
+
+StashCount CountStash(const OpenSaves& tSaves) {
+    StashCount t;
+    for (int i = 0; i < 2 && tSaves.Lock(); i++) {
+        StashFile::Stash tStash;
+        const StashFile::State eState = StashFile::Read(*tSaves.Lock(), static_cast<StashFile::Kind>(i), &tStash);
+        if (eState == StashFile::State::Missing) {
+            continue;
+        }
+        const bool bRead = eState == StashFile::State::Whole;
+        t.bRead = t.bRead && bRead;
+        t.bThere = t.bThere || !bRead || !StashFile::IsEmpty(tStash);
+        for (const auto& aPage : tStash.aPages) {
+            t.nItems += (int64_t)aPage.size();
+        }
+        for (const StashFile::Stack& tStack : tStash.aStacks) {
+            t.nItems += tStack.nCount;
+        }
+        t.nGold += tStash.nGold;
     }
     return t;
+}
+
+// ---- reading a backup ----
+
+bool ReadZip(const std::string& s, std::vector<ZipEntry>* paEntries) {
+    constexpr size_t kLocalSize = 30, kCentralSize = 46, kEndSize = 22;
+    if (s.size() < kEndSize) {
+        return false;
+    }
+    const size_t nEnd = s.size() - kEndSize;
+    const size_t nCount = U16(s, nEnd + 8), nDirSize = U32(s, nEnd + 12), nDir = U32(s, nEnd + 16);
+    if (U32(s, nEnd) != 0x06054B50 || U32(s, nEnd + 4) != 0 || U16(s, nEnd + 10) != nCount || U16(s, nEnd + 20) != 0 ||
+        nDir > nEnd || nDirSize != nEnd - nDir) {
+        return false;
+    }
+    size_t nCentral = nDir, nLocal = 0;
+    for (size_t i = 0; i < nCount; i++) {
+        if (nEnd - nCentral < kCentralSize || U32(s, nCentral) != 0x02014B50) {
+            return false;
+        }
+        ZipEntry t;
+        t.nTime = U32(s, nCentral + 12);
+        t.nCrc = U32(s, nCentral + 16);
+        t.nSize = U32(s, nCentral + 24);
+        const size_t nName = U16(s, nCentral + 28);
+        const bool bPlain = U16(s, nCentral + 8) == 0 && U16(s, nCentral + 10) == 0 && U32(s, nCentral + 20) == t.nSize &&
+                            U16(s, nCentral + 30) == 0 && U16(s, nCentral + 32) == 0;
+        if (!bPlain || nEnd - nCentral - kCentralSize < nName || U32(s, nCentral + 42) != nLocal) {
+            return false;
+        }
+        t.sName = s.substr(nCentral + kCentralSize, nName);
+        // The local header says the same, from the version to the length of the extra field.
+        if (nDir - nLocal < kLocalSize || U32(s, nLocal) != 0x04034B50 ||
+            s.compare(nLocal + 4, 26, s, nCentral + 6, 26) != 0 || nDir - nLocal - kLocalSize < nName ||
+            s.compare(nLocal + kLocalSize, nName, t.sName) != 0) {
+            return false;
+        }
+        t.nAt = nLocal + kLocalSize + nName;
+        if (nDir - t.nAt < t.nSize || Crc32(0, s.data() + t.nAt, t.nSize) != t.nCrc) {
+            return false;
+        }
+        nLocal = t.nAt + t.nSize;
+        nCentral += kCentralSize + nName;
+        paEntries->push_back(t);
+    }
+    return nCentral == nEnd && nLocal == nDir;
+}
+
+bool ReadZipLabel(const std::string& sZip, std::vector<ZipEntry>* paEntries, ZipLabel* ptLabel) {
+    if (paEntries->empty() || paEntries->back().sName != kBackupLabelFile) {
+        return false;
+    }
+    const std::string sText = sZip.substr(paEntries->back().nAt, paEntries->back().nSize);
+    paEntries->pop_back();
+    size_t nAt = 0;
+    while (nAt < sText.size()) {
+        const size_t nEnd = sText.find('\n', nAt), nIs = sText.find('=', nAt);
+        if (nEnd == std::string::npos) {
+            return false;  // cut short
+        }
+        if (nIs < nEnd) {
+            const std::string sKey = sText.substr(nAt, nIs - nAt), sValue = sText.substr(nIs + 1, nEnd - nIs - 1);
+            if (sKey == "File") {
+                ptLabel->asFiles.push_back(sValue);
+            } else if (!ptLabel->aValues.emplace(sKey, sValue).second) {
+                return false;
+            }
+        }
+        nAt = nEnd + 1;
+    }
+    std::vector<std::string> asFiles;
+    for (const ZipEntry& t : *paEntries) {
+        char szLine[32];
+        snprintf(szLine, sizeof(szLine), " %u %08x", (unsigned)t.nSize, t.nCrc);
+        asFiles.push_back(t.sName + szLine);
+    }
+    std::sort(asFiles.begin(), asFiles.end());
+    std::sort(ptLabel->asFiles.begin(), ptLabel->asFiles.end());
+    return ptLabel->asFiles == asFiles;
+}
+
+bool SplitSaveName(const std::string& sFile, std::string* psName, std::string* psType) {
+    const size_t nDot = sFile.find('.');
+    if (nDot == std::string::npos) {
+        return false;
+    }
+    *psName = sFile.substr(0, nDot);
+    *psType = sFile.substr(nDot + 1);
+    for (char& c : *psType) {
+        c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
+    }
+    return IsCharacterName(*psName) &&
+           std::any_of(std::begin(kTypes), std::end(kTypes), [&](const char* sz) { return *psType == sz; });
+}
+
+BackupFault CheckBackup(const std::string& sZip, const RequestedGame& tGame, Backup* ptBackup) {
+    *ptBackup = Backup();
+    std::vector<ZipEntry> aEntries;
+    ZipLabel tLabel;
+    if ((int64_t)sZip.size() > kMaxBackup || !ReadZip(sZip, &aEntries) || aEntries.empty()) {
+        return BackupFault::Broken;
+    }
+    Backup t;
+    t.nTime = aEntries.back().nTime;
+    if (!ReadZipLabel(sZip, &aEntries, &tLabel) || tLabel.aValues["App"] != kBackupApp) {
+        return BackupFault::Broken;
+    }
+
+    struct Group {
+        std::string sName;
+        std::array<std::string, kTypeCount> aData;
+        ByType apFiles = {};
+    };
+    std::vector<Group> aGroups;
+    std::array<const ZipEntry*, 2> apStash = {};
+    int nD2s = 0;
+    for (const ZipEntry& tEntry : aEntries) {
+        const int nStash = tEntry.sName == kStashFiles[0] ? 0 : tEntry.sName == kStashFiles[1] ? 1 : -1;
+        if (nStash >= 0) {
+            if (apStash[nStash]) {
+                return BackupFault::Broken;
+            }
+            apStash[nStash] = &tEntry;
+            continue;
+        }
+        std::string sName, sType;
+        if (!SplitSaveName(tEntry.sName, &sName, &sType)) {
+            return BackupFault::Broken;
+        }
+        auto it = std::find_if(aGroups.begin(), aGroups.end(), [&](const Group& tGroup) { return SameText(tGroup.sName, sName); });
+        if (it == aGroups.end()) {
+            aGroups.emplace_back();
+            it = aGroups.end() - 1;
+            it->sName = sName;
+        }
+        const int nType = (int)(std::find(std::begin(kTypes), std::end(kTypes), sType) - std::begin(kTypes));
+        if (it->apFiles[nType]) {
+            return BackupFault::Broken;
+        }
+        if (nType == kD2s) {
+            it->sName = sName;
+            nD2s++;
+        }
+        it->aData[nType] = sZip.substr(tEntry.nAt, tEntry.nSize);
+        it->apFiles[nType] = &it->aData[nType];
+    }
+    if (tLabel.aValues["Characters"] != std::to_string(nD2s)) {
+        return BackupFault::Broken;
+    }
+
+    // A mod is known by its patch, as for single characters: the player may have named it otherwise on another phone.
+    const std::string sId = tLabel.aValues["Id"], sSha = tLabel.aValues["PatchSha"];
+    const bool bMod = !tGame.sId.empty();
+    if ((!sId.empty() && !IsModId(sId)) || sSha != tGame.tLabel.sPatchSha ||
+        (bMod ? sSha.empty() && sId != tGame.sId : !sId.empty() || tLabel.aValues["Game"] != tGame.tLabel.sGame)) {
+        return BackupFault::OtherGame;
+    }
+
+    std::array<bool, 2> abKind = {{false, false}};
+    for (Group& tGroup : aGroups) {
+        if (!tGroup.apFiles[kD2s]) {
+            continue;  // no character, and the game lists none
+        }
+        for (int i = 0; i < kTypeCount; i++) {
+            tGroup.apFiles[i] = tGroup.apFiles[i] ? &tGroup.aData[i] : nullptr;  // the vector may have moved it
+        }
+        SaveHeader tHeader;
+        if (!CharacterIsSafe(tGroup.sName, tGroup.apFiles, tGame.tLimits, &tHeader)) {
+            t.asLeftOut.push_back(tGroup.sName);
+            continue;
+        }
+        abKind[tHeader.bHardcore] = true;
+        t.asNames.push_back(tGroup.sName);
+        for (int i = 0; i < kTypeCount; i++) {
+            if (tGroup.apFiles[i]) {
+                t.aFiles.emplace_back(tGroup.sName + "." + kTypes[i], std::move(tGroup.aData[i]));
+            }
+        }
+    }
+    if (t.asNames.empty() && !t.asLeftOut.empty()) {
+        return BackupFault::NoCharacters;
+    }
+
+    bool bAny = false;
+    for (int i = 0; i < 2; i++) {
+        const auto itSaid = tLabel.aValues.find(kStashKeys[i]);
+        const std::string sSaid = itSaid == tLabel.aValues.end() ? "" : itSaid->second;
+        if (itSaid != tLabel.aValues.end() && sSaid != (apStash[i] ? "file" : "none")) {
+            return BackupFault::Broken;
+        }
+        if (!apStash[i]) {
+            t.aeStash[i] = !abKind[i] ? StashThen::Unknown : sSaid.empty() ? StashThen::Unsaid : StashThen::None;
+            bAny = bAny || t.aeStash[i] == StashThen::None;
+            continue;
+        }
+        if (apStash[i]->nSize > StashFile::kMaxStashBytes) {
+            return BackupFault::StashTooLarge;
+        }
+        const char* const p = sZip.data() + apStash[i]->nAt;
+        StashFile::Bytes aBytes(p, p + apStash[i]->nSize);
+        StashFile::Stash tStash;
+        const StashFile::Kind eKind = static_cast<StashFile::Kind>(i);
+        const StashFile::State eState = StashFile::Parse(aBytes, sId, eKind, &tStash);
+        if (eState != StashFile::State::Whole) {
+            return eState == StashFile::State::TooNew ? BackupFault::StashTooNew : BackupFault::StashDamaged;
+        }
+        // The same mod under another id: the file says whose it is.
+        if (sId != tGame.sId && !StashFile::Build(tStash, tGame.sId, eKind, &aBytes)) {
+            return BackupFault::StashDamaged;
+        }
+        t.aeStash[i] = StashThen::File;
+        t.aFiles.emplace_back(kStashFiles[i], std::string(aBytes.begin(), aBytes.end()));
+        bAny = true;
+    }
+    if (!bAny) {
+        return BackupFault::NoStash;
+    }
+    *ptBackup = std::move(t);
+    return BackupFault::None;
+}
+
+Beside LookBeside(const std::string& sSaveDir, const Backup& tBackup) {
+    Beside t;
+    Fd tDir(OpenFolder(sSaveDir));
+    std::vector<Entry> aEntries;
+    if (!tDir.Ok() || !ListEntries(tDir.Get(), &aEntries)) {
+        return t;
+    }
+    struct stat tStat;
+    for (int i = 0; i < 2; i++) {
+        t.abStash[i] = fstatat(tDir.Get(), kStashFiles[i], &tStat, AT_SYMLINK_NOFOLLOW) == 0;
+    }
+    const auto IsIn = [](const std::vector<std::string>& as, const std::string& sName) {
+        return std::any_of(as.begin(), as.end(), [&](const std::string& s) { return SameText(s, sName); });
+    };
+    const auto Changes = [&](int nKind) {
+        return tBackup.aeStash[nKind] == StashThen::File || (tBackup.aeStash[nKind] == StashThen::None && t.abStash[nKind]);
+    };
+    for (const Entry& tEntry : aEntries) {
+        if (tEntry.nType != kD2s || IsIn(tBackup.asNames, tEntry.sName)) {
+            continue;
+        }
+        // Only the kind counts here, which is at one place since 1.09's saves and at another before.
+        std::string sData;
+        const bool bRead = ReadRegular(tDir.Get(), tEntry.sFile, D2_SAVE_FILE_MAX, &sData, &tStat) && sData.size() >= 0x28;
+        const int nKind = !bRead ? -1 : (U32(sData, U32(sData, 4) >= 0x5C ? 0x24 : 0x18) & 4) != 0;
+        if (nKind < 0 ? !Changes(0) && !Changes(1) : !Changes(nKind)) {
+            continue;
+        }
+        (IsIn(tBackup.asLeftOut, tEntry.sName) ? t.asLeftOut : t.asNewer).push_back(tEntry.sName);
+    }
+    return t;
+}
+
+// ---- restoring it ----
+//
+// "Save restore", beside Save: the new files, and "list", which makes them count. Without a list the folder is a leftover.
+//   Version=1
+//   Delete=<file> <size> <CRC-32>   goes from Save, if it is still that
+//   Put=<file>                      moves from here into Save, over an old one
+//   Name=<character>                its .d2s is a known one now (StashFile::Seen)
+//   Sum=<CRC-32 of all lines before>
+
+namespace {
+
+struct RestoreList {
+    struct Delete {
+        std::string sFile;
+        uint32_t nSize = 0;
+        uint32_t nCrc = 0;
+    };
+    std::vector<Delete> aDelete;
+    std::vector<std::string> asPut;
+    std::vector<std::string> asNames;
+};
+
+std::string Hex(uint32_t n) {
+    char sz[16];
+    snprintf(sz, sizeof(sz), "%08x", n);
+    return sz;
+}
+
+std::string RestoreListText(const RestoreList& t) {
+    std::string s = "Version=1\n";
+    for (const auto& tDelete : t.aDelete) {
+        s += "Delete=" + tDelete.sFile + " " + std::to_string(tDelete.nSize) + " " + Hex(tDelete.nCrc) + "\n";
+    }
+    for (const std::string& sFile : t.asPut) {
+        s += "Put=" + sFile + "\n";
+    }
+    for (const std::string& sName : t.asNames) {
+        s += "Name=" + sName + "\n";
+    }
+    return s + "Sum=" + Hex(CrcOf(s)) + "\n";
+}
+
+bool IsSaveFile(const std::string& sFile) {
+    std::string sName, sType;
+    return sFile == kStashFiles[0] || sFile == kStashFiles[1] || SplitSaveName(sFile, &sName, &sType);
+}
+
+// 0, or the errno that says why not.
+int ParseRestoreList(const std::string& sText, RestoreList* pt) {
+    const size_t nSum = sText.rfind("Sum=");
+    if (nSum == std::string::npos || sText.substr(nSum) != "Sum=" + Hex(CrcOf(sText.substr(0, nSum))) + "\n") {
+        return EBADMSG;
+    }
+    size_t nAt = 0;
+    while (nAt < nSum) {
+        const size_t nEnd = sText.find('\n', nAt), nIs = sText.find('=', nAt);
+        if (nIs >= nEnd) {
+            return EBADMSG;
+        }
+        const std::string sKey = sText.substr(nAt, nIs - nAt), sValue = sText.substr(nIs + 1, nEnd - nIs - 1);
+        if (nAt == 0) {
+            if (sKey != "Version" || sValue != "1") {
+                return ENOTSUP;
+            }
+        } else if (sKey == "Put" && IsSaveFile(sValue)) {
+            pt->asPut.push_back(sValue);
+        } else if (sKey == "Name" && IsCharacterName(sValue)) {
+            pt->asNames.push_back(sValue);
+        } else if (sKey == "Delete") {
+            RestoreList::Delete t;
+            char szFile[64];
+            unsigned nSize = 0, nCrc = 0;
+            if (sscanf(sValue.c_str(), "%63s %u %8x", szFile, &nSize, &nCrc) != 3 || !IsSaveFile(szFile)) {
+                return EBADMSG;
+            }
+            t.sFile = szFile;
+            t.nSize = nSize;
+            t.nCrc = nCrc;
+            pt->aDelete.push_back(t);
+        } else {
+            return EBADMSG;
+        }
+        nAt = nEnd + 1;
+    }
+    return 0;
+}
+
+// False for a real error; a file system that can't sync a folder is none.
+bool SyncFolderSafely(int nDir) {
+    return MayChange() && (fsync(nDir) == 0 || errno == EINVAL || errno == ENOTSUP || errno == EOPNOTSUPP || errno == ENOSYS);
+}
+
+bool SyncParentOf(const std::string& sDir) {
+    const size_t nSlash = sDir.rfind('/');
+    Fd tParent(OpenFolder(nSlash == std::string::npos ? "." : nSlash == 0 ? "/" : sDir.substr(0, nSlash)));
+    return tParent.Ok() && SyncFolderSafely(tParent.Get());
+}
+
+bool FileNames(int nDir, std::vector<std::string>* pas) {
+    const int nOwn = openat(nDir, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    DIR* const pDir = nOwn >= 0 ? fdopendir(nOwn) : nullptr;
+    if (!pDir) {
+        const int nError = errno;
+        if (nOwn >= 0) {
+            close(nOwn);
+        }
+        errno = nError;
+        return false;
+    }
+    errno = 0;
+    while (const struct dirent* pEntry = readdir(pDir)) {
+        const std::string s = pEntry->d_name;
+        if (s != "." && s != "..") {
+            pas->push_back(s);
+        }
+        errno = 0;
+    }
+    const int nError = errno;
+    closedir(pDir);
+    errno = nError;
+    return nError == 0;
+}
+
+// Only once no list is in it, on the disk too. What stays is a leftover, for the next time.
+void RemoveStaging(int nStage, const std::string& sStage) {
+    std::vector<std::string> as;
+    (void)FileNames(nStage, &as);
+    for (const std::string& s : as) {
+        (void)Remove(nStage, s);
+    }
+    if (MayChange()) {
+        (void)rmdir(sStage.c_str());
+    }
+}
+
+// Deletes, moves and notes what the list says; each step may have been done before.
+bool WorkOff(const RestoreList& tList, const StashFile::Lock& tLock, int nStage) {
+    Fd tSave(OpenFolder(tLock.Dir()));
+    std::vector<std::string> asThere;
+    if (!tSave.Ok() || !FileNames(tSave.Get(), &asThere)) {
+        return false;
+    }
+    for (const auto& t : tList.aDelete) {
+        // By the folder's own spelling: some file systems would find "Bram.d2s" for "BRAM.d2s".
+        if (std::find(asThere.begin(), asThere.end(), t.sFile) == asThere.end()) {
+            continue;
+        }
+        std::string sData;
+        struct stat tStat;
+        if (!ReadRegular(tSave.Get(), t.sFile, kMaxBackup, &sData, &tStat)) {
+            if (errno == ENOENT || errno == EFBIG) {
+                continue;
+            }
+            return false;
+        }
+        if (sData.size() == t.nSize && CrcOf(sData) == t.nCrc && !Remove(tSave.Get(), t.sFile)) {
+            return false;
+        }
+    }
+    for (const std::string& sFile : tList.asPut) {
+        if (!MayChange() || (renameat(nStage, sFile.c_str(), tSave.Get(), sFile.c_str()) != 0 && errno != ENOENT)) {
+            return false;
+        }
+    }
+    if (!SyncFolderSafely(tSave.Get())) {
+        return false;
+    }
+    StashFile::Seen::MakeNew(tLock, tList.asNames);
+    return true;
+}
+
+}  // namespace
+
+RestoreFinish FinishRestore(const StashFile::Lock& tLock) {
+    const auto NotNow = [](int nError) {
+        RestoreFinish t;
+        t.eIs = RestoreFinish::Is::NotNow;
+        t.nError = nError;
+        return t;
+    };
+    if (!tLock.IsHeld()) {
+        return NotNow(tLock.Error());
+    }
+    const std::string sStage = tLock.Dir() + kRestoreSuffix;
+    Fd tStage(open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    if (!tStage.Ok()) {
+        return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? RestoreFinish() : NotNow(errno);
+    }
+    std::string sText;
+    struct stat tStat;
+    const bool bList = ReadRegular(tStage.Get(), kRestoreList, kMaxBackup, &sText, &tStat);
+    if (!bList && errno != ENOENT) {
+        return NotNow(errno);
+    }
+    RestoreList tList;
+    if (bList) {
+        const int nError = ParseRestoreList(sText, &tList);
+        if (nError != 0) {
+            return NotNow(nError);
+        }
+    }
+    // With a list it counts from here on, without one it never does: a power loss must not change that afterwards.
+    if (!SyncFolderSafely(tStage.Get()) || (bList && !SyncParentOf(sStage))) {
+        return NotNow(errno);
+    }
+    if (bList && (!WorkOff(tList, tLock, tStage.Get()) || !Remove(tStage.Get(), kRestoreList) || !SyncFolderSafely(tStage.Get()))) {
+        return NotNow(errno);
+    }
+    RemoveStaging(tStage.Get(), sStage);
+    RestoreFinish t;
+    t.eIs = bList ? RestoreFinish::Is::Finished : RestoreFinish::Is::Nothing;
+    return t;
+}
+
+RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupDir, const Backup& tBackup) {
+    if (!tSaves.IsWhole() || !tSaves.Lock()) {
+        return RestoreResult::Failed;
+    }
+    const std::string& sSaveDir = tSaves.Lock()->Dir();
+    const std::string sStage = sSaveDir + kRestoreSuffix;
+    std::string sKept;                 // the folder with the present files
+    std::vector<std::string> asKept;   // in it
+    const auto Undo = [&](int nError) {
+        Fd tStage(open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        if (tStage.Ok()) {
+            RemoveStaging(tStage.Get(), sStage);
+        }
+        Fd tKept(sKept.empty() ? -1 : OpenFolder(sKept));
+        if (tKept.Ok()) {
+            for (const std::string& s : asKept) {
+                (void)Remove(tKept.Get(), s);
+            }
+            (void)rmdir(sKept.c_str());
+        }
+        return nError == ENOSPC || nError == EDQUOT ? RestoreResult::NoSpace : RestoreResult::Failed;
+    };
+
+    Fd tSave(OpenFolder(sSaveDir));
+    std::vector<Entry> aHere;
+    if (!tSave.Ok() || !ListEntries(tSave.Get(), &aHere)) {
+        return Undo(errno);
+    }
+    RestoreList tList;
+    tList.asNames = tBackup.asNames;
+    if (!MayChange() || mkdir(sStage.c_str(), 0777) != 0) {
+        return Undo(errno);
+    }
+    Fd tStage(open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    struct stat tSaveStat, tStageStat;
+    if (!tStage.Ok() || fstat(tSave.Get(), &tSaveStat) != 0 || fstat(tStage.Get(), &tStageStat) != 0) {
+        return Undo(errno);
+    }
+    if (tSaveStat.st_dev != tStageStat.st_dev) {
+        return Undo(EXDEV);  // the moves would never work
+    }
+    for (const auto& tFile : tBackup.aFiles) {
+        std::string sBack;
+        struct stat tStat;
+        if (!WriteNew(tStage.Get(), tFile.first, tFile.second) ||
+            !ReadRegular(tStage.Get(), tFile.first, kMaxBackup, &sBack, &tStat)) {
+            return Undo(errno);
+        }
+        if (sBack != tFile.second) {
+            return Undo(EIO);
+        }
+        tList.asPut.push_back(tFile.first);
+    }
+
+    struct Old {
+        std::string sFile;
+        bool bGoes = false;
+    };
+    std::vector<Old> aOld;
+    for (const Entry& t : aHere) {
+        struct stat tStat;
+        if (fstatat(tSave.Get(), t.sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) != 0) {
+            return Undo(errno);
+        }
+        const bool bOurs = std::any_of(tBackup.asNames.begin(), tBackup.asNames.end(), [&](const std::string& s) { return SameText(s, t.sName); });
+        const bool bOver = std::find(tList.asPut.begin(), tList.asPut.end(), t.sFile) != tList.asPut.end();
+        if (S_ISREG(tStat.st_mode)) {
+            aOld.push_back({t.sFile, bOurs && !bOver});
+        } else if (bOurs) {
+            return Undo(EINVAL);
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        struct stat tStat;
+        if (fstatat(tSave.Get(), kStashFiles[i], &tStat, AT_SYMLINK_NOFOLLOW) == 0) {
+            aOld.push_back({kStashFiles[i], tBackup.aeStash[i] == StashThen::None});
+        } else if (errno != ENOENT) {
+            return Undo(errno);
+        }
+    }
+    if (!aOld.empty()) {
+        sKept = MakeBackupFolder(sBackupDir, "Before restore");
+        if (sKept.empty()) {
+            return Undo(errno);
+        }
+        Fd tKept(OpenFolder(sKept));
+        if (!tKept.Ok()) {
+            return Undo(errno);
+        }
+        for (const Old& t : aOld) {
+            std::string sHere, sThere;
+            struct stat tStat;
+            asKept.push_back(t.sFile);
+            if (!CopyWithTime(tSave.Get(), tKept.Get(), t.sFile) || !ReadRegular(tSave.Get(), t.sFile, kMaxBackup, &sHere, &tStat) ||
+                !ReadRegular(tKept.Get(), t.sFile, kMaxBackup, &sThere, &tStat)) {
+                return Undo(errno);
+            }
+            if (sHere != sThere) {
+                return Undo(EIO);
+            }
+            if (t.bGoes) {
+                tList.aDelete.push_back({t.sFile, (uint32_t)sHere.size(), CrcOf(sHere)});
+            }
+        }
+        if (!SyncFolderSafely(tKept.Get()) || !SyncParentOf(sKept) || !SyncParentOf(sBackupDir)) {
+            return Undo(errno);
+        }
+    }
+
+    if (!WriteNew(tStage.Get(), kNewRestoreList, RestoreListText(tList)) || !SyncFolderSafely(tStage.Get()) ||
+        !Rename(tStage.Get(), kNewRestoreList, kRestoreList)) {
+        return Undo(errno);
+    }
+    return FinishRestore(*tSaves.Lock()).eIs == RestoreFinish::Is::Finished ? RestoreResult::Done : RestoreResult::Later;
 }
 
 }  // namespace PhoneSetup

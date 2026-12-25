@@ -3,11 +3,15 @@
 
 #include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
 
 #include <stddef.h>
 
 #include <array>
+#include <map>
+#include <memory>
 #include <mutex>
+#include <utility>
 
 namespace PhoneSetup {
 
@@ -158,6 +162,100 @@ private:
     int64_t m_nOffset = 0;
 };
 
+// ---- the Save folder (PhoneSetupSaves.cpp) ----
+
+// The Save folder of one game, for as long as this lives, with what was cut off finished first: a restore, then the last save of
+// each kind. Whatever lists, copies or changes characters in the setup makes one; one inside another of the same thread is fine,
+// other threads wait. Take g_tDataFolder before it, never after. A folder that is not there is whole and empty; only bMake makes it.
+class OpenSaves {
+public:
+    OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool bMake = false);
+    // False: a restore or a last save can't be finished now, so the files may be of two states.
+    bool IsWhole() const { return m_abWhole[0] && m_abWhole[1]; }
+    bool IsWhole(StashFile::Kind eKind) const { return m_abWhole[static_cast<int>(eKind)]; }
+    bool IsTooNew() const { return m_bTooNew; }  // why not whole: it is of a newer D2Pocket. Else Error() has the errno
+    int Error() const { return m_nError; }
+    const StashFile::Lock* Lock() const { return m_ptLock.get(); }  // null for a folder that is not there
+
+private:
+    std::unique_lock<std::recursive_mutex> m_tGuard;
+    std::unique_ptr<StashFile::Lock> m_ptLock;
+    std::array<bool, 2> m_abWhole = {{true, true}};
+    bool m_bTooNew = false;
+    int m_nError = 0;
+};
+// Whose saves an OpenSaves of this process had to set aside, once each: message 1 is due (SaveKeptText). "" where it is not known.
+std::vector<std::string> TakeKeptSaves();
+
+extern const char* const kStashFiles[2];  // by StashFile::Kind
+bool HasStash(const std::string& sSaveDir);
+struct StashCount {
+    bool bThere = false;  // there is something in it, or it can't be read
+    bool bRead = true;
+    int64_t nItems = 0;   // on the pages of both kinds, and each one of a stack
+    int64_t nGold = 0;
+};
+StashCount CountStash(const OpenSaves& tSaves);
+
+// ---- a backup's zip (PhoneSetupSaves.cpp) ----
+
+// As MakeBackup writes it: stored, one entry behind the other. False for any other zip, and for one that is damaged.
+struct ZipEntry {
+    std::string sName;
+    size_t nAt = 0;
+    size_t nSize = 0;
+    uint32_t nCrc = 0;
+    uint32_t nTime = 0;  // DOS: the date in the high half
+};
+bool ReadZip(const std::string& sZip, std::vector<ZipEntry>* paEntries);
+struct ZipLabel {
+    std::map<std::string, std::string> aValues;
+    std::vector<std::string> asFiles;  // sorted
+};
+// Takes the label off the entries. False when it is not the last of them, or does not list just the others.
+bool ReadZipLabel(const std::string& sZip, std::vector<ZipEntry>* paEntries, ZipLabel* ptLabel);
+// "Hero.D2S" into "Hero" and "d2s"; false for every name that is no character's file.
+bool SplitSaveName(const std::string& sFile, std::string* psName, std::string* psType);
+
+// ---- restoring a backup as a whole (PhoneSetupSaves.cpp) ----
+
+// What is known of one kind's stash on the day of the backup.
+enum class StashThen {
+    Unknown,  // the backup has nothing of this kind: the phone's stays
+    File,     // it is in the backup
+    None,     // there was none, and it has characters of this kind: the phone's is put away
+    Unsaid,   // it has characters of this kind, and does not say whether there was one: the phone's stays
+};
+struct Backup {
+    std::vector<std::pair<std::string, std::string>> aFiles;  // the name in Save, and the contents
+    std::vector<std::string> asNames;
+    std::vector<std::string> asLeftOut;  // characters that the game could not load
+    std::array<StashThen, 2> aeStash = {{StashThen::Unknown, StashThen::Unknown}};
+    uint32_t nTime = 0;  // DOS, when it was made
+};
+enum class BackupFault { None, Broken, OtherGame, NoStash, NoCharacters, StashDamaged, StashTooNew, StashTooLarge };
+struct RequestedGame;
+// Looks at all of the zip, which can be anybody's, and at nothing on the phone. *ptBackup is only for None.
+BackupFault CheckBackup(const std::string& sZip, const RequestedGame& tGame, Backup* ptBackup);
+// What stays beside it on the phone.
+struct Beside {
+    std::vector<std::string> asNewer;    // characters that are not in the backup
+    std::vector<std::string> asLeftOut;  // of Backup::asLeftOut those that are on the phone
+    std::array<bool, 2> abStash = {{false, false}};
+};
+Beside LookBeside(const std::string& sSaveDir, const Backup& tBackup);
+enum class RestoreResult {
+    Done,
+    Later,    // it counts, and FinishRestore puts the rest in place
+    NoSpace,  // nothing changed
+    Failed,   // the same
+};
+// WRITES. All of the backup, or nothing: the files are written beside Save, the present ones copied to a new folder under
+// sBackupDir, then a list makes it count and FinishRestore goes through that. Failed when tSaves is not whole.
+RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupDir, const Backup& tBackup);
+// WRITES. The same with ForgetOpened before it, for tGame's folders.
+RestoreResult RestoreIntoGame(const ModPlace& tPlace, const RequestedGame& tGame, const OpenSaves& tSaves, const Backup& tBackup);
+
 // ---- the network (PhoneSetupServer.cpp) ---- addresses in the host's byte order
 
 struct Interface {
@@ -201,6 +299,7 @@ constexpr int64_t kMaxModList = 65536;  // the body of /api/mod/begin
 
 // The game that g=<id> of a request names, "" for Diablo II.
 struct RequestedGame {
+    std::string sId;
     std::string sSaveDir;
     std::string sBackupDir;
     BackupLabel tLabel;

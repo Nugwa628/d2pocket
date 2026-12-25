@@ -122,6 +122,17 @@ function(d2_add_layer_tests)
             $<TARGET_OBJECTS:d2_win32posix_kernel>)
         d2_win32posix_setup(d2_character_move_test)
         target_link_libraries(d2_character_move_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
+        # d2_restore_test  a backup restored as a whole (PhoneSetupInternal.h), killed and failing at every step.
+        add_executable(d2_restore_test EXCLUDE_FROM_ALL
+            "${_setup_dir}/Tests/RestoreTest.cpp"
+            "${_setup_dir}/ModLibrary.cpp"
+            "${_setup_dir}/PhoneSetupFiles.cpp"
+            "${_setup_dir}/PhoneSetupSaves.cpp"
+            "${_setup_dir}/PhoneSetupWords.cpp"
+            "${_setup_dir}/StashFile.cpp"
+            $<TARGET_OBJECTS:d2_win32posix_kernel>)
+        d2_win32posix_setup(d2_restore_test)
+        target_link_libraries(d2_restore_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS})
         # d2_stash_file_test  the shared stash's files, saved with a character (StashFile.h), killed and failing at every step.
         add_executable(d2_stash_file_test EXCLUDE_FROM_ALL
             "${_setup_dir}/Tests/StashFileTest.cpp"
@@ -146,7 +157,8 @@ function(d2_add_layer_tests)
     foreach(_t d2_win32posix_test d2_win32posix_crt_test d2_mpqdir_test d2_smem_test d2_fogmem_test
                d2_scomp_test d2_unicode_format_test d2_sockets_test d2_directsound_test d2_uni_test
                d2_user_test d2_pad_test d2_phone_setup_test
-               d2_phone_setup_folder_test d2_mod_library_test d2_character_move_test d2_stash_file_test)
+               d2_phone_setup_folder_test d2_mod_library_test d2_character_move_test d2_stash_file_test
+               d2_restore_test)
         if(TARGET ${_t})
             d2_add_test(${_t} ${_t})
         endif()

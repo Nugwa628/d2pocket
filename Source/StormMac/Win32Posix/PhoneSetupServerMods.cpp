@@ -89,6 +89,7 @@ bool FindGame(const Config& tConfig, const std::string& sId, RequestedGame* ptGa
         return false;
     }
     *ptGame = RequestedGame();
+    ptGame->sId = sId;
     ptGame->sSaveDir = bMod ? GameSaveDir(tPlace, sId) : tConfig.sSaveDir;
     ptGame->sBackupDir = bMod ? GameBackupDir(tPlace, sId) : tConfig.sBackupDir;
     ptGame->tLabel = LabelOf(tPlace, sId);

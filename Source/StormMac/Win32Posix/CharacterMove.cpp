@@ -118,98 +118,6 @@ bool ReadFile(const std::string& sPath, size_t nMax, std::string* psData) {
     return bOk;
 }
 
-// ---- the zip, as MakeBackup writes it: stored, one entry behind the other ----
-
-struct Entry {
-    std::string sName;
-    size_t nAt = 0;
-    size_t nSize = 0;
-    uint32_t nCrc = 0;
-};
-
-constexpr size_t kLocalSize = 30, kCentralSize = 46, kEndSize = 22;
-
-bool ReadEntries(const std::string& s, std::vector<Entry>* paEntries) {
-    if (s.size() < kEndSize) {
-        return false;
-    }
-    const size_t nEnd = s.size() - kEndSize;
-    const size_t nCount = U16(s, nEnd + 8), nDirSize = U32(s, nEnd + 12), nDir = U32(s, nEnd + 16);
-    if (U32(s, nEnd) != 0x06054B50 || U32(s, nEnd + 4) != 0 || U16(s, nEnd + 10) != nCount || U16(s, nEnd + 20) != 0 ||
-        nDir > nEnd || nDirSize != nEnd - nDir) {
-        return false;
-    }
-    size_t nCentral = nDir, nLocal = 0;
-    for (size_t i = 0; i < nCount; i++) {
-        if (nEnd - nCentral < kCentralSize || U32(s, nCentral) != 0x02014B50) {
-            return false;
-        }
-        Entry t;
-        t.nCrc = U32(s, nCentral + 16);
-        t.nSize = U32(s, nCentral + 24);
-        const size_t nName = U16(s, nCentral + 28);
-        const bool bPlain = U16(s, nCentral + 8) == 0 && U16(s, nCentral + 10) == 0 && U32(s, nCentral + 20) == t.nSize &&
-                            U16(s, nCentral + 30) == 0 && U16(s, nCentral + 32) == 0;
-        if (!bPlain || nEnd - nCentral - kCentralSize < nName || U32(s, nCentral + 42) != nLocal) {
-            return false;
-        }
-        t.sName = s.substr(nCentral + kCentralSize, nName);
-        // The local header says the same, from the version to the length of the extra field.
-        if (nDir - nLocal < kLocalSize || U32(s, nLocal) != 0x04034B50 ||
-            s.compare(nLocal + 4, 26, s, nCentral + 6, 26) != 0 || nDir - nLocal - kLocalSize < nName ||
-            s.compare(nLocal + kLocalSize, nName, t.sName) != 0) {
-            return false;
-        }
-        t.nAt = nLocal + kLocalSize + nName;
-        if (nDir - t.nAt < t.nSize || Crc32(0, s.data() + t.nAt, t.nSize) != t.nCrc) {
-            return false;
-        }
-        nLocal = t.nAt + t.nSize;
-        nCentral += kCentralSize + nName;
-        paEntries->push_back(t);
-    }
-    return nCentral == nEnd && nLocal == nDir;
-}
-
-// "Hero.d2s" into its two parts; false for every name that the app does not write.
-bool SplitName(const std::string& sFile, std::string* psName, std::string* psType) {
-    const size_t nDot = sFile.find('.');
-    if (nDot == std::string::npos) {
-        return false;
-    }
-    *psName = sFile.substr(0, nDot);
-    *psType = sFile.substr(nDot + 1);
-    for (char& c : *psType) {
-        c = c >= 'A' && c <= 'Z' ? static_cast<char>(c + 32) : c;
-    }
-    return IsCharacterName(*psName) && (*psType == "d2s" || *psType == "key" || IsMapType(*psType));
-}
-
-struct Label {
-    std::map<std::string, std::string> aValues;
-    std::vector<std::string> asFiles;
-};
-
-bool ReadLabel(const std::string& sText, Label* ptLabel) {
-    size_t nAt = 0;
-    while (nAt < sText.size()) {
-        const size_t nEnd = sText.find('\n', nAt), nIs = sText.find('=', nAt);
-        if (nEnd == std::string::npos) {
-            return false;  // cut short
-        }
-        if (nIs < nEnd) {
-            const std::string sKey = sText.substr(nAt, nIs - nAt), sValue = sText.substr(nIs + 1, nEnd - nIs - 1);
-            if (sKey == "File") {
-                ptLabel->asFiles.push_back(sValue);
-            } else if (!ptLabel->aValues.emplace(sKey, sValue).second) {
-                return false;
-            }
-        }
-        nAt = nEnd + 1;
-    }
-    return true;
-}
-
 ImportResult ErrorOf(int nError) {
     return nError == ENOSPC || nError == EDQUOT ? ImportResult::NoSpace : ImportResult::Failed;
 }
@@ -243,7 +151,7 @@ CharacterMove::Here CharacterMove::LookHere(const std::string& sName) const {
     }
     while (const dirent* pEntry = readdir(pDir)) {
         std::string sOwn, sType, sData;
-        if (!SplitName(pEntry->d_name, &sOwn, &sType) || !SameText(sOwn, sName)) {
+        if (!SplitSaveName(pEntry->d_name, &sOwn, &sType) || !SameText(sOwn, sName)) {
             continue;
         }
         tHere.bRead = ReadFile(sDir + "/" + pEntry->d_name, static_cast<size_t>(kMaxCharacterBody), &sData) && tHere.bRead;
@@ -306,25 +214,19 @@ CharacterMove::ReadResult CharacterMove::Take(const ModPlace& tPlace, const std:
 }
 
 CharacterMove::ReadResult CharacterMove::Unpack(const std::string& sPatchSha, const std::string& sApp) {
-    std::vector<Entry> aEntries;
-    Label tLabel;
-    if (!ReadEntries(m_sZip, &aEntries) || aEntries.empty() || aEntries.back().sName != kBackupLabelFile ||
-        !ReadLabel(m_sZip.substr(aEntries.back().nAt, aEntries.back().nSize), &tLabel) ||
+    std::vector<ZipEntry> aEntries;
+    ZipLabel tLabel;
+    if (!ReadZip(m_sZip, &aEntries) || !ReadZipLabel(m_sZip, &aEntries, &tLabel) ||
         tLabel.aValues["From"] != kFromSeparateApp || sApp.empty() || tLabel.aValues["App"] != sApp) {
         return ReadResult::Broken;
     }
-    aEntries.pop_back();
-    std::vector<std::string> asFiles;
     int nD2s = 0;
-    for (const Entry& tEntry : aEntries) {
+    for (const ZipEntry& tEntry : aEntries) {
         std::string sName;
         File tFile;
-        if (!SplitName(tEntry.sName, &sName, &tFile.sType)) {
+        if (!SplitSaveName(tEntry.sName, &sName, &tFile.sType)) {
             return ReadResult::Broken;
         }
-        char szSum[32];
-        snprintf(szSum, sizeof(szSum), " %u %08x", static_cast<unsigned>(tEntry.nSize), tEntry.nCrc);
-        asFiles.push_back(tEntry.sName + szSum);
         tFile.nAt = tEntry.nAt;
         tFile.nSize = tEntry.nSize;
         auto it = std::find_if(m_aThere.begin(), m_aThere.end(), [&](const There& t) { return SameText(t.sName, sName); });
@@ -338,10 +240,7 @@ CharacterMove::ReadResult CharacterMove::Unpack(const std::string& sPatchSha, co
         it->aFiles.push_back(tFile);
         nD2s += tFile.sType == "d2s";
     }
-    std::sort(asFiles.begin(), asFiles.end());
-    std::sort(tLabel.asFiles.begin(), tLabel.asFiles.end());
-    if (asFiles != tLabel.asFiles || std::adjacent_find(asFiles.begin(), asFiles.end()) != asFiles.end() ||
-        tLabel.aValues["Characters"] != std::to_string(nD2s)) {
+    if (tLabel.aValues["Characters"] != std::to_string(nD2s)) {
         return ReadResult::Broken;
     }
     if (sPatchSha.empty() || tLabel.aValues["PatchSha"] != sPatchSha) {
@@ -381,7 +280,7 @@ std::vector<SaveFile> CharacterMove::FilesOf(const There& t, bool bMap) const {
 // ---- comparing ----
 
 ImportResult CharacterMove::TryImport(const There& t, bool bMap, bool bReplace) const {
-    return ImportCharacter(GameSaveDir(m_tPlace, m_sId), GameBackupDir(m_tPlace, m_sId), t.sName, FilesOf(t, bMap), bReplace, m_tLimits);
+    return ImportCharacter(GameSaveDir(m_tPlace, m_sId), GameBackupDir(m_tPlace, m_sId), t.sName, FilesOf(t, bMap), bReplace, m_tLimits, m_sId);
 }
 
 // Whether the one here is the one there, byte for byte. bCopied: moved.ini says that these bytes were brought over;
