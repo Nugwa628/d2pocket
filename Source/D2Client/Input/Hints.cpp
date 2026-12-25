@@ -7,6 +7,7 @@
 
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/Engine/Cursor.h"
+#include "Source/D2Client/Input/PagePlaces.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
@@ -34,6 +35,7 @@ constexpr int kRowHeight = 24;
 constexpr int kRowAbovePanel = 11;
 constexpr int kRowUnderPanels = 53;  // of 480, above the bottom: between the panels' buttons and the belt
 constexpr int kRowAboveBottom = 78;
+constexpr int kRowAboveChat = 0x67 + 11;  // the text box is 0x67 high there
 constexpr int kLabelWidth = 30;
 constexpr int kMenuLabelWidth = 54;  // a word in a frame
 constexpr int kBarLabelWidth = 36;   // LB, RB and RT
@@ -176,6 +178,8 @@ void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
         if (nBorder == 3 && bUnder) {
             nY = nWindowY - nWindowY * kRowUnderPanels / 480;
         }
+    } else if (UI::ui::GetUIFlag(UI_CHATBOX)) {
+        nY = UI::Inv::ScreenSizeY - kRowAboveChat;
     }
     for (int i = 0; i < nRow; i++) {
         const int nBefore = pRow[i].eBefore < Pad::kCommandCount ? CommandRoom(pRow[i].eBefore) : 0;
@@ -265,6 +269,11 @@ void ListMenuHints(HintList* pList) {
         ListRow(pList, kSkills, 5);
         return;
     }
+    if (IsOpen(UI_CHATBOX)) {
+        static constexpr RowHint kChat[] = {{Pad::kCmdMenuSelect, "Send"}, {Pad::kCmdMenuBack, "Close"}};
+        ListRow(pList, kChat, 2);
+        return;
+    }
     if (IsOpen(UI_ESCMENU) && !IsOpen(UI_CONFIG)) {
         ListRow(pList, kEsc, 3);
         return;
@@ -295,11 +304,30 @@ void ListMenuHints(HintList* pList) {
         }
         return;
     }
+    if (bAlone && IsOpen(UI_MPTRADE)) {
+        static constexpr RowHint kTrade[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuBack, "Close"}, {Pad::kCmdMenuPrevTab, ""},
+                                             {Pad::kCmdMenuNextTab, "Side"}};
+        static constexpr RowHint kPlace[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuClose, "Close"}, {Pad::kCmdMenuPrevTab, ""},
+                                             {Pad::kCmdMenuNextTab, "Side"}};
+        static constexpr RowHint kTradeButton[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuBack, "Close"}, {Pad::kCmdMenuPrevTab, ""},
+                                                   {Pad::kCmdMenuNextTab, "Side"}};
+        Pad::SnapItem aPlaces[Pad::kMaxSnapItems];
+        const int nPlaces = UI::Trade::PadListTrade(aPlaces, Pad::kMaxSnapItems);
+        float fX, fY;
+        Pad::GetPointer(&fX, &fY);
+        const int iUnder = Pad::SnapItemAt(aPlaces, nPlaces, fX, fY);
+        if (iUnder >= 0 && aPlaces[iUnder].eGroup == Pad::kSnapOther) {
+            ListRow(pList, kTrade + 1, 3);  // the other's goods only show themselves
+            return;
+        }
+        ListRow(pList, Cursor::GetCursorItem() ? kPlace : iUnder >= 0 ? kTradeButton : kTrade, 4);
+        return;
+    }
     if (eSellDrop == kSellDropSell) {
         ListRow(pList, Cursor::GetCursorItem() ? kHeldSell : kSell, 3);
         return;
     }
-    const bool bPages = bAlone && (IsOpen(UI_STATSCREEN) || IsOpen(UI_SKILLTREE) || IsOpen(UI_QUESTSCREEN) || IsOpen(UI_WAYPOINT));
+    const bool bPages = bAlone && (IsOpen(UI_STATSCREEN) || IsOpen(UI_SKILLTREE) || IsOpen(UI_QUESTSCREEN) || IsOpen(UI_WAYPOINT) || IsOpen(UI_PARTYSCREEN));
     ListRow(pList, kPlain, bPages ? 4 : 2);
 }
 

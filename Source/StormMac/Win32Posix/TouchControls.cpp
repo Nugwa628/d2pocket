@@ -53,6 +53,9 @@ struct Touch {
     bool bCarrying;       // TouchView::bCarrying, as of this step
     uint64_t nCarryMs;    // when an item last came into the hand
     PadRect rcUse;        // TouchView::rcUse, as of this step
+    int nButtons;         // TouchView::nButtons, as of this step
+    uint32_t nOffer;      // TouchView::nOffer
+    uint64_t nOfferMs;    // when it last changed
     uint32_t nFrames;     // NoteFrameDrawn
     bool bNoMenuKeys;     // ShowTouchMenuKeys
 };
@@ -121,6 +124,20 @@ void Act(const PointerStep& tStep) {
     }
 }
 
+bool IsIn(const PadRect& rc, float fX, float fY) {
+    return fX >= (float)rc.nLeft && fX < (float)rc.nRight && fY >= (float)rc.nTop && fY < (float)rc.nBottom;
+}
+
+bool IsOnButton(float fX, float fY) {
+    const Touch& t = T();
+    for (int i = 0; i < t.nButtons; i++) {
+        if (IsIn(t.tView.aButtons[i], fX, fY)) {
+            return true;
+        }
+    }
+    return false;
+}
+
 // Takes what the logic says of the finger, in game pixels. True while the finger is the mouse.
 bool TakePointer(const TouchPointer& tPointer) {
     Touch& t = T();
@@ -137,11 +154,11 @@ bool TakePointer(const TouchPointer& tPointer) {
     }
     if (tPointer.bPressed) {
         // On the belt the finger does this one click and no more.
-        t.bLost = t.fX >= (float)t.rcUse.nLeft && t.fX < (float)t.rcUse.nRight && t.fY >= (float)t.rcUse.nTop && t.fY < (float)t.rcUse.nBottom;
+        t.bLost = IsIn(t.rcUse, t.fX, t.fY);
         Queue(t.bLost ? kActRightClick : kActPress, t.fX, t.fY, tPointer.nDownMs);
     }
     if (tPointer.bClick || tPointer.bRightClick) {
-        Queue(tPointer.bClick ? kActClick : kActRightClick, t.fX, t.fY, tPointer.nDownMs);
+        Queue(tPointer.bClick || IsOnButton(t.fX, t.fY) ? kActClick : kActRightClick, t.fX, t.fY, tPointer.nDownMs);
     }
     return !t.bLost;
 }
@@ -152,6 +169,9 @@ bool IsStale(const PointerStep& tStep) {
     const Touch& t = T();
     if (tStep.eAct == kActRelease) {
         return false;
+    }
+    if (t.nButtons > 0 && IsIn(t.tView.aButtons[0], tStep.fX, tStep.fY) && tStep.nDownMs <= t.nOfferMs) {
+        return true;  // the offer changed under the finger
     }
     const uint64_t nWaitMs = t.eContext == kContextMenu || t.bCarrying ? kNewScreenMs : 0;
     return (t.nScreenMs && tStep.nDownMs <= t.nScreenMs + nWaitMs) || (t.bCarrying && t.eContext == kContextGame && tStep.nDownMs <= t.nCarryMs);
@@ -333,6 +353,11 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
         t.nCarryMs = nNowMs;
     }
     t.rcUse = bView ? t.tView.rcUse : PadRect{};
+    t.nButtons = bView ? t.tView.nButtons : 0;
+    if (bView && t.tView.nOffer != t.nOffer) {
+        t.nOffer = t.tView.nOffer;
+        t.nOfferMs = nNowMs;
+    }
     const bool bHadSlots = t.bSlots;
     t.bSlots = bView && t.tView.bSkillList;
     TouchLayout tLayout;

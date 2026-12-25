@@ -9,6 +9,7 @@
 #include "Source/D2Client/D2DialogStrc.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Input/PagePlaces.h"
 #include "Source/D2Client/Input/PanelLogic.h"
 #include "Source/D2Client/Input/PanelPages.h"
 #include "Source/D2Client/UI/Dialog.h"
@@ -265,7 +266,9 @@ void AddInventory(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
         }
     }
     if (!UI::ui::GetUIFlag(UI_NPCSHOP)) {
-        Add(pList, {nRight - 0xed, nBottom - 0x57, nRight - 0xd8, nBottom - 0x44}, Pad::kSnapButton, 0);   // sIsMouseOverGoldButton
+        if (!UI::ui::GetUIFlag(UI_MPTRADE)) {  // PadListTrade has it
+            Add(pList, {nRight - 0xed, nBottom - 0x57, nRight - 0xd8, nBottom - 0x44}, Pad::kSnapButton, 0);  // sIsMouseOverGoldButton
+        }
         Add(pList, {nRight - 0x12e, nBottom - 0x60, nRight - 0x10d, nBottom - 0x3f}, Pad::kSnapButton, 1);  // IsMouseOverCloseButton
     }
 }
@@ -410,12 +413,12 @@ void AddItemBox(PanelList* pList, D2UnitStrc* pHand) {
     }
 }
 
-// Whether the box on top spends or gives up something: gold, an item, the character's points.
+// Whether the box on top spends or gives up something: gold, an item, the character's points, peace; or lets another player trade.
 bool IsSpendingBox() {
     const D2DialogStrc* pTop = UI::Dialog::GetActualDialog();
     const D2NpcMenuStateStrc& t = UI::npcmenu::gNpcMenuState;
-    return IsGoldBoxOpen() || IsItemInBox() ||
-           (pTop && UI::Dialog::GetDialogCounter() && (pTop == t.pTransactionConfirmDialog || pTop == t.pActionConfirmDialog ||
+    return IsGoldBoxOpen() || IsItemInBox() || UI::Party::PadIsAskingHostility() ||
+           (pTop && UI::Dialog::GetDialogCounter() && (pTop == UI::Dialog::gpTradeAgreeDialog || pTop == t.pTransactionConfirmDialog || pTop == t.pActionConfirmDialog ||
                                                                          pTop == t.pMercListDialog));
 }
 
@@ -481,9 +484,21 @@ void ListBox(PanelList* pList) {
     }
 }
 
+void AddTrade(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
+    const int iFirst = pList->iFirst, iStart = pList->nItems;
+    pList->iFirst = -1;
+    AddGrid(pList, UI::Inv::pTradePage2GridScreenCoordinates, pPlayer, INVPAGE_TRADEGRID2, pHand);
+    pList->iOffer = pList->iFirst < 0 && iStart < pList->nItems && !pHand ? iStart : pList->iFirst;
+    pList->iFirst = iFirst < 0 ? pList->iOffer : iFirst;
+    const int iOwn = pList->nItems;
+    pList->nItems += UI::Trade::PadListTrade(pList->aItems + iOwn, Pad::kMaxSnapItems - iOwn);
+    std::fill(s_anListed + iOwn, s_anListed + pList->nItems, -1);
+}
+
 void ListPanels(PanelList* pList) {
     pList->nItems = 0;
     pList->iFirst = -1;
+    pList->iOffer = -1;
     s_iGoods = s_iGoodsEnd = 0;
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
     if (!pPlayer || UI::ui::GetUIFlag(UI_ESCMENU)) {
@@ -518,7 +533,7 @@ void ListPanels(PanelList* pList) {
         AddMercenary(pList, pHand);
     }
     if (UI::ui::GetUIFlag(UI_MPTRADE)) {
-        AddGrid(pList, UI::Inv::pTradePage2GridScreenCoordinates, pPlayer, INVPAGE_TRADEGRID2, pHand);  // the player's side
+        AddTrade(pList, pPlayer, pHand);
     }
     if (pList->nItems == nBelt) {
         pList->nItems = 0;

@@ -13,6 +13,7 @@ struct PanelList {
     ::Win32Posix::Pad::SnapItem aItems[::Win32Posix::Pad::kMaxSnapItems];
     int nItems;
     int iFirst;  // where the pointer goes when the panel opens, -1 for nowhere
+    int iOffer;  // the same for the player's side of the trade screen, -1 without it
 };
 
 // ---- PanelSnap.cpp ----

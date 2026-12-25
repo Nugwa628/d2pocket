@@ -6122,14 +6122,37 @@ int __stdcall CloseMessageLogDialog() {
     return 1;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static int __stdcall WriteMessage() {
+    ui::SetUIFlag(UI_CHATBOX, UI_SET, 0);
+    if (!ui::GetUIFlag(UI_CHATBOX)) {
+      return 0;
+    }
+    return CloseMessageLogDialog();
+}
+#endif
+
 // 1.14d mac: 000f36c3
 void __stdcall OpenMessageLogDialog() {
     if (!gTextState.pDialogHandle) {
       gTextState.pDialogHandle = Dialog::AllocDialogStrc(5, 0x1e, CloseMessageLogDialog, nullptr, 0, 0, 0, ui::ScreenSizeX - 0x14, Inv::ScreenSizeY - 0x82, 0, 0);
       Dialog::SetHighlightStyle(gTextState.pDialogHandle, 1);
       Dialog::AddStringData(gTextState.pDialogHandle, D2Lang::StrTable::strtable::GetLocaleString(0xfc3), 0x15, 0, 4, 1, 0, 0);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      int nWriteHeight = 0;
+      const eD2GSGameType eType = GAME::Game::GetD2GSGameType();
+      if (eType != GAMETYPE_SINGLEPLAYER && eType != GAMETYPE_SINGLEPLAYER_UNCAPPED) {
+        nWriteHeight = 0x18;
+        uint16_t wszWrite[32];
+        D2Lang::toUnicode(wszWrite, "Write a message", _countof(wszWrite));
+        Dialog::AddStringData(gTextState.pDialogHandle, wszWrite, Inv::ScreenSizeY - 0xa5 - nWriteHeight, 0, 0, 1, WriteMessage, 1);
+      }
+      Dialog::AddStringData(gTextState.pDialogHandle, D2Lang::StrTable::strtable::GetLocaleString(0x1030), nWriteHeight ? nWriteHeight : Inv::ScreenSizeY - 0xa5, 0, 0, 1, CloseMessageLogDialog, 1);
+      gTextState.pTextMessageLogHead = (::ListBoxWrapper*)new ListBoxWrapperClass(5, 0x41, ui::ScreenSizeX - 0x14, Inv::ScreenSizeY - 200 - nWriteHeight, 2, 0, 0xd, nullptr, true);
+#else
       Dialog::AddStringData(gTextState.pDialogHandle, D2Lang::StrTable::strtable::GetLocaleString(0x1030), Inv::ScreenSizeY - 0xa5, 0, 0, 1, CloseMessageLogDialog, 1);
       gTextState.pTextMessageLogHead = (::ListBoxWrapper*)new ListBoxWrapperClass(5, 0x41, ui::ScreenSizeX - 0x14, Inv::ScreenSizeY - 200, 2, 0, 0xd, nullptr, true);
+#endif
       if (gTextState.pTextMessageLogHead) {
         Dialog::AllocDialogSub(gTextState.pDialogHandle, gTextState.pTextMessageLogHead, 0x19, 0x1e);
         DrawAllMessageLog();

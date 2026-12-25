@@ -5,10 +5,13 @@
 
 #include <string.h>
 
+#include <iterator>
+
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/Engine/Cursor.h"
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Input/ControlsGame.h"
+#include "Source/D2Client/Input/PagePlaces.h"
 #include "Source/D2Client/UI/Editbox/EditBoxWrapper.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SkillDesc.h"
@@ -232,11 +235,26 @@ void StepStashTap() {
 
 }  // namespace
 
+static void ListTradeButtons(Pad::TouchView* pView) {
+    Pad::SnapItem aPlaces[UI::Trade::kPlaceGold - UI::Trade::kPlaceAccept + 1];
+    const int nPlaces = UI::Trade::PadListTrade(aPlaces, static_cast<int>(std::size(aPlaces)));
+    pView->nOffer = UI::Trade::PadOfferNumber();
+    if (nPlaces == 0) {
+        return;
+    }
+    for (int i = 0; i < nPlaces; i++) {
+        pView->aButtons[pView->nButtons++] = aPlaces[i].rc;
+    }
+    const int nRight = UI::ui::ScreenSizeX - UI::Inv::gnPanelOffsetX, nBottom = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY;
+    pView->aButtons[pView->nButtons++] = {nRight - 0x12e, nBottom - 0x60, nRight - 0x10d, nBottom - 0x3f};  // IsMouseOverCloseButton
+}
+
 void PublishTouch(bool bPlaying) {
     Pad::TouchView tView = {};
     tView.nArmSlot = -1;
     tView.bLoading = !bPlaying;
     if (bPlaying) {
+        ListTradeButtons(&tView);
         PublishEscLines();
         const bool bListOpen = UI::ui::GetUIFlag(UI_SKILLSELECT);
         tView.bEscMenu = UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG);

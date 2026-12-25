@@ -23,6 +23,16 @@ namespace D2Client::UI::Party {
 // The close button first (kSnapButton, nId 0), the one that leaves the party (1), and each player's buttons (kSnapOther, nId: 0 party,
 // 1 hostile, 2 loot, 3 listen, 4 mute).
 int PadListParty(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+// Whether the box that asks before a player becomes an enemy is open; its last line is the no.
+bool PadIsAskingHostility();
 }  // namespace D2Client::UI::Party
+
+namespace D2Client::UI::Trade {
+// The three buttons (kSnapButton) and the other player's items (kSnapOther, nId row * columns + column); none with an item in the hand.
+enum { kPlaceAccept = 20, kPlaceClose, kPlaceGold };
+int PadListTrade(::Win32Posix::Pad::SnapItem* pItems, int nMax);
+// Another number after each change of what either player offers.
+uint32_t PadOfferNumber();
+}  // namespace D2Client::UI::Trade
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX

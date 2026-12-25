@@ -20,6 +20,7 @@
 #include "Source/D2Headers/d2_platform.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include <algorithm>
+#include "Source/D2Client/Input/PagePlaces.h"
 #include "Source/D2Client/UI/Inv.data.h"
 #endif
 
@@ -252,8 +253,19 @@ void __stdcall CloseTrade() {
     g_nTradeWindowState = 7;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static uint32_t s_nOffer;
+
+uint32_t PadOfferNumber() {
+    return s_nOffer;
+}
+#endif
+
 // 1.14d mac: 000f3f90
 void __fastcall SCmdTradeRequest(uint8_t * pBytes) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    s_nOffer += pBytes[1] == 6 || pBytes[1] == 0xe;
+#endif
     switch (pBytes[1]) {
       case 0x15:
         Inv::OpenCube();
@@ -351,7 +363,13 @@ void __fastcall SCmdTradeRequest(uint8_t * pBytes) {
         }
 
         gdwTradeThrottleTimestamp = -1;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (Inv::g_nCurrentInventoryPage != 0xb) {  // on the open page it would wipe the player's own press on Accept
+          Inv::InitTradeMode(1);
+        }
+#else
         Inv::InitTradeMode(1);
+#endif
         switch (g_nTradeWindowState) {
           case 3:
             g_nTradeWindowState = 5;

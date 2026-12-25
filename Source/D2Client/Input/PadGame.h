@@ -108,7 +108,7 @@ bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo);
 D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill,  // open-ground, self and aura kinds: NULL; kTargetSelf with no ally near: the player
                             const Aim& tAim,
                             const UnitRef& tCurrent);  // the target held so far, kept while it is valid
-// The object, item, exit, town NPC or own corpse in reach, NULL for none. bItemsFirst: before anything else.
+// What A uses in reach, NULL for none: also a body that may be looted and, in town, another player. bItemsFirst: items before anything else.
 D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst);
 // Whether a living enemy is on screen within nTiles of the player.
 bool IsEnemyWithin(int nTiles);

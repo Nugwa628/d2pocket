@@ -349,6 +349,7 @@ void Finger(Wnd* pWnd, const Step& t) {
     SDL_Event tEvent;
     SDL_zero(tEvent);
     tEvent.type = nType;
+    tEvent.tfinger.timestamp = SDL_MS_TO_NS(S().nStartMs + t.nAtMs);  // when it was due: a stall before the lift makes no long press
     tEvent.tfinger.windowID = pWnd->nSdlId;
     tEvent.tfinger.touchID = 1;
     tEvent.tfinger.fingerID = nId;

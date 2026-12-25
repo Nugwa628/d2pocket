@@ -1867,6 +1867,77 @@ static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool b
     return nButtons;
 }
 
+// The trade page: Accept at 300,200 and Gold at 500,200, each 40 pixels wide and high. Left and right presses that came.
+static void TradeTurns(int nTurns, uint32_t nOffer, uint64_t nScreen, int* pnLeft, int* pnRight) {
+    Pad::Intent t;
+    for (int i = 0; i < nTurns; i++) {
+        s_nLog = 0;
+        Drain();
+        *pnLeft += CountMsg(0x0201);
+        *pnRight += CountMsg(0x0204);
+        Pad::TouchView tView = {};
+        tView.nArmSlot = -1;
+        tView.aButtons[0] = {300, 200, 340, 240};
+        tView.aButtons[1] = {500, 200, 540, 240};
+        tView.nButtons = 2;
+        tView.nOffer = nOffer;
+        Pad::SetTouchView(tView);
+        Pad::SetTouchScreen(nScreen);
+        Pad::ReadIntent(Pad::kContextMenu, Pad::NowMs() + s_nAheadMs, &t);
+        Pad::NoteFrameDrawn();
+    }
+}
+
+static void CheckTradeButtons() {
+    const struct {
+        const char* szWhat;
+        float fX;
+        int nHeldMs;
+        int nChangeMs;  // when the offer changes under the finger, 0 for never
+        int nLeft, nRight;
+    } kCases[] = {
+        {"a tap on Accept", 320, 100, 0, 1, 0},
+        {"a finger held on Accept", 320, 1000, 0, 1, 0},
+        {"a finger held on Gold", 520, 1000, 0, 1, 0},
+        {"a finger held beside them", 420, 1000, 0, 0, 1},
+        {"the offer changes under a tap on Accept", 320, 200, 100, 0, 0},
+        {"the offer changes under a finger held on Accept", 320, 1000, 200, 0, 0},
+        {"the offer changes under a finger held on Gold", 520, 1000, 200, 1, 0},
+    };
+    uint32_t nOffer = 5;
+    int nLeft = 0, nRight = 0;
+    for (const auto& t : kCases) {
+        Begin(t.szWhat);
+        TradeTurns(3, nOffer, 60, &nLeft, &nRight);
+        s_nAheadMs += 1000;
+        nLeft = nRight = 0;
+        Finger(SDL_EVENT_FINGER_DOWN, 1, t.fX, 220);
+        for (int nMs = 0; nMs < t.nHeldMs; nMs += 50) {
+            nOffer += t.nChangeMs && nMs == t.nChangeMs;
+            TradeTurns(1, nOffer, 60, &nLeft, &nRight);
+            s_nAheadMs += 50;
+        }
+        Finger(SDL_EVENT_FINGER_UP, 1, t.fX, 220);
+        TradeTurns(5, nOffer, 60, &nLeft, &nRight);
+        Check(nLeft == t.nLeft && nRight == t.nRight, t.szWhat);
+    }
+
+    Begin("finger: held on Accept as the page opens");
+    nLeft = nRight = 0;
+    TradeTurns(1, nOffer, 61, &nLeft, &nRight);
+    s_nAheadMs += 100;
+    Finger(SDL_EVENT_FINGER_DOWN, 1, 320, 220);
+    for (int i = 0; i < 20; i++) {
+        TradeTurns(1, nOffer, 61, &nLeft, &nRight);
+        s_nAheadMs += 50;
+    }
+    Finger(SDL_EVENT_FINGER_UP, 1, 320, 220);
+    TradeTurns(5, nOffer, 61, &nLeft, &nRight);
+    Check(nLeft == 0 && nRight == 0, "nothing in the first half second");
+    s_nAheadMs += 1000;
+    SettleFingers(Pad::kContextMenu);
+}
+
 static void CheckNoMenuKeys() {
     Pad::Intent t;
     Pad::TouchControl aControls[Pad::kMaxTouchControls];
@@ -3058,6 +3129,7 @@ static void CheckFingers() {
     CheckNewScreen();
     CheckNoMenuKeys();
     CheckLateScreen();
+    CheckTradeButtons();
     CheckGameEnd();
     CheckBeltFinger();
     CheckRemapFingers();

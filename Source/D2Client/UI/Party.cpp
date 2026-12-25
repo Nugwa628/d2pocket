@@ -26,6 +26,8 @@
 #include "Source/D2Common/Units/Units.inline.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Client/Input/PagePlaces.h"
+#include "Source/D2Client/D2DialogStrc.h"
+#include "Source/D2Client/UI/Dialog.h"
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -116,8 +118,29 @@ static void __stdcall sDrawPartyButtonFrame(DC6 * pDC6, int32_t nX, int32_t nFra
     D2gfx::D2GFX::DrawImage(&sGfxData, Inv::gnPanelOffsetX + nX, nY - Inv::gnPanelOffsetY, -1, DRAW_SOLID, nullptr);
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static D2DialogStrc* s_pHostileBox;
+static int s_nHostileGUID;  // whom it asks about
+
+static bool IsHostileBoxOpen() {
+    return s_pHostileBox && Dialog::GetActualDialog() == s_pHostileBox;
+}
+
+static void CloseHostileBox() {
+    if (IsHostileBoxOpen()) {
+      Dialog::FreeDialogStrc(s_pHostileBox);
+    }
+    s_pHostileBox = nullptr;
+}
+#endif
+
 // 1.14d mac: 000d3048
 void __stdcall FreeAllUiParty() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!ui::GetUIFlag(UI_PARTYSCREEN) || !GAME::Roster::GetRosterByGUID(s_nHostileGUID)) {
+      CloseHostileBox();
+    }
+#endif
     D2UiPartyStrc* pMemoryToFree = pUiParty;
     while (pMemoryToFree) {
       D2UiPartyStrc* pNextParty;
@@ -1028,6 +1051,59 @@ static PartyPlace PlaceUnderMouse() {
     return {};
 }
 
+static bool IsInTown() {
+    D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(UNIT::Player::GetPlayerUnitUI());
+    return pRoom && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(pRoom);
+}
+
+// The second press of a double click on the button is no answer.
+static bool IsHostileBoxNew() {
+    return GetTickCount() - (DWORD)s_pHostileBox->nTickcount < ::Win32Posix::Pad::kNewScreenMs;
+}
+
+static int __stdcall DeclineHostility() {
+    if (!IsHostileBoxNew()) {
+      CloseHostileBox();
+    }
+    return 1;
+}
+
+static int __stdcall ConfirmHostility() {
+    if (IsHostileBoxNew()) {
+      return 0;
+    }
+    D2RosterStrc* pRoster = GAME::Roster::GetRosterByGUID(s_nHostileGUID);
+    CloseHostileBox();
+    if (pRoster && IsInTown() && !GAME::Roster::GetHostileFlag(pRoster)) {
+      GAME::Roster::ToggleHostileAndSend(pRoster);
+      ResetPartyUi();
+    }
+    return 1;
+}
+
+static bool CanDeclareHostilityTo(D2RosterStrc* pRoster) {
+    return pRoster && CanDeclareHostility() && (int)GAME::Roster::GetRosterLevel(pRoster) >= 9 && IsInTown() && !GAME::Roster::GetHostileFlag(pRoster);
+}
+
+static void AskHostility(D2RosterStrc* pRoster) {
+    if (Dialog::GetDialogCounter()) {
+      return;  // the game holds one box at a time
+    }
+    s_nHostileGUID = GAME::Roster::GetRosterGUID(pRoster);
+    s_pHostileBox = Dialog::AllocDialogStrc(Inv::gnPanelOffsetX + 0xa0, 0xb4 - Inv::gnPanelOffsetY, DeclineHostility, nullptr, 0, 1, 1, 0, 0, 0, 1);
+    Dialog::SetHighlightStyle(s_pHostileBox, 1);
+    uint16_t wszText[40];
+    D2Lang::toUnicode(wszText, "Go hostile with", _countof(wszText));
+    Dialog::AddStringData(s_pHostileBox, wszText, 0xf, 0, 0, 1, 0, 0);
+    char szName[40];
+    snprintf(szName, sizeof(szName), "%s?", GAME::Roster::GetRosterName(pRoster));
+    D2Lang::toUnicode(wszText, szName, _countof(wszText));
+    Dialog::AddStringData(s_pHostileBox, wszText, 0xf, 0, 0, 1, 0, 0);
+    Dialog::AddStringData(s_pHostileBox, D2Lang::StrTable::strtable::GetLocaleString(0xd49), 0x16, 0, 0, 1, ConfirmHostility, 1);
+    Dialog::AddStringData(s_pHostileBox, D2Lang::StrTable::strtable::GetLocaleString(0xd48), 0x16, 0, 0, 1, DeclineHostility, 1);
+    Dialog::SetSelectedLine(s_pHostileBox, -1);
+}
+
 static void LetGoOfButtons() {
     gpWaypointButtonHover = 0;
     for (D2UiPartyStrc* pRow = pUiParty; pRow; pRow = pRow->pNext) {
@@ -1146,8 +1222,14 @@ void __stdcall InputPartyScreenMouseUp(D2UIMouseMsgStrc * pMsg) {
     // Only the button that was pressed acts: while it was held, a player who left can have moved another one's row under the pointer.
     const PartyPlace tPressed = s_tPressed;
     s_tPressed = {};
-    if (nMouseX < ui::ScreenSizeX / 2 && !(PlaceUnderMouse() == tPressed)) {
+    D2RosterStrc* pHostile = tPressed.nButton == 1 ? GAME::Roster::GetRosterByGUID(tPressed.nRosterGUID) : nullptr;
+    const bool bAsks = CanDeclareHostilityTo(pHostile);
+    const bool bSame = PlaceUnderMouse() == tPressed;
+    if (nMouseX < ui::ScreenSizeX / 2 && (bAsks || !bSame)) {
       LetGoOfButtons();
+      if (bAsks && bSame) {
+        AskHostility(pHostile);
+      }
       GAME::Game::ClearQueuedClicks();
       pMsg->bHandled = 1;
       pMsg->dwResult = 0;
@@ -1384,6 +1466,13 @@ void __stdcall DrawPartyWindow() {
     DrawPartyWindowII();
     HandlePartyButtonTooltips();
     SetEachPlayerRosterGlobalPartyId();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (IsHostileBoxOpen()) {
+      Engine::Gfx::DrawSolidRectExBySize(s_pHostileBox->pCoords2.x, s_pHostileBox->pCoords2.y, s_pHostileBox->nBackgroundWidth, s_pHostileBox->nBackgroundHeight, 0, DRAW_SOLID);
+      Dialog::DrawBackground(s_pHostileBox);
+      return;
+    }
+#endif
     int nMouseX = Cursor::GetMouseX();
     int nMouseY = Cursor::GetMouseY();
     if (!(nMouseX >= Inv::gnPanelOffsetX + 0x116 && nMouseX <= Inv::gnPanelOffsetX + 0x136 && nMouseY >= 0x185 - Inv::gnPanelOffsetY && nMouseY <= 0x1a5 - Inv::gnPanelOffsetY)) {
@@ -1398,6 +1487,10 @@ void __stdcall DrawPartyWindow() {
 }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+bool PadIsAskingHostility() {
+    return IsHostileBoxOpen();
+}
+
 int PadListParty(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
     if (!pItems || nMax <= 0 || !ui::GetUIFlag(UI_PARTYSCREEN)) {
       return 0;

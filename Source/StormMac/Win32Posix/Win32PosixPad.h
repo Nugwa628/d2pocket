@@ -663,6 +663,9 @@ struct TouchView {
     char aszSlots[kTouchSlots][32];  // the name of the skill in each slot, UTF-8; empty for an empty slot
     bool bMove;    // the bigger stash is open: StashTabs::IsShown
     bool bMoveOn;  // StashTabs::IsMoveOn; the game has the state, the button shows it
+    PadRect aButtons[4];  // game pixels, the trade's buttons, Accept first: a finger held long on one is a tap too
+    int nButtons;
+    uint32_t nOffer;  // a tap on Accept counts only if the finger came down after this last changed
 };
 // Both this and SetTouchScreen come before ReadIntent, so that the step has what is open now and not what was in the frame before.
 // Holds for the next ReadTouchIntent and no longer, so the game sets it every frame and the front end has none of it.

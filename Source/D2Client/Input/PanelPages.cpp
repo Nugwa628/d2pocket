@@ -7,6 +7,7 @@
 #include "Source/D2Client/Input/PagePlaces.h"
 #include "Source/D2Client/Input/PanelTravel.h"
 #include "Source/D2Client/D2Client.globals.h"
+#include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.data.h"
 #include "Source/D2Client/UI/Inv.h"
@@ -171,11 +172,31 @@ void StepKeyConfig(Pad::Intent* pIntent, const PanelList& tList) {
 
 // A closes a text as B does: a click would do it only away from the one who speaks, or on the close button. Beside the quest scroll Escape would
 // also close the inventory, with the item still in the hand.
-void StepTexts(Pad::Intent* pIntent, bool bHandBusy) {
-    const bool bText = UI::Text::IsScrollingTextActive() || (IsOpen(UI_QUESTSCROLL) && !bHandBusy) || IsOpen(UI_HELPSCREEN) || IsOpen(UI_MSGLOG);
+void StepTexts(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy) {
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    // Where several play the message log has two lines to choose from.
+    const bool bLog = IsOpen(UI_MSGLOG) && !(tList.nItems > 1 && Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY) >= 0);
+    const bool bText = UI::Text::IsScrollingTextActive() || (IsOpen(UI_QUESTSCROLL) && !bHandBusy) || IsOpen(UI_HELPSCREEN) || bLog;
     if (bText && pIntent->eDevice == Pad::kDevicePad && Pad::IsPressed(*pIntent, Pad::kCmdMenuSelect)) {
         pIntent->nPressed ^= Pad::CommandBit(Pad::kCmdMenuSelect);
         pIntent->nPressed |= Pad::CommandBit(Pad::kCmdMenuBack);
+    }
+}
+
+// While a message is written A sends it, up and down bring back the last ones, and nothing clicks into the world; B closes it as Escape does.
+void StepChat(Pad::Intent* pIntent) {
+    if (!IsOpen(UI_CHATBOX) || pIntent->eDevice != Pad::kDevicePad) {
+        return;
+    }
+    const Pad::Intent tStep = *pIntent;
+    pIntent->nPressed &= ~(kClicks | kDirections | kShoulders | Pad::CommandBit(Pad::kCmdMenuShift));
+    if (Pad::IsPressed(tStep, Pad::kCmdMenuSelect)) {
+        Pad::TapKey(Pad::kKeyEnter);
+    } else if (Pad::IsPressed(tStep, Pad::kCmdMenuUp)) {
+        Pad::TapKey(Pad::kKeyUp);
+    } else if (Pad::IsPressed(tStep, Pad::kCmdMenuDown)) {
+        Pad::TapKey(Pad::kKeyDown);
     }
 }
 
@@ -209,15 +230,20 @@ void HoldClick(Pad::Intent* pIntent) {
 
 // ---- LB and RB ----
 
-constexpr eD2UIvars kRing[] = {UI_STATSCREEN, UI_INVENTORY, UI_SKILLTREE, UI_QUESTSCREEN};
-constexpr int kRingPanels = 4;
+constexpr eD2UIvars kRing[] = {UI_STATSCREEN, UI_INVENTORY, UI_SKILLTREE, UI_QUESTSCREEN, UI_PARTYSCREEN};
+
+// The party screen is there where several play, as the small panel's button is.
+int RingPanels() {
+    const eD2GSGameType eType = GAME::Game::GetD2GSGameType();
+    return eType == GAMETYPE_SINGLEPLAYER || eType == GAMETYPE_SINGLEPLAYER_UNCAPPED ? 4 : 5;
+}
 
 // Where the pointer is, when a panel is open on both sides.
 int CurrentInRing() {
     const bool bLeft = IsPointerLeft();
     int iCurrent = -1;
-    for (int i = 0; i < kRingPanels; i++) {
-        const bool bOnLeft = kRing[i] == UI_STATSCREEN || kRing[i] == UI_QUESTSCREEN;
+    for (int i = 0; i < RingPanels(); i++) {
+        const bool bOnLeft = kRing[i] != UI_INVENTORY && kRing[i] != UI_SKILLTREE;
         if (IsOpen(kRing[i]) && (iCurrent < 0 || bOnLeft == bLeft)) {
             iCurrent = i;
         }
@@ -242,9 +268,9 @@ void StepRing(int nStep) {
     if (iCurrent < 0) {
         return;
     }
-    const int iNext = (iCurrent + nStep + kRingPanels) % kRingPanels;
+    const int nPanels = RingPanels(), iNext = (iCurrent + nStep + nPanels) % nPanels;
     SetRingPanel(kRing[iNext], true);
-    for (int i = 0; i < kRingPanels && IsOpen(kRing[iNext]); i++) {
+    for (int i = 0; i < nPanels && IsOpen(kRing[iNext]); i++) {
         if (i != iNext) {
             SetRingPanel(kRing[i], false);
         }
@@ -268,7 +294,7 @@ bool StepTreeTab(int nStep) {
 
 // A box, a text or a screen of its own over the panels, or one that has no tabs and no place in the ring.
 bool IsCoveredByAnother() {
-    static const eD2UIvars kScreens[] = {UI_SKILLSELECT, UI_CHATBOX, UI_CONFIG, UI_QUESTSCROLL, UI_RECIPESCROLL, UI_PARTYSCREEN, UI_MSGLOG, UI_HELPSCREEN};
+    static const eD2UIvars kScreens[] = {UI_SKILLSELECT, UI_CHATBOX, UI_CONFIG, UI_QUESTSCROLL, UI_RECIPESCROLL, UI_MSGLOG, UI_HELPSCREEN};
     for (const eD2UIvars eScreen : kScreens) {
         if (IsOpen(eScreen)) {
             return true;
@@ -288,8 +314,45 @@ bool IsRingLocked() {
     return false;
 }
 
+// The trade screen's stops: the inventory, the player's side, the other's goods, the button that accepts; the last two not with an item in the hand.
+void StepTrade(int nStep, const PanelList& tList) {
+    int aiStops[4] = {tList.iFirst, tList.iOffer, -1, -1};
+    const float fMiddle = static_cast<float>(UI::ui::ScreenSizeX) * 0.5f;
+    const auto IsLeft = [fMiddle](const Pad::PadRect& rc) { return static_cast<float>(rc.nLeft) < fMiddle; };
+    for (int i = 0; i < tList.nItems; i++) {
+        const Pad::SnapItem& t = tList.aItems[i];
+        aiStops[2] = aiStops[2] < 0 && t.eGroup == Pad::kSnapOther && IsLeft(t.rc) ? i : aiStops[2];
+        aiStops[3] = t.eGroup == Pad::kSnapButton && t.nId == UI::Trade::kPlaceAccept ? i : aiStops[3];
+    }
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY);
+    int nAt = 0;
+    if (iUnder >= 0 && IsLeft(tList.aItems[iUnder].rc)) {
+        const Pad::SnapGroup eGroup = tList.aItems[iUnder].eGroup;
+        nAt = eGroup == Pad::kSnapGrid ? 1 : eGroup == Pad::kSnapOther ? 2 : eGroup == Pad::kSnapButton ? 3 : 0;
+    }
+    for (int i = 1; i < 4; i++) {
+        const int iStop = aiStops[(nAt + (nStep > 0 ? i : 4 - i)) % 4];
+        if (iStop >= 0) {
+            PointAt(tList, iStop);
+            return;
+        }
+    }
+}
+
+// The other player's goods are there to be read.
+void KeepOffTheirGoods(Pad::Intent* pIntent, const PanelList& tList) {
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int iUnder = IsOpen(UI_MPTRADE) && pIntent->eDevice == Pad::kDevicePad ? Pad::SnapItemAt(tList.aItems, tList.nItems, fX, fY) : -1;
+    if (iUnder >= 0 && tList.aItems[iUnder].eGroup == Pad::kSnapOther && IsPointerLeft()) {
+        pIntent->nPressed &= ~kClicks;
+    }
+}
+
 // LB and RB walk the tabs of the panel on the pointer's side, then the ring.
-void StepShoulders(Pad::Intent* pIntent, bool bHandBusy, const Pad::MenuView& tView) {
+void StepShoulders(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, const Pad::MenuView& tView) {
     if (tView.nCurrentTab != -1 || IsCoveredByAnother()) {
         return;
     }
@@ -309,6 +372,11 @@ void StepShoulders(Pad::Intent* pIntent, bool bHandBusy, const Pad::MenuView& tV
         return;
     }
     if (!(pIntent->nPressed & kShoulders)) {
+        return;
+    }
+    if (IsOpen(UI_MPTRADE)) {
+        StepTrade(Pad::IsPressed(*pIntent, Pad::kCmdMenuNextTab) ? 1 : -1, tList);
+        pIntent->nPressed &= ~kShoulders;
         return;
     }
     if (bHandBusy) {
@@ -347,10 +415,12 @@ void AddPages(PanelList* pList) {
 
 void StepPages(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, Pad::MenuView* pView, uint64_t nNowMs) {
     StepSkillList(pIntent, nNowMs);
-    StepTexts(pIntent, bHandBusy);
+    StepChat(pIntent);
+    StepTexts(pIntent, tList, bHandBusy);
     StepKeyConfig(pIntent, tList);
     HoldClick(pIntent);
-    StepShoulders(pIntent, bHandBusy, *pView);
+    StepShoulders(pIntent, tList, bHandBusy, *pView);
+    KeepOffTheirGoods(pIntent, tList);
 }
 
 void LeavePages() {
