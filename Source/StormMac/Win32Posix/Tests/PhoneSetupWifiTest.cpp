@@ -631,6 +631,69 @@ void TestFrameFirst() {
     }
 }
 
+// The character comes in another spelling than the pair that waits in the frame file has: that is finished first and then copied.
+// With two spellings on the phone nobody can tell which one goes: neither does, nor the pair.
+void TestSpelling() {
+    std::string sZip;
+    NewPhone();
+    Put("Save/maira.d2s", Hero(7, "maira"));
+    Put(kStashFile, S(7));
+    On([] {
+        Page t;
+        Put("zip", B(t.Get("/api/backup").sBody));
+    });
+    sZip = Text(Get("zip"));
+    for (const bool bTwo : {false, true}) {
+        for (const bool bRestore : {false, true}) {
+            NewPhone();
+            PutMaira();
+            Put(kFrame, FrameOf({OwnPair(Host(1), S(5), Host(0), S(4)), GuestSave(1, "Bram", 0)}));
+            if (bTwo) {
+                Put("Save/MAIRA.d2s", Hero(3, "MAIRA"));
+            }
+            On([&] {
+                Page t;
+                for (const bool bDo : {false, true}) {
+                    const Reply r = bRestore ? t.Send(bDo ? "/api/restore?r=1" : "/api/restore?r=0", sZip) : t.Upload("maira", Hero(7, "maira"), bDo);
+                    if (bTwo) {
+                        Say(r.nCode == (bRestore ? 422 : 409) && Has(r.sBody, "Your phone has MAIRA and Maira, "), __LINE__, r);
+                    } else {
+                        Say(r.nCode == (bRestore || bDo ? 200 : 409), __LINE__, r);
+                    }
+                }
+            });
+            const std::vector<std::string> asBackup = List("Save backup");
+            if (bTwo) {
+                On([] { (void)FinishFrameFile(Path("Save"), false); });  // as the next start does, if the question didn't
+                CHECK(Get("Save/Maira.d2s") == Host(1) && Get("Save/MAIRA.d2s") == Hero(3, "MAIRA") && List("Save", ".d2s").size() == 2);
+                CHECK(Get(kStashFile) == S(5) && asBackup.empty());
+            } else {
+                CHECK(Get("Save/maira.d2s") == Hero(7, "maira") && List("Save", ".d2s").size() == 1 && Get(kStashFile) == (bRestore ? S(7) : S(5)));
+                CHECK(asBackup.size() == 1 && Get("Save backup/" + asBackup[0] + "/Maira.d2s") == Host(1));
+            }
+            On([] { CHECK(FinishFrameFile(Path("Save"), false) == Recovered::Nothing && KeptHere() == 1 && List("private", "Aside").empty()); });
+            CHECK(bTwo || Get("Save/maira.d2s") == Hero(7, "maira"));
+        }
+    }
+    // What a restore has to tell is still there after a Wi-Fi game, which writes to the same note.
+    NewPhone();
+    PutMaira();
+    const std::string sFolder = "Save restore aside 2026-01-01";
+    Put("Save set aside", B("Restore\nFolder=" + sFolder + "\n"));
+    On([] {
+        HostSaves t;
+        Bundle tZero;
+        Verdict e;
+        std::string sWhy;
+        CHECK(t.Begin(kHosting, "Maira", true, &tZero, &e, &sWhy));
+    });
+    On([&] {
+        (void)OpenSaves(Path("Save"), "").IsWhole();
+        KeptNote t;
+        CHECK(KeptSaves(Path("Save"), &t) && t.bRestore && t.asNames == std::vector<std::string>{sFolder} && Has(SaveKeptText(sFolder), "It was kept in the folder " + sFolder));
+    });
+}
+
 void TestAside() {
     for (const bool bStash : {true, false}) {
         NewPhone();
@@ -986,7 +1049,7 @@ int main(int argc, char** argv) {
     const struct {
         const char* szName;
         void (*pfn)();
-    } aTests[] = {{"hosting", TestHosting}, {"guest", TestGuest}, {"again", TestJoinAgain}, {"kept", TestKept}, {"frame", TestFrameFirst},
+    } aTests[] = {{"hosting", TestHosting}, {"guest", TestGuest}, {"again", TestJoinAgain}, {"kept", TestKept}, {"frame", TestFrameFirst}, {"spelling", TestSpelling},
                   {"aside", TestAside}, {"notes", TestNotes}, {"other", TestOtherGame}, {"unread", TestUnread}, {"broken", TestBroken}, {"words", TestWords}, {"starts", TestStarts}, {"page", TestPage}};
     MakeWorld("phone_setup_wifi_test");
     MakeTables();
