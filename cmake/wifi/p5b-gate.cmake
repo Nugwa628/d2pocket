@@ -52,7 +52,7 @@ if(D2_WIFI_PLAY AND D2_LINUX_MODERN AND NOT CMAKE_HOST_WIN32)
     target_compile_definitions(d2_wifi_gate_find_test PRIVATE D2_WIFI_GATE_FINDS=1)
     add_test(NAME d2_wifi_gate_find_test COMMAND "${_d2_unshare}" -rn "$<TARGET_FILE:d2_wifi_gate_find_test>" found)
     set_tests_properties(d2_wifi_gate_find_test PROPERTIES LABELS unit)
-    foreach(_group ready play one asks verdicts rules joins other pin once network ports there many between newpin eight back collect forged players doors pause edges end after order silence saving dies faults slow
+    foreach(_group ready play one asks verdicts rules joins other pin once network ports there many between newpin endmeanwhile eight back collect forged players doors pause edges end after order silence saving dies faults slow
             waits checks oneask oneno lasttry lasttries listens late nottaken nomemory commit later refused again repeats report empty endless meanwhile othergame)
         _gate_group(d2_wifi_gate_test_${_group} ${_group})
     endforeach()

@@ -32,6 +32,7 @@ using namespace Win32Posix::Wifi::Half;
 // Channel::Handshake, wrapped by the linker: g_fnMoment runs on the host's thread before the n-th step from now; the end of a handshake counts as one.
 static std::function<void()> g_fnMoment;
 static std::atomic<int> g_nToMoment{0};
+static std::atomic<bool> g_bHostDone{false};
 static const std::thread::id g_tTest = std::this_thread::get_id();
 static void CountToMoment() {
     if (g_nToMoment > 0 && std::this_thread::get_id() != g_tTest && --g_nToMoment == 0)
@@ -41,8 +42,10 @@ extern "C" Tls::Channel::Step __real__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeE
 extern "C" Tls::Channel::Step __wrap__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(Tls::Channel* p) {
     CountToMoment();
     const Tls::Channel::Step e = __real__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(p);
-    if (e == Tls::Channel::Step::Done)
+    if (e == Tls::Channel::Step::Done) {
+        g_bHostDone = g_bHostDone || std::this_thread::get_id() != g_tTest;
         CountToMoment();
+    }
     return e;
 }
 
@@ -1100,6 +1103,49 @@ void TestNewPinMeanwhile() {
     }
     printf("  a new PIN at %d moments before the proof was looked at, %d after it\n", nCut, nTold);
     CHECK(nCut > 0 && nTold > 0);
+}
+
+// The host ends the game at every step of its side of the handshake: never a seat; whose proof was looked at hears that the host is away, anybody else is cut off.
+void TestEndMeanwhile() {
+    for (const bool bAgain : {false, true}) {
+        int nCut = 0, nTold = 0;
+        for (int n = 1;; n++) {
+            Hosting tHost;
+            tHost.Start();
+            const Shown tShown = tHost.Show();
+            Secret tEntry;
+            if (bAgain) {
+                Phone tMaira("Maira");
+                Relay tWay(tShown.nPort);
+                CHECK(tMaira.Join(tHost, tWay.Port()));
+                tEntry = *tMaira.p->EntrySecret();
+                tWay.m_bCutNow = true;
+                CHECK(Soon([&] { return tHost.Got(Event::Lost) && tHost.Seated() == 1; }));
+            }
+            const int nPlayers = tHost.pServer->m_nPlayers;
+            g_fnMoment = [&] {
+                tHost.p->Close(Event::Ended);
+                CHECK(Soon([&] { return tHost.p->Wanted() == World::End; }));
+            };
+            Stranger t(tShown.nPort);
+            g_bHostDone = false;
+            g_nToMoment = n;
+            const bool bIn = bAgain ? t.In(Wire::Case::Again, {Tls::Entry::Again, "", tEntry}) : t.InWithPin(tShown.sPin);
+            if (bIn)
+                t.Say(Stranger::Hello("Maira"));
+            const Verdict e = bIn ? t.Answer() : Verdict::Silent;
+            if (g_nToMoment != 0) {
+                CHECK(n > 1 && e == Verdict::Welcome);
+                g_nToMoment = 0;
+                break;
+            }
+            CHECK(e == (g_bHostDone ? Verdict::HostAway : Verdict::Silent));
+            CHECK(tHost.pServer->m_nPlayers == nPlayers && tHost.StateOf("Maira") == Seat::Free);
+            (g_bHostDone ? nTold : nCut)++;
+        }
+        printf("  %s: the end at %d moments before the handshake was done, %d after it\n", bAgain ? "again" : "with the PIN", nCut, nTold);
+        CHECK(nCut > 0 && nTold > 0);
+    }
 }
 
 // Each connection that goes away while its character is checked keeps its seat until the check is over.
@@ -2827,7 +2873,7 @@ int main(int nArgs, char** aszArgs) {
 #if D2_WIFI_KILL_POINTS
                 {"points", TestPoints},
 #endif
-                 {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile},
+                 {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile}, {"endmeanwhile", TestEndMeanwhile},
                 {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"waits", TestWaits}, {"checks", TestChecks}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
                  {"forged", TestForged}, {"players", TestManyPlayers}, {"doors", TestManyDoors}, {"pause", TestPause}, {"edges", TestPauseEdges}, {"end", TestEnd}, {"after", TestAfter}, {"order", TestOrder},
                 {"silence", TestSilence}, {"saving", TestSaving}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cut", TestCut},
