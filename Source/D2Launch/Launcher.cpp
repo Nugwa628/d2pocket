@@ -21,7 +21,14 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
+#include "Source/StormMac/Win32Posix/PhoneSetup.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
+#include <errno.h>
+#include <strings.h>
+#include <memory>
+#include <string>
 #include <vector>
+namespace Win32Posix { const std::string& ModId(); }  // its header clashes with d2_platform.h
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -709,6 +716,112 @@ void __fastcall MarkCharacterHardcore(int32_t bHardcore) {
     SAVEFILE.dwCharacterStatus |= 2;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static std::vector<std::string> gaSavesPutAside;
+static bool gbSaveBoxOverNewCharacter = false;
+
+// The first one stays until the process ends, so nobody else changes the folder while the game runs.
+static const StashFile::Lock& sSaveLock() {
+    static std::unique_ptr<StashFile::Lock>* s_ppLock = new std::unique_ptr<StashFile::Lock>;
+    if (!*s_ppLock || !(*s_ppLock)->IsHeld()) {
+      char szSavePath[1024];
+      Fog::Source::SFile::GetAndCreateSavePath(szSavePath, sizeof(szSavePath));
+      *s_ppLock = std::make_unique<StashFile::Lock>(szSavePath, Win32Posix::ModId());
+    }
+    return **s_ppLock;
+}
+
+// Null, or why no character of this kind may be started or changed.
+static const char * sFinishSaves(StashFile::Kind eKind) {
+    const auto WordsFor = [](int nError) {
+      switch (nError) {
+        case ENOSPC:
+        case EDQUOT:
+          return "There is not enough free space to finish the last save. Free some space and try again. Nothing is lost.";
+        case EWOULDBLOCK:
+          return "Another program is using these characters. Close it and try again. Nothing is lost.";
+        default:
+          return "The last save could not be finished, because writing failed. Try again. Nothing is lost.";
+      }
+    };
+    const StashFile::Lock& tLock = sSaveLock();
+    const PhoneSetup::RestoreFinish tRestore = PhoneSetup::FinishRestore(tLock);
+    if (!tRestore.MayLoad()) {
+      return WordsFor(tRestore.nError);
+    }
+
+    const char* szWhyNot = nullptr;
+    for (StashFile::Kind e : { StashFile::Kind::Softcore, StashFile::Kind::Hardcore }) {
+      const StashFile::Recovered t = StashFile::Recover(tLock, e);
+      if (!t.sFile.empty()) {
+        gaSavesPutAside.push_back("The last save " + (t.sName.empty() ? std::string() : "of " + t.sName + " ")
+            + "could not be completed, because the files were changed outside the game. The files are as you left them. "
+              "The unfinished save was kept.");
+      }
+      if (e == eKind && !t.MayLoad()) {
+        szWhyNot = t.eAnswer == StashFile::Recovery::TooNew ? "Please update D2Pocket." : WordsFor(t.nError);
+      }
+    }
+    return szWhyNot;
+}
+
+static void __stdcall sCloseSaveBox();
+
+static void sShowSaveBox(const char * szText) {
+    uint16_t awText[256] = {};
+    MainMenus::ShowPopupNoCancel(awText, sCloseSaveBox);  // only for what the button calls: its box is too small
+    MainMenus::FormsFreeList();
+    // The wide box has the wrong colours in the palette of the new character's screen.
+    const bool bNarrow = gbSaveBoxOverNewCharacter;
+    D2ControlStrc* pForm = MainMenus::FormsCreateAnyFormFromList(bNarrow ? 0xf7 : 0xe7);
+    D2Win::Src::D2WinMain::FormsSetGlobalFormImage(pForm, 1);
+    D2Win::Src::D2WinMain::SetUnsetFlag0x08(pForm, 1);
+    pForm = MainMenus::FormsCreateAnyFormFromList(bNarrow ? 0xfa : 0xe3);
+    D2Win::Src::D2WinMain::SetUnsetFlag0x08(pForm, 1);
+    // These have the Escape key, by which the controller finds a box's answer, but say Cancel.
+    D2Win::Src::D2WinButton::SetTextWithFont((::D2WinButton*)pForm, bNarrow ? 10 : 9, D2Lang::StrTable::strtable::GetLocaleString(0x13ee), 0);
+    ::D2WinTextBox* pTextBox = (::D2WinTextBox*)MainMenus::FormsCreateAnyFormFromList(bNarrow ? 0xd0 : 0xea);
+    D2Win::Src::D2WinMain::SetUnsetFlag0x08((D2ControlStrc*)pTextBox, 1);
+    D2Lang::toUnicode(awText, (char*)szText, _countof(awText));
+    D2Win::Src::D2WinTextBox::SetText(pTextBox, awText, 0, false, 0);
+}
+
+static void __stdcall sCloseSaveBox() {
+    MainMenus::FormsFreeList();
+    if (gbSaveBoxOverNewCharacter) {
+      MainMenus::CheckCharacterNameCallback();  // OK was hidden when it was pressed
+    }
+    ShowSavesPutAside();
+}
+
+void FinishSaves() {
+    gbSaveBoxOverNewCharacter = false;
+    sFinishSaves(StashFile::Kind::Softcore);
+}
+
+void ShowSavesPutAside() {
+    if (gaSavesPutAside.empty()) {
+      return;
+    }
+    const std::string sText = gaSavesPutAside.front();
+    gaSavesPutAside.erase(gaSavesPutAside.begin());
+    sShowSaveBox(sText.c_str());
+}
+
+bool MayChangeCharacter(bool bHardcore, bool bNew) {
+    gbSaveBoxOverNewCharacter = bNew;
+    if (const char* szWhyNot = sFinishSaves(bHardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore)) {
+      sShowSaveBox(szWhyNot);
+      return false;
+    }
+    if (!gaSavesPutAside.empty()) {
+      ShowSavesPutAside();
+      return false;
+    }
+    return true;
+}
+#endif
+
 // Writes character save data to a .d2s file in the save directory. Retrieves the save path, constructs the full file path with character name, calculates checksum for the save file header, and writes the entire save structure (0x14f bytes) to disk. Returns 1 on success, 0 if file creation fails.
 // 1.14d mac: 002cb57a
 uint32_t __fastcall WriteSaveFileToD2s(char * szCharacterName) {
@@ -718,7 +831,11 @@ uint32_t __fastcall WriteSaveFileToD2s(char * szCharacterName) {
     Fog::Source::SFile::GetAndCreateSavePath(szSavePathBuffer, 0x400);
     sprintf(szFullFilePath, "%s%s.d2s", szSavePathBuffer, szCharacterName);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (sFinishSaves(SAVEFILE.dwCharacterStatus & PLAYERSTATUS_Hardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore)) {
+      return 0;
+    }
     SAVEFILE.dwChecksum = Fog::Save::CalcChecksum((uint8_t*)&SAVEFILE, 0x14f);
+    StashFile::Seen::Forget(sSaveLock(), szCharacterName);
     Phone::NoteNew(szCharacterName, &SAVEFILE, 0x14f);
     return Win32Posix_ReplaceSave(szFullFilePath, &SAVEFILE, 0x14f);
 #else
@@ -754,6 +871,11 @@ void __fastcall DeleteCharacterFiles(D2CharSelStrc * pCharSel, char * szSubdirec
       Storm::Source::SSTR::SStrCopy(szSavePath, szSubdirPath, sizeof(szSavePath));
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!szSubdirectory || *szSubdirectory == '\0') {
+      StashFile::Seen::Forget(sSaveLock(), pCharSel->szCharname);
+    }
+#endif
     sprintf(szSearchPattern, "%s%s.*", szSavePath, pCharSel->szCharname);
     HANDLE hFindFile = FindFirstFileA(szSearchPattern, &findData);
     if (hFindFile == (HANDLE)-1) {
@@ -762,7 +884,13 @@ void __fastcall DeleteCharacterFiles(D2CharSelStrc * pCharSel, char * szSubdirec
 
     do {
       sprintf(szFullFilePath, "%s%s", szSavePath, findData.cFileName);
-      if (GetFileAttributesA(szFullFilePath) & 0x10) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      // A character called SharedStash: the lock is not its file.
+      const bool bKeep = GetFileAttributesA(szFullFilePath) & 0x10 || strcasecmp(findData.cFileName, "SharedStash.lock") == 0;
+#else
+      const bool bKeep = GetFileAttributesA(szFullFilePath) & 0x10;
+#endif
+      if (bKeep) {
         if (!FindNextFileA(hFindFile, &findData)) {
           return;
         }
@@ -874,6 +1002,23 @@ close_file:
     return nResult;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Empty when it is more than D2_SAVE_FILE_MAX.
+static std::vector<uint8_t> sReadWholeSave(HANDLE hFile) {
+    std::vector<uint8_t> aSave(D2_SAVE_FILE_MAX + 1);
+    DWORD dwBytesRead = 0;
+    Fog::Source::SFile::Win32SetFilePointer(hFile, 0, (PLONG)0x0, 0);
+    Fog::Source::SFile::ReadFileThunk(hFile, aSave.data(), (DWORD)aSave.size(), &dwBytesRead, (LPOVERLAPPED)0x0);
+    aSave.resize(dwBytesRead <= D2_SAVE_FILE_MAX ? dwBytesRead : 0);
+    return aSave;
+}
+
+static BOOL sWriteConverted(const char * szCharname, const char * szFilePath, const std::vector<uint8_t>& aSave) {
+    StashFile::Seen::NoteWrite(sSaveLock(), szCharname, aSave);
+    return Win32Posix_ReplaceSave(szFilePath, aSave.data(), aSave.size());
+}
+#endif
+
 // 1.14d mac: 002cbafd
 BOOL __fastcall UpdateSaveFileToExpansion(char * szCharname) {
     // Frame slots -16..-4 are ONE object: &dwExpansionFlag is passed out and the callee reaches the rest by byte offset.
@@ -907,24 +1052,31 @@ BOOL __fastcall UpdateSaveFileToExpansion(char * szCharname) {
       }
 
       __frame0.dwExpansionFlag = *(uint32_t*)((char*)&sSaveFile.sHeader.szCharacterName + 4) | 0x20;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      std::vector<uint8_t> aSave = sReadWholeSave(hFile);
+      bWriteSuccess = 0;
+      if (aSave.size() >= 0x82) {
+        memcpy(aSave.data() + 0x18, &__frame0.dwExpansionFlag, sizeof(__frame0.dwExpansionFlag));
+        bWriteSuccess = sWriteConverted(szCharname, szFilePath, aSave);
+      }
+#else
       Fog::Source::SFile::Win32SetFilePointer(hFile, 0x18, (PLONG)0x0, 0);
       bWriteSuccess = Fog::Source::SFile::WriteFileThunk(hFile, &__frame0.dwExpansionFlag, 4, &__frame0.dwBytesWritten, nullptr);
+#endif
     } else {
       if (__frame0.dwBytesRead < 0x14f) {
         return 0;
       }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-      std::vector<uint8_t> aSave(D2_SAVE_FILE_MAX + 1);
-      Fog::Source::SFile::Win32SetFilePointer(hFile, 0, (PLONG)0x0, 0);
-      Fog::Source::SFile::ReadFileThunk(hFile, aSave.data(), (DWORD)aSave.size(), &__frame0.dwBytesRead, (LPOVERLAPPED)0x0);
+      std::vector<uint8_t> aSave = sReadWholeSave(hFile);
       bWriteSuccess = 0;
-      if (__frame0.dwBytesRead >= sizeof(D2SaveFileHeaderStrc) && __frame0.dwBytesRead <= D2_SAVE_FILE_MAX) {
+      if (aSave.size() >= sizeof(D2SaveFileHeaderStrc)) {
         D2SaveFileHeaderStrc* pHeader = (D2SaveFileHeaderStrc*)aSave.data();
         pHeader->dwCharacterStatus |= 0x20;
         pHeader->dwChecksum = 0;
-        pHeader->dwChecksum = Fog::Save::CalcChecksum(aSave.data(), __frame0.dwBytesRead);
-        bWriteSuccess = Win32Posix_ReplaceSave(szFilePath, aSave.data(), __frame0.dwBytesRead);
+        pHeader->dwChecksum = Fog::Save::CalcChecksum(aSave.data(), (uint32_t)aSave.size());
+        bWriteSuccess = sWriteConverted(szCharname, szFilePath, aSave);
       }
 #else
       sSaveFile.sHeader.dwCharacterStatus |= 0x20;

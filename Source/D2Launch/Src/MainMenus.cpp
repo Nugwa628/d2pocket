@@ -8894,6 +8894,11 @@ int __stdcall OnPressBackToMainMenu(int nValue) {
 
 // 1.14d mac: 002c37a0
 BOOL __stdcall OnPressCommitNewCharacterAndStartGame(D2ControlMsg * pControlMsg) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && !Launcher::MayChangeCharacter((D2IniData_launcher->eCTEMP_eD2PlayerStatus & PLAYERSTATUS_Hardcore) != 0, true)) {
+      return 1;
+    }
+#endif
     if (D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_ASSASSIN || D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_DRUID) {
       D2IniData_launcher->eCTEMP_eD2PlayerStatus |= PLAYERSTATUS_Expansion;
     }
@@ -8967,6 +8972,11 @@ void __stdcall UIMenuConfirmCreateCharacter() {
       UIMenuCreateSmallPopup(wszCharName, FormsFreeList);
       return;
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && !Launcher::MayChangeCharacter((D2IniData_launcher->eCTEMP_eD2PlayerStatus & PLAYERSTATUS_Hardcore) != 0, true)) {
+      return;
+    }
+#endif
     if (D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_ASSASSIN || D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_DRUID) {
       D2IniData_launcher->eCTEMP_eD2PlayerStatus |= PLAYERSTATUS_Expansion;
     }

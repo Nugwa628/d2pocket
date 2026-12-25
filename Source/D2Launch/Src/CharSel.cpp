@@ -1152,6 +1152,11 @@ BOOL __stdcall SelectCharHandler(D2ControlMsg * pControlMsg) {
         return 1;
       }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (MainMenus::OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && !Launcher::MayChangeCharacter((pSelectedChar->nCharacterFlags & PLAYERSTATUS_Hardcore) != 0)) {
+        return 1;
+      }
+#endif
       if (MainMenus::OogCurrentCharSelectionMode == CHAR_SELECTION_SP || (MainMenus::OogCurrentCharSelectionMode == CHAR_SELECTION_TCP_IP && MainMenus::D2IniData_launcher->nGAMETYPE == GAMETYPE_LAN_HOST)) {
         int nDifficultyUnlocked = pSelectedChar->nCharacterFlags >> 8 & 0x1f;
         if ((!(pSelectedChar->nCharacterFlags & 0x20) && nDifficultyUnlocked >= 4) || nDifficultyUnlocked >= 5) {
@@ -1910,12 +1915,18 @@ void __fastcall LoadCharList(char * szText) {
           AddCreateNewEntry();
         }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        Launcher::FinishSaves();
+#endif
         EnumLocalSaves();
       }
     }
 
     UpdateSelectedCharDisplay();
     DrawLocalCharsInSelectionScreen0();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Launcher::ShowSavesPutAside();
+#endif
 }
 
 // Initializes character selection screen. Creates 8 D2WinTextBox controls stored in gaCharSelScreenSlotControls[0-7] for character name display slots. Sets up UI callbacks, loads DC6 assets, initializes character list data structures.
@@ -2182,6 +2193,11 @@ BOOL __stdcall HandleUpdateToExpansion(D2ControlMsg * pControlMsg) {
 
           pwszCommandString = pSelectedCharacter->szCommandStringTable;
           if (!pwszCommandString || !*(short int*)pwszCommandString) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            if (!MayChangeCharacter((pSelectedCharacter->nCharacterFlags & PLAYERSTATUS_Hardcore) != 0)) {
+              return 1;
+            }
+#endif
             if (UpdateSaveFileToExpansion(pSelectedCharacter->szCharname)) {
               pSelectedCharacter->nCharacterFlags |= 0x20;
               CharSel::DrawLocalCharsInSelectionScreen0();
@@ -2243,6 +2259,11 @@ BOOL __stdcall StartGameWithSelectedCharacter(D2ControlMsg * pControlMsg) {
 
     if (pCharSel) {
       char* pbCommandAnsi = pCharSel->szCommandStringTable;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if ((!pbCommandAnsi || !*(short int*)pbCommandAnsi) && !MayChangeCharacter((pCharSel->nCharacterFlags & PLAYERSTATUS_Hardcore) != 0)) {
+        return 1;
+      }
+#endif
       gbCharSelectInProgress = 1;
       if (!pbCommandAnsi || !*(short int*)pbCommandAnsi) {
         pbCommandAnsi = "";
