@@ -118,12 +118,14 @@ bool Refuse(D2UnitStrc* pPlayer, Text eText) {
     return false;
 }
 
+Text WhyPagesClosed(const Held& t) { return t.eClosed != StashWire::kTextNone ? t.eClosed : t.bPagesClosed ? StashWire::kTextOtherTables : StashWire::kTextNone; }
+
 void SendState(D2UnitStrc* pPlayer, const Held& t) {
     StashWire::Packet tPacket;
     tPacket.eKind = StashWire::kState;
     tPacket.ePlace = t.eTab;
     tPacket.nPage = static_cast<uint8_t>(t.nPage < 0 ? 0 : t.nPage);
-    tPacket.nText = t.eClosed != StashWire::kTextNone ? t.eClosed : t.bPagesClosed ? StashWire::kTextOtherTables : StashWire::kTextNone;
+    tPacket.nText = WhyPagesClosed(t);
     tPacket.nValue = t.tStash.nGold;
     Send(pPlayer, tPacket);
 }
@@ -481,11 +483,10 @@ bool OpenTab(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, const StashWire::Op
             Tell(pPlayer, std::exchange(t.eToTell, StashWire::kTextNone));
         }
     }
-    const bool bMayOpen = tTo.eTab == StashWire::kTabPersonal || (bStacks && !(bShared && t.bPagesClosed));
     const bool bThere = bShared && t.nPage == tTo.nPage;
-    if (bMayOpen && !bThere && ClosePage(pGame, pPlayer, t)) {
+    if (!bThere && ClosePage(pGame, pPlayer, t)) {
         t.eTab = tTo.eTab;
-        if (bShared) {
+        if (bShared && WhyPagesClosed(t) == StashWire::kTextNone) {  // a closed tab shows why, and no page is open
             OpenPage(pGame, pPlayer, t, tTo.nPage);
         }
     }
@@ -540,7 +541,7 @@ bool MoveItem(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, uint32_t nNumber) 
         return !MayLeave(pGame, pPlayer, pItem) || Carry(pGame, pPlayer, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
     }
     const eInventoryPage ePage = It::GetContainingInventoryPage(pItem);
-    const bool bInCube = ePage == INVPAGE_CUBE && t.eTab >= StashWire::kTabGems && t.eTab <= StashWire::kTabRunes && HasCubeBelowStacks(pGame, pPlayer);
+    const bool bInCube = ePage == INVPAGE_CUBE && t.eClosed == StashWire::kTextNone && t.eTab >= StashWire::kTabGems && t.eTab <= StashWire::kTabRunes && HasCubeBelowStacks(pGame, pPlayer);
     if (bInCube || (ePage == INVPAGE_STASH && t.eTab == StashWire::kTabPersonal)) {
         return Carry(pGame, pPlayer, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
     }
@@ -553,6 +554,10 @@ bool MoveItem(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, uint32_t nNumber) 
     }
     if (t.eTab == StashWire::kTabPersonal) {
         return Carry(pGame, pPlayer, pItem, INVPAGE_STASH, StashWire::kTextPageFull);
+    }
+    if (t.eClosed != StashWire::kTextNone || (t.eTab == StashWire::kTabShared && t.nPage < 0)) {
+        Tell(pPlayer, WhyPagesClosed(t));
+        return true;
     }
     if (t.eTab == StashWire::kTabShared) {
         return !MayEnter(pGame, pPlayer, pItem) || Carry(pGame, pPlayer, pItem, kPage, StashWire::kTextPageFull);
