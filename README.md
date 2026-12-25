@@ -200,6 +200,14 @@ for ABI in arm64-v8a x86_64; do
 done
 ```
 
+Playing over Wi-Fi also needs the source of Mbed TLS 4.1.2. This downloads and checks it; without it, the APK is built
+without playing over Wi-Fi:
+
+```sh
+android/get-mbedtls.sh "$ANDROID_SDK_ROOT/mbedtls-4.1.2"
+export D2_MBEDTLS_DIR="$ANDROID_SDK_ROOT/mbedtls-4.1.2"
+```
+
 Then build the APK for both ABIs and install it:
 
 ```sh
@@ -229,6 +237,7 @@ The same tree still builds Redivivus for Windows, Linux and macOS: see [Redivivu
 ## License
 
 MIT, see [LICENSE](LICENSE). Vendored code keeps its own license in `3rdparty/`; SDL is under the zlib license.
+Mbed TLS, Copyright The Mbed TLS Contributors, is used under Apache-2.0; the build puts its license text into the program.
 
 Diablo and Blizzard Entertainment are trademarks of Blizzard Entertainment, Inc., and the game art in the pictures above is
 theirs. This project is not affiliated with or endorsed by Blizzard.

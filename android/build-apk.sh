@@ -17,6 +17,7 @@ usage() {
 Usage: build-apk.sh [--release] [--apk-only] [-h|--help]
 
 Build native Android libraries (arm64-v8a, x86_64), stage jniLibs, and assemble the debug APK.
+D2_MBEDTLS_DIR names the folder android/get-mbedtls.sh made; without it, the APK has no Wi-Fi play.
 
 Options:
   --release     Assemble the release APK instead, signed with the key D2POCKET_SIGNING names (see app/build.gradle)
@@ -92,6 +93,7 @@ if [[ "${APK_ONLY}" -eq 0 ]]; then
             -DANDROID_STL=c++_static \
             -DCMAKE_BUILD_TYPE="${BUILD_TYPE}" \
             -DSDL3_DIR="${SDL3_DIR}" \
+            -DD2_MBEDTLS_DIR="${D2_MBEDTLS_DIR:-}" \
             ${CCACHE_ARGS[@]+"${CCACHE_ARGS[@]}"}
 
         # d2_modern is EXCLUDE_FROM_ALL and outputs libmain.so.
@@ -124,3 +126,6 @@ fi
 APK_SIZE="$(du -h "${APK_PATH}" | cut -f1)"
 APK_BYTES="$(wc -c < "${APK_PATH}" | tr -d '[:space:]')"
 echo "APK built: ${APK_PATH} (${APK_SIZE}, ${APK_BYTES} bytes)"
+if [[ "${APK_ONLY}" -eq 0 && -z "${D2_MBEDTLS_DIR:-}" ]]; then
+    echo "NOTE: this APK has no Wi-Fi play, because D2_MBEDTLS_DIR is not set (see android/get-mbedtls.sh)."
+fi
