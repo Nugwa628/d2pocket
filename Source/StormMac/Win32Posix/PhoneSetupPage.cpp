@@ -81,6 +81,10 @@ button:focus-visible, input:focus-visible { outline: 3px solid var(--bar); outli
 ul { list-style: none; margin: 10px 0; padding: 0; }
 #list li { display: flex; flex-wrap: wrap; gap: 0 14px; padding: 7px 0; border-bottom: 1px solid var(--line); }
 #list b { min-width: 9em; }
+#list .warn { flex-basis: 100%; }
+#list button { margin-left: auto; }
+.ask .choice { margin: 12px 0 0; }
+.ask .choice button { margin: 0 0 4px; }
 #game {
     font: inherit; max-width: 100%; padding: 7px 10px; border: 1.5px solid var(--edge); border-radius: 10px;
     background: var(--drop); color: var(--text);
@@ -186,6 +190,8 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
 <section id="characters" aria-labelledby="characters-title" hidden>
     <h2 id="characters-title">Characters</h2>
     <p id="game-row" hidden><label for="game">Game:</label> <select id="game"></select></p>
+    <p id="problem" class="warn" role="alert"></p>
+    <div id="notes" role="status"></div>
     <p id="none">There are no characters on your phone yet.</p>
     <ul id="list" aria-labelledby="characters-title"></ul>
     <p id="more" class="dim"></p>
@@ -211,6 +217,9 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
 const kMaxChunk = 8 * 1024 * 1024;
 const kMaxCharacterBody = 1024 * 1024;
 const kMaxZip = 64 * 1024 * 1024;
+const kMaxForeignZip = 256 * 1024 * 1024;  // taken apart on the PC, for its characters alone
+const kRestoreMs = 600000;
+const kStashNames = ["SharedStash-Softcore.d2pstash", "SharedStash-Hardcore.d2pstash"];
 const kMaxDepth = 3;
 const kMaxEntries = 20000;
 const kStallMs = 20000;
@@ -248,10 +257,11 @@ async function request(method, path, body, read = "json", timeout = kStallMs) {
     const stop = new AbortController();
     const timer = setTimeout(() => stop.abort(), timeout);
     const headers = token ? { "X-D2P-Token": token } : {};
-    let status, answer;
+    let status, answer, stash;
     try {
         const response = await fetch(path, { method, headers, body, cache: "no-store", signal: stop.signal });
         status = response.status;
+        stash = response.headers.get("X-D2P-Stash");
         answer = await (response.ok && read === "blob" ? response.blob() : response.json().catch(() => ({})));
     } catch {
         throw new Failure("lost");
@@ -259,7 +269,7 @@ async function request(method, path, body, read = "json", timeout = kStallMs) {
         clearTimeout(timer);
     }
     if (status === 401) throw new Failure("token");
-    return { status, answer };
+    return { status, answer, stash };
 }
 
 // XMLHttpRequest, as fetch does not tell how much of a body has gone out.
@@ -1063,15 +1073,37 @@ async function loadCharacters() {
                 part.textContent = word;
                 return part;
             }));
+            if (answer.problem) {
+                const button = document.createElement("button");
+                button.type = "button";
+                button.textContent = "Download";
+                button.setAttribute("aria-label", "Download " + character.name);
+                button.onclick = () => download(button, character.name);
+                row.append(button);
+            }
+            if (character.note) {
+                const note = document.createElement("span");
+                note.className = "warn";
+                note.textContent = character.note;
+                row.append(note);
+            }
             return row;
         }));
         // The phone can hold characters that it can't list; the backup has them all.
         const others = Math.max(0, (answer.files || 0) - list.length);
         const them = others + (list.length ? " more" : "") + (others === 1 ? " character" : " characters");
         put("more", others ? them + " can’t be shown here. “Download all” has every one." : "");
+        put("problem", answer.problem ? answer.problem +
+            (list.length ? " Until then you can download the characters one by one." : "") : "");
+        for (const text of answer.notes || []) {
+            const note = document.createElement("p");
+            note.className = "warn";
+            note.textContent = text;
+            $("notes").append(note);
+        }
         $("none").hidden = list.length + others > 0;
         $("list").hidden = !list.length;
-        $("backup").hidden = !(list.length + others);
+        $("backup").hidden = Boolean(answer.problem) || !(list.length + others || answer.stash);
         listed = view !== "pin";
         showCharacters();
     } catch (error) {
@@ -1080,20 +1112,29 @@ async function loadCharacters() {
     }
 }
 
-$("backup").onclick = async () => {
+$("backup").onclick = () => download($("backup"));
+
+// One character, or all with the shared stash.
+async function download(button, character = "") {
     const { id, name } = chosenGame();
-    $("backup").disabled = true;
+    button.disabled = true;
     put("backup-note", "");
     try {
-        const path = "/api/backup" + (id ? "?g=" + id : "");
-        const { status, answer } = await request("GET", path, undefined, "blob", 120000);
+        const query = [...(character ? ["n=" + character] : []), ...(id ? ["g=" + id] : [])].join("&");
+        const path = "/api/backup" + (query ? "?" + query : "");
+        const { status, answer, stash } = await request("GET", path, undefined, "blob", 120000);
+        if (status === 409 && answer.error === "unfinished") {
+            button.disabled = false;
+            return await loadCharacters();
+        }
         if (status !== 200) throw new Failure("refused");
+        if (stash === "damaged") put("backup-note", "The shared stash on your phone is damaged or can’t be read. It is in the backup as it is, and can’t be restored from it.");
         const day = new Date();
         const two = (n) => String(n).padStart(2, "0");
         const link = document.createElement("a");
         link.href = URL.createObjectURL(answer);
         const date = day.getFullYear() + "-" + two(day.getMonth() + 1) + "-" + two(day.getDate());
-        link.download = name.replace(/[\\/:*?"<>|]/g, "_") + " characters " + date + ".zip";
+        link.download = name.replace(/[\\/:*?"<>|]/g, "_") + " " + (character || "characters") + " " + date + ".zip";
         document.body.append(link);
         link.click();
         link.remove();
@@ -1102,8 +1143,8 @@ $("backup").onclick = async () => {
         if (error.kind === "token") fail(error);
         else put("backup-note", "The download did not work. Try again.");
     }
-    $("backup").disabled = false;
-};
+    button.disabled = false;
+}
 
 const isSave = (name) => kSaveTypes.includes(name.split(".").pop().toLowerCase()) && name.lastIndexOf(".") > 0;
 const isZip = (name) => /\.zip$/i.test(name);
@@ -1117,7 +1158,8 @@ function result(text) {
 // What d2pocket.txt in a backup says. Keys that this page does not know are passed over.
 function readLabel(text) {
     const of = (key) => (new RegExp("^" + key + "=(.*)$", "m").exec(text) || ["", ""])[1].trim();
-    return { app: of("App"), game: of("Game"), patch: of("PatchSha") };
+    return { app: of("App"), game: of("Game"), patch: of("PatchSha"),
+        stash: of("StashSoftcore") || of("StashHardcore") };
 }
 
 // What to do with a backup that goes into this game: "" (take it), or {no: why not} or {ask: the question}.
@@ -1144,7 +1186,7 @@ function readZip(bytes) {
     const count = zip.getUint16(end + 10, true);
     let at = zip.getUint32(end + 16, true);
     const found = [];
-    let label = null;
+    let label = null, hasStash = false;
     for (let i = 0; i < count; i++) {
         if (at + 46 > end || zip.getUint32(at, true) !== 0x02014B50) throw damaged;
         const flags = zip.getUint16(at + 8, true), method = zip.getUint16(at + 10, true);
@@ -1157,6 +1199,7 @@ function readZip(bytes) {
         at += 46 + nameSize + more;
         const name = path.pop();
         const isLabel = name === kLabelFile && !path.length;
+        hasStash ||= kStashNames.includes(name);
         if (!isSave(name) && !isLabel) continue;
         if (method !== 0 || flags & 1 || packed !== size) {
             throw "is compressed. Unzip it first, then drag in the files.";
@@ -1169,7 +1212,8 @@ function readZip(bytes) {
         if (isLabel) label = readLabel(new TextDecoder().decode(data));
         else found.push({ dir: path.join("/"), name, open: async () => new Blob([data]) });
     }
-    return { entries: found, label };
+    // One that says "none" can still put a stash away; the phone knows.
+    return { entries: found, label, hasStash: hasStash || Boolean(label && label.stash) };
 }
 
 let saveBusy = false;
@@ -1187,15 +1231,17 @@ async function takeSaves(source) {
         for (const zip of zips) {
             try {
                 const file = await zip.open();
-                if (file.size > kMaxZip) throw "is too large for a zip from this page.";
-                const { entries, label } = readZip(new Uint8Array(await file.arrayBuffer()));
-                if (!entries.length) throw "has no characters in it.";
+                if (file.size > kMaxForeignZip) throw "is too large for a zip from this page.";
+                const { entries, label, hasStash } = readZip(new Uint8Array(await file.arrayBuffer()));
+                if (!entries.length && !hasStash) throw "has no characters in it.";
                 const verdict = judgeZip(label, game, games.length > 1);
                 if (verdict.no) throw verdict.no;
                 const known = Boolean(label) && label.app === kThisApp;
                 if (verdict.ask) question(zip.name, zip.name + ": " + verdict.ask, "Bring them in", "Leave them out",
                     () => importSaves(entries, game, known), () => result(zip.name + " was left out."));
-                else await importSaves(entries, game, known);
+                else if (!(known && hasStash && await askRestore(zip.name, file, entries, game))) {
+                    if (entries.length) await importSaves(entries, game, known);
+                }
             } catch (why) {
                 if (why instanceof Failure) throw why;
                 result(zip.name + " " + (typeof why === "string" ? why : "can’t be read."));
@@ -1212,6 +1258,37 @@ async function takeSaves(source) {
     }
     saveBusy = false;
     $("save-choose").disabled = false;
+}
+
+// Whether the zip is dealt with: asked about, or refused. False: only its characters matter.
+async function askRestore(name, file, entries, game) {
+    const path = "/api/restore?r=", id = game.id ? "&g=" + game.id : "";
+    const only = { title: "Only characters", go: () => importSaves(entries, game, true) };
+    const leave = { title: "Leave it out", go: () => result(name + " was left out.") };
+    if (file.size > kMaxZip) {
+        choices(name, [name + " is too large to be restored as a whole. Its characters can go in one by one, without the shared stash."],
+            [only, leave]);
+        return true;
+    }
+    const { status, answer } = await request("POST", path + 0 + id, file, "json", kRestoreMs);
+    if (status === 200 && answer.nothing) return false;
+    if (status === 200) {
+        const whole = { title: "Characters and shared stash", text: answer.whole, notes: answer.notes, go: async () => {
+            const done = await request("POST", path + 1 + id, file, "json", kRestoreMs);
+            result(done.answer.text || "Your phone did not take the backup.");
+            await loadCharacters();
+        } };
+        choices(name, [name + ": what do you want to bring back?"], [whole, ...(entries.length ? [{ ...only, text: answer.only }] : [leave])]);
+    } else if (status === 422 && answer.characters && entries.length) {
+        choices(name, [answer.text, "Its characters can still go in one by one. The shared stash on your phone stays as it is."], [only, leave]);
+    } else if (status === 404) {
+        result(game.name + " is not on your phone any more.");
+        await readStatus();
+    } else {
+        result(name + ": " + (answer.text || "your phone did not take it."));
+        if (answer.error === "unfinished") await loadCharacters();
+    }
+    return true;
 }
 
 // known: a backup of this app's own, so it did not come from the app that has only the one mod.
@@ -1271,7 +1348,7 @@ async function sendCharacter(name, body, game, replace) {
     } else if (status === 409 && answer.error === "exists" && !replace) {
         ask(name, body, game);
         return "taken";
-    } else if (status === 409 && answer.error === "playfirst") {
+    } else if (status === 409 && (answer.error === "playfirst" || answer.error === "unfinished")) {
         result(answer.text);
         return "stop";
     } else if (status === 404) {
@@ -1297,33 +1374,47 @@ function ask(name, body, game) {
     }, () => result(name + " was skipped. The one on your phone stays."));
 }
 
-function question(about, words, yesText, noText, onYes, onNo) {
+const question = (about, words, yesText, noText, onYes, onNo) =>
+    choices(about, [words], [{ title: yesText, go: onYes }, { title: noText, go: onNo }]);
+
+// Equal buttons, each with what it does under it when that has to be said. None is the default.
+function choices(about, words, list) {
     const box = document.createElement("div");
-    const text = document.createElement("p");
-    const yes = document.createElement("button");
-    const no = document.createElement("button");
+    const line = (text) => {
+        const p = document.createElement("p");
+        p.textContent = text;
+        return p;
+    };
+    const alert = document.createElement("div");
     box.className = "ask";
     box.setAttribute("role", "group");
     box.setAttribute("aria-label", about);
-    text.setAttribute("role", "alert");
-    yes.type = no.type = "button";
-    yes.textContent = yesText;
-    no.textContent = noText;
-    const answered = async (action) => {
-        yes.disabled = no.disabled = true;
-        try {
-            await action();
-        } catch (error) {
-            fail(error);
-        }
-        box.remove();
-        ($("questions").querySelector("button") || $("save-choose")).focus();
-    };
-    yes.onclick = () => answered(onYes);
-    no.onclick = () => answered(onNo);
-    box.append(text, yes, no);
+    alert.setAttribute("role", "alert");
+    const buttons = list.map(({ title, go }) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = title;
+        button.onclick = async () => {
+            for (const each of buttons) each.disabled = true;
+            try {
+                await go();
+            } catch (error) {
+                fail(error);
+            }
+            box.remove();
+            ($("questions").querySelector("button") || $("save-choose")).focus();
+        };
+        return button;
+    });
+    const plain = list.every(({ text }) => !text);
+    box.append(alert, ...(plain ? buttons : list.map(({ text, notes = [] }, i) => {
+        const part = document.createElement("div");
+        part.className = "choice";
+        part.append(buttons[i], ...[text, ...notes].filter(Boolean).map(line));
+        return part;
+    })));
     $("questions").append(box);
-    text.textContent = words;
+    alert.append(...words.map(line));
 }
 
 // ---- Choosing and dropping ----

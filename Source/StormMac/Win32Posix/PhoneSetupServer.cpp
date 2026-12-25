@@ -398,7 +398,7 @@ bool ReadQuery(const std::string& sQuery, char cFirst, std::string* psFirst, cha
     return true;
 }
 
-enum class Route { Page, Pin, Status, Task, Begin, Chunk, ModBegin, ModChunk, Characters, Backup, Character };
+enum class Route { Page, Pin, Status, Task, Begin, Chunk, ModBegin, ModChunk, Characters, Backup, Character, Restore };
 struct RouteInfo {
     const char* szPath;
     Route eRoute;
@@ -418,7 +418,11 @@ const RouteInfo kRoutes[] = {
     {"/api/characters", Route::Characters, false, true, 0},
     {"/api/backup", Route::Backup, false, true, 0},
     {"/api/character", Route::Character, true, true, kMaxCharacterBody},
+    {"/api/restore", Route::Restore, true, true, kMaxBackup},
 };
+
+// Whose body may take as long as it keeps coming.
+bool IsSlow(Route e) { return e == Route::Character || e == Route::Restore; }
 
 const char* StateName(State eState) {
     switch (eState) {
@@ -1241,15 +1245,37 @@ struct Server::Impl {
         if (!GameOf(&sQuery, &tGame, &tAnswer)) {
             return tAnswer;
         }
+        const OpenSaves tSaves(tGame.sSaveDir, tGame.sId);
         std::string sList;
         for (const Character& tOne : ListCharacters(tGame.sSaveDir, tGame.tLimits)) {
             sList += (sList.empty() ? "" : ",") + ("{\"name\":" + Json(tOne.sName)) +
                      ",\"class\":" + Json(tOne.sClass) + ",\"level\":" + std::to_string(tOne.nLevel) +
                      ",\"hardcore\":" + (tOne.bHardcore ? "true" : "false") +
-                     ",\"modified\":" + std::to_string(tOne.nModifiedMs) + "}";
+                     ",\"modified\":" + std::to_string(tOne.nModifiedMs) + Field("note", PcSizeText(tOne.nSize)) + "}";
+        }
+        std::vector<std::string> asNotes;
+        for (const std::string& sName : TakeKeptSaves()) {
+            asNotes.push_back(SaveKeptText(sName));
         }
         const std::string sFiles = std::to_string(CountCharacters(tGame.sSaveDir));
-        return {200, "{\"characters\":[" + sList + "],\"files\":" + sFiles + "}"};
+        return {200, "{\"characters\":[" + sList + "],\"files\":" + sFiles +
+                         (HasStash(tGame.sSaveDir) ? ",\"stash\":true" : "") + Field("problem", UnfinishedText(tSaves)) +
+                         (asNotes.empty() ? "" : ",\"notes\":" + JsonList(asNotes)) + "}"};
+    }
+
+    // ,"key":"text", or nothing for an empty text.
+    static std::string Field(const char* szKey, const std::string& sText) {
+        return sText.empty() ? "" : std::string(",\"") + szKey + "\":" + Json(sText);
+    }
+    static std::string JsonList(const std::vector<std::string>& as) {
+        std::string s;
+        for (const std::string& sOne : as) {
+            s += (s.empty() ? "" : ",") + Json(sOne);
+        }
+        return "[" + s + "]";
+    }
+    static Answer Unfinished(const OpenSaves& tSaves) {
+        return {409, "{\"error\":\"unfinished\"" + Field("text", UnfinishedText(tSaves)) + "}"};
     }
 
     Answer Backup(std::string sQuery) {
@@ -1258,14 +1284,81 @@ struct Server::Impl {
         if (!GameOf(&sQuery, &tGame, &tAnswer)) {
             return tAnswer;
         }
-        if (!MakeBackup(tGame.sSaveDir, kMaxBackup, &tAnswer.sBody, &tGame.tLabel)) {
+        std::string sOnly;
+        if (!sQuery.empty()) {
+            sOnly = sQuery.compare(0, 2, "n=") == 0 ? sQuery.substr(2) : "";
+            if (!IsCharacterName(sOnly)) {
+                return {400, JsonError("request")};
+            }
+        }
+        const OpenSaves tSaves(tGame.sSaveDir, tGame.sId);
+        if (!sOnly.empty()) {
+            const std::vector<Character> aThere = ListCharacters(tGame.sSaveDir, tGame.tLimits);
+            if (std::none_of(aThere.begin(), aThere.end(), [&](const Character& t) { return t.sName == sOnly; })) {
+                return {404, JsonError("character")};
+            }
+        } else if (!tSaves.IsWhole()) {
+            return Unfinished(tSaves);
+        }
+        if (!MakeBackup(tGame.sSaveDir, kMaxBackup, &tAnswer.sBody, &tGame.tLabel, sOnly)) {
             return {500, JsonError("backup")};
         }
         tAnswer.szType = "application/zip";
-        tAnswer.sHeaders =
-            "Content-Disposition: attachment; filename=\"" + PlainName(tGame.tLabel.sGame) + " characters.zip\"\r\n";
+        tAnswer.sHeaders = "Content-Disposition: attachment; filename=\"" + PlainName(tGame.tLabel.sGame) + " " +
+                           (sOnly.empty() ? "characters" : sOnly) + ".zip\"\r\n" +
+                           (sOnly.empty() && !CountStash(tSaves).bRead ? "X-D2P-Stash: damaged\r\n" : "");
         return tAnswer;
     }
+
+    Answer Restore(std::string sQuery, const std::string& sBody) {
+        RequestedGame tGame;
+        Answer tAnswer;
+        if (!GameOf(&sQuery, &tGame, &tAnswer)) {
+            return tAnswer;
+        }
+        if (sQuery != "r=0" && sQuery != "r=1") {
+            return {400, JsonError("request")};
+        }
+        if (!tGame.bHasLimits) {
+            return PlayFirst();
+        }
+        const bool bDo = sQuery == "r=1";
+        const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+        const OpenSaves tSaves(tGame.sSaveDir, tGame.sId, bDo);
+        if (!tSaves.IsWhole()) {
+            return Unfinished(tSaves);
+        }
+        PhoneSetup::Backup tBackup;
+        const BackupFault eFault = CheckBackup(sBody, tGame, &tBackup);
+        if (eFault != BackupFault::None && eFault != BackupFault::NoStash) {
+            const bool bCharacters = eFault != BackupFault::Broken && eFault != BackupFault::NoCharacters;
+            return {422, "{\"error\":\"backup\"" + Field("text", BackupFaultText(eFault, tGame.tLabel.sGame)) +
+                             ",\"characters\":" + (bCharacters ? "true}" : "false}")};
+        }
+        const Beside tBeside = LookBeside(tGame.sSaveDir, tBackup);
+        bool bStash = false;
+        for (size_t i = 0; i < 2; i++) {
+            bStash = bStash || tBackup.aeStash[i] == StashThen::File || (tBackup.aeStash[i] == StashThen::None && tBeside.abStash[i]);
+        }
+        if (!bStash) {
+            return {200, "{\"nothing\":true}"};
+        }
+        if (!bDo) {
+            const RestoreWords t = AskRestore(tBackup, tBeside, time(nullptr));
+            return {200, "{\"whole\":" + Json(t.sWhole) + ",\"only\":" + Json(t.sOnly) + ",\"notes\":" + JsonList(t.asNotes) + "}"};
+        }
+        const RestoreResult eResult = RestoreIntoGame(Place(), tGame, tSaves, tBackup);
+        const std::string sText = Field("text", RestoreResultText(eResult)) + "}";
+        switch (eResult) {
+            case RestoreResult::Done:
+            case RestoreResult::Later: sGames = GamesJson(tConfig); return {200, "{" + sText.substr(1)};
+            case RestoreResult::NoSpace: return {507, "{\"error\":\"space\"" + sText};
+            case RestoreResult::Failed: break;
+        }
+        return {500, "{\"error\":\"write\"" + sText};
+    }
+
+    static Answer PlayFirst() { return {409, std::string("{\"error\":\"playfirst\",\"text\":") + Json(kPlayModFirst) + "}"}; }
 
     // The files in the body of /api/character: false when it is not what the protocol says.
     static bool ParseCharacter(const std::string& sBody, std::vector<SaveFile>* paFiles) {
@@ -1321,7 +1414,7 @@ struct Server::Impl {
             return {422, JsonError("badsave")};
         }
         if (!tGame.bHasLimits) {
-            return {409, std::string("{\"error\":\"playfirst\",\"text\":") + Json(kPlayModFirst) + "}"};
+            return PlayFirst();
         }
         ImportResult eResult;
         if (sId.empty()) {
@@ -1329,6 +1422,12 @@ struct Server::Impl {
         } else {
             const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
             eResult = ImportIntoGame(Place(), sId, sName, aFiles, sReplace == "1", tGame.tLimits);
+        }
+        if (eResult == ImportResult::NoSpace || eResult == ImportResult::Failed) {
+            const OpenSaves tSaves(tGame.sSaveDir, tGame.sId);
+            if (!tSaves.IsWhole()) {
+                return Unfinished(tSaves);
+            }
         }
         switch (eResult) {
             case ImportResult::Saved:
@@ -1358,6 +1457,7 @@ struct Server::Impl {
             case Route::Characters: return Characters(tConn.tRequest.sQuery);
             case Route::Backup: return Backup(tConn.tRequest.sQuery);
             case Route::Character: return Import(tConn.tRequest.sQuery, tConn.sBody);
+            case Route::Restore: return Restore(tConn.tRequest.sQuery, tConn.sBody);
             case Route::Chunk:
             case Route::ModChunk: break;
         }
@@ -1469,7 +1569,7 @@ struct Server::Impl {
         tConn.nBodyLeft = tRequest.nLength;
         tConn.ePhase = Phase::Body;
         // A character over a slow Wi-Fi takes longer than a line of text does.
-        tConn.nDeadlineMs = nNow + (ptRoute->eRoute == Route::Character ? kIdleMs : kRequestMs);
+        tConn.nDeadlineMs = nNow + (IsSlow(ptRoute->eRoute) ? kIdleMs : kRequestMs);
         if (tRequest.bExpect && tRequest.nLength > 0) {
             Send(tConn.nFd, "HTTP/1.1 100 Continue\r\n\r\n", 25);
         }
@@ -1558,7 +1658,7 @@ struct Server::Impl {
         NoteSession(tConn);
         if (tConn.ePhase == Phase::Body) {
             tConn.sBody.append(pData, nSize);
-            if (tConn.ptRoute->eRoute == Route::Character) {
+            if (IsSlow(tConn.ptRoute->eRoute)) {
                 tConn.nDeadlineMs = nNow + kIdleMs;
             }
             return;

@@ -86,6 +86,18 @@
 //                   II. 404 {"error":"game"}: there is no such mod installed. The list has also "files":n, the number of
 //                   .d2s files, known or not. A backup's file name begins with the game's name.
 //                   409 {"error":"playfirst"} for a character: the mod's limits are not known yet (kPlayModFirst).
+//
+// ---- The protocol for the shared stash ---- (g=<id> as above)
+// GET  /api/characters  has also, only when there is something to say: "stash":true, there is a shared stash;
+//                   "problem":"<text>": a last save or a restore can't be finished now, and only the list and the backup of
+//                   one character work; "notes":["<text>"]: to be shown once; and for a character "note":"<text>".
+// GET  /api/backup  409 {"error":"unfinished","text":""} while there is a problem. X-D2P-Stash: damaged when the stash in it is.
+// GET  /api/backup?n=<name>  One listed character's files, also while there is a problem. 404 {"error":"character"}.
+// POST /api/character  409 {"error":"unfinished","text":""} as well.
+// POST /api/restore?r=<0|1>  The body is a zip from /api/backup. r=0 changes nothing: 200 {"whole":"","only":"","notes":[""]},
+//                   the texts for the question, or {"nothing":true} when only its characters matter. r=1 restores all of
+//                   it: 200 {"text":""}. 422 {"error":"backup","text":"","characters":true}: not as a whole; characters: its
+//                   characters can still go in one by one. 409 "unfinished" and "playfirst", 507 "space", 500 "write".
 // Every string from the disk goes out as JSON, and no path from a request is ever used on the phone.
 #pragma once
 

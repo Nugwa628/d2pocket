@@ -8,6 +8,10 @@
 
 #include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 
+#include <errno.h>
+#include <stdio.h>
+#include <strings.h>
+
 #include <algorithm>
 
 namespace PhoneSetup {
@@ -226,6 +230,190 @@ const char* ModAddProblem(ModResult eResult) {
         case ModResult::Failed: return "This phone could not save the mod. Restart the phone, then try again.";
     }
     return "";
+}
+
+// ---- characters and the shared stash ----
+
+namespace {
+
+// 9766 as "9,766".
+std::string Number(int64_t n) {
+    std::string s = std::to_string(n);
+    for (int nAt = static_cast<int>(s.size()) - 3; nAt > 0; nAt -= 3) {
+        s.insert(static_cast<size_t>(nAt), ",");
+    }
+    return s;
+}
+
+// "Bram", "Bram and Cora", "Bram, Cora and Dora"
+std::string NameList(const std::vector<std::string>& as) {
+    std::string s;
+    for (size_t i = 0; i < as.size(); i++) {
+        s += (i == 0 ? "" : i + 1 == as.size() ? " and " : ", ") + as[i];
+    }
+    return s;
+}
+
+struct Day {
+    std::string sOn;     // "as on Monday"
+    std::string sSince;  // "since Monday"
+};
+
+Day DayOf(uint32_t nDos, time_t nNow) {
+    static const char* const kDays[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    static const char* const kMonths[] = {"January", "February", "March",     "April",   "May",      "June",
+                                          "July",    "August",   "September", "October", "November", "December"};
+    struct tm t = {}, tNow = {};
+    const uint32_t nDate = nDos >> 16, nMonth = nDate >> 5 & 15, nDay = nDate & 31;
+    if (nMonth < 1 || nMonth > 12 || nDay < 1 || !localtime_r(&nNow, &tNow)) {
+        return {"on the day of the backup", "then"};
+    }
+    t.tm_year = static_cast<int>(nDate >> 9) + 80;
+    t.tm_mon = static_cast<int>(nMonth) - 1;
+    t.tm_mday = static_cast<int>(nDay);
+    t.tm_hour = tNow.tm_hour = 12;  // whole days apart, whatever the clock was changed by
+    tNow.tm_min = tNow.tm_sec = 0;
+    t.tm_isdst = tNow.tm_isdst = -1;
+    const std::string sDate = std::to_string(nDay) + " " + kMonths[nMonth - 1] + " " + std::to_string(t.tm_year + 1900);
+    const double dDays = difftime(mktime(&tNow), mktime(&t)) / 86400;
+    if (dDays > -0.5 && dDays < 0.5) {
+        char szTime[16];
+        snprintf(szTime, sizeof(szTime), "%u:%02u", nDos >> 11 & 31, nDos >> 5 & 63);
+        return {std::string("at ") + szTime + " today", std::string(szTime) + " today"};
+    }
+    if (dDays > 0 && dDays < 6.5) {
+        return {std::string("on ") + kDays[t.tm_wday], kDays[t.tm_wday]};
+    }
+    return {"on " + sDate, sDate};
+}
+
+}  // namespace
+
+std::string SaveKeptText(const std::string& sName) {
+    return "The last save" + (sName.empty() ? "" : " of " + sName) +
+           " could not be completed, because the files were changed outside the game. The files are as you left them. "
+           "The unfinished save was kept.";
+}
+
+std::string UnfinishedText(const OpenSaves& tSaves) {
+    if (tSaves.IsWhole()) {
+        return "";
+    }
+    if (tSaves.IsTooNew()) {
+        return "Please update D2Pocket. The last save was made with a newer version. Nothing is lost.";
+    }
+    switch (tSaves.Error()) {
+        case ENOSPC:
+        case EDQUOT: return "There is not enough free space to finish the last save. Free some space and try again. Nothing is lost.";
+        case EWOULDBLOCK: return "The game is still running. Close it and try again.";
+        case ENOTSUP: return "Please update D2Pocket. A backup was being restored with a newer version. Nothing is lost.";
+    }
+    return "The last save could not be finished, because this phone could not write or read its files. Restart the phone and try "
+           "again. Nothing is lost.";
+}
+
+std::string PcSizeText(int64_t nBytes) {
+    return nBytes <= 8192 ? "" : "Too large for a PC: " + Number(nBytes) + " bytes, the original opens up to 8,192. Moving items "
+                                 "to the shared stash makes it smaller.";
+}
+
+std::string BackupFaultText(BackupFault eFault, const std::string& sGame) {
+    switch (eFault) {
+        case BackupFault::None:
+        case BackupFault::NoStash: return "";
+        case BackupFault::Broken: return "This backup is damaged or was changed, so nothing was taken from it.";
+        case BackupFault::OtherGame: return "The shared stash in this backup is not from " + sGame + ", so it can’t be restored.";
+        case BackupFault::NoCharacters: return "None of the characters in this backup can be read, so nothing was taken from it.";
+        case BackupFault::StashDamaged: return "The shared stash in this backup is damaged, so it can’t be restored.";
+        case BackupFault::StashTooNew:
+            return "The shared stash in this backup was saved by a newer D2Pocket. Update D2Pocket on your phone to restore it.";
+        case BackupFault::StashTooLarge: return "The shared stash in this backup is too large, so it can’t be restored.";
+    }
+    return "";
+}
+
+RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNow) {
+    static const char* const kKinds[] = {"softcore", "hardcore"};
+    const Day tDay = DayOf(tBackup.nTime, nNow);
+    RestoreWords t;
+    bool bStash = false, bReplaced = false;
+    std::vector<std::string> asKinds;
+    for (int i = 0; i < 2; i++) {
+        const std::string sKind = kKinds[i];
+        const bool bThere = tBeside.abStash[static_cast<size_t>(i)];
+        switch (tBackup.aeStash[static_cast<size_t>(i)]) {
+            case StashThen::Unknown: break;
+            case StashThen::File:
+                bStash = true;
+                bReplaced = bReplaced || bThere;
+                break;
+            case StashThen::None:
+                if (bThere) {
+                    t.asNotes.push_back("There was no shared stash for " + sKind + " characters " + tDay.sOn +
+                                        ". The one on your phone is put away, with all its items; a copy is kept in “Save backup”.");
+                }
+                break;
+            case StashThen::Unsaid:
+                if (bThere) {
+                    t.asNotes.push_back("This backup does not say whether there was a shared stash for " + sKind +
+                                        " characters, so the one on your phone stays as it is.");
+                }
+                break;
+        }
+    }
+    t.sWhole = std::string("The characters in this backup") + (bStash ? " and the shared stash are as " : " are as ") + tDay.sOn + "." +
+               (bReplaced ? " What you put into the shared stash since " + tDay.sSince + " is replaced; the old one is kept." : "");
+    t.sOnly = "The shared stash stays as it is now. Items you moved between a character and the shared stash since " + tDay.sSince +
+              " may then exist twice or be missing.";
+    const auto Warning = [](const std::vector<std::string>& as) {
+        const std::string sWho = as.size() == 1 ? as[0] : "they";
+        return " Items that " + sWho + " took from the shared stash may then exist twice, and items " + sWho + " put there may be missing.";
+    };
+    if (!tBeside.asNewer.empty()) {
+        const bool bOne = tBeside.asNewer.size() == 1;
+        t.asNotes.push_back(NameList(tBeside.asNewer) + (bOne ? " is newer than this backup and stays as is." : " are newer than this backup and stay as they are.") +
+                            Warning(tBeside.asNewer));
+    }
+    std::vector<std::string> asGone;
+    for (const std::string& s : tBackup.asLeftOut) {
+        if (std::none_of(tBeside.asLeftOut.begin(), tBeside.asLeftOut.end(), [&](const std::string& sHere) { return strcasecmp(s.c_str(), sHere.c_str()) == 0; })) {
+            asGone.push_back(s);
+        }
+    }
+    if (!tBeside.asLeftOut.empty()) {
+        t.asNotes.push_back(NameList(tBeside.asLeftOut) + " can’t be read in this backup, so " +
+                            (tBeside.asLeftOut.size() == 1 ? "the one on your phone stays as is." : "the ones on your phone stay as they are.") +
+                            Warning(tBeside.asLeftOut));
+    }
+    if (!asGone.empty()) {
+        t.asNotes.push_back(NameList(asGone) + " can’t be read in this backup and " + (asGone.size() == 1 ? "is" : "are") + " left out.");
+    }
+    return t;
+}
+
+std::string RestoreResultText(RestoreResult eResult) {
+    switch (eResult) {
+        case RestoreResult::Done: return "The characters and the shared stash are back. What was on your phone before is kept there.";
+        case RestoreResult::Later:
+            return "The backup is on your phone, but not everything could be put in place yet. That is done when you next open D2Pocket. "
+                   "Until then no character can be played.";
+        case RestoreResult::NoSpace: return "There is not enough room on your phone, so nothing was changed.";
+        case RestoreResult::Failed: return "Your phone could not write the files, so nothing was changed.";
+    }
+    return "";
+}
+
+std::string LossText(int nCharacters, const StashCount& tStash) {
+    std::string s = nCharacters == 0 ? "" : Number(nCharacters) + (nCharacters == 1 ? " character" : " characters");
+    if (!tStash.bThere) {
+        return s;
+    }
+    s += (s.empty() ? "" : " and ") + std::string("a shared stash");
+    if (tStash.bRead) {
+        s += tStash.nItems > 0 ? " with " + Number(tStash.nItems) + (tStash.nItems == 1 ? " item" : " items")
+                               : " with " + Number(tStash.nGold) + " gold";
+    }
+    return s;
 }
 
 }  // namespace PhoneSetup

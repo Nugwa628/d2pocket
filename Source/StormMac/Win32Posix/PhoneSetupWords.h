@@ -3,6 +3,9 @@
 
 #include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+
+#include <time.h>
 
 namespace PhoneSetup {
 
@@ -39,5 +42,26 @@ const char* ModAddProblem(ModResult eResult);  // the same; for BadName ModNameP
 extern const char* const kTooManyFiles;        // the page, at 413
 extern const char* const kPlayModFirst;        // an import before the mod's limits are known
 extern const char* const kNameOnPhone;         // the page, at ModFound
+
+// ---- characters and the shared stash ----
+
+// Message 1 of a save that was set aside. sName is empty where nobody knows it.
+std::string SaveKeptText(const std::string& sName);
+// Why a Save folder is not whole (OpenSaves). "" for one that is.
+std::string UnfinishedText(const OpenSaves& tSaves);
+// "" up to the 8,192 bytes that the original opens on a PC.
+std::string PcSizeText(int64_t nBytes);
+// Why a backup is not restored as a whole. "" for None and NoStash, which have nothing to say.
+std::string BackupFaultText(BackupFault eFault, const std::string& sGame);
+struct RestoreWords {
+    std::string sWhole;  // under "Characters and shared stash"
+    std::string sOnly;   // under "Only characters"
+    std::vector<std::string> asNotes;  // what "Characters and shared stash" leaves or takes away besides
+};
+// nNow: for the day, which is a weekday's name for the last six.
+RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNow);
+std::string RestoreResultText(RestoreResult eResult);
+// What goes with a mod: "3 characters and a shared stash with 212 items". "" for nothing.
+std::string LossText(int nCharacters, const StashCount& tStash);
 
 }  // namespace PhoneSetup

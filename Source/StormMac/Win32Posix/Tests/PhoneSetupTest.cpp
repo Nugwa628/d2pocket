@@ -619,7 +619,7 @@ void TestToken() {
     const auto Refused = [&](int nLine) {
         const std::vector<std::string> aAll = {
             t.Head("GET /api/status") + "\r\n",       t.Head("GET /api/characters") + "\r\n",
-            t.Head("GET /api/backup") + "\r\n",       t.Post("/api/begin", t.Line("d2data", sFile)),
+            t.Head("GET /api/backup") + "\r\n",       t.Post("/api/restore?r=1", sFile), t.Post("/api/begin", t.Line("d2data", sFile)),
             t.Post("/api/chunk?f=d2data&o=0", sFile), t.Post("/api/character?n=Someone&r=1", "d2s 1\n\nx")};
         for (const std::string& sRaw : aAll) {
             const Reply r = t.Ask(sRaw);
@@ -1860,7 +1860,7 @@ void TestCharacterBodies() {
         Check(t.Send(std::string("/api/character?") + sz, "d2s 4\n\nabcd").nCode == 400, __LINE__, sz);
     }
     CHECK_IS(t.Send("/api/character?n=Someone&r=0", "d2s 4\n\nabcd").sBody, "{\"error\":\"badsave\"}");
-    CHECK(Names(t.tConfig.sSaveDir).empty());
+    CHECK(Names(t.tConfig.sSaveDir) == std::set<std::string>{"SharedStash.lock"});
 }
 
 std::string PatchChunk(Phone& t, size_t nOffset, const std::string& s) { return t.Chunk("patch_d2", nOffset, s).sBody; }
@@ -2184,6 +2184,96 @@ void TestUnknownGame() {
     CHECK(Has(r.sHead, "filename=\"Diablo II characters.zip\"") && Has(r.sBody, "nonsense"));
 }
 
+// ---- the shared stash ----
+
+std::string PlayedD2s(const std::string& sName, char cMark, size_t nSize = 0x180) {
+    std::string s(nSize, '\0');
+    const auto Set = [&](size_t nAt, uint32_t n) {
+        for (size_t i = 0; i < 4; i++) {
+            s[nAt + i] = static_cast<char>(n >> i * 8 & 0xFF);
+        }
+    };
+    Set(0, 0xAA55AA55);
+    Set(4, 0x60);
+    Set(8, static_cast<uint32_t>(nSize));
+    s.replace(0x14, sName.size(), sName);
+    s[0x24] = 0x20;
+    s[0x2A] = 0x1E;
+    s[0x2B] = 9;
+    s[0x160] = cMark;
+    uint32_t n = 0;
+    for (char c : s) {
+        n = (n << 1 | n >> 31) + static_cast<uint8_t>(c);
+    }
+    Set(0x0C, n);
+    return s;
+}
+std::string StashFor(uint8_t n) {
+    StashFile::Stash t;
+    t.nGold = n;
+    StashFile::Bytes a;
+    CHECK(StashFile::Build(t, "", StashFile::Kind::Softcore, &a));
+    return std::string(a.begin(), a.end());
+}
+
+void TestRestore() {
+    ModPhone t;
+    const std::string sSave = t.tConfig.sSaveDir, sStash = sSave + "/SharedStash-Softcore.d2pstash";
+    // Only a stash: the list says that there is one, for "Download all".
+    WriteFile(sStash, StashFor(1));
+    CHECK_IS(t.Get("/api/characters").sBody, "{\"characters\":[],\"files\":0,\"stash\":true}");
+    WriteFile(sSave + "/Bram.d2s", PlayedD2s("Bram", 1, 8192));
+    CHECK(!Has(t.Get("/api/characters").sBody, "\"note\""));
+    WriteFile(sSave + "/Bram.d2s", PlayedD2s("Bram", 1, 8193));
+    CHECK(Has(t.Get("/api/characters").sBody, "\"note\":\"Too large for a PC: 8,193 bytes"));
+    WriteFile(sSave + "/Bram.d2s", PlayedD2s("Bram", 1));
+    const Reply tBackup = t.Get("/api/backup");
+    CHECK(tBackup.nCode == 200 && Has(tBackup.sBody, "StashSoftcore=file") && !Has(tBackup.sHead, "X-D2P-Stash"));
+    const Reply tOne = t.Get("/api/backup?n=Bram");
+    CHECK(tOne.nCode == 200 && !Has(tOne.sBody, "SharedStash") && Has(tOne.sBody, "Bram.d2s"));
+    CHECK_IS(t.Get("/api/backup?n=Cora").nCode, 404);
+    CHECK_IS(t.Get("/api/backup?n=../Bram").nCode, 400);
+
+    WriteFile(sSave + "/Bram.d2s", PlayedD2s("Bram", 2));
+    WriteFile(sSave + "/Cora.d2s", PlayedD2s("Cora", 2));
+    WriteFile(sStash, StashFor(2));
+    const Reply tAsk = t.Send("/api/restore?r=0", tBackup.sBody);
+    CHECK_IS(tAsk.nCode, 200);
+    CHECK(Has(tAsk.sBody, "\"whole\":\"The characters in this backup and the shared stash are as ") && Has(tAsk.sBody, "\"only\":\"The shared stash stays"));
+    CHECK(Has(tAsk.sBody, "Cora is newer than this backup"));
+    CHECK(ReadFile(sStash) == StashFor(2) && ReadFile(sSave + "/Bram.d2s") == PlayedD2s("Bram", 2));
+    CHECK_IS(t.Send("/api/restore?r=2", tBackup.sBody).nCode, 400);
+    CHECK_IS(t.Send("/api/restore?r=1&g=gone", tBackup.sBody).nCode, 404);
+    CHECK_IS(t.Send("/api/restore?r=0", tOne.sBody).sBody, "{\"nothing\":true}");
+    const Reply tBad = t.Send("/api/restore?r=1", tBackup.sBody.substr(1));
+    CHECK(tBad.nCode == 422 && Has(tBad.sBody, "\"error\":\"backup\"") && Has(tBad.sBody, "\"characters\":false"));
+    CHECK(ReadFile(sStash) == StashFor(2));
+    const Reply tDone = t.Send("/api/restore?r=1", tBackup.sBody);
+    CHECK_IS(tDone.nCode, 200);
+    CHECK(ReadFile(sStash) == StashFor(1) && ReadFile(sSave + "/Bram.d2s") == PlayedD2s("Bram", 1));
+    CHECK(ReadFile(sSave + "/Cora.d2s") == PlayedD2s("Cora", 2));
+
+    // A damaged stash goes into the backup, and its answer says so; it can't be restored, its characters can.
+    WriteFile(sStash, "damaged");
+    const Reply tDamaged = t.Get("/api/backup");
+    CHECK(tDamaged.nCode == 200 && Has(tDamaged.sHead, "X-D2P-Stash: damaged\r\n"));
+    const Reply tNo = t.Send("/api/restore?r=0", tDamaged.sBody);
+    CHECK(tNo.nCode == 422 && Has(tNo.sBody, "is damaged, so it can’t be restored.") && Has(tNo.sBody, "\"characters\":true"));
+
+    // While something can't be finished: the list still shows all, one at a time can be fetched, nothing is taken.
+    mkdir((sSave + " restore").c_str(), 0755);
+    WriteFile(sSave + " restore/list", "nonsense");
+    const Reply tList = t.Get("/api/characters");
+    CHECK(Has(tList.sBody, "\"problem\":\"The last save could not be finished") && Has(tList.sBody, "\"Bram\""));
+    const std::string sFour = "d2s 384\n\n" + PlayedD2s("Dora", 1);
+    for (const Reply& r : {t.Get("/api/backup"), t.Send("/api/character?n=Dora&r=0", sFour), t.Send("/api/restore?r=0", tBackup.sBody),
+                           t.Send("/api/restore?r=1", tBackup.sBody)}) {
+        Check(r.nCode == 409 && Has(r.sBody, "\"error\":\"unfinished\"") && Has(r.sBody, "\"text\":\"The last save"), __LINE__, r.sBody);
+    }
+    CHECK_IS(t.Get("/api/backup?n=Bram").nCode, 200);
+    CHECK(ReadFile(sSave + "/Dora.d2s").empty());
+}
+
 void InstallMod(ModPhone& t, const std::string& sId, const std::string& sName, const std::string& sSha) {
     const std::string sPatch = MakeArchive(9000, 2);
     for (const std::string& s : {t.tConfig.sDataDir + "/Mods", GameDataDir(t.Place(), sId), t.tConfig.sSharedDir,
@@ -2487,6 +2577,7 @@ struct {
     {"ModRoutes", TestModRoutes},
     {"UnknownGame", TestUnknownGame},
     {"ModGames", TestModGames},
+    {"Restore", TestRestore},
     {"ModCopy", TestModCopy},
     {"ModRounds", TestModRounds},
     {"ModPatchMoves", TestModPatchMoves},

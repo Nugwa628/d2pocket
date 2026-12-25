@@ -15,6 +15,7 @@
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -23,7 +24,7 @@
 #include <string>
 #include <vector>
 
-#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 
 namespace {
 
@@ -664,6 +665,67 @@ void TestCount() {
     CHECK(!t.bThere && t.bRead && t.nItems == 0 && !HasStash(g_sSave));
 }
 
+void TestWords() {
+    CHECK(PcSizeText(8192).empty());
+    CHECK(PcSizeText(8193) == "Too large for a PC: 8,193 bytes, the original opens up to 8,192. Moving items to the shared stash makes it smaller.");
+    CHECK(PcSizeText(9766).find("9,766 bytes") != std::string::npos);
+    CHECK(SaveKeptText("Bram").find("The last save of Bram could not be completed, because") == 0);
+    CHECK(SaveKeptText("").find("The last save could not be completed, because") == 0);
+
+    struct tm tDay = {};
+    tDay.tm_year = 126;
+    tDay.tm_mon = 11;
+    tDay.tm_mday = 24;  // a Thursday
+    tDay.tm_hour = 23;
+    tDay.tm_isdst = -1;
+    const time_t nNow = mktime(&tDay);
+    const auto Dos = [](uint32_t nYear, uint32_t nMonth, uint32_t nDay) { return ((nYear - 1980) << 9 | nMonth << 5 | nDay) << 16 | 14 << 11 | 5 << 5; };
+    Backup t;
+    t.aeStash[0] = StashThen::File;
+    t.nTime = Dos(2026, 12, 21);
+    Beside tBeside;
+    tBeside.abStash[0] = true;
+    RestoreWords tWords = AskRestore(t, tBeside, nNow);
+    CHECK(tWords.asNotes.empty());
+    CHECK(tWords.sWhole == "The characters in this backup and the shared stash are as on Monday. What you put into the shared stash since "
+                           "Monday is replaced; the old one is kept.");
+    CHECK(tWords.sOnly == "The shared stash stays as it is now. Items you moved between a character and the shared stash since Monday may "
+                          "then exist twice or be missing.");
+    for (const auto& tCase : std::vector<std::pair<uint32_t, std::string>>{{Dos(2026, 12, 24), "are as at 14:05 today."},
+                                                                           {Dos(2026, 12, 18), "are as on Friday."},
+                                                                           {Dos(2026, 12, 17), "are as on 17 December 2026."},
+                                                                           {Dos(2026, 12, 25), "are as on 25 December 2026."},
+                                                                           {0, "are as on the day of the backup."}}) {
+        g_sFor = tCase.second;
+        t.nTime = tCase.first;
+        CHECK(AskRestore(t, tBeside, nNow).sWhole.find(tCase.second) != std::string::npos);
+    }
+    g_sFor.clear();
+    t.aeStash[1] = StashThen::None;
+    t.asLeftOut = {"Hugo", "Zann"};
+    tBeside.abStash[1] = true;
+    tBeside.asNewer = {"Cora"};
+    tBeside.asLeftOut = {"HUGO"};
+    tWords = AskRestore(t, tBeside, nNow);
+    CHECK(tWords.asNotes.size() == 4);
+    CHECK(tWords.asNotes[0].find("no shared stash for hardcore characters") != std::string::npos);
+    CHECK(tWords.asNotes[1] == "Cora is newer than this backup and stays as is. Items that Cora took from the shared stash may then exist "
+                               "twice, and items Cora put there may be missing.");
+    CHECK(tWords.asNotes[2].find("HUGO can’t be read in this backup, so the one on your phone stays") == 0);
+    CHECK(tWords.asNotes[3] == "Zann can’t be read in this backup and is left out.");
+
+    StashCount tStash;
+    CHECK(LossText(0, tStash).empty() && LossText(1, tStash) == "1 character" && LossText(3, tStash) == "3 characters");
+    tStash.bThere = true;
+    tStash.nItems = 212;
+    CHECK(LossText(3, tStash) == "3 characters and a shared stash with 212 items" && LossText(0, tStash) == "a shared stash with 212 items");
+    tStash.nItems = 0;
+    tStash.nGold = 5000;
+    CHECK(LossText(0, tStash) == "a shared stash with 5,000 gold");
+    tStash.bRead = false;
+    CHECK(LossText(2, tStash) == "2 characters and a shared stash");
+}
+
 }  // namespace
 
 int main() {
@@ -684,6 +746,7 @@ int main() {
     TestNotNow();
     TestCut();
     TestCount();
+    TestWords();
     RemoveTree(g_sRoot);
     printf("%d checks, %d failures\n", g_nChecks, g_nFailures);
     return g_nFailures != 0;
