@@ -5,10 +5,12 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include <dirent.h>
+#include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -58,20 +60,37 @@ std::vector<std::string> g_aRefused;  // a rename to a name that ends so fails, 
 std::vector<std::string> g_aKept;     // and so does a delete
 bool g_bNoAside = false;              // and a rename to an aside file
 
+std::string g_sTmp;
+std::string g_sSave;
+
+// Looking and reading in the Save folder: call g_nReadAt fails with g_nReadError, and every later one too with g_bReadStays.
+bool g_bReadFails = false;
+bool g_bReadStays = false;
+int g_nReadAt = 0;
+int g_nReadCalls = 0;
+int g_nReadError = EIO;
+const char* g_szReadOnly = nullptr;  // only calls of this name count
+std::string g_sReadFailed;           // the first one, as "open Bram.d2s"
+
 int g_nSyncError = 0;                 // a sync of a file or folder whose path is in g_aNoSync fails with it
 std::vector<std::string> g_aNoSync;
 bool g_bLog = false;
 std::vector<std::string> g_aLog;  // "sync a", "rename a>b" and "delete a" as they worked, without the folder; that is "."
 std::string g_sFailed;            // the call that Do::Fail hit
 
-std::string Short(const std::string& sPath) {
+std::string Short(std::string sPath) {
+    while (sPath.size() > 1 && sPath.back() == '/') {
+        sPath.pop_back();
+    }
     const size_t n = sPath.rfind('/');
     const std::string s = n == std::string::npos ? sPath : sPath.substr(n + 1);
     return s == "Save" ? "." : s;
 }
 std::string PathOfFd(int fd) {
+    const int nError = errno;
     char aPath[PATH_MAX];
     const ssize_t n = readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), aPath, sizeof(aPath));
+    errno = nError;
     return n > 0 ? std::string(aPath, (size_t)n) : std::string();
 }
 
@@ -85,6 +104,22 @@ bool IsIn(const std::vector<std::string>& a, const std::string& sPath) {
     for (;;) {
         syscall(SYS_kill, (pid_t)syscall(SYS_getpid), SIGKILL);
     }
+}
+
+// Whether this look or read fails; errno is then set.
+bool ReadFails(const char* szCall, const std::string& sPath) {
+    if (!g_bReadFails || sPath.compare(0, g_sSave.size(), g_sSave) != 0 || (g_szReadOnly && strcmp(g_szReadOnly, szCall) != 0)) {
+        return false;
+    }
+    const int n = g_nReadCalls++;
+    if (n != g_nReadAt && !(g_bReadStays && n > g_nReadAt)) {
+        return false;
+    }
+    if (g_sReadFailed.empty()) {
+        g_sReadFailed = std::string(szCall) + " " + Short(sPath);
+    }
+    errno = g_nReadError;
+    return true;
 }
 
 // pfnHalf: a part of the call's work, for KillHalf.
@@ -117,6 +152,30 @@ long Step(const std::string& sWhat, const std::function<long()>& pfnCall, const 
 
 extern "C" ssize_t write(int fd, const void* p, size_t n) {
     return Step("", [=] { return syscall(SYS_write, fd, p, n); }, [=] { (void)syscall(SYS_write, fd, p, n / 2); });
+}
+extern "C" int open(const char* szPath, int nFlags, ...) {
+    va_list tArgs;
+    va_start(tArgs, nFlags);
+    const mode_t nMode = nFlags & O_CREAT ? va_arg(tArgs, mode_t) : 0;
+    va_end(tArgs);
+    return ReadFails("open", szPath) ? -1 : (int)syscall(SYS_openat, AT_FDCWD, szPath, nFlags, nMode);
+}
+extern "C" ssize_t read(int fd, void* p, size_t n) {
+    return g_bReadFails && ReadFails("read", PathOfFd(fd)) ? -1 : syscall(SYS_read, fd, p, n);
+}
+extern "C" DIR* opendir(const char* szPath) {
+    static const auto s_pfn = (DIR * (*)(const char*)) dlsym(RTLD_NEXT, "opendir");
+    return ReadFails("opendir", szPath) ? nullptr : s_pfn(szPath);
+}
+extern "C" struct dirent* readdir(DIR* pDir) {
+    static const auto s_pfn = (struct dirent * (*)(DIR*)) dlsym(RTLD_NEXT, "readdir");
+    return g_bReadFails && ReadFails("readdir", PathOfFd(dirfd(pDir))) ? nullptr : s_pfn(pDir);
+}
+extern "C" int lstat(const char* szPath, struct stat* p) noexcept {
+    return ReadFails("lstat", szPath) ? -1 : fstatat(AT_FDCWD, szPath, p, AT_SYMLINK_NOFOLLOW);
+}
+extern "C" int fstat(int fd, struct stat* p) noexcept {
+    return g_bReadFails && ReadFails("fstat", PathOfFd(fd)) ? -1 : (int)syscall(SYS_fstat, fd, p);
 }
 extern "C" int fsync(int fd) {
     const std::string sPath = PathOfFd(fd);
@@ -153,8 +212,6 @@ using namespace StashFile;
 
 // ---- files ----
 
-std::string g_sTmp;
-std::string g_sSave;
 
 const char* const kS = "SharedStash-Softcore.d2pstash";
 const char* const kP = "SharedStash-Pending-Softcore.d2pstash";
@@ -1413,6 +1470,259 @@ void TestSyncs() {
     g_sRow.clear();
 }
 
+// ---- a look or a read that fails says nothing ----
+
+struct NoReads {
+    NoReads(int nAt, int nError, bool bStays, const char* szOnly = nullptr) {
+        g_nReadAt = nAt;
+        g_nReadCalls = 0;
+        g_nReadError = nError;
+        g_bReadStays = bStays;
+        g_szReadOnly = szOnly;
+        g_sReadFailed.clear();
+        g_bReadFails = true;
+    }
+    ~NoReads() { g_bReadFails = false; }
+};
+
+// The character under either spelling, and S.
+std::pair<std::string, std::string> PairOnDisk() { return {Get(IsThere("bram.d2s") ? "bram.d2s" : "Bram.d2s"), Get(kS)}; }
+
+// Each open, read, listing and look of Recover fails, once or from there on.
+void TestReadsOfRecover() {
+    const std::string sP = PendingOf(1), sFirst = PendingOf(1, true);
+    const struct {
+        const char* szName;
+        const char* szFile;
+        std::string sA, sS, sP;
+        bool bConflict;
+    } aRows[] = {
+        {"old / old", "Bram.d2s", A(0), S(0), sP, false},      {"new / old", "Bram.d2s", A(1), S(0), sP, false},
+        {"old / new", "Bram.d2s", A(0), S(1), sP, false},      {"new / new", "Bram.d2s", A(1), S(1), sP, false},
+        {"old / missing", "Bram.d2s", A(0), "", sFirst, false}, {"old / old, bram.d2s", "bram.d2s", A(0), S(0), sP, false},
+        {"new / old, bram.d2s", "bram.d2s", A(1), S(0), sP, false}, {"other / old", "Bram.d2s", A(2), S(0), sP, true},
+        {"old / other", "Bram.d2s", A(0), S(2), sP, true},
+    };
+    int nFailed = 0;
+    for (const auto& t : aRows) {
+        Files tStart = {{t.szFile, t.sA}, {kS, t.sS}, {kP, t.sP}};
+        if (t.sS.empty()) {
+            tStart.erase(kS);
+        }
+        for (int nError : {EIO, ESTALE, EMFILE, ENOMEM}) {
+            for (bool bStays : {false, true}) {
+                for (int nAt = 0;; nAt++) {
+                    SetAll(tStart);
+                    Recovered tAnswer;
+                    {
+                        const NoReads tNo(nAt, nError, bStays);
+                        tAnswer = DoRecover();
+                    }
+                    if (g_nReadCalls <= nAt) {
+                        break;
+                    }
+                    nFailed++;
+                    g_sRow = std::string(t.szName) + ", " + g_sReadFailed;
+                    const auto tPair = PairOnDisk();
+                    if (t.bConflict) {
+                        CHECK_AT(tPair == std::make_pair(t.sA, t.sS) && (IsThere(kP) ? Get(kP) == sP : Asides().size() == 1), nAt);
+                        DoRecover();
+                        CHECK_AT(PairOnDisk() == tPair && Asides().size() == 1 && Get(Asides()[0]) == sP, nAt);
+                        continue;
+                    }
+                    CHECK_AT(Asides().empty() && (tAnswer.eAnswer == Recovery::Finished || (tAnswer.eAnswer == Recovery::NoSpace && tAnswer.nError)), nAt);
+                    CHECK_AT(tAnswer.eAnswer == Recovery::Finished ? !IsThere(kP) : Get(kP) == t.sP, nAt);
+                    CHECK_AT(IsThere(kP) || tPair == std::make_pair(A(1), S(1)), nAt);
+                    CHECK_AT(DoRecover().MayLoad() && PairOnDisk() == std::make_pair(A(1), S(1)) && Asides().empty() && !IsThere(kP), nAt);
+                    CHECK_AT(!Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"), nAt);
+                }
+            }
+        }
+    }
+    printf("%d failed reads in a recovery\n", nFailed);
+    CHECK(nFailed > 500);
+    g_sRow.clear();
+}
+
+// The same in a save, with and without stash bytes.
+void TestReadsOfSave() {
+    int nFailed = 0, nUnsafe = 0, nWaiting = 0;
+    for (const Start& tStart : kStarts) {
+        const Files tBegin = Begin(tStart);
+        const int nOld = tStart.szStuck ? 1 : 0;
+        for (int nError : {EIO, EMFILE}) {
+            for (int nMode = 0; nMode < 4; nMode++) {
+                const bool bStays = nMode & 1, bNull = nMode & 2;
+                for (int nAt = 0;; nAt++) {
+                    SetAll(tBegin);
+                    g_aBase[0] = tStart.szStuck ? FingerprintOf(S(1).data(), S(1).size()) : g_aBase[0];
+                    Seen::MakeNew(Lock(g_sSave, ""), {"Bram"});
+                    Written t;
+                    {
+                        const NoReads tNo(nAt, nError, bStays);
+                        t = Save(nOld + 1, "Bram", bNull);
+                    }
+                    if (g_nReadCalls <= nAt) {
+                        CHECK(t.bSafe && t.bFinished);
+                        break;
+                    }
+                    nFailed++;
+                    nUnsafe += !t.bSafe;
+                    nWaiting += t.bSafe && !t.bFinished;
+                    g_sRow = std::string(tStart.szName) + ", " + g_sReadFailed + (bNull ? ", null" : "") + (bStays ? ", stays" : "");
+                    CHECK_AT(Asides().empty() && Asides("SharedStash-Changed-").empty() && t.sAsideFile.empty(), nAt);
+                    // A P with this save in it that is in place and synced makes the save count.
+                    const bool bInP = Get(kP).find(A(nOld + 1)) != std::string::npos;
+                    CHECK_AT(t.bSafe || !bInP || g_sReadFailed == "open ." || bStays, nAt);
+                    CHECK_AT(DoRecover().MayLoad() && Asides().empty() && !IsThere(kP), nAt);
+                    const auto tPair = PairOnDisk();
+                    const std::string sOldS = nOld ? S(1) : tStart.bNoStash ? "" : S(0);
+                    const bool bNew = tPair == std::make_pair(A(nOld + 1), bNull ? sOldS : S(nOld + 1)), bOld = tPair == std::make_pair(A(nOld), sOldS);
+                    CHECK_AT(t.bSafe ? bNew : bOld || bNew, nAt);
+                    CHECK_AT(!Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"), nAt);
+                }
+            }
+        }
+    }
+    printf("%d failed reads in a save, %d of them not safe, %d waiting\n", nFailed, nUnsafe, nWaiting);
+    CHECK(nFailed > 500 && nUnsafe > 0 && nWaiting > 0);
+    g_sRow.clear();
+}
+
+void TestUnreadable() {
+    const std::string sP = PendingOf(1);
+    struct stat tStat;
+    const auto IsLink = [&](const char* sz) { return fstatat(AT_FDCWD, PathOf(sz).c_str(), &tStat, AT_SYMLINK_NOFOLLOW) == 0 && S_ISLNK(tStat.st_mode); };
+
+    g_sRow = "A refused for good, S new";
+    SetAll({{kS, S(1)}, {kP, sP}});
+    CHECK(symlink("Bram.d2s", PathOf("Bram.d2s").c_str()) == 0);
+    Recovered t = DoRecover();
+    CHECK(t.eAnswer == Recovery::SetAside && Get(t.sFile) == sP && Get(kS) == S(1) && IsLink("Bram.d2s"));
+
+    g_sRow = "the character alone, and it can't be read";
+    Remove("Bram.d2s");
+    for (bool bLink : {true, false}) {
+        if (!bLink && geteuid() == 0) {
+            continue;
+        }
+        SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+        Seen::MakeNew(Lock(g_sSave, ""), {"Bram"});
+        const std::string sList = Get(kSeen);
+        if (bLink) {
+            Remove("Bram.d2s");
+            CHECK(symlink("Bram.d2s", PathOf("Bram.d2s").c_str()) == 0);
+        } else {
+            chmod(PathOf("Bram.d2s").c_str(), 0);
+        }
+        const Written tSaved = Save(1, "Bram", true);
+        CHECK(!tSaved.bSafe && tSaved.eWhy == Why::WriteFailed && tSaved.nError && Get(kSeen) == sList);
+        // Another writer: what was known stays known, and what comes is added.
+        Seen::NoteWrite(Lock(g_sSave, ""), "Bram", B("converted"));
+        Seen::NoteWrite(Lock(g_sSave, ""), "Cora", B("x"));
+        if (bLink) {
+            CHECK(IsLink("Bram.d2s"));
+            Remove("Bram.d2s");
+        } else {
+            chmod(PathOf("Bram.d2s").c_str(), 0644);
+            CHECK(Get("Bram.d2s") == A(0));
+        }
+        Put("Bram.d2s", A(0));
+        CHECK(!Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"));
+        Put("Bram.d2s", "converted");
+        CHECK(!Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"));
+        Put("Bram.d2s", "changed");
+        CHECK(Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"));
+    }
+
+    g_sRow = "Read, Fingerprints and Compare";
+    SetAll({{"bram.d2s", A(0)}, {kS, S(0)}});
+    const Lock tLock(g_sSave, "");
+    for (const char* szCall : {"opendir", "readdir", "open", "fstat", "read"}) {
+        for (int nError : {EIO, EMFILE}) {
+            const NoReads tNo(0, nError, true, szCall);
+            Fingerprint tBase;
+            const bool bFile = nError == EIO && strncmp(szCall, "opendir", 7) != 0;
+            const State eState = Read(tLock, Kind::Softcore, nullptr, &tBase);
+            CHECK(strcmp(szCall, "readdir") == 0 ? eState == State::Whole : eState == (bFile ? State::Damaged : State::NotNow) && tBase.eIs == Fingerprint::Is::Unreadable);
+            CHECK(Fingerprints(tLock, Kind::Softcore, "Bram").tCharacter.eIs == Fingerprint::Is::Unreadable);
+        }
+    }
+    Seen::MakeNew(tLock, {"Bram"});
+    Put("bram.d2s", "changed");
+    for (int nAt = 0;; nAt++) {
+        bool bTold;
+        {
+            const NoReads tNo(nAt, EIO, false);
+            bTold = Seen::Compare(tLock, Kind::Softcore, "Bram");
+        }
+        if (g_nReadCalls <= nAt) {
+            CHECK(bTold && nAt > 10);
+            break;
+        }
+        // Told now or at the next load, not lost; and not twice when it could be noted.
+        const bool bLater = Seen::Compare(tLock, Kind::Softcore, "Bram");
+        CHECK_AT(bTold || bLater, nAt);
+        Seen::MakeNew(tLock, {"Bram"});
+        Put("bram.d2s", "changed" + std::to_string(nAt));
+    }
+
+    g_sRow = "a Save folder of another spelling is not missed by a new Lock";
+    const std::string sSave = g_sSave;
+    g_sSave = g_sTmp + "/other";
+    CHECK(mkdir(g_sSave.c_str(), 0755) == 0 && mkdir((g_sSave + "/save").c_str(), 0755) == 0);
+    for (const char* szCall : {"opendir", "readdir", "lstat"}) {
+        for (int nAt = 0;; nAt++) {
+            {
+                const NoReads tNo(nAt, EMFILE, false, szCall);
+                const Lock tOther(g_sSave + "/Save", "");
+                CHECK_AT(tOther.IsHeld() ? tOther.Dir() == g_sSave + "/save" : tOther.Error() != 0, nAt);
+            }
+            CHECK_AT(access((g_sSave + "/Save").c_str(), F_OK) != 0, nAt);
+            if (g_nReadCalls <= nAt) {
+                break;
+            }
+        }
+    }
+    CHECK(Lock(g_sSave + "/Save", "").IsHeld() && Lock(g_sSave + "/New/Save", "").IsHeld() && access((g_sSave + "/New/Save").c_str(), F_OK) == 0);
+    g_sSave = sSave;
+
+    g_sRow = "an aside file nobody could look for is not replaced";
+    SetAll({});
+    for (int i = 0; i < 3; i++) {
+        Put(kP, "bad" + std::to_string(i));
+        const size_t nBefore = Asides().size();
+        {
+            const NoReads tNo(0, EIO, true, "lstat");
+            CHECK(DoRecover().eAnswer == Recovery::NoSpace && IsThere(kP) && Asides().size() == nBefore);
+        }
+        CHECK(DoRecover().eAnswer == Recovery::SetAside && Asides().size() == nBefore + 1);
+    }
+    g_sRow.clear();
+}
+
+void TestSpelling() {
+    g_sRow = "another spelling, no .d2s yet";
+    SetAll({{kS, S(0)}});
+    g_aRefused = {".d2s"};
+    CHECK(Save(1, "Bram").bSafe);
+    const Written t = Save(2, "bram");
+    CHECK(t.bSafe && t.eWhy == Why::None && t.sKeptStash.empty());
+    g_aRefused.clear();
+    CHECK(DoRecover().eAnswer == Recovery::Finished && Get("bram.d2s") == A(2, "bram") && Get(kS) == S(2) && Asides().empty());
+
+    g_sRow = "two characters that differ in case only";
+    SetAll({{"Bram.d2s", A(0)}, {"bram.d2s", A(0, "bram")}, {kS, S(0)}});
+    g_aRefused = {"Bram.d2s"};
+    CHECK(Save(1).bSafe);
+    const std::string sP = Get(kP);
+    const Written tOther = Save(2, "bram");
+    CHECK(!tOther.bSafe && tOther.eWhy == Why::OtherPending && Get(kP) == sP);
+    g_aRefused.clear();
+    CHECK(DoRecover().eAnswer == Recovery::Finished && Get("Bram.d2s") == A(1) && Get("bram.d2s") == A(0, "bram"));
+    g_sRow.clear();
+}
+
 // ---- the format ----
 
 void TestFormat() {
@@ -1894,6 +2204,10 @@ int main(int nArgs, char** aszArgs) {
     TestOutside();
     TestOutsideSteps();
     TestFolderAway();
+    TestReadsOfRecover();
+    TestReadsOfSave();
+    TestUnreadable();
+    TestSpelling();
     TestSyncs();
     TestDamaged();
     TestKept();

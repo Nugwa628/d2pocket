@@ -161,6 +161,7 @@ enum class Recovery : uint8_t {
     // It can't be finished now; nothing is lost, and the next call tries again. Until then no character of this kind is loaded,
     // made, converted or deleted; the list still shows them. nError says why, nearly always ENOSPC: "There is not enough free
     // space to finish the last save. Free some space and try again. Nothing is lost." ENOENT: the Save folder is not there.
+    // Also when a file or the folder could not be read just now (EIO, EMFILE ...): that says nothing about what is in it.
     // Choose the words by nError: only ENOSPC and EDQUOT mean "free some space".
     NoSpace,
     // The save is of a newer D2Pocket. Nothing was touched, and no character of this kind loads: "Please update D2Pocket".
@@ -204,7 +205,7 @@ enum class Why : uint8_t {
     None,
     TooLarge,        // the character is over D2_SAVE_FILE_MAX: "too many items"
     NoSpace,         // choose the words by nError: only ENOSPC and EDQUOT mean "free some space"
-    WriteFailed,     // "writing failed"; nError has the errno. ENOENT: the Save folder is not there
+    WriteFailed,     // "writing failed", or a file could not be read; nError has the errno. ENOENT: the Save folder is not there
     OtherPending,    // the last save of another character, sOther, can't be finished; nError says why
     StashDamaged,    // S can't be read or is damaged, and there is a stash to write
     StashTooNew,     // S, or the save under way, is of a newer D2Pocket
