@@ -1867,6 +1867,31 @@ static int PlayTurns(int nTurns, Pad::Context eContext, uint64_t nScreen, bool b
     return nButtons;
 }
 
+static void CheckNoMenuKeys() {
+    Pad::Intent t;
+    Pad::TouchControl aControls[Pad::kMaxTouchControls];
+    Begin("finger: a screen without Esc and Shift");
+    SettleFingers(Pad::kContextMenu);
+    FingerTap(330, 240);
+    Turn(&t, Pad::kContextMenu);
+    Check(Pad::GetTouchControls(aControls, Pad::kMaxTouchControls) > 0, "a menu has them");
+    Pad::ShowTouchMenuKeys(false);
+    SettleFingers(Pad::kContextMenu);
+    Turn(&t, Pad::kContextMenu);
+    Check(Pad::GetTouchControls(aControls, Pad::kMaxTouchControls) == 0, "this one has none");
+    PlayTurns(1, Pad::kContextMenu, 7, false);
+    s_nAheadMs += 600;  // past a new screen's first half second
+    FingerTap(330, 240);
+    Check(PlayTurns(5, Pad::kContextMenu, 7, false) == 2, "and a tap is still a click");
+    SettleFingers(Pad::kContextGame);
+    Turn(&t, Pad::kContextGame);
+    Check(Pad::GetTouchControls(aControls, Pad::kMaxTouchControls) > 0, "the game keeps its own");
+    Pad::ShowTouchMenuKeys(true);
+    SettleFingers(Pad::kContextMenu);
+    Turn(&t, Pad::kContextMenu);
+    Check(Pad::GetTouchControls(aControls, Pad::kMaxTouchControls) > 0, "back again");
+}
+
 static void CheckNewScreen() {
     const Pad::Context kMenu = Pad::kContextMenu, kGame = Pad::kContextGame;
     Pad::Intent t;
@@ -3031,6 +3056,7 @@ static void CheckFingers() {
     CheckGameFingers();
     CheckMenuFingers();
     CheckNewScreen();
+    CheckNoMenuKeys();
     CheckLateScreen();
     CheckGameEnd();
     CheckBeltFinger();

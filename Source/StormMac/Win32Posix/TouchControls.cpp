@@ -54,6 +54,7 @@ struct Touch {
     uint64_t nCarryMs;    // when an item last came into the hand
     PadRect rcUse;        // TouchView::rcUse, as of this step
     uint32_t nFrames;     // NoteFrameDrawn
+    bool bNoMenuKeys;     // ShowTouchMenuKeys
 };
 
 // How long a press waits for a drawn frame.
@@ -336,7 +337,7 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     t.bSlots = bView && t.tView.bSkillList;
     TouchLayout tLayout;
     if (GetTouchLayout(&tLayout)) {
-        const bool bNone = IsPadConnected() || IsRemapScreenOpen() || IsControlsScreenOpen();  // those screens cover the controls: they must not take their taps
+        const bool bNone = IsPadConnected() || IsRemapScreenOpen() || IsControlsScreenOpen() || (t.bNoMenuKeys && eContext == kContextMenu);  // those screens cover the controls: they must not take their taps
         tLayout.bControls = GetSettings().bTouchControls && !bNone;  // hidden ones too: the finger after the one that shows them finds them
         tLayout.bMenuKeys = !GetSettings().bTouchControls && !bNone && t.eDevice == kDeviceTouch;
         tLayout.bGear = bView && t.tView.bEscMenu;
@@ -414,6 +415,10 @@ void SetTouchScreen(uint64_t nScreen) {
     t.bNewScreen = t.bNewScreen || (t.bScreen && nScreen != t.nScreen);
     t.bScreen = true;
     t.nScreen = nScreen;
+}
+
+void ShowTouchMenuKeys(bool bShown) {
+    T().bNoMenuKeys = !bShown;
 }
 
 void NoteFrameDrawn() {

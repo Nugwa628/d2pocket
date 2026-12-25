@@ -70,6 +70,7 @@ bool NumberPad::IsWhole() const {
 void Window::Move(int nBy, int nCount) { nTop = std::max(0, std::min(nTop + nBy, nCount - nVisible)); }
 
 bool IsSame(const Wifi::Game& a, const Wifi::Game& b) { return a.nSession == b.nSession && a.nAddress == b.nAddress; }
+bool IsSameHosting(const Wifi::Game& a, const Wifi::Game& b) { return a.nSession == b.nSession && a.sHost == b.sHost; }
 
 int Follow(const std::vector<Wifi::Game>& aWas, int nWas, const std::vector<Wifi::Game>& aNow) {
     if (nWas < 0 || nWas >= int(aWas.size())) {
@@ -77,6 +78,21 @@ int Follow(const std::vector<Wifi::Game>& aWas, int nWas, const std::vector<Wifi
     }
     const auto it = std::find_if(aNow.begin(), aNow.end(), [&](const Wifi::Game& t) { return IsSame(t, aWas[nWas]); });
     return it == aNow.end() ? -1 : int(it - aNow.begin());
+}
+
+int FindAgain(const std::vector<Wifi::Game>& aGames, const Wifi::Game& tLeft) {
+    const auto Only = [&](const std::function<bool(const Wifi::Game&)>& fnFits) {
+        const auto it = std::find_if(aGames.begin(), aGames.end(), fnFits);
+        return it != aGames.end() && std::find_if(it + 1, aGames.end(), fnFits) == aGames.end() ? int(it - aGames.begin()) : -1;
+    };
+    int nFound = Only([&](const Wifi::Game& t) { return IsSame(t, tLeft); });
+    if (nFound < 0) {
+        nFound = Only([&](const Wifi::Game& t) { return IsSameHosting(t, tLeft); });
+    }
+    if (nFound < 0) {
+        nFound = Only([&](const Wifi::Game& t) { return t.nAddress == tLeft.nAddress; });
+    }
+    return nFound >= 0 ? nFound : Only([&](const Wifi::Game& t) { return t.sHost == tLeft.sHost; });
 }
 
 constexpr int kShake = 10;  // a tap may move this far

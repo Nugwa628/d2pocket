@@ -33,6 +33,7 @@
 #include "Source/StormMac/Win32Posix/Phone.h"
 #if D2_WIFI_PLAY
 #include "Source/D2Launch/Src/WifiScreens.h"
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #endif
 #endif
 
@@ -4708,6 +4709,9 @@ void __stdcall FormsFreeLists() {
     CharSel::FreeAllCharEntries();
     CharSel::FreeCachedRealmData();
     D2Win::Src::D2WinMain::SetCursorVisible(1);
+#if D2_WIFI_PLAY && !defined(_WIN32) && D2_BACKEND_POSIX
+    Win32Posix::Pad::ShowTouchMenuKeys(true);  // WifiScreens.cpp takes them away
+#endif
 }
 
 // 1.14d mac: 002c4d4e

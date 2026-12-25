@@ -102,6 +102,27 @@ static void TestSameGame() {
     Check(!IsSame(tReal, tCopy), "a copied session number from another address is another game");
     Check(!IsSame(tReal, tOther), "so is another session from the same address");
 
+    Wifi::Game tMoved = tReal, tNamesake;
+    tMoved.nSession = 9;
+    tMoved.nAddress = 0xC000021E;
+    tReal.sHost = tMoved.sHost = tNamesake.sHost = "Maira";
+    tOther.sHost = "Bram";
+    tNamesake.nSession = 10;
+    tNamesake.nAddress = 0xC0000220;
+    Check(FindAgain({tMoved, tCopy, tReal}, tReal) == 2, "Join again finds the game that was left");
+    Check(FindAgain({tMoved, tOther}, tReal) == 1, "else the new one from the same phone, whoever hosts there now");
+    Check(FindAgain({tCopy, tMoved}, tReal) == 1, "else the one of the same host at another address");
+    Check(FindAgain({tNamesake, tMoved}, tReal) == -1, "never one of two with the same name");
+    Wifi::Game tElsewhere = tReal;
+    tElsewhere.nAddress = 0xC0000221;
+    Check(FindAgain({tOther, tElsewhere, tMoved}, tReal) == 1, "the same hosting at a new address goes before another game at the old one");
+    Check(FindAgain({tElsewhere, tReal}, tReal) == 1, "but never before the game that is still where it was");
+    Check(IsSameHosting(tElsewhere, tReal) && !IsSameHosting(tCopy, tReal) && !IsSameHosting(tMoved, tReal), "the same hosting has the session and the host");
+    Wifi::Game tTwin = tElsewhere;
+    tTwin.nAddress = 0xC0000222;
+    Check(FindAgain({tElsewhere, tTwin}, tReal) == -1, "of two that say so neither is believed");
+    Check(FindAgain({tCopy}, tReal) == -1 && FindAgain({}, tReal) == -1, "nor a stranger's with a copied number");
+
     Check(Follow({tReal}, 0, {tCopy, tReal}) == 1, "the copy comes in above: the real one is followed");
     Check(Follow({tCopy, tReal}, 1, {tCopy, tOther, tReal}) == 2, "with both there each keeps its own place");
     Check(Follow({tCopy, tReal}, 0, {tReal, tCopy}) == 1, "also the copy");

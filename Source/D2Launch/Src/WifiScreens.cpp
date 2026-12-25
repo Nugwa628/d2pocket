@@ -6,12 +6,18 @@
 
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <new>
 #include <set>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -181,7 +187,7 @@ struct Part {
 struct Screen {
     std::string sTitle;
     bool bTestTag = false, bNew = true;
-    int64_t nDeafUntilMs = 0;  // a question takes no press before
+    int64_t nDeafUntilMs = 0;  // no press is taken before; it outlasts a change of the screen
     bool bStalePress = false;  // nor one that began before
     void (*pfnDraw)() = nullptr;  // text and panels below the parts
     void (*pfnTick)() = nullptr;
@@ -340,6 +346,7 @@ Wait gWait;
 int64_t gnWaitEndedMs = 0;
 
 constexpr int kPleaseWaitAfterMs = 500;
+constexpr int kDeafMs = 400;
 
 void StartWait(void (*pfnPoll)(), std::function<void()> fnCancel, std::string sText = "") {
     const int64_t nNow = NowMs();
@@ -356,6 +363,7 @@ void Done() {
 void CancelWait() {
     const std::function<void()> fnCancel = std::move(gWait.fnCancel);
     gWait = {};
+    gScreen.nDeafUntilMs = NowMs() + kDeafMs;  // the second tap of two would cancel what comes next as well
     fnCancel();
 }
 
@@ -380,8 +388,6 @@ BOOL __stdcall OnPart(D2ControlMsg* pMsg) {
     }
     return 1;
 }
-
-constexpr int kDeafMs = 400;
 
 // Every press begins here: the mouse's, a finger's, the pad's and Escape's.
 BOOL __stdcall OnPush(D2ControlMsg* pMsg) {
@@ -543,8 +549,11 @@ BOOL __stdcall OnKey(D2ControlMsg* pMsg) {
 void Begin(const std::string& sTitle, void (*pfnDraw)(), void (*pfnTick)()) {
     MainMenus::FormsFreeLists();
     MainMenus::SetPaletteForDraw(const_cast<char*>("palette\\sky\\pal.dat"), const_cast<char*>("palette\\sky\\pal.pl2"));
+    const int64_t nDeafUntilMs = gScreen.nDeafUntilMs;
     gScreen = Screen{};
+    gScreen.nDeafUntilMs = nDeafUntilMs;
     gWait.bShown = false;
+    Pad::ShowTouchMenuKeys(false);  // until FormsFreeLists: each screen has its own Back, and at 4:3 they would lie on it
     gScreen.sTitle = sTitle;
     gScreen.pfnDraw = pfnDraw;
     gScreen.pfnTick = pfnTick;
@@ -721,6 +730,9 @@ std::vector<Character> ReadCharacters() {
     WIN32_FIND_DATAA tFind;
     const HANDLE hFind = FindFirstFileA((std::string(szFolder) + "*.d2s").c_str(), &tFind);
     if (hFind == INVALID_HANDLE_VALUE) {
+        if (const DWORD nError = GetLastError(); nError != 2 && nError != 3) {  // no such file, no such folder
+            throw std::runtime_error("the folder can't be read");
+        }
         return {};
     }
     do {
@@ -751,6 +763,109 @@ std::vector<Character> ReadCharacters() {
         }
     }
     return aCharacters;
+}
+
+// The readers still at work. The end of the app waits for them: they use what it takes down.
+struct Readers {
+    std::mutex tLock;
+    std::condition_variable tNone;
+    int nRunning = 0;
+
+    void Add(int nBy) {
+        const std::lock_guard<std::mutex> tGuard(tLock);
+        nRunning += nBy;
+        tNone.notify_all();
+    }
+};
+
+Readers& TheReaders() {
+    static Readers* const s_p = [] {
+        std::atexit([] {
+            std::unique_lock<std::mutex> tGuard(TheReaders().tLock);
+            TheReaders().tNone.wait_for(tGuard, std::chrono::seconds(5), [] { return TheReaders().nRunning == 0; });
+        });
+        return new Readers;  // never deleted: a reader may be later than that
+    }();
+    return *s_p;
+}
+
+// Read on a thread of its own, for a phone's slow storage. A cancelled read ends by itself and nobody takes what it found.
+struct Reading {
+    std::mutex tLock;
+    bool bDone = false, bFailed = false;
+    std::vector<Character> aCharacters;
+};
+std::shared_ptr<Reading> gpReading;
+std::function<void(std::vector<Character>)> gfnRead;
+std::function<void()> gfnNotRead;
+
+void PollReading() {
+    std::vector<Character> aCharacters;
+    bool bFailed;
+    {
+        const std::lock_guard<std::mutex> tGuard(gpReading->tLock);
+        if (!gpReading->bDone) {
+            return;
+        }
+        bFailed = gpReading->bFailed;
+        aCharacters = std::move(gpReading->aCharacters);
+    }
+    Done();
+    gpReading = nullptr;
+    const auto fnRead = std::move(gfnRead);
+    if (bFailed) {
+        return Tell({"Your characters", {"Your characters could not be read. Try again."}}, std::move(gfnNotRead));
+    }
+    fnRead(std::move(aCharacters));
+}
+
+#if D2_WIFI_STAND_IN
+// D2_WIFI_READ_FAILS=thread or memory, to see what the player is told.
+void FailRead(const char* szWhere) {
+    const char* const szFails = getenv("D2_WIFI_READ_FAILS");
+    if (szFails && !strcmp(szFails, szWhere)) {
+        throw std::bad_alloc();
+    }
+}
+#endif
+
+void ReadThen(std::function<void(std::vector<Character>)> fnRead, std::function<void()> fnCancel) {
+    gpReading = std::make_shared<Reading>();
+    gfnRead = std::move(fnRead);
+    gfnNotRead = fnCancel;
+    const auto Reads = [pReading = gpReading] {
+        std::vector<Character> aCharacters;
+        bool bFailed = false;
+        try {
+#if D2_WIFI_STAND_IN
+            if (const char* szMs = getenv("D2_WIFI_SLOW_READ")) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(atoi(szMs)));
+            }
+            FailRead("memory");
+#endif
+            aCharacters = ReadCharacters();
+        } catch (const std::exception&) {
+            bFailed = true;
+        }
+        {
+            const std::lock_guard<std::mutex> tGuard(pReading->tLock);
+            pReading->aCharacters = std::move(aCharacters);
+            pReading->bFailed = bFailed;
+            pReading->bDone = true;
+        }
+        TheReaders().Add(-1);
+    };
+    TheReaders().Add(1);
+    try {
+#if D2_WIFI_STAND_IN
+        FailRead("thread");
+#endif
+        std::thread(Reads).detach();
+    } catch (const std::exception&) {  // no thread or no memory now
+        TheReaders().Add(-1);
+        gpReading->bFailed = gpReading->bDone = true;
+    }
+    StartWait(PollReading, std::move(fnCancel), "Reading your characters.");
 }
 
 const Words kNoCharacter = {"Your characters", {"There is no character on this phone yet that can play here. Make one in Single Player first."}};
@@ -816,8 +931,10 @@ struct Joining {
     std::vector<Character> aCharacters;
     int nChosen = -1;
     std::string sCharacter;
+    std::string sLastTime;  // who played in this host's last game
     bool bStash = true, bStashChosen = false;
     bool bAgain = false;  // Join again: no PIN, the same character
+    bool bMoved = false;  // and its host seems to have a new address
 
     std::vector<Wifi::NoteInfo> aNotes;
     size_t nNote = 0;
@@ -850,9 +967,11 @@ void ShowCharacters();
 void ShowHost();
 void NextNote();
 void SendJoin();
+void JoinAnew(Wifi::Game tGame);
 
 void StartGame(eD2GSGameType eType, const Character& tCharacter, const std::string& sServer) {
     Wifi::TheFinder().Stop();
+    Pad::ShowTouchMenuKeys(true);
     D2IniConfigStrc* const pIni = MainMenus::D2IniData_launcher;
     pIni->nGAMETYPE = eType;
     if (eType == GAMETYPE_LAN_JOIN) {
@@ -1032,7 +1151,12 @@ void ToPin(const std::string& sSays) {
     Go(ShowPin);
 }
 
-void ToCharacters() { Go(ShowCharacters); }
+void ToCharacters() {
+    ReadThen([](std::vector<Character> aCharacters) {
+        gJoining.aCharacters = std::move(aCharacters);
+        Go(ShowCharacters);
+    }, gJoining.tGame.nPinDigits ? [] { ToPin(""); } : ToGames);
+}
 
 void AfterFirstCollect() {
     if (gJoining.tGame.nPinDigits) {
@@ -1042,15 +1166,25 @@ void AfterFirstCollect() {
     }
 }
 
-// The character as it is on the disk now; false: it can't join any more, and the player is told.
-bool ReadJoiner() {
-    gJoining.aCharacters = ReadCharacters();
-    gJoining.nChosen = FirstThatFits(gJoining.aCharacters, gJoining.sCharacter, WhyNotJoin);
-    if (gJoining.nChosen >= 0 && gJoining.aCharacters[gJoining.nChosen].sName == gJoining.sCharacter) {
-        return true;
-    }
-    Tell({gJoining.tGame.sHost + "'s game", {gJoining.sCharacter + " can't join this game any more."}}, gJoining.bAgain ? ToGames : ToCharacters);
-    return false;
+// Goes on with the character as it is on the disk now. If it can't join any more, the player is told.
+void ReadJoinerThen(void (*pfnThen)()) {
+    void (*const pfnBack)() = gJoining.bAgain ? ToGames : ToCharacters;
+    ReadThen([pfnThen, pfnBack](std::vector<Character> aCharacters) {
+        gJoining.aCharacters = std::move(aCharacters);
+        gJoining.nChosen = FirstThatFits(gJoining.aCharacters, gJoining.sCharacter, WhyNotJoin);
+        if (gJoining.nChosen >= 0 && gJoining.aCharacters[gJoining.nChosen].sName == gJoining.sCharacter) {
+            return pfnThen();
+        }
+        Tell({gJoining.tGame.sHost + "'s game", {gJoining.sCharacter + " can't join this game any more."}}, pfnBack);
+    }, pfnBack);
+}
+
+void AskFetched() {
+    Asking tAsking;
+    tAsking.tWords = WifiWords::FetchedWords(JoinNames(), gJoining.bTaken);
+    tAsking.fnBack = gJoining.bAgain ? ToGames : ToCharacters;
+    tAsking.tNext = {"JOIN", SendJoin};
+    Ask(std::move(tAsking));
 }
 
 // The PIN goes out again only by the player's own tap.
@@ -1061,14 +1195,7 @@ void AfterAskedCollect() {
     if (!gJoining.bTaken && !gJoining.bDropped) {
         return Tell(WifiWords::JoinWords(Verdict::CantCollect, JoinNames()), gJoining.bAgain ? ToGames : ToCharacters);
     }
-    if (!ReadJoiner()) {
-        return;
-    }
-    Asking tAsking;
-    tAsking.tWords = WifiWords::FetchedWords(JoinNames(), gJoining.bTaken);
-    tAsking.fnBack = gJoining.bAgain ? ToGames : ToCharacters;
-    tAsking.tNext = {"JOIN", SendJoin};
-    Ask(std::move(tAsking));
+    ReadJoinerThen(AskFetched);
 }
 
 void OnJoinVerdict(Verdict eVerdict, const std::string& sWhy) {
@@ -1123,6 +1250,11 @@ void OnJoinVerdict(Verdict eVerdict, const std::string& sWhy) {
         case Verdict::BadSave:
         case Verdict::CantCollect:
         case Verdict::NoSpaceHere: return Tell(tWords, pfnBack);
+        case Verdict::Removed:
+            if (gJoining.bMoved) {  // no word of the host's: any phone can say it is that game, and doesn't know the key
+                return JoinAnew(gJoining.tGame);
+            }
+            [[fallthrough]];
         default: return Tell(tWords, ToGames);
     }
 }
@@ -1157,6 +1289,7 @@ struct Alone {
     std::function<void()> fnPlay, fnBack, fnJoinThat;
     bool bJoining = false;  // only the notes this host didn't know
     bool bStash = true;     // the shared stash comes along
+    bool bDontRemind = false;  // that was the last answer: with nothing more to ask, back to where the question came from
 };
 Alone gAlone;
 
@@ -1178,7 +1311,7 @@ void PollAlone() {
     Wifi::NoteInfo tNote;
     const Words tWords = WifiWords::AloneWords(eState, aNotes, gAlone.sCharacter, &tNote);
     if (tWords.aText.empty()) {
-        return gAlone.fnPlay();
+        return gAlone.bDontRemind ? gAlone.fnBack() : gAlone.fnPlay();
     }
     Asking tAsking;
     tAsking.tWords = tWords;
@@ -1188,6 +1321,7 @@ void PollAlone() {
         tAsking.aInPanel = {{"Join " + tNote.sHost + "'s game", gAlone.fnJoinThat},
                             {"Don't remind me", [nId = tNote.nId] {
                                  Wifi::DontRemind(nId);
+                                 gAlone.bDontRemind = true;
                                  AskAboutNotes();
                              }}};
     }
@@ -1246,8 +1380,7 @@ void OnJoin() {
 }
 
 void ShowCharacters() {
-    gJoining.aCharacters = ReadCharacters();
-    gJoining.nChosen = FirstThatFits(gJoining.aCharacters, gJoining.sCharacter, WhyNotJoin);
+    gJoining.nChosen = FirstThatFits(gJoining.aCharacters, gJoining.sCharacter.empty() ? gJoining.sLastTime : gJoining.sCharacter, WhyNotJoin);
     gJoining.sCharacter.clear();
     if (!gJoining.bStashChosen) {
         gJoining.bStash = WifiWords::FirstStash(gJoining.tGame.nPinDigits != 0, Remembered(kStashKey));
@@ -1588,6 +1721,8 @@ void ShowLicences() {
     AddBack("BACK", [] { Go(ShowGames); });
 }
 
+void ToHost();
+
 void ShowGames() {
     Begin("Games on this Wi-Fi", DrawGames, TickGames);
     gScreen.bTestTag = true;
@@ -1611,10 +1746,7 @@ void ShowGames() {
         gJoining.tPad = WifiWords::NumberPad(WifiWords::NumberPad::Address);
         Go(ShowAddress);
     }, 1);
-    gScreen.pFirst = AddNext("HOST A GAME", [] {
-        gHosting = {};
-        Go(ShowHost);
-    });
+    gScreen.pFirst = AddNext("HOST A GAME", ToHost);
     gScreen.pFirst->nWhich = 1;
     TickGames();
     for (const auto& pPart : gScreen.aParts) {
@@ -1762,15 +1894,20 @@ void ShowHostCharacters() {
     }
 }
 
-void ShowHost() {
-    if (gHosting.nChosen < 0) {
-        gHosting.aCharacters = ReadCharacters();
+void ToHost() {
+    ReadThen([](std::vector<Character> aCharacters) {
+        gHosting = {};
+        gHosting.aCharacters = std::move(aCharacters);
         const int nFirst = FirstThatFits(gHosting.aCharacters, "", WhyNotHost);
         if (nFirst < 0) {
             return Tell(kNoCharacter, ToGames);
         }
         ChooseHostCharacter(nFirst);
-    }
+        Go(ShowHost);
+    }, ToGames);
+}
+
+void ShowHost() {
     Begin("Host a game", DrawHost, TickHost);
     Add(Part::kKey, {622, 90, 140, 47}, "Change", [] { Go(ShowHostCharacters); });
     for (int i = 0; i < 3; ++i) {
@@ -1791,18 +1928,57 @@ void SendAgain() {
     if (gJoining.aStayOut.count(gJoining.sCharacter)) {
         return ToGames();
     }
-    if (ReadJoiner()) {
-        AskThenJoin();
+    ReadJoinerThen(AskThenJoin);
+}
+
+// As from the list, with its PIN if it has one, but the same character is chosen.
+void JoinAnew(Wifi::Game tGame) {
+    const std::string sCharacter = gJoining.sCharacter;
+    OnFoundGame(tGame);
+    gJoining.sLastTime = sCharacter;
+}
+
+constexpr int kLookAgainMs = 4000;  // the search asks every second, and a new hosting takes a moment
+int64_t gnLookAgainUntilMs = 0;
+
+void PollAgain() {
+    std::vector<Wifi::Game> aGames = Wifi::TheFinder().List();
+    Verdict eAsked = Verdict::Silent;
+    Wifi::Game tAsked;
+    const bool bAsked = Wifi::TheFinder().Asked(&eAsked, &tAsked);
+    if (bAsked && eAsked == Verdict::Welcome && std::none_of(aGames.begin(), aGames.end(), [&](const auto& t) { return WifiWords::IsSame(t, tAsked); })) {
+        aGames.push_back(tAsked);  // some networks hide it from the search
     }
+    const int nFound = WifiWords::FindAgain(aGames, gJoining.tGame);
+    const bool bSame = nFound >= 0 && WifiWords::IsSame(aGames[nFound], gJoining.tGame);
+    Wifi::Game tOwn;
+    if (!Wifi::Ours(&tOwn) || (!bSame && (NowMs() < gnLookAgainUntilMs || (nFound < 0 && !bAsked)))) {
+        return;
+    }
+    Done();
+    if (nFound < 0) {
+        return Tell(WifiWords::JoinWords(eAsked == Verdict::NoWifi ? eAsked : Verdict::Silent, JoinNames()), ToGames);
+    }
+    if (!bSame && !WifiWords::IsSameHosting(aGames[nFound], gJoining.tGame)) {
+        return JoinAnew(aGames[nFound]);
+    }
+    gJoining.bMoved = !bSame;
+    gJoining.tGame = aGames[nFound];
+    CollectThen(SendAgain);
 }
 
 void ShowAgain() {
     Begin(gJoining.tGame.sHost + "'s game", nullptr, nullptr);
-    CollectThen(SendAgain);
+    if (Wifi::TheFinder().Current() == Wifi::Finder::Off) {
+        Wifi::TheFinder().Start();
+    }
+    Wifi::TheFinder().Ask(WifiWords::AddressText(gJoining.tGame.nAddress, gJoining.tGame.nPort));
+    gnLookAgainUntilMs = NowMs() + kLookAgainMs;
+    StartWait(PollAgain, ToGames, "Looking for " + gJoining.tGame.sHost + "'s game.");
 }
 
 #if D2_WIFI_STAND_IN
-bool gbAloneSeen = false;
+bool gbAloneSeen = false, gbAgainSeen = false;
 #endif
 
 }  // namespace
@@ -1821,6 +1997,16 @@ void OpenGames() {
     }
 #endif
     Wifi::Prepare();
+#if D2_WIFI_STAND_IN
+    // To see Join again without a game: the script's "role Guest game=<id>" is the one that was left.
+    if (const char* szAgain = std::exchange(gbAgainSeen, true) ? nullptr : getenv("D2_WIFI_AGAIN")) {
+        gLast = {true, true, false, {}, szAgain, true};
+        Wifi::TheGuest().Joined(&gLast.tGame);
+        JoinAgain();
+        AfterGame();
+        return;
+    }
+#endif
     if (Remembered(kToldKey) != 1) {
         gAsking = {};
         gAsking.tWords = {"Test version", {"Playing together is new and was never tried on two real phones. We tested it on one phone, on emulators and on a PC.",

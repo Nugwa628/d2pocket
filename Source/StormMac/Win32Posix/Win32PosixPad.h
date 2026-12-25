@@ -675,6 +675,8 @@ void SetTouchScreen(uint64_t nScreen);
 // True once after a tap on the Move button: the game then turns Move on or off. Move on lifts the Shift latch, and Shift turns Move off.
 // Declared for packages 7 and 8; the body comes with package 8.
 bool TakeTouchMove();
+// Whether Esc and Shift are on the menus' screens, as they are until this says otherwise: a screen with a Back button of its own needs neither.
+void ShowTouchMenuKeys(bool bShown);
 // The game's picture was drawn, so what the game finds while it draws (item labels) goes with where the pointer is; DrawOverlay calls it.
 void NoteFrameDrawn();
 const char* TouchSlotName(int nSlot);  // of the last view; never NULL

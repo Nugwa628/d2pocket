@@ -43,6 +43,11 @@ struct Window {
 
 // The same host's same game: a stranger can copy a session number, but not have it at the host's address.
 bool IsSame(const Wifi::Game& a, const Wifi::Game& b);
+// It says it is: its phone may have a new address. Only the key of the player's seat can prove it.
+bool IsSameHosting(const Wifi::Game& a, const Wifi::Game& b);
+// Join again: the game left, else the only one that says it is at a new address, else the only one from the old address,
+// else the only one with its host's name; -1: none, or several.
+int FindAgain(const std::vector<Wifi::Game>& aGames, const Wifi::Game& tLeft);
 int Follow(const std::vector<Wifi::Game>& aWas, int nWas, const std::vector<Wifi::Game>& aNow);  // where that game is now; -1: gone
 
 // A finger on the list: a tap until it has moved far enough, then a drag.
