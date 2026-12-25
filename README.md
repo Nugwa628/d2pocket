@@ -149,8 +149,9 @@ This is an early version. It is for single player only.
 |Saving by itself when you leave the app|Updating a mod in place|
 |Mods made only of data files||
 
-**How it was tested.** Mostly on the Android 15 emulator at a Pixel 6 Pro's screen size, and on Linux. On a real phone,
-only an earlier build has been played, briefly, on a Pixel 6 Pro. The Wi-Fi copy has not been tried on a real phone.
+**How it was tested.** Mostly on the Android 15 emulator at a Pixel 6 Pro's screen size, and on Linux. Version 0.2.0 was
+also tried briefly on a Pixel 6 Pro: updating, saving when you leave, adding a mod, bringing characters over and backing
+them up to the PC. A controller, sound and copying the whole game over Wi-Fi have not been checked on a real phone.
 If something goes wrong, or simply works on your phone, please say so in an
 [issue](https://github.com/Nugwa628/d2pocket/issues), with your phone model and Android version. Report Android problems
 here, not to Redivivus.
