@@ -22,6 +22,7 @@ if(D2_LINUX_MODERN AND NOT CMAKE_HOST_WIN32)
 
     add_library(d2_save_load_objs OBJECT EXCLUDE_FROM_ALL ${_c1_srv_sources})
     d2_modern_game_setup(d2_save_load_objs)
+    target_compile_options(d2_save_load_objs PRIVATE -UD2_WIFI_PLAY)  # the old loader alone, without the gate
     if(TARGET SDL3::SDL3)
         target_link_libraries(d2_save_load_objs PRIVATE SDL3::SDL3)
     endif()
@@ -34,6 +35,7 @@ if(D2_LINUX_MODERN AND NOT CMAKE_HOST_WIN32)
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Shell.cpp"
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/UserRect.cpp")
     d2_win32posix_setup(d2_save_load_headless)
+    target_compile_options(d2_save_load_headless PRIVATE -UD2_WIFI_PLAY)
     target_compile_definitions(d2_save_load_headless PRIVATE D2_WIN32POSIX_HEADLESS=1)
     set_source_files_properties(
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/UserHeadless.cpp"
@@ -50,6 +52,7 @@ if(D2_LINUX_MODERN AND NOT CMAKE_HOST_WIN32)
         $<TARGET_OBJECTS:d2_win32posix_kernel>
         $<TARGET_OBJECTS:d2_save_load_headless>)
     d2_modern_game_setup(d2_save_load_test)
+    target_compile_options(d2_save_load_test PRIVATE -UD2_WIFI_PLAY)
     target_link_libraries(d2_save_load_test PRIVATE Threads::Threads ${CMAKE_DL_LIBS} m)
     set_target_properties(d2_save_load_test PROPERTIES ENABLE_EXPORTS ON)
     d2_add_test(d2_save_load_test d2_save_load_test DATA SKIP_REGULAR_EXPRESSION "SKIP:")
