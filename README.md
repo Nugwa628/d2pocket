@@ -3,8 +3,8 @@
 **Diablo II: Lord of Destruction on your Android phone.** Not an emulator and not a stream: the 1.14d game itself,
 running natively, in widescreen, with touch and controller play built in.
 
-**[Download the APK](https://github.com/Nugwa628/d2pocket/releases/latest)** · [Install](#install) · [Mods](#mods) · [Controls](#controls) ·
-[What to expect](#what-to-expect) · [Build it](#build-it-yourself)
+**[Download the APK](https://github.com/Nugwa628/d2pocket/releases/latest)** · [Install](#install) · [Mods](#mods) · [Stash](#the-bigger-stash) ·
+[Controls](#controls) · [What to expect](#what-to-expect) · [Build it](#build-it-yourself)
 
 ![A Sorceress casting Chain Lightning at zombies in front of the Den of Evil, with the touch buttons on both sides](docs/images/play-touch.jpg)
 
@@ -25,6 +25,8 @@ Diablo II with Lord of Destruction, version 1.14d.
   switched off. If you like, scrolls, arrows and potions refill your books, quiver and belt the same way.
 - **A loot filter.** Hide the names of junk on the ground, with two ready-made lists or your own. It is off until you
   [switch it on](#loot-and-players).
+- **A bigger stash.** Five pages that all your characters share, and tabs where gems, runes and materials stack.
+  [More about it](#the-bigger-stash).
 - **Players 1 to 8.** Tougher monsters with more experience and more drops, without typing `/players`.
 - **Shows you the controls.** A picture of what every button does opens the first time you are in town, and any time
   from the game menu.
@@ -72,9 +74,10 @@ offers to add it as a [mod](#mods). Diablo II itself still needs the original fi
 
 Choose **Files and Characters** in the game's title menu. The same PC page then lists your characters: download them all
 as a zip, or drag save files in. When a name is already taken it asks first, and keeps the old one as a backup on the
-phone. With a mod installed, the page has a list to pick whose characters you see.
+phone. The zip holds the [shared stash](#the-bigger-stash) too. Drag it in again and you choose: characters and shared stash
+as they were that day, or only the characters. With a mod installed, the page has a list to pick whose characters you see.
 
-**Uninstalling the app deletes its characters,** those of mods too. Download them first.
+**Uninstalling the app deletes its characters and the shared stash,** those of mods too. Download them first.
 
 ## Mods
 
@@ -93,11 +96,49 @@ Diablo II files on the phone as well.
 
 From then on D2Pocket asks at each start what you want to play. **Mods** in the title menu takes you back to that choice.
 
-- **Each game has its own characters.** A Diablo II character can't be used in a mod, nor the other way round. Nothing you
-  do in a mod changes your Diablo II files or characters.
+- **Each game has its own characters and shared stash.** A Diablo II character can't be used in a mod, nor the other way
+  round. Nothing you do in a mod changes your Diablo II files or characters.
 - **Back up a mod's characters** in the list under **Mods**, as a zip where you choose, or on the PC page.
-- **Remove** takes the mod off the phone with its characters and their backups. It asks first and offers a backup.
+- **Remove** takes the mod off the phone with its characters, its shared stash and their backups. It asks first
+  and offers a backup.
 - **A newer version of a mod:** back up its characters, remove it, add the new one and bring the characters back with the PC page.
+
+## The bigger stash
+
+Open the stash in town and it has tabs. It is on from the start.
+
+|Tab|What it holds|
+|-|-|
+|Personal|This character's own stash, the same size as in the original game|
+|Shared|Five pages of 10x10 and up to 12,500,000 gold, for all your characters|
+|Gems, Materials, Runes|A place for each kind, up to 99 of it|
+|Median, Orbs|Only in Median XL 2012: elixirs, signets, trophies and shrines, and the Mystic Orbs|
+
+With Median's seven tabs there is less room, so Personal is called **Own** there and Materials **Mats**.
+
+Softcore and hardcore characters each have their own shared stash, and so does each mod. Quest items and the Horadric Cube
+can't be shared. With the cube in your bag or stash you can also use it on the Gems, Materials and Runes tabs: take what a
+recipe needs from the stacks and press **Transmute**.
+
+|To do|Controller|Touch|Mouse|
+|-|-|-|-|
+|Change the tab|LB, RB|tap|click|
+|Turn the shared page|LT + LB, LT + RB|tap the arrows|click the arrows|
+|Send an item to the other side|Y|**Move** on, then tap items|Ctrl + click|
+|Take 1 or 3 from a stack to the bag|Y, LT + Y|tap it, choose 1, 3 or Max, then the arrow|the same buttons|
+|The same to the cube|choose it with A, then X, LT + X|the arrow to the cube|the arrow to the cube|
+|Put in or take out gold|A on the gold|tap the gold|click the gold|
+
+The button with the small arrows puts everything that stacks from the bag onto its stack, except
+rejuvenation potions.
+
+**Bigger stash** in the game menu under **Options** switches back to the original stash, for Diablo II and for each mod by
+itself. What is in the shared tabs stays stored and is back when you switch it on again. Classic characters and games with
+other players always have the original stash.
+
+**Taking a character to a PC.** What is in the Personal tab goes along, and the original game opens the character as before.
+The shared tabs stay on the phone, so move items to Personal first. The original opens characters of up to 8,192 bytes. A very
+full one, above all in Median, can be larger: the PC page says so, and moving items to the shared stash makes it smaller.
 
 ## Controls
 
@@ -173,6 +214,7 @@ This is an early version. It is for single player only.
 |Saving by itself when you leave the app|Updating a mod in place|
 |Mods made only of data files|Loot filters from a file|
 |Loot filter, refilling and players 1 to 8||
+|A bigger stash, shared by your characters||
 
 **How it was tested.** Mostly on the Android 15 emulator at a Pixel 6 Pro's screen size, and on Linux. Version 0.2.0 was
 also tried briefly on a Pixel 6 Pro: updating, saving when you leave, adding a mod, bringing characters over and backing
