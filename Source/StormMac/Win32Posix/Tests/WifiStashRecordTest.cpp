@@ -361,12 +361,12 @@ void TestWhyAtHome() {
 }
 
 void TestLoss() {
-    CHECK(Lost(With(80, {}), With(12, {})) == "Your shared stash came back with 12 items; it had 80. The copy from before is in Files and characters.");
+    CHECK(Lost(With(80, {}), With(12, {})) == "Your shared stash came back with 12 items; it had 80. The copy from before is in Files and Characters.");
     CHECK(Lost(With(80, {}), With(40, {})) == "" && Lost(With(80, {}), With(39, {})) != "");
     CHECK(Lost(With(81, {}), With(41, {})) == "" && Lost(With(81, {}), With(40, {})) != "");
-    CHECK(Lost(With(3, {}), With(1, {})) == "Your shared stash came back with 1 item; it had 3. The copy from before is in Files and characters.");
-    CHECK(Lost(With(0, {90, 10}), With(0, {40, 9})) == "Your shared stash came back with 49 stacked items; it had 100. The copy from before is in Files and characters.");
-    CHECK(Lost(With(0, {90, 1, 1}), With(0, {90})) == "Your shared stash came back with 1 stack; it had 3. The copy from before is in Files and characters.");
+    CHECK(Lost(With(3, {}), With(1, {})) == "Your shared stash came back with 1 item; it had 3. The copy from before is in Files and Characters.");
+    CHECK(Lost(With(0, {90, 10}), With(0, {40, 9})) == "Your shared stash came back with 49 stacked items; it had 100. The copy from before is in Files and Characters.");
+    CHECK(Lost(With(0, {90, 1, 1}), With(0, {90})) == "Your shared stash came back with 1 stack; it had 3. The copy from before is in Files and Characters.");
     CHECK(Lost(With(0, {90, 10}), With(0, {40, 10})) == "" && Lost(With(5, {5}), With(200, {99})) == "" && Lost(Stash(), Stash()) == "");
     CHECK(LossOf({}, File(With(1, {})), "", Kind::Softcore).eWhat == Loss::Nothing);
 }

@@ -1758,7 +1758,7 @@ void TestTooMuch() {
             Verdict e;
             std::string sWhy;
             CHECK(t.Begin("Bram", false, &tZero, &e, &sWhy) == bFits && e == (bFits ? Verdict::Welcome : Verdict::BadSave));
-            CHECK(bFits || sWhy == "Bram carries too much to join. Put some things into the shared stash.");
+            CHECK(bFits || sWhy == "Bram carries too much to join. Sell or drop something, or put it into the shared stash if you have one.");
             CHECK(Get("Save/Bram.d2s") == aBram);
         });
         NewPhone();
@@ -2385,6 +2385,7 @@ void TestCopiesAndClock() {
         Verdict e;
         std::string sWhy;
         CHECK(!t.Begin("Bram", true, &tZero, &e, &sWhy) && e == Verdict::Failed && Get("Save backup") == B("a file"));
+        CHECK(sWhy == "Your phone can't read your characters now. Restart the phone and try again.");
     });
 }
 

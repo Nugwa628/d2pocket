@@ -94,9 +94,20 @@ std::string VersionOr(const std::string& s) { return IsVersion(s) ? s : "unknown
 
 std::string Count(int n, const char* szOne, const char* szMany) { return std::to_string(n) + " " + (n == 1 ? szOne : szMany); }
 
+std::string SpacedPin(const std::string& sPin) { return sPin.size() == 8 ? sPin.substr(0, 4) + " " + sPin.substr(4) : sPin; }
+
 }  // namespace
 
 std::string CantLoadText(const std::string& sHost, const std::string& sMe) { return sHost + "'s phone could not load " + sMe + ". " + sMe + " is unchanged."; }
+
+std::string OpenedText(const std::string& sPin) {
+    return sPin.empty() ? "Your game is open. Your phone asks you when somebody wants to join."
+                        : "PIN: " + SpacedPin(sPin) + ". You find it again in the game menu, under Wi-Fi game.";
+}
+
+std::string RemoveText(const std::string& sName, bool bPin) {
+    return bPin ? sName + " leaves the game and needs the new PIN to come back." : sName + " leaves the game. If " + sName + " asks to join again, you decide.";
+}
 
 std::string ReportText(const Wifi::Facts& t, const PhoneFacts& tPhone) {
     std::string sOthers;
@@ -220,6 +231,7 @@ struct State {
     uint64_t nLeftMs = 0;
     bool bGateLeft = false;
 
+    bool bToldOpen = false;  // the host knows the PIN and where it is
     std::vector<Notice> aNotices;
     uint64_t nDrawnMs = 0;
     bool bStashOpen = false, bTradeOpen = false;
@@ -267,7 +279,7 @@ std::string Clock(time_t nAt) {
     return sz;
 }
 
-std::string AsOf() { return s.nWritten ? s.sMe + " is as of *" + Clock(s.nWritten) + "*." : s.sMe + " is as before this game."; }
+std::string AsOf() { return s.nWritten ? "The last save of " + s.sMe + " on this phone is from *" + Clock(s.nWritten) + "*." : "On this phone, " + s.sMe + " is as before this game."; }
 
 bool IsSaving(SaveState eState) { return eState == SaveState::Building || eState == SaveState::OnHost || eState == SaveState::Sent; }
 
@@ -276,11 +288,11 @@ std::string SaveLine() {
     switch (s.tSave.eState) {
     case SaveState::Written: return s.sMe + " is saved.";
     case SaveState::HostIsFull: return s.sHost + "'s phone is full. " + AsOf();
-    case SaveState::NoSpace: return "Your phone has no free space. " + s.sMe + " can't be saved here; " + s.sHost + "'s phone keeps the newest " + s.sMe + " until there is space.";
+    case SaveState::NoSpace: return "Your phone has no free space. " + s.sMe + " can't be saved here; " + s.sHost + "'s phone keeps the newest save of " + s.sMe + " until there is space.";
     case SaveState::WriteFailed: return "Your phone can't write to its storage. " + AsOf();
     case SaveState::TooLarge: return s.sMe + " carries too much to be saved. Drop or sell something. " + AsOf();
     case SaveState::Refused: return s.sMe + " could not be checked. " + AsOf();
-    case SaveState::KeptForLater: return s.sHost + "'s phone keeps the newest " + s.sMe + ". " + AsOf();
+    case SaveState::KeptForLater: return "The newest save of " + s.sMe + " is still on " + s.sHost + "'s phone. Choose " + s.sHost + "'s game again to get it.";
     case SaveState::Building:
     case SaveState::OnHost:
     case SaveState::Sent: return "Saving ...";
@@ -289,6 +301,8 @@ std::string SaveLine() {
     return AsOf();
 }
 
+std::string CopyLabel() { return s.nCopiedMs && Pad::NowMs() - s.nCopiedMs < 3000 ? "Copied" : "Copy report"; }
+
 Box FinalBox() {
     Box t;
     t.aButtons = {{"Title menu", Act::TitleMenu}};
@@ -296,11 +310,12 @@ Box FinalBox() {
     case Final::Lost: {
         t.sTitle = "Connection lost";
         const int nOld = s.nWritten ? static_cast<int>(time(nullptr) - s.nWritten) : 0;
-        const std::string sOld = s.nWritten ? " on this phone is *" + Age(nOld) + "* old. " : " on this phone is as before this game. ";
+        const std::string sOld = s.nWritten ? s.sMe + " on this phone is *" + Age(nOld) + "* old. " : AsOf() + " ";
         t.aText = {{"Your phone can no longer reach " + s.sHost + "'s game.", kWhite},
-                   {s.sMe + sOld + s.sHost + "'s phone may keep something newer.", kWhite},
-                   {"Join again brings the newest " + s.sMe + " back, as soon as both phones are on the same Wi-Fi.", kTan}};
+                   {sOld + s.sHost + "'s phone may have a newer save of " + s.sMe + ".", kWhite},
+                   {"Join again gets the newest save of " + s.sMe + ", as soon as both phones are on the same Wi-Fi.", kTan}};
         t.aButtons.push_back({"Join again", Act::JoinAgain});
+        t.aButtons.push_back({CopyLabel(), Act::Copy});
         t.iFocus = 1;
         break;
     }
@@ -344,7 +359,7 @@ Box FinalBox() {
         t.aText = {{CantLoadText(s.sHost, s.sMe), kWhite}};
         break;
     case Final::Removed:
-        t.sTitle = "You have left the game";
+        t.sTitle = "Removed from the game";
         t.aText = {{s.sHost + " has removed " + s.sMe + " from the game.", kWhite}, {SaveLine(), kWhite}};
         break;
     default:
@@ -363,7 +378,7 @@ Box AwayBox() {
     Box t;
     t.sTitle = "The game is waiting";
     t.aText = {{s.sHost + " has left the app for a moment. Nothing moves until " + s.sHost + " is back.", kWhite},
-               {std::string(bAll ? "Everybody's phone has saved." : "Saving on everybody's phone ...") + " If " + s.sHost + " is not back in *" + szLeft + "*, the game closes" +
+               {std::string(bAll ? "Everybody's phone has saved." : "Saving on everybody's phone ...") + " If " + s.sHost + " is not back in *" + szLeft + "*, the game ends" +
                     (bAll ? " and nobody loses anything." : "."),
                 kTan}};
     t.aButtons = {{"Save and leave", Act::SaveAndLeave}};
@@ -385,7 +400,7 @@ Box LeavingBox() {
     Box t;
     t.sTitle = "You have left the game";
     if (s.bGaveUp && !s.bLate) {
-        t.aText = {{AsOf() + " " + s.sHost + "'s phone may keep something newer.", kWhite}, {"Join " + s.sHost + " again later to get the newest " + s.sMe + ".", kTan}};
+        t.aText = {{AsOf() + " " + s.sHost + "'s phone may have a newer save of " + s.sMe + ".", kWhite}, {"Choose " + s.sHost + "'s game again later to get it.", kTan}};
         t.aButtons = {{"Title menu", Act::TitleMenu}};
     } else if (IsSaving(s.tSave.eState)) {
         t.aText = {{"Saving " + s.sMe + " ...", kWhite}};
@@ -407,7 +422,7 @@ Box AskLeaveBox() {
     Box t;
     t.sTitle = "End the game?";
     t.aText = {{nOthers == 0 ? "Nobody else is playing now. End the game?" : std::to_string(nOthers) + (nOthers == 1 ? " other is" : " others are") + " playing. End the game for everyone?", kWhite}};
-    t.aButtons = {{"End for everyone", Act::EndForAll}, {"Keep playing", Act::GoOn}};
+    t.aButtons = {{nOthers == 0 ? "End the game" : "End for everyone", Act::EndForAll}, {"Keep playing", Act::GoOn}};
     t.iFocus = 1;
     return t;
 }
@@ -433,10 +448,10 @@ std::string SeatNote(const Seat& t) {
     }
 }
 
-Box RemoveBox(const std::string& sName) {
+Box RemoveBox(const std::string& sName, bool bPin) {
     Box t;
     t.sTitle = "Remove " + sName + "?";
-    t.aText = {{sName + " leaves the game and needs the new PIN to come back.", kWhite}};
+    t.aText = {{RemoveText(sName, bPin), kWhite}};
     t.aButtons = {{"Remove " + sName, Act::RemoveYes}, {"Keep playing", Act::RemoveNo}};
     t.iFocus = 1;
     return t;
@@ -624,7 +639,7 @@ void Focus(Act eAct) {
 
 constexpr int kBodyLine = 22;
 
-// The large box in the middle: title, paragraphs, one or two buttons.
+// The large box in the middle: title, paragraphs, one or two buttons; a third stands above them.
 void DrawBox(const Box& t) {
     constexpr int kWidth = 620;
     const int nMiddle = ui::ScreenSizeX / 2;
@@ -634,7 +649,8 @@ void DrawBox(const Box& t) {
         nLines += PrintWrapped(kFontText, tPara.nColor, rcText, 0, kBodyLine, true, tPara.sText, false);
     }
     const int nGaps = static_cast<int>(t.aText.size());
-    const int nHeight = 72 + nLines * kBodyLine + nGaps * 16 + 74;
+    const int nButtons = static_cast<int>(t.aButtons.size());
+    const int nHeight = 72 + nLines * kBodyLine + nGaps * 16 + 74 + (nButtons > 2 ? kTouchHeight + 4 : 0);
     const int nTop = std::max(8, (Inv::ScreenSizeY - 80 - nHeight) / 2);
     const Rect rc = {nMiddle - kWidth / 2, nTop, nMiddle + kWidth / 2, nTop + nHeight};
     Ground(rc);
@@ -644,8 +660,11 @@ void DrawBox(const Box& t) {
         nBase += PrintWrapped(kFontText, tPara.nColor, rcText, nBase, kBodyLine, true, tPara.sText, true) * kBodyLine + 16;
     }
     const int nY = rc.nBottom - 56;
-    const int nButtons = static_cast<int>(t.aButtons.size());
     for (int i = 0; i < nButtons; i++) {
+        if (i == 2) {
+            DrawButton(kBlankWide, nMiddle - 136, nY - kTouchHeight - 4, t.aButtons[i].sText, t.aButtons[i].eAct);
+            continue;
+        }
         const int nX = nButtons == 1 ? nMiddle - 136 : i == 0 ? nMiddle - 272 - 10 : nMiddle + 10;
         DrawButton(kBlankWide, nX, nY, t.aButtons[i].sText, t.aButtons[i].eAct);
     }
@@ -686,13 +705,11 @@ void DrawSeat(const Seat& t, const Rect& rc) {
     s.aPlaces.push_back({rc, Act::None, t.nSeat});
 }
 
-std::string CopyLabel() { return s.nCopiedMs && Pad::NowMs() - s.nCopiedMs < 3000 ? "Copied" : "Copy report"; }
-
 void DrawHostPanel() {
     const std::vector<Seat> aSeats = Wifi::TheHost().Seats();
     const auto itChosen = std::find_if(aSeats.begin(), aSeats.end(), [](const Seat& t) { return IsWho(t, s.tChosen); });
     if (s.bAskRemove && itChosen != aSeats.end()) {
-        DrawBox(RemoveBox(Plain(itChosen->sName)));
+        DrawBox(RemoveBox(Plain(itChosen->sName), !Wifi::TheHost().Show().sPin.empty()));
         return;
     }
     s.bAskRemove = false;
@@ -715,7 +732,7 @@ void DrawHostPanel() {
         }
         DrawButton(kBlankMedium, nInner + 208, nTop + 78, "New PIN", Act::NewPin);
     }
-    Print(kFontText, kTan, nSecond, nTop + 74, std::string(tShown.bAddressOnly ? "Address: the search can't find it" : "Address, if the game is not found"));
+    Print(kFontText, kTan, nSecond, nTop + 74, std::string(tShown.bAddressOnly ? "Friends must enter this address" : "Address, if the game is not found"));
     const bool bOtherPort = !tShown.sAddress.empty() && tShown.nPort != Wifi::kPort;  // then the guest has to type it too
     Print(kFontText, kGold, nSecond, nTop + 110, tShown.sAddress + (bOtherPort ? ":" + std::to_string(tShown.nPort) : ""));
 
@@ -778,7 +795,7 @@ bool DrawStrip() {
     const Rect rcText = {nLeft + 20, 0, nLeft + 356, 0};
     const int nLines = PrintWrapped(kFontText, kWhite, rcText, nTop + 36, kBodyLine, false, "Someone calls themselves *" + Plain(it->sName) + "* and wants to join.", true);
     Print(kFontText, kTan, rcText.nLeft, nTop + 36 + nLines * kBodyLine, ClassAndLevel(*it));
-    Print(kFontText, kTan, rcText.nLeft, nTop + 148, "No answer in " + std::to_string(it->nSecondsLeft) + " s means no.");
+    Print(kFontText, kTan, rcText.nLeft, nTop + 148, "Refused by itself in " + std::to_string(it->nSecondsLeft) + " s.");
     const int nX = nLeft + 370;
     DrawButton(kBlankWide, nX, nTop + 14, "Let in", Act::LetIn);
     DrawButton(kBlankWide, nX, nTop + 64, "Refuse", Act::Refuse);
@@ -987,9 +1004,10 @@ const Seat* FindSeat(const std::vector<Seat>& aSeats, int nSeat) {
     return it == aSeats.end() ? nullptr : &*it;
 }
 
-std::string SpacedPin(const std::string& sPin) { return sPin.size() == 8 ? sPin.substr(0, 4) + " " + sPin.substr(4) : sPin; }
-
 void ReadHost() {
+    if (!std::exchange(s.bToldOpen, true)) {
+        Say(OpenedText(Wifi::TheHost().Show().sPin));
+    }
     std::vector<Seat> aSeats = Wifi::TheHost().Seats();
     // After the end the seats go free, and the last box still tells who was saved.
     if (std::any_of(aSeats.begin(), aSeats.end(), [](const Seat& t) { return t.eState != Seat::Free; })) {
@@ -1014,7 +1032,7 @@ void ReadHost() {
             }
             break;
         case Event::PinIsLonger: Say("Someone tried many PINs. New PIN: " + SpacedPin(Wifi::TheHost().Show().sPin) + "."); break;
-        case Event::PinsUsedUp: Say("Someone tried many PINs. Nobody can join with this one now; New PIN is in the Wi-Fi game panel."); break;
+        case Event::PinsUsedUp: Say("Someone tried many PINs, so this one is closed. Make a new one in the game menu, under Wi-Fi game."); break;
         case Event::HostIsFull: Say("Your phone is full. Nobody's progress is saved until there is space."); break;
         case Event::Ended:
             if (!s.bLeave && !s.bEnded) {

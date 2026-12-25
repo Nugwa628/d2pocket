@@ -46,6 +46,7 @@
 #include "Source/StormMac/Win32Posix/WifiDevice.h"
 #include "Source/StormMac/Win32Posix/WifiLimits.h"
 #include "Source/StormMac/Win32Posix/WifiPlay.h"
+#include "Source/StormMac/Win32Posix/WifiStash.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 
@@ -191,7 +192,7 @@ struct Part {
 
 struct Screen {
     std::string sTitle;
-    bool bTestTag = false, bNew = true;
+    bool bNew = true;
     int64_t nDeafUntilMs = 0;  // no press is taken before; it outlasts a change of the screen
     bool bStalePress = false;  // nor one that began before
     void (*pfnDraw)() = nullptr;  // text and panels below the parts
@@ -325,13 +326,6 @@ BOOL __fastcall DrawControl(D2ControlStrc* pControl) {
 BOOL __fastcall DrawBackground(D2ControlStrc* pControl) {
     gScreen.pfnDrawBackground(pControl);
     DrawLine(400, 22, kTitleFont, kWhite, kCenter, gScreen.sTitle);
-    if (gScreen.bTestTag) {
-        const int nWidth = TextWidth(kTextFont, "Test version") + 16;
-        const Box tTag = {790 - nWidth, 24, nWidth, 28};
-        Fill(tTag, Palette(0, 0, 0), 0x80);
-        Frame(tTag, Palette(200, 60, 40), 2);
-        DrawLine(tTag.nX + 8, tTag.nY + 4, kTextFont, kRed, kLeft, "Test version");
-    }
     if (gScreen.pfnDraw) {
         gScreen.pfnDraw();
     }
@@ -1105,7 +1099,7 @@ void AskOther(Verdict eVerdict) {
         const bool bSame = tAsking.tWords.sTitle != "Not the same game";
         tAsking.aSides[0] = {sTheirs, t.sGame, Kind(t)};
         tAsking.aSides[1] = {"Your phone", tOwn.sGame, Kind(tOwn)};
-        tAsking.sBelow = bSame ? "Install the same version on both phones." : "Open Mods to switch. Your characters stay as they are.";
+        tAsking.sBelow = bSame ? (tOwn.sGame == "Diablo II" ? "" : "Install the same version on both phones.") : "Open Mods to switch. Your characters stay as they are.";
         if (!bSame || tOwn.sGame != "Diablo II") {
             tAsking.tNext = {"OPEN MODS", [] { Phone::Open(Phone::Page::Mods); }};
         }
@@ -1119,6 +1113,8 @@ void CancelJoin() {
     Wifi::TheGuest().Leave();
     ToGames();
 }
+
+std::string LossText() { return Win32Posix::Wifi::Words(Wifi::TheGuest().LastLoss()); }
 
 void EndNote(bool bStaysOut) {
     if (bStaysOut) {
@@ -1157,6 +1153,9 @@ void PollCollect() {
     const auto StaysOpen = [&] {
         Asking tAsking;
         tAsking.tWords = WifiWords::CollectWords(t);
+        if (const std::string sLoss = t.eWhat == Collected::Delivered ? LossText() : ""; !sLoss.empty()) {
+            tAsking.tWords.aText.push_back(sLoss);
+        }
         tAsking.fnBack = CancelJoin;
         tAsking.tNext = {"CONTINUE", [] { EndNote(true); }};
         Ask(std::move(tAsking));
@@ -1164,6 +1163,13 @@ void PollCollect() {
     switch (t.eWhat) {
         case Collected::Delivered:
             gJoining.bTaken = true;
+            if (const std::string sLoss = LossText(); bSettled && !sLoss.empty()) {
+                Asking tAsking;
+                tAsking.tWords = {"Your shared stash", {sLoss}};
+                tAsking.fnBack = CancelJoin;
+                tAsking.tNext = {"CONTINUE", [] { EndNote(false); }};
+                return Ask(std::move(tAsking));
+            }
             return bSettled ? EndNote(false) : StaysOpen();
         case Collected::Dropped:
             gJoining.bDropped = true;
@@ -1225,7 +1231,7 @@ void CollectThen(void (*pfnCollected)()) {
 
 std::string WhyNotJoin(const Character& t) {
     const std::string sWhy = WifiWords::WhyNot(t, gJoining.tGame);
-    return !sWhy.empty() ? sWhy : !t.sWhyNot.empty() ? t.sWhyNot : gJoining.aStayOut.count(t.sName) ? "A newer one waits" : "";
+    return !sWhy.empty() ? sWhy : !t.sWhyNot.empty() ? t.sWhyNot : gJoining.aStayOut.count(t.sName) ? "Newer save on " + gJoining.tGame.sHost + "'s phone" : "";
 }
 
 void ToPin(const std::string& sSays) {
@@ -1452,15 +1458,17 @@ void DrawCharacters() {
     const bool bPin = gJoining.tGame.nPinDigits != 0;
     DrawPanel({kRowX, kStashTop, kRowWidth, 168});
     DrawLine(kRowX + 18, kStashTop + 25, kTextFont, kGold, kLeft, "Your shared stash");
-    const std::string sWho = gJoining.nChosen < 0 ? "your character" : gJoining.aCharacters[gJoining.nChosen].sName;
     int nY = kStashTop + 68;
+    if (const std::string sFinal = gJoining.nChosen < 0 ? "" : WifiWords::FinalDeath(gJoining.aCharacters[gJoining.nChosen]); !sFinal.empty()) {
+        nY += DrawText({kRowX + 18, nY, kRowWidth - 36, 0}, kRed, kLeft, sFinal) + 4;
+    }
     if (!bPin) {
         nY += DrawText({kRowX + 18, nY, kRowWidth - 36, 0}, kGold, kLeft, "Without a PIN, this phone can't check who is hosting.") + 4;
     }
     DrawText({kRowX + 18, nY, kRowWidth - 36, 0}, kWhite, kLeft,
              ChosenIsClassic() ? "Classic characters have no shared stash."
              : !gbStashOn      ? kStashIsOff
-             : gJoining.bStash ? "Items in it can be used in this game. A copy of it and of " + sWho + " is kept from before the game."
+             : gJoining.bStash ? "You can use its items. Files and Characters has copies from before the game."
                                : "It stays on this phone, untouched. In this game only the Personal tab opens.");
 }
 
@@ -1547,7 +1555,7 @@ void DrawPin() {
     DrawPanel(kWholePanel);
     const std::string& sHost = gJoining.tGame.sHost;
     int nY = 118;
-    nY += DrawText({50, nY, 350, 0}, kWhite, kLeft, "Enter the PIN that " + sHost + "'s screen shows.") + 16;
+    nY += DrawText({50, nY, 350, 0}, kWhite, kLeft, "Ask " + sHost + " for the PIN. It is in " + sHost + "'s game menu, under Wi-Fi game.") + 16;
     const std::string& sText = gJoining.tPad.Text();
     for (int i = 0; i < gJoining.tPad.Digits(); ++i) {
         const Box t = {50 + 74 * (i % 4), nY + 66 * (i / 4), 62, 58};
@@ -1599,7 +1607,7 @@ void DrawAddress() {
     if (!gJoining.sPadSays.empty()) {
         nY += DrawText({50, nY, 280, 0}, kRed, kLeft, gJoining.sPadSays) + 10;
     }
-    nY += DrawText({50, nY, 280, 0}, kWhite, kLeft, "In the game, the host finds it under Wi-Fi game.") + 10;
+    nY += DrawText({50, nY, 280, 0}, kWhite, kLeft, "The host finds it in the game menu, under Wi-Fi game.") + 10;
     DrawText({50, nY, 280, 0}, kWhite, kLeft, "It is four numbers with dots between them.");
 }
 
@@ -1687,23 +1695,22 @@ void DrawGames() {
     } else if (eState == Wifi::Finder::NoWifi) {
         Whole("No Wi-Fi", {"You are not on a Wi-Fi. Connect both phones to the same one, or use one phone's hotspot."}, kCenter);
     } else if (eState == Wifi::Finder::Off) {
-        Whole("No search", {"The search for games could not begin. Enter the address that the host's screen shows."}, kCenter);
+        Whole("No search", {"The search for games could not begin. Choose Enter address. The host finds the address in the game menu, under Wi-Fi game."}, kCenter);
     } else if (gGames.aGames.empty() && NowMs() - gGames.nEmptySinceMs < std::chrono::milliseconds(Wifi::kNothingFoundAfter).count()) {
         Whole("Looking for games ...", {"The other player opens Multiplayer on their phone and chooses Host a game.", "Both phones must be on the same Wi-Fi.",
                                         gGames.bReady ? "" : "Loading ..."}, kCenter);
     } else if (gGames.aGames.empty()) {
-        const int nY = Whole("No game found yet", {"1. Is the other phone hosting? Its screen shows a PIN.",
-                                    "2. Are both phones on the same Wi-Fi? A guest network often does not work, and mobile data never does.",
-                                    "3. Some Wi-Fi networks keep phones apart, often in hotels and schools. Then let one phone open its hotspot and connect "
-                                    "the other one to it.",
-                                    "4. Or enter the address that the host's screen shows."}, kLeft);
+        const int nY = Whole("No game found yet", {"1. Is your friend in the game already? It can be found once they have pressed Start the game.",
+                                    "2. Are both phones on the same Wi-Fi? Mobile data never works, a guest network often doesn't.",
+                                    "3. Hotels and schools often keep phones apart. Then let one phone open its hotspot and connect the other to it.",
+                                    "4. Or choose Enter address. The host finds the address in the game menu, under Wi-Fi game."}, kLeft);
         DrawLine(400, nY + 6, kTextFont, kGold, kCenter, "Still looking ...");
     } else {
         Wifi::Game tOwn;
         const bool bOurs = Wifi::Ours(&tOwn);
         DrawPanel({kRowX, 408, kRowWidth, 122});
         DrawText({kRowX + 18, 434, kRowWidth - 36, 0}, kWhite, kCenter,
-                 bOurs ? "You are playing " + tOwn.sGame + ". Tap a game to join it." : "Loading ...");
+                 bOurs ? "You are playing " + tOwn.sGame + ". Choose a game to join it." : "Loading ...");
         const int nCount = int(gGames.aGames.size());
         DrawLine(400, 482, kTextFont, kGold, kCenter, nCount > kVisibleGames ? "Games " + std::to_string(gScreen.tWindow.nTop + 1) + " to " +
                  std::to_string(gScreen.tWindow.nTop + kVisibleGames) + " of " + std::to_string(nCount) + ". Still looking ..." : "Still looking ...");
@@ -1777,7 +1784,7 @@ void TickGames() {
         pPart->sRight = std::to_string(t.nPlayers) + " of " + std::to_string(t.nMaxPlayers);
         pPart->bOff = !bOurs;
         pPart->bDim = eFits != Verdict::Welcome;
-        pPart->sRightBelow = !bOurs ? "Loading ..." : pPart->bDim ? WifiWords::RowReason(eFits) : t.nPinDigits ? "PIN" : "Open to all";
+        pPart->sRightBelow = !bOurs ? "Loading ..." : pPart->bDim ? WifiWords::RowReason(eFits, tOwn.sGame != "Diablo II") : t.nPinDigits ? "PIN" : "Host lets you in";
         pPart->eRightBelow = pPart->bDim ? kRed : kWhite;
     }
 }
@@ -1823,7 +1830,7 @@ void ShowLicences() {
             }
         }
     }
-    Begin("Licences", DrawLicences, TickLicences);
+    Begin("Licenses", DrawLicences, TickLicences);
     AddScroll(78, 528, kLicenceLines, kLineHeight, kLicenceLines - 2);
     Add(Part::kArea, {kRowX, 78, kRowWidth - kArrowWidth - 6, 450}, "", nullptr);
     gScreen.nCount = int(gaLicence.size());
@@ -1834,7 +1841,6 @@ void ToHost();
 
 void ShowGames() {
     Begin("Games on this Wi-Fi", DrawGames, TickGames);
-    gScreen.bTestTag = true;
     gGames.nEmptySinceMs = NowMs();
     gGames.aHeld.clear();
     for (int i = 0; i < kVisibleGames; ++i) {
@@ -1849,7 +1855,7 @@ void ShowGames() {
     }
     AddScroll(kGameTop, kGameTop + kGameStep * kVisibleGames - 6, kVisibleGames, kGameStep, 1);
     AddBack("BACK", ToTitle);
-    Add(Part::kButton, {kRowX, 14, 128, kButtonHeight}, "LICENCES", [] { Go(ShowLicences); });
+    Add(Part::kButton, {kRowX, 14, 128, kButtonHeight}, "LICENSES", [] { Go(ShowLicences); });
     Add(Part::kButton, {192, kButtonsY, 272, kButtonHeight}, "ENTER ADDRESS", [] {
         gJoining = {};
         gJoining.tPad = WifiWords::NumberPad(WifiWords::NumberPad::Address);
@@ -1896,15 +1902,15 @@ void DrawHost() {
     DrawLine(kLabelX, 250, kTextFont, kGold, kLeft, "Who can join");
     DrawLine(kLabelX, 310, kTextFont, kGold, kLeft, "Shared stash");
     DrawLine(kLabelX, 370, kTextFont, kGold, kLeft, "PIN");
-    DrawText({kValueX, 370, 560, 0}, kWhite, kLeft, gHosting.bPin ? "A new one each time. You see it in the game."
+    DrawText({kValueX, 370, 560, 0}, kWhite, kLeft, gHosting.bPin ? "A new one each time. In the game: game menu, Wi-Fi game."
                                                                  : "None. Your phone asks you about each player.");
     int nY = 415;
     nY += DrawText({kLabelX, nY, 716, 0}, kWhite, kCenter,
-                   HasStash(t)    ? "A copy of " + t.sName + " and of your shared stash is kept from before the game."
-                   : t.bExpansion ? "Bigger stash is off in Options, so it stays at home. A copy of " + t.sName + " is kept."
-                                  : "A copy of " + t.sName + " is kept from before the game.") + 6;
+                   HasStash(t)    ? "A copy of " + t.sName + " and of your shared stash from before the game is kept in Files and Characters."
+                   : t.bExpansion ? "Your shared stash stays at home, because Bigger stash is off in Options. A copy of " + t.sName + " from before the game is kept in Files and Characters."
+                                  : "A copy of " + t.sName + " from before the game is kept in Files and Characters.") + 6;
     DrawText({kLabelX, nY, 716, 0}, kWhite, kCenter, gbBatteryRestricted
-             ? "Battery use of D2Pocket is Restricted: when you leave, Android ends the game after about a minute. You can change it in Android's settings."
+             ? "Android limits D2Pocket's battery use: if you leave the app, the game ends after about a minute. You can change that in Android's settings."
              : "When you leave the app, the game waits 2 minutes for you.");
 }
 
@@ -1991,8 +1997,8 @@ void OnStartGame() {
         return AskThenHost();
     }
     Asking tAsking;
-    tAsking.tWords = {"Host a game", {"When you leave the app, a notification can show how long your game still waits for you.",
-                                      "So your phone can show that your game is waiting, Android may ask you to allow notifications. Hosting works without them, too."}};
+    tAsking.tWords = {"Host a game", {"When you leave the app, a notification can show how long your game still waits. Android may ask you to allow it. "
+                                      "Hosting works without it, too."}};
     tAsking.fnBack = [] { Go(ShowHost); };
     tAsking.tNext = {"CONTINUE", [] {
                          Remember(kNotificationsKey, 1);
@@ -2048,7 +2054,7 @@ void ShowHost() {
         Add(Part::kChoice, {kValueX + 191 * i, 176, 180, 47}, "", [i] { gHosting.nDifficulty = i; }, kDifficulty + i);
     }
     Add(Part::kChoice, {kValueX, 236, 276, 47}, "Only with the PIN", [] { gHosting.bPin = true; }, kPinOn);
-    Add(Part::kChoice, {kValueX + 286, 236, 276, 47}, "All on this Wi-Fi", [] { gHosting.bPin = false; }, kPinOff);
+    Add(Part::kChoice, {kValueX + 286, 236, 276, 47}, "No PIN, ask me", [] { gHosting.bPin = false; }, kPinOff);
     Add(Part::kChoice, {kValueX, 296, 276, 47}, "Bring it along", [] { gHosting.bStash = true; }, kStashAlong);
     Add(Part::kChoice, {kValueX + 286, 296, 276, 47}, "Leave it at home", [] { gHosting.bStash = false; }, kStashHome);
     AddBack("BACK", ToGames);
@@ -2131,15 +2137,17 @@ void OpenGames() {
     if (const char* szAgain = std::exchange(gbAgainSeen, true) ? nullptr : getenv("D2_WIFI_AGAIN")) {
         gLast = {true, true, false, {}, szAgain, true};
         Wifi::TheGuest().Joined(&gLast.tGame);
-        JoinAgain();
+        if (!getenv("D2_WIFI_NO_AGAIN")) {  // Title menu was chosen
+            JoinAgain();
+        }
         AfterGame();
         return;
     }
 #endif
     if (Remembered(kToldKey) != 1) {
         gAsking = {};
-        gAsking.tWords = {"Test version", {"Playing together is new and was never tried on two real phones. We tested it on one phone, on emulators and on a PC.",
-                                           "Your characters and your shared stash are copied before each game.", "Please tell us how it went."}};
+        gAsking.tWords = {"Playing together", {"All phones need the same Wi-Fi, the same D2Pocket and the same game or mod.",
+                                               "Download your characters once before the first game, in Files and Characters."}};
         gAsking.fnBack = ToTitle;
         gAsking.tNext = {"CONTINUE", [] {
                              Remember(kToldKey, 1);
@@ -2184,16 +2192,28 @@ bool AfterGame() {
     }
     MainMenus::OogCurrentCharSelectionMode = CHAR_SELECTION_SP;
     gWait = {};
-    if (!std::exchange(gLast.bAgain, false)) {
-        MainMenus::UIMenuMainMenu();
-        return true;
+    const bool bAgain = std::exchange(gLast.bAgain, false);
+    if (bAgain) {
+        gJoining = {};
+        gJoining.tGame = gLast.tGame;
+        gJoining.sCharacter = gLast.sCharacter;
+        gJoining.bStash = gLast.bStash;
+        gJoining.bAgain = true;
     }
-    gJoining = {};
-    gJoining.tGame = gLast.tGame;
-    gJoining.sCharacter = gLast.sCharacter;
-    gJoining.bStash = gLast.bStash;
-    gJoining.bAgain = true;
-    ShowAgain();
+    if (const std::string sLoss = gLast.bThere ? LossText() : ""; !sLoss.empty()) {  // a host's own stash never leaves its phone
+        gAsking = {};
+        gAsking.tWords = {"Your shared stash", {sLoss}};
+        gAsking.sBack = "TITLE MENU";
+        gAsking.fnBack = ToTitle;
+        if (bAgain) {
+            gAsking.tNext = {"JOIN AGAIN", [] { Go(ShowAgain); }};
+        }
+        ShowAsking();
+    } else if (bAgain) {
+        ShowAgain();
+    } else {
+        MainMenus::UIMenuMainMenu();
+    }
     return true;
 }
 

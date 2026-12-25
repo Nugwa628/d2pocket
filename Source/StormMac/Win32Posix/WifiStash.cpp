@@ -242,7 +242,7 @@ std::string Words(const Loss& t) {
     }
     const char* szWhat = t.eWhat == Loss::Items ? "item" : t.eWhat == Loss::OnStacks ? "stacked item" : "stack";
     return "Your shared stash came back with " + std::to_string(t.nNow) + " " + szWhat + (t.nNow == 1 ? "" : "s") + "; it had " +
-           std::to_string(t.nBefore) + ". The copy from before is in Files and characters.";
+           std::to_string(t.nBefore) + ". The copy from before is in Files and Characters.";
 }
 
 }  // namespace Win32Posix::Wifi

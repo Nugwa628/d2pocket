@@ -52,6 +52,8 @@ constexpr size_t kMostFile = 8 << 20;  // read of a character or a stash; what i
 constexpr uint32_t kStatusHardcore = 0x04, kStatusExpansion = 0x20;
 constexpr const char* kUpdate = "Please update D2Pocket.";
 constexpr const char* kFull = "Your phone has no free space.";
+constexpr const char* kStartAgain = "Close D2Pocket and start it again.";
+constexpr const char* kRestart = "Your phone can't read your characters now. Restart the phone and try again.";
 
 int64_t UnixTime() { return time(nullptr); }
 bool IsSpace(int nError) { return nError == ENOSPC || nError == EDQUOT || nError == EFBIG; }
@@ -62,6 +64,11 @@ void SayFailed(int nError, const char* szWho) {
     } else {
         fprintf(stderr, "wifi: save failed: error %d (%s)\n", nError, szWho);
     }
+}
+// The player reads what to do; the system's error goes to the log.
+const char* Unreadable(int nError, const char* szWhat) {
+    fprintf(stderr, "wifi: %s: error %d (%s)\n", szWhat, nError, strerror(nError));
+    return kRestart;
 }
 constexpr uint32_t kStatusDied = 0x08;  // alone: a softcore one that died once
 bool IsDead(uint32_t nStatus) { return (nStatus & kStatusHardcore) && (nStatus & kStatusDied); }
@@ -296,13 +303,14 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
     };
     const auto pTables = Tables();
     if (!pTables || Device::PrivateFolder().empty()) {
-        return No(Verdict::Failed, pTables ? "There is no folder for unfinished saves." : "The item tables aren't loaded.");
+        fprintf(stderr, "wifi: %s\n", pTables ? "there is no folder for unfinished saves" : "the item tables aren't loaded");
+        return No(Verdict::Failed, kStartAgain);
     }
     const std::string sFolder = InstallDir() + "/Save";
     pt->pLock = std::make_unique<StashFile::Lock>(sFolder, ModId());
     if (!pt->pLock->IsHeld()) {
         return No(IsSpace(pt->pLock->Error()) ? Verdict::NoSpaceHere : Verdict::Failed,
-                  pt->pLock->Error() == EWOULDBLOCK ? "Another program is using your characters." : strerror(pt->pLock->Error()));
+                  pt->pLock->Error() == EWOULDBLOCK ? "Another program is using your characters." : Unreadable(pt->pLock->Error(), "the saves can't be locked"));
     }
     const PhoneSetup::RestoreFinish tRestore = PhoneSetup::FinishRestore(*pt->pLock);  // before Recover; SetAside is told by the setup
     if (!tRestore.MayLoad()) {
@@ -321,7 +329,7 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
     const int nSavesError = nError;
     Bytes aCharacter;
     if (OnDisk::ReadAll(CharacterFile(pt->pLock->Dir(), sCharacter), kMostFile, &aCharacter, &nError) != OnDisk::State::Whole) {
-        return No(Verdict::BadSave, strerror(nError ? nError : ENOENT));
+        return No(Verdict::BadSave, Unreadable(nError ? nError : ENOENT, "the character can't be read"));
     }
     Check::Fault tFault{};
     if (!Check::CheckSave(aCharacter.data(), aCharacter.size(), *pTables, Check::Way::GoesIn, &pt->tFacts, &tFault)) {
@@ -331,7 +339,7 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
     }
     pt->sName = pt->tFacts.sName;
     if (aCharacter.size() > kMostToJoin) {
-        return No(Verdict::BadSave, pt->sName + " carries too much to join. Put some things into the shared stash.");
+        return No(Verdict::BadSave, pt->sName + " carries too much to join. Sell or drop something, or put it into the shared stash if you have one.");
     }
     if (strcasecmp(pt->sName.c_str(), sCharacter.c_str()) != 0) {  // the next start and Collect look for its file by the name in it
         return No(Verdict::BadSave, "its file has another name");
@@ -344,7 +352,7 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
         return No(IsSpace(nSavesError) ? Verdict::NoSpaceHere : Verdict::Failed, "The last save can't be finished now.");
     }
     if (const int nSyncError = OnDisk::SyncPair(pt->pLock->Dir(), pt->sName, pt->eKind == Kind::Hardcore)) {
-        return No(Verdict::Failed, strerror(nSyncError));
+        return No(Verdict::Failed, Unreadable(nSyncError, "the saves can't be synced"));
     }
 
     Bundle& t = pt->tZero;
@@ -382,12 +390,12 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
         return No(Verdict::BadSave, "too large");
     }
     if (const int nCopyError = CopyPair(*pt->pLock, pt->eKind, pt->sName, bStash, &pt->sCopy)) {
-        return No(IsSpace(nCopyError) ? Verdict::NoSpaceHere : Verdict::Failed, IsSpace(nCopyError) ? kFull : strerror(nCopyError));
+        return No(IsSpace(nCopyError) ? Verdict::NoSpaceHere : Verdict::Failed, IsSpace(nCopyError) ? kFull : Unreadable(nCopyError, "the copy can't be made"));
     }
     pt->pWatch = std::make_unique<PhoneSetup::PlayWatch>(pt->pLock->Dir(), pt->sName);
     if (const int nNoteError = pt->pWatch->Error()) {
         pt->pWatch.reset();
-        return No(IsSpace(nNoteError) ? Verdict::NoSpaceHere : Verdict::Failed, IsSpace(nNoteError) ? kFull : strerror(nNoteError));
+        return No(IsSpace(nNoteError) ? Verdict::NoSpaceHere : Verdict::Failed, IsSpace(nNoteError) ? kFull : Unreadable(nNoteError, "the note can't be written"));
     }
     *peVerdict = Verdict::Welcome;
     psWhy->clear();
@@ -863,11 +871,11 @@ public:
             return No(kUpdate);
         }
         if (t.eState == OnDisk::State::NotNow) {
-            return No(strerror(t.nError));
+            return No(Unreadable(t.nError, "the kept saves can't be read"));
         }
         if (t.eState == OnDisk::State::Damaged) {
             if (const int nError = FrameFile::PutAside(m_sPath, UnixTime())) {
-                return No(strerror(nError));
+                return No(Unreadable(nError, "the damaged kept saves can't be put aside"));
             }
             t.tFrame = {};
         }
@@ -2216,7 +2224,7 @@ Collected Playing::WeighIt(const Bundle& tBundle, uint64_t nHostingNow) {
 
 // Hardcore: death is final. It settles which character stays, at once and with no question; only the stash, which belongs to all, is weighed.
 Collected Playing::Take(const Note& tNote, const Bundle& tBundle, const Check::SaveFacts& tFacts, bool bChosen, uint64_t nHostingNow) {
-    const auto Failed = [&](int nError) { return Say(Collected::Failed, IsSpace(nError) ? kFull : nError == ENOTSUP ? kUpdate : strerror(nError)); };
+    const auto Failed = [&](int nError) { return Say(Collected::Failed, IsSpace(nError) ? kFull : nError == ENOTSUP ? kUpdate : Unreadable(nError, "a kept save can't be taken")); };
     Found tCharacter, tStash;
     int nError = 0;
     if (!Look(&tCharacter, &tStash, &nError)) {

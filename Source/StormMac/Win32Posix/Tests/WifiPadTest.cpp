@@ -158,9 +158,12 @@ static void TestFits() {
     t.nProtocol = 4;
     Check(Fits(t, tOwn, true) == Verdict::OldHost, "the protocol comes first");
     for (const Verdict e : {Verdict::Full, Verdict::OtherData, Verdict::OtherGame, Verdict::OldHost, Verdict::OldGuest, Verdict::NeedsExpansion}) {
-        Check(!RowReason(e).empty() && RowReason(e).size() <= 30, "a reason that fits on the row", RowReason(e));
+        for (const bool bMod : {false, true}) {
+            Check(!RowReason(e, bMod).empty() && RowReason(e, bMod).size() <= 30, "a reason that fits on the row", RowReason(e, bMod));
+        }
     }
-    Check(RowReason(Verdict::Welcome).empty(), "no reason when it fits");
+    Check(RowReason(Verdict::Welcome, false).empty(), "no reason when it fits");
+    Check(RowReason(Verdict::OtherData, true) == "Another version of the mod" && RowReason(Verdict::OtherData, false) == "Other game files", "a mod has versions, Diablo II has files");
 }
 
 static void TestCharacters() {
@@ -174,9 +177,14 @@ static void TestCharacters() {
     Check(!WhyNot(t, tGame).empty(), "no hardcore in a softcore game");
     tGame.bHardcore = true;
     Check(WhyNot(t, tGame).empty(), "both hardcore");
+    t.sName = "Bram";
+    Check(FinalDeath(t) == "Bram is Hardcore. If Bram dies in this game, that is final.", "joining says that death is final", FinalDeath(t));
     t.bDead = true;
     Check(!WhyNot(t, tGame).empty(), "a dead one can't play");
     t.bDead = t.bExpansion = false;
+    t.bHardcore = false;
+    Check(FinalDeath(t).empty(), "nothing to say of the others");
+    t.bHardcore = true;
     Check(!WhyNot(t, tGame).empty(), "no classic in an expansion game");
 
     for (const bool bHardcore : {false, true}) {
@@ -242,21 +250,29 @@ static void TestWords() {
         {Verdict::StashUnreadable, "Your shared stash can't be read, so it stays at home. Join with Bram alone?"},
         {Verdict::BadSave, "Bram could not be checked, so Bram stays here, unchanged."},
         {Verdict::BadStash, "Your shared stash could not be checked. Join without it?"},
-        {Verdict::CollectFirst, "Maira's phone keeps a newer Bram."},
+        {Verdict::CollectFirst, "Maira's phone keeps a newer save of Bram."},
         {Verdict::NoSpaceHere, "Your phone has no free space."},
         {Verdict::HostIsFull, "Maira's phone is full."},
+        {Verdict::OldSave, "Start Bram once in Single Player, choose Save and Exit, then join."},
+        {Verdict::Removed, "Bram can't come back this way. Choose Maira's game in the list to join it anew."},
+        {Verdict::NotLocal, "192.0.2.24 is not an address on a Wi-Fi. Enter the address from the host's game menu, under Wi-Fi game."},
         {Verdict::OtherGame, "Both phones must play the same game or the same mod."},
         {Verdict::OldGuest, "The two phones have versions that cannot play together."},
         {Verdict::OldHost, "The two phones have versions that cannot play together."},
     };
     n.sHostGame = "Diablo II";
-    Check(Has(JoinWords(Verdict::OtherGame, n), aJoin[18].szText), "another game");
+    Check(Has(JoinWords(Verdict::OtherGame, n), aJoin[21].szText), "another game");
     n.sHostGame = n.sOwnGame;
     for (const auto& t : aJoin) {
         if (t.eVerdict != Verdict::OtherGame) {
             Check(Has(JoinWords(t.eVerdict, n), t.szText), t.szText, All(JoinWords(t.eVerdict, n)));
         }
     }
+    n.sHostGame = n.sOwnGame = "Diablo II";
+    Check(JoinWords(Verdict::OtherData, n).aText == std::vector<std::string>{"The Diablo II files on the two phones differ. Both need the original files of 1.14d."},
+          "Diablo II has files, no versions to choose from", All(JoinWords(Verdict::OtherData, n)));
+    n.sHostGame = n.sOwnGame = "Median XL 2012";
+    Check(Has(HostWords(Verdict::OldSave, n), "Start Bram once in Single Player, choose Save and Exit, then host."), "an old save, as host");
     n.sWhy = "The reason.";
     Check(Has(JoinWords(Verdict::StashUnreadable, n), "so it stays at home. The reason. Join with Bram alone?"), "why the stash stays, as guest");
     Check(Has(HostWords(Verdict::StashUnreadable, n), "so it stays at home. The reason. Host with Bram alone?"), "and as host");
@@ -269,7 +285,7 @@ static void TestWords() {
     Check(Has(HostWords(Verdict::Failed, n), "The game could not be opened on this Wi-Fi.") && Has(HostWords(Verdict::Failed, n), "The reason."),
           "and to the host");
 
-    const char* const szTooMuch = "Bram carries too much to join. Put some things into the shared stash.";
+    const char* const szTooMuch = "Bram carries too much to join. Sell or drop something, or put it into the shared stash if you have one.";
     for (const char* const szWhy : {szTooMuch, "A dead character can't play."}) {
         n.sWhy = szWhy;
         for (const Words& t : {JoinWords(Verdict::BadSave, n), HostWords(Verdict::BadSave, n)}) {
@@ -286,9 +302,9 @@ static void TestWords() {
     c.tNote.sCharacter = "Bram";
     c.eWhat = Collected::AskStash;
     c.bStash = true;
-    const char* const szTwice = "What your other characters took out of it since then will exist twice; what they put in is only in the backup.";
-    Check(Has(CollectWords(c), "Maira's phone keeps a newer Bram and a newer shared stash. Since then your shared stash was changed here. It belongs to all "
-                               "your characters. Taking them replaces it; the present one goes to the backup.") && Has(CollectWords(c), szTwice), "the stash question, word for word");
+    const char* const szTwice = "what your other characters put in since then is only in a copy in Files and Characters, and what they took out exists twice.";
+    Check(Has(CollectWords(c), "Maira's phone has a newer save of Bram and a newer shared stash. But you have used the shared stash on this phone since then.\n"
+                               "Take both: what your other") && Has(CollectWords(c), szTwice), "the stash question, word for word");
     Check(!Has(CollectWords(c), "Drop"), "Drop it is not spoken of when it isn't offered");
     c.bMayDrop = true;
     Check(Has(CollectWords(c), "can then exist twice"), "dropping has its warning");
@@ -298,23 +314,23 @@ static void TestWords() {
     c.bStash = true;
     Check(Has(CollectWords(c), "shared stash") && Has(CollectWords(c), szTwice), "with the stash");
     c.eWhat = Collected::OtherVersion;
-    Check(Has(CollectWords(c), "Maira's phone keeps a newer Bram. Update D2Pocket on both phones to get it."), "the other version");
+    Check(Has(CollectWords(c), "Maira's phone keeps a newer save of Bram. Update D2Pocket on both phones to get it."), "the other version");
     c.eWhat = Collected::Failed;
     c.sWhy = "The reason.";
     Check(Has(CollectWords(c), "The reason."), "why it failed");
     c.eWhat = Collected::Delivered;
     c.bStash = false;
     Check(!IsSettled(c), "fetched, but the other phone has not confirmed it");
-    Check(Has(CollectWords(c), "The newer Bram from Maira's phone is saved here.") && Has(CollectWords(c), "The reason."), "it says what came and that this isn't all");
-    Check(Has(CollectWords(c), "A still newer Bram may wait there. Don't play Bram before you have joined Maira's game again: items could then exist twice."),
+    Check(Has(CollectWords(c), "The newer save of Bram from Maira's phone is on this phone now.") && Has(CollectWords(c), "The reason."), "it says what came and that this isn't all");
+    Check(Has(CollectWords(c), "There may be an even newer save on Maira's phone. Join Maira's game again before you play Bram, or items can exist twice."),
           "and what must not be done meanwhile", All(CollectWords(c)));
     Check(!Has(CollectWords(c), "could not be fetched") && !Has(CollectWords(c), "stash"), "no failure, and no stash that isn't in it");
     c.tNote.bStash = true;
-    Check(Has(CollectWords(c), "A still newer Bram and shared stash may wait there. Don't play Bram, or anybody who uses the shared stash, before you have joined "
-                               "Maira's game again: items could then exist twice."), "the stash belongs to all", All(CollectWords(c)));
+    Check(Has(CollectWords(c), "There may be an even newer save on Maira's phone. Join Maira's game again before you play Bram or use the shared stash, or items "
+                               "can exist twice."), "the stash belongs to all", All(CollectWords(c)));
     c.eWhat = Collected::Dropped;
-    Check(!IsSettled(c) && Has(CollectWords(c), "The newer Bram is not dropped on Maira's phone yet.") && Has(CollectWords(c), "The reason.") &&
-              !Has(CollectWords(c), "saved here"), "dropped, but not confirmed", All(CollectWords(c)));
+    Check(!IsSettled(c) && Has(CollectWords(c), "The newer save of Bram is not dropped on Maira's phone yet.") && Has(CollectWords(c), "The reason.") &&
+              !Has(CollectWords(c), "on this phone now"), "dropped, but not confirmed", All(CollectWords(c)));
     c.sWhy.clear();
     Check(IsSettled(c), "dropped and confirmed");
 
@@ -324,8 +340,8 @@ static void TestWords() {
     d.tNote.bStash = d.bStash = d.bDied = true;
     d.eWhat = Collected::AskStash;
     Check(CollectWords(d).sTitle == "Bram has died" &&
-              Has(CollectWords(d), "Bram has died. A newer shared stash waits on Maira's phone. Since then your shared stash was changed here. It belongs to all your "
-                                   "characters. Taking it replaces only the shared stash; the present one goes to the backup.") && Has(CollectWords(d), szTwice),
+              Has(CollectWords(d), "Bram has died. Maira's phone has a newer shared stash. But you have used the shared stash on this phone since then.\n"
+                                   "Take the stash: what your other") && Has(CollectWords(d), szTwice),
           "a dead one's stash question, word for word", All(CollectWords(d)));
     Check(!Has(CollectWords(d), "enter") && Has(CollectWords(d), "If you choose Not now, you are asked again the next time you choose Maira's game."),
           "a dead one enters no game anyway", All(CollectWords(d)));
@@ -338,9 +354,9 @@ static void TestWords() {
             d.eWhat = e;
             d.bStash = d.tNote.bStash = bStash;
             const Words t = CollectWords(d);
-            Check(Has(t, "Bram has died.") && Has(t, "The reason.") && !Has(t, "join") && !Has(t, "Don't play Bram") && !Has(t, "newer Bram"), "a dead one can't join", All(t));
-            Check(Has(t, "A still newer shared stash may wait there. Don't play anybody who uses the shared stash before you have chosen Maira's game again: items "
-                         "could then exist twice.") == bStash, "only the stash can still matter", All(t));
+            Check(Has(t, "Bram has died.") && Has(t, "The reason.") && !Has(t, "oin") && !Has(t, "play Bram") && !Has(t, "save of Bram"), "a dead one can't join", All(t));
+            Check(Has(t, "There may be an even newer shared stash on Maira's phone. Choose Maira's game again before you use the shared stash, or items can "
+                         "exist twice.") == bStash, "only the stash can still matter", All(t));
             Check(Has(t, "The living Bram on Maira's phone is not taken.") == (e == Collected::Dropped && !bStash), "the living one", All(t));
             Check(Has(t, "The newer shared stash is not dropped on Maira's phone yet.") == (e == Collected::Dropped && bStash), "the dropped stash", All(t));
         }
@@ -371,7 +387,7 @@ static void TestWords() {
     aNotes[0].sCharacter = "Bram";
     Check(AloneWords(NotesState::Read, aNotes, "Bram", &tFound).aText.empty(), "no warning after Don't remind me");
     aNotes[0].bRemind = true;
-    Check(Has(AloneWords(NotesState::Read, aNotes, "Bram", &tFound), "Maira's phone may keep a newer Bram. Join Maira's game again to get it.") && tFound.nId == 9,
+    Check(Has(AloneWords(NotesState::Read, aNotes, "Bram", &tFound), "Maira's phone may keep a newer save of Bram. Join Maira's game again to get it.") && tFound.nId == 9,
           "the warning before playing alone");
     Check(AloneWords(NotesState::Read, aNotes, "Ylva", &tFound).aText.empty(), "another character is not concerned");
     Check(AloneWords(NotesState::Read, aNotes, "", &tFound).aText.empty(), "nor is a new one");
@@ -379,7 +395,7 @@ static void TestWords() {
     aNotes[0].bStash = true;
     Check(Has(AloneWords(NotesState::Read, aNotes, "Ylva", &tFound), "Maira's phone may keep a newer shared stash."), "unless the stash is");
     Check(Has(AloneWords(NotesState::Unreadable, {}, "Bram", &tFound), "D2Pocket can't read its note about your last Wi-Fi game. If a friend's phone keeps a "
-              "newer Bram, playing now can double or lose items."), "a note that can't be read");
+              "newer save of Bram, playing now can double or lose items."), "a note that can't be read");
 
     aNotes[0].bStash = true;
     aNotes.push_back({12, "Oskar", "Bram", false, true});
@@ -393,7 +409,7 @@ static void TestWords() {
     Check(OpenNotes(aNotes, aAll).size() == 1 && OpenNotes(aNotes, aAll)[0].sHost == "Oskar", "so does one that failed or that the host didn't know");
     Check(AloneWords(NotesState::Read, WithoutStash(aNotes), "Ylva", &tFound).aText.empty(), "a stash that stays at home concerns nobody");
     Check(!AloneWords(NotesState::Read, WithoutStash(aNotes), "Bram", &tFound).aText.empty(), "the character still does");
-    Check(Has(FetchedWords(n, true), "The newest Bram is on this phone now."), "after fetching");
+    Check(Has(FetchedWords(n, true), "The newest save of Bram is on this phone now."), "after fetching");
     Check(!Has(FetchedWords(n, false), "newest"), "dropped is not fetched", All(FetchedWords(n, false)));
 
     PadTurn tTurn;

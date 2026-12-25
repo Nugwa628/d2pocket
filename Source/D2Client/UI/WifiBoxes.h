@@ -57,6 +57,9 @@ struct PhoneFacts {
 // Only what is in tFacts and tPhone; what another phone sent is let through as a version number or not at all.
 std::string ReportText(const Win32Posix::Wifi::Facts& tFacts, const PhoneFacts& tPhone);
 
+std::string OpenedText(const std::string& sPin);  // to the host, once the game is open; no PIN: empty
+std::string RemoveText(const std::string& sName, bool bPin);
+
 }  // namespace D2Client::UI::WifiBoxes
 
 #endif  // D2_WIFI_PLAY

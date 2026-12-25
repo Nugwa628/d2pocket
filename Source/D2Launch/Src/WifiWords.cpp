@@ -136,13 +136,13 @@ Verdict Fits(const Wifi::Game& tGame, const Wifi::Game& tOwn, bool bExpansionHer
     return tGame.nPlayers >= tGame.nMaxPlayers ? Verdict::Full : Verdict::Welcome;
 }
 
-std::string RowReason(Verdict eVerdict) {
+std::string RowReason(Verdict eVerdict, bool bMod) {
     switch (eVerdict) {
         case Verdict::Welcome: return "";
         case Verdict::OldGuest: return "Update D2Pocket to join";
         case Verdict::OldHost: return "Has an older D2Pocket";
         case Verdict::OtherGame: return "Not the game you play";
-        case Verdict::OtherData: return "Not the same version";
+        case Verdict::OtherData: return bMod ? "Another version of the mod" : "Other game files";
         case Verdict::NeedsExpansion: return "Needs the Expansion";
         case Verdict::Full: return "Full";
         default: return "Can't be joined";
@@ -160,6 +160,10 @@ std::string WhyNot(const Character& tCharacter, const Wifi::Game& tGame) {
         return tGame.bExpansion ? "Expansion only" : "Classic only";
     }
     return "";
+}
+
+std::string FinalDeath(const Character& t) {
+    return t.bHardcore ? t.sName + " is Hardcore. If " + t.sName + " dies in this game, that is final." : "";
 }
 
 std::string KindOf(const Wifi::Game& tGame) {
@@ -202,7 +206,8 @@ std::string AddressText(uint32_t nAddress, uint16_t nPort) {
 namespace {
 
 const char* const kNoWifi = "You are not on a Wi-Fi. Connect both phones to the same one, or use one phone's hotspot.";
-const char* const kTwice = "What your other characters took out of it since then will exist twice; what they put in is only in the backup.";
+const char* const kTwice = "what your other characters put in since then is only in a copy in Files and Characters, and what they took out exists twice.";
+const char* const kUsedHere = "But you have used the shared stash on this phone since then.";
 
 Words WithWhy(std::string sTitle, std::string sText, const std::string& sWhy) {
     Words t{std::move(sTitle), {std::move(sText)}};
@@ -247,28 +252,32 @@ Words JoinWords(Verdict eVerdict, const Names& n) {
                 return {"Not the same game", {"Both phones must play the same game or the same mod."}};
             }
             [[fallthrough]];
-        case Verdict::OtherData: return {"Not the same version", {"Both have " + n.sOwnGame + ", but not the same version of it."}};
+        case Verdict::OtherData:
+            if (n.sOwnGame == "Diablo II") {
+                return {"Not the same files", {"The Diablo II files on the two phones differ. Both need the original files of 1.14d."}};
+            }
+            return {"Not the same version", {"Both have " + n.sOwnGame + ", but not the same version of it."}};
         case Verdict::Hardcore:
         case Verdict::NotHardcore:
         case Verdict::NeedsExpansion:
         case Verdict::NeedsClassic: return {sTitle, {sGame + " is for " + n.sKind + "."}};
         case Verdict::OldSave:
-            return {sTitle, {sWho + " was last saved by an older version of the game. Play " + sWho + " once in Single Player, then join."}};
+            return {sTitle, {sWho + " was last saved by an older version of the game. Start " + sWho + " once in Single Player, choose Save and Exit, then join."}};
         case Verdict::NameTaken: return {sTitle, {"Somebody in this game is already called " + sWho + "."}};
         case Verdict::BadSave: return BadSaveWords(sTitle.c_str(), n);
         case Verdict::BadStash: return {"Your shared stash", {"Your shared stash could not be checked. Join without it?"}};
         case Verdict::StashUnreadable: return {"Your shared stash", {StashStays(n.sWhy) + "Join with " + sWho + " alone?"}};
-        case Verdict::CollectFirst: return {sTitle, {n.sHost + "'s phone keeps a newer " + sWho + "."}};
+        case Verdict::CollectFirst: return {sTitle, {n.sHost + "'s phone keeps a newer save of " + sWho + "."}};
         case Verdict::CantCollect:
-            return {sTitle, {n.sHost + "'s phone keeps a newer " + sWho + ", but it isn't meant for this phone, so this " + sWho + " can't join.",
+            return {sTitle, {n.sHost + "'s phone keeps a newer save of " + sWho + ", but it isn't meant for this phone, so this " + sWho + " can't join.",
                              n.sHost + " can delete it there, in Files and Characters. What was traded in that game can then exist twice."}};
         case Verdict::HostIsFull: return {sTitle, {n.sHost + "'s phone is full. Nobody can join until there is space."}};
         case Verdict::NoSpaceHere:
             return {sTitle, {"Your phone has no free space. " + sWho + " can't be saved here, so " + sWho + " can't join.", "Make some space, then join again."}};
         case Verdict::Silent: return {sTitle, {"No game answers at " + n.sAddress + ". Is it hosting, and on this Wi-Fi?"}};
         case Verdict::NoWifi: return {sTitle, {kNoWifi}};
-        case Verdict::Removed: return {sTitle, {n.sHost + " removed " + sWho + " from the game. To come back, ask for the new PIN."}};
-        case Verdict::NotLocal: return {sTitle, {n.sAddress + " is not an address on a Wi-Fi. Enter the one that the host's screen shows."}};
+        case Verdict::Removed: return {sTitle, {sWho + " can't come back this way. Choose " + sGame + " in the list to join it anew."}};
+        case Verdict::NotLocal: return {sTitle, {n.sAddress + " is not an address on a Wi-Fi. Enter the address from the host's game menu, under Wi-Fi game."}};
         case Verdict::Failed: break;
     }
     return WithWhy(sTitle, sWho.empty() ? "The game could not be joined." : sWho + " could not join " + sGame + ".", n.sWhy);
@@ -279,7 +288,7 @@ Words HostWords(Verdict eVerdict, const Names& n) {
     switch (eVerdict) {
         case Verdict::NoWifi: return {szTitle, {kNoWifi}};
         case Verdict::OldSave:
-            return {szTitle, {n.sCharacter + " was last saved by an older version of the game. Play " + n.sCharacter + " once in Single Player, then host."}};
+            return {szTitle, {n.sCharacter + " was last saved by an older version of the game. Start " + n.sCharacter + " once in Single Player, choose Save and Exit, then host."}};
         case Verdict::BadSave: return BadSaveWords(szTitle, n);
         case Verdict::BadStash: return {"Your shared stash", {"Your shared stash could not be checked. Host without it?"}};
         case Verdict::StashUnreadable:
@@ -305,22 +314,20 @@ Words DiedWords(const Collected& c) {
 
 Words CollectWords(const Collected& c) {
     const std::string sPhone = c.tNote.sHost + "'s phone", &sWho = c.tNote.sCharacter;
-    Words t{"A newer " + sWho, {}};
+    Words t{"A newer save of " + sWho, {}};
     switch (c.eWhat) {
         case Collected::AskStash:
             if (c.bDied) {
-                t = {sWho + " has died", {sWho + " has died. A newer shared stash waits on " + sPhone + ". Since then your shared stash was changed here. It belongs to all "
-                     "your characters. Taking it replaces only the shared stash; the present one goes to the backup.", kTwice}};
+                t = {sWho + " has died", {sWho + " has died. " + sPhone + " has a newer shared stash. " + kUsedHere, std::string("Take the stash: ") + kTwice}};
                 break;
             }
-            t.aText = {sPhone + " keeps a newer " + sWho + " and a newer shared stash. Since then your shared stash was changed here. It belongs to all your "
-                       "characters. Taking them replaces it; the present one goes to the backup.", kTwice};
+            t.aText = {sPhone + " has a newer save of " + sWho + " and a newer shared stash. " + kUsedHere, std::string("Take both: ") + kTwice};
             break;
         case Collected::AskCharacter:
             t.aText = {sWho + " was changed here since then."};
             if (c.bStash) {
-                t.aText = {sWho + " was changed here since then. A newer shared stash comes with the " + sWho + " from " + c.tNote.sHost +
-                           "'s game. It belongs to all your characters. Taking them replaces both; the present ones go to the backup.", kTwice};
+                t.aText = {sWho + " was changed here since then. A newer shared stash comes with the save from " + c.tNote.sHost +
+                           "'s game. Copies of the " + sWho + " and the shared stash on this phone go to Files and Characters.", std::string("Take both: ") + kTwice};
             }
             break;
         case Collected::Delivered:
@@ -330,20 +337,19 @@ Words CollectWords(const Collected& c) {
                 const bool bStashDropped = c.eWhat == Collected::Dropped && c.bStash;
                 t = WithWhy("Not finished yet", bStashDropped ? sWho + " has died. The newer shared stash is not dropped on " + sPhone + " yet." : DiedWords(c).aText[0], c.sWhy);
                 if (bStash) {
-                    t.aText.push_back("A still newer shared stash may wait there. Don't play anybody who uses the shared stash before you have chosen " + c.tNote.sHost +
-                                      "'s game again: items could then exist twice.");
+                    t.aText.push_back("There may be an even newer shared stash on " + sPhone + ". Choose " + c.tNote.sHost +
+                                      "'s game again before you use the shared stash, or items can exist twice.");
                 }
                 return t;
             }
-            t = WithWhy("Not finished yet", c.eWhat == Collected::Delivered ? "The newer " + sWho + " from " + sPhone + " is saved here."
-                                                                          : "The newer " + sWho + " is not dropped on " + sPhone + " yet.", c.sWhy);
-            t.aText.push_back("A still newer " + sWho + (bStash ? " and shared stash" : "") + " may wait there. Don't play " + sWho +
-                              (bStash ? ", or anybody who uses the shared stash," : "") + " before you have joined " + c.tNote.sHost +
-                              "'s game again: items could then exist twice.");
+            t = WithWhy("Not finished yet", c.eWhat == Collected::Delivered ? "The newer save of " + sWho + " from " + sPhone + " is on this phone now."
+                                                                          : "The newer save of " + sWho + " is not dropped on " + sPhone + " yet.", c.sWhy);
+            t.aText.push_back("There may be an even newer save on " + sPhone + ". Join " + c.tNote.sHost + "'s game again before you play " + sWho +
+                              (bStash ? " or use the shared stash" : "") + ", or items can exist twice.");
             return t;
         }
-        case Collected::OtherVersion: return {t.sTitle, {sPhone + " keeps a newer " + sWho + ". Update D2Pocket on both phones to get it."}};
-        default: return WithWhy(t.sTitle, sPhone + " keeps a newer " + sWho + ", but it could not be fetched.", c.sWhy);
+        case Collected::OtherVersion: return {t.sTitle, {sPhone + " keeps a newer save of " + sWho + ". Update D2Pocket on both phones to get it."}};
+        default: return WithWhy(t.sTitle, sPhone + " keeps a newer save of " + sWho + ", but it could not be fetched.", c.sWhy);
     }
     t.aText.push_back(c.bDied ? "If you choose Not now, you are asked again the next time you choose " + c.tNote.sHost + "'s game."
                               : std::string("Until you take ") + (c.eWhat == Collected::AskStash ? "them, " : "it, ") + sWho + " can't enter " + c.tNote.sHost + "'s games.");
@@ -358,7 +364,7 @@ Words AloneWords(Wifi::NotesState eState, const std::vector<Wifi::NoteInfo>& aNo
         for (const Wifi::NoteInfo& t : aNotes) {
             if (t.bRemind && (bCharacter ? t.sCharacter == sCharacter : t.bStash)) {
                 *ptNote = t;
-                return {"Before you play", {t.sHost + "'s phone may keep a newer " + (bCharacter ? sCharacter : "shared stash") + ". Join " + t.sHost +
+                return {"Before you play", {t.sHost + "'s phone may keep a newer " + (bCharacter ? "save of " + sCharacter : "shared stash") + ". Join " + t.sHost +
                                             "'s game again to get it."}};
             }
         }
@@ -366,7 +372,7 @@ Words AloneWords(Wifi::NotesState eState, const std::vector<Wifi::NoteInfo>& aNo
     *ptNote = {};
     if (eState == Wifi::NotesState::Unreadable) {
         return {"Before you play", {"D2Pocket can't read its note about your last Wi-Fi game. If a friend's phone keeps a newer " +
-                                    (sCharacter.empty() ? "shared stash" : sCharacter) +
+                                    (sCharacter.empty() ? "shared stash" : "save of " + sCharacter) +
                                     ", playing now can double or lose items."}};
     }
     return {};
@@ -385,8 +391,8 @@ std::vector<Wifi::NoteInfo> WithoutStash(std::vector<Wifi::NoteInfo> aNotes) {
 }
 
 Words FetchedWords(const Names& n, bool bDelivered) {
-    return {n.sHost + "'s game", {bDelivered ? "The newest " + n.sCharacter + " is on this phone now."
-                                             : "The newer " + n.sCharacter + " was dropped. You join with the " + n.sCharacter + " on this phone."}};
+    return {n.sHost + "'s game", {bDelivered ? "The newest save of " + n.sCharacter + " is on this phone now."
+                                             : "The newer save of " + n.sCharacter + " was dropped. You join with the " + n.sCharacter + " on this phone."}};
 }
 
 }  // namespace D2Launch::Src::WifiWords

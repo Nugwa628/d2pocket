@@ -7,6 +7,8 @@
 
 using D2Client::UI::WifiBoxes::CantLoadText;
 using D2Client::UI::WifiBoxes::PhoneFacts;
+using D2Client::UI::WifiBoxes::OpenedText;
+using D2Client::UI::WifiBoxes::RemoveText;
 using D2Client::UI::WifiBoxes::ReportText;
 using Win32Posix::Wifi::Facts;
 
@@ -73,6 +75,11 @@ int main() {
          "Saves: 0 confirmed, 0 failed\n");
 
     Same("can't load", CantLoadText("Bram", "Maira"), "Bram's phone could not load Maira. Maira is unchanged.");
+    Same("the PIN when the game opens", OpenedText("4072"), "PIN: 4072. You find it again in the game menu, under Wi-Fi game.");
+    Same("a long PIN", OpenedText("40729135"), "PIN: 4072 9135. You find it again in the game menu, under Wi-Fi game.");
+    Same("no PIN", OpenedText(""), "Your game is open. Your phone asks you when somebody wants to join.");
+    Same("removed with a PIN", RemoveText("Bram", true), "Bram leaves the game and needs the new PIN to come back.");
+    Same("removed without a PIN", RemoveText("Bram", false), "Bram leaves the game. If Bram asks to join again, you decide.");
 
     // The versions come from the other phones, so they are the way in for anything else.
     for (const char* sz : {"Maira", "192.0.2.24", "198.51.100.7:41140", "2001:db8::1", "4072", "407", "1234.5.6", "0.4567", "MyHomeWifi", "0.4.0 Bram", "0.4.0-Bram", "0.4.0\nBram", "0.4.0-test4072", "", "0.4."}) {

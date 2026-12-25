@@ -79,9 +79,10 @@ int MostDifficulty(int nProgress, bool bExpansion);  // 0 to 2
 
 // Welcome: this phone can join it. In the order of the design: protocol, rules, mod, data, kind, room.
 Wifi::Verdict Fits(const Wifi::Game& tGame, const Wifi::Game& tOwn, bool bExpansionHere);
-std::string RowReason(Wifi::Verdict eVerdict);  // a few words, for the list
+std::string RowReason(Wifi::Verdict eVerdict, bool bMod);  // bMod: this phone plays one; a few words, for the list
 
 std::string WhyNot(const Character& tCharacter, const Wifi::Game& tGame);  // a few words, for the list; empty: can join
+std::string FinalDeath(const Character& tCharacter);                        // for a Hardcore one who joins; else empty
 std::string KindOf(const Wifi::Game& tGame);                               // "Expansion characters, not Hardcore"
 
 // The shared stash's first choice, nRemembered being -1 before the first one; and what is remembered after one.

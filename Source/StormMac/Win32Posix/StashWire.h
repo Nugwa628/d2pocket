@@ -103,7 +103,6 @@ enum Text : uint16_t {
     kTextDamaged,
     kTextTooNew,
     kTextOtherTables,  // the pages only: the stacks stay open
-    kTextWifiClosed,
     kTextLeftAtHome,
     kTextClassic,
     // One message at the panel (Packet kMessage).
@@ -134,10 +133,9 @@ enum Text : uint16_t {
 constexpr const char* Words(uint32_t nText) {
     constexpr const char* kWords[] = {
         "",
-        "The shared stash can't be read. The file was not changed. You can restore a backup in Files and characters.",
+        "The shared stash can't be read. The file was not changed. You can restore a backup in Files and Characters.",
         "This shared stash is from a newer D2Pocket. Please update.",
         "The shared pages were made with another version of this mod. The items are kept.",
-        "The shared stash is closed in Wi-Fi games.",
         "You left your shared stash at home.",
         "Classic characters have no shared stash.",
         "Items that could not be shown: %u. They are kept.",

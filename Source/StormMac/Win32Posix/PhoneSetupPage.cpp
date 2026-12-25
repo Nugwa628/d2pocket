@@ -217,7 +217,7 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
         <h3 id="kept-title">Saves from Wi-Fi games</h3>
         <p id="kept-problem" class="warn"></p>
         <p id="kept-about" class="dim">Your phone keeps these for players who haven’t got them yet. They get them when they join
-            the next Wi-Fi game that you host with the same game or mod.</p>
+            the next Wi-Fi game that you host with the same game or mod. Your phone keeps them for at least 30 days.</p>
         <ul id="kept-list" aria-labelledby="kept-title"></ul>
         <ul id="aside-list" aria-labelledby="kept-title"></ul>
     </div>
