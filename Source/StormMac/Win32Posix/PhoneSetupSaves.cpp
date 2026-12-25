@@ -793,12 +793,77 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
 namespace {
 
 std::recursive_mutex g_tSaves;
-std::vector<std::string> g_asKept;  // under g_tSaves
+
+// Beside Save: "Name=<whose>" for each save that was set aside and not told yet. While a last save is being finished also
+// "Watch" and "Had=<aside file>" for each one before: a new one then is of a save that nobody told of.
+const char* const kKeptSuffix = " set aside";
+const char* const kNewKeptSuffix = " set aside.new";
 
 // Beside Save, on the same file system: a restore that is not finished. See FinishRestore.
 const char* const kRestoreSuffix = " restore";
 const char* const kRestoreList = "list";
 const char* const kNewRestoreList = "list.new";
+
+struct KeptList {
+    std::vector<std::string> asNames;
+    bool bWatch = false;
+    std::vector<std::string> asHad;
+};
+
+KeptList ReadKept(const std::string& sSaveDir) {
+    KeptList t;
+    std::string sText;
+    struct stat tStat;
+    if (!ReadRegular(AT_FDCWD, sSaveDir + kKeptSuffix, 1 << 20, &sText, &tStat)) {
+        return t;
+    }
+    for (size_t nAt = 0, nEnd; (nEnd = sText.find('\n', nAt)) != std::string::npos; nAt = nEnd + 1) {
+        const std::string sLine = sText.substr(nAt, nEnd - nAt);
+        if (sLine == "Watch") {
+            t.bWatch = true;
+        } else if (sLine.compare(0, 4, "Had=") == 0) {
+            t.asHad.push_back(sLine.substr(4));
+        } else if (sLine.compare(0, 5, "Name=") == 0 && (sLine.size() == 5 || IsCharacterName(sLine.substr(5)))) {
+            t.asNames.push_back(sLine.substr(5));
+        }
+    }
+    return t;
+}
+
+bool WriteKept(const std::string& sSaveDir, const KeptList& t) {
+    const std::string sPath = sSaveDir + kKeptSuffix, sNew = sSaveDir + kNewKeptSuffix;
+    if (t.asNames.empty() && !t.bWatch) {
+        return MayChange() && (unlink(sPath.c_str()) == 0 || errno == ENOENT);
+    }
+    std::string sText = t.bWatch ? "Watch\n" : "";
+    for (const std::string& s : t.asHad) {
+        sText += "Had=" + s + "\n";
+    }
+    for (const std::string& s : t.asNames) {
+        sText += "Name=" + s + "\n";
+    }
+    (void)unlink(sNew.c_str());
+    if (WriteNew(AT_FDCWD, sNew, sText) && Rename(AT_FDCWD, sNew, sPath)) {
+        return true;
+    }
+    (void)unlink(sNew.c_str());
+    return false;
+}
+
+std::vector<std::string> SharedStashFiles(const std::string& sSaveDir, const char* szStart) {
+    std::vector<std::string> as;
+    if (DIR* const pDir = opendir(sSaveDir.c_str())) {
+        while (const struct dirent* pEntry = readdir(pDir)) {
+            if (strncmp(pEntry->d_name, szStart, strlen(szStart)) == 0) {
+                as.push_back(pEntry->d_name);
+            }
+        }
+        closedir(pDir);
+    }
+    return as;
+}
+std::vector<std::string> AsideFiles(const std::string& sSaveDir) { return SharedStashFiles(sSaveDir, "SharedStash-Aside-"); }
+bool HasPending(const std::string& sSaveDir) { return !SharedStashFiles(sSaveDir, "SharedStash-Pending-").empty(); }
 
 }  // namespace
 
@@ -820,10 +885,25 @@ OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool
         m_abWhole = {{false, false}};
         return;
     }
+    KeptList tKept = ReadKept(sSaveDir);
+    const std::vector<std::string> asAside = tKept.bWatch || HasPending(sSaveDir) ? AsideFiles(sSaveDir) : std::vector<std::string>();
+    if (tKept.bWatch) {
+        for (const std::string& s : asAside) {
+            if (std::find(tKept.asHad.begin(), tKept.asHad.end(), s) == tKept.asHad.end()) {
+                tKept.asNames.push_back("");
+            }
+        }
+    }
+    const bool bWatch = tKept.bWatch || HasPending(sSaveDir);
+    if (bWatch) {
+        tKept.bWatch = true;
+        tKept.asHad = asAside;
+        (void)WriteKept(sSaveDir, tKept);  // on a full disk the setting aside may work all the same, and is told below
+    }
     for (int i = 0; i < 2; i++) {
         const StashFile::Recovered t = StashFile::Recover(*m_ptLock, static_cast<StashFile::Kind>(i));
         if (!t.sFile.empty()) {
-            g_asKept.push_back(t.sName);
+            tKept.asNames.push_back(t.sName);
         }
         if (!t.MayLoad()) {
             m_abWhole[i] = false;
@@ -834,13 +914,23 @@ OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool
             m_bTooNew = m_nError == 0;
         }
     }
+    if (bWatch) {
+        tKept.bWatch = false;
+        tKept.asHad.clear();
+        (void)WriteKept(sSaveDir, tKept);  // else the next one finds the aside file, and tells it without the name
+    }
 }
 
-std::vector<std::string> TakeKeptSaves() {
+std::vector<std::string> KeptSaves(const std::string& sSaveDir) {
     const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
-    std::vector<std::string> as;
-    as.swap(g_asKept);
-    return as;
+    return ReadKept(sSaveDir).asNames;
+}
+
+bool ForgetKeptSaves(const std::string& sSaveDir) {
+    const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
+    KeptList t = ReadKept(sSaveDir);
+    t.asNames.clear();
+    return WriteKept(sSaveDir, t);
 }
 
 bool HasStash(const std::string& sSaveDir) {

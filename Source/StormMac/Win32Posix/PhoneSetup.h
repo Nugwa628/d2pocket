@@ -90,7 +90,7 @@
 // ---- The protocol for the shared stash ---- (g=<id> as above)
 // GET  /api/characters  has also, only when there is something to say: "stash":true, there is a shared stash;
 //                   "problem":"<text>": a last save or a restore can't be finished now, and only the list and the backup of
-//                   one character work; "notes":["<text>"]: to be shown once; and for a character "note":"<text>".
+//                   one character work; and for a character "note":"<text>".
 // GET  /api/backup  409 {"error":"unfinished","text":""} while there is a problem. X-D2P-Stash: damaged when the stash in it is.
 // GET  /api/backup?n=<name>  One listed character's files, also while there is a problem. 404 {"error":"character"}.
 // POST /api/character  409 {"error":"unfinished","text":""} as well.

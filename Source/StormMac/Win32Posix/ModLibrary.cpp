@@ -491,6 +491,7 @@ std::vector<GameInfo> ListGames(const ModPlace& tPlace) {
     GameInfo tDiablo;
     tDiablo.sName = "Diablo II";
     tDiablo.nCharacters = CountCharacters(GameSaveDir(tPlace, ""));
+    tDiablo.bStash = HasStash(GameSaveDir(tPlace, ""));
     tDiablo.bPlayedLast = sLast == kDiablo2Choice;
     std::vector<GameInfo> aGames = {tDiablo};
     for (const std::string& sId : ModFolders(tPlace)) {
@@ -501,7 +502,8 @@ std::vector<GameInfo> ListGames(const ModPlace& tPlace) {
         t.sId = sId;
         t.bInstalled = IsInstalled(tPlace, sId);
         t.nCharacters = CountCharacters(GameSaveDir(tPlace, sId));
-        if (!t.bInstalled && !bState && t.nCharacters == 0) {
+        t.bStash = HasStash(GameSaveDir(tPlace, sId));
+        if (!t.bInstalled && !bState && t.nCharacters == 0 && !t.bStash) {
             continue;
         }
         t.sName = NameOf(tPlace, sId);
@@ -1421,6 +1423,10 @@ bool RemoveMod(const ModPlace& tPlace, const std::string& sId) {
     if (!IsModId(sId) || (ReadCommit(tPlace, &sAdding, &tIni) && sAdding == sId && !DropNew(tPlace))) {
         return false;
     }
+    const OpenSaves tSaves(GameSaveDir(tPlace, sId), sId);
+    if (!tSaves.IsWhole()) {
+        return false;
+    }
     // The archives first: a break after them leaves the characters where they are, and the list shows them.
     std::vector<std::string> asGone;
     bool bOk = true;
@@ -1435,6 +1441,41 @@ bool RemoveMod(const ModPlace& tPlace, const std::string& sId) {
     }
     for (const std::string& sGone : asGone) {
         bOk = RemoveTree(sGone) && bOk;
+    }
+    return bOk;
+}
+
+// Diablo II and the mods that have a Save folder.
+static std::vector<std::string> GamesWithSaves(const ModPlace& tPlace) {
+    std::vector<std::string> asIds = {""};
+    for (const std::string& sId : ModFolders(tPlace)) {
+        if (IsFolder(GameSaveDir(tPlace, sId)) || Exists(GameSaveDir(tPlace, sId) + " restore")) {
+            asIds.push_back(sId);
+        }
+    }
+    return asIds;
+}
+
+void FinishSaves(const ModPlace& tPlace) {
+    for (const std::string& sId : GamesWithSaves(tPlace)) {
+        const OpenSaves tSaves(GameSaveDir(tPlace, sId), sId);
+    }
+}
+
+std::vector<std::string> AllKeptSaves(const ModPlace& tPlace) {
+    std::vector<std::string> as;
+    for (const std::string& sId : GamesWithSaves(tPlace)) {
+        for (const std::string& sName : KeptSaves(GameSaveDir(tPlace, sId))) {
+            as.push_back(sName);
+        }
+    }
+    return as;
+}
+
+bool ForgetAllKeptSaves(const ModPlace& tPlace) {
+    bool bOk = true;
+    for (const std::string& sId : GamesWithSaves(tPlace)) {
+        bOk = ForgetKeptSaves(GameSaveDir(tPlace, sId)) && bOk;
     }
     return bOk;
 }

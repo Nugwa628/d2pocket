@@ -128,18 +128,19 @@
     <string name="mods_not_added">The mod was not added</string>
 
     <string name="mods_remove_title">Remove %1$s?</string>
-    <plurals name="mods_remove_text">
-        <item quantity="one">Its character and its backups on this phone are deleted too. This can’t be undone.</item>
-        <item quantity="other">Its %1$d characters and their backups on this phone are deleted too. This can’t be undone.</item>
-    </plurals>
+    <!-- %1$s: "3 characters and a shared stash with 212 items" -->
+    <string name="mods_remove_text">This also deletes %1$s, and all backups of them on this phone. This can’t be undone.</string>
     <string name="mods_remove_none">It has no characters. Backups of its characters on this phone are deleted too. This can’t be undone.</string>
-    <string name="mods_back_up_first">Back up characters first</string>
-    <string name="mods_backed_up_first">The characters are saved in the file you chose. That file is not deleted.</string>
+    <string name="mods_back_up_first">Back up first</string>
+    <string name="mods_backed_up_first">They are saved in the file you chose. That file is not deleted.</string>
     <string name="mods_not_removed_title">Not everything was removed</string>
     <string name="mods_not_removed_text">Restart the phone, then try again.</string>
     <string name="mods_backup_file">%1$s characters %2$s.zip</string>
     <string name="mods_backed_up_title">Characters backed up</string>
     <string name="mods_backed_up_text">You can bring them back with your PC, under “Files and characters”.</string>
+    <string name="mods_stash_damaged">The shared stash is damaged or can’t be read. It is in the file as it is, and can’t be restored from it.</string>
+    <string name="mods_one_by_one">Until then you can download the characters one by one with your PC, under “Files and characters”.</string>
+    <string name="mods_kept_title">The last save was not completed</string>
     <string name="mods_not_backed_up_title">The characters were not backed up</string>
     <string name="mods_not_backed_up_text">The file could not be written. Nothing was deleted. Try another place.</string>
 

@@ -88,13 +88,14 @@ struct GameInfo {
     std::string sName;         // "Diablo II", or the player's name for the mod
     bool bInstalled = true;    // false: only its characters are left ("Its files are missing. Add the mod again.")
     int nCharacters = 0;       // CountCharacters of its save folder
+    bool bStash = false;       // there is a shared stash beside them (HasStash)
     int64_t nBytes = 0;        // its archives; 0 for Diablo II, which is not looked at for whole files (HasAllFiles is)
     std::string sPatchSha;     // as in mod.ini; "" for Diablo II
     bool bStarting = false;    // it did not reach its menu last time; never set for Diablo II
     bool bPlayedLast = false;  // of one game at most; none before the first start with a mod
 };
 // Diablo II first, then the mods by name without case. A mod is here when it is installed, or when its internal half has
-// a state.ini or a character. Any other folder in Mods is left out and left alone. Opens each archive (CheckArchive),
+// a state.ini, a character or a shared stash. Any other folder in Mods is left out and left alone. Opens each archive (CheckArchive),
 // so it takes some milliseconds: for a worker, or once when a page opens, not for each drawing.
 std::vector<GameInfo> ListGames(const ModPlace& tPlace);
 // The number of .d2s files, whether ListCharacters knows them or not. 0 for a folder that is not there.
@@ -263,8 +264,13 @@ std::string MakeModId(const ModPlace& tPlace, const std::string& sName);
 ModResult AddMod(const ModPlace& tPlace, const std::string& sName, std::string* psId);
 // WRITES. Both halves, with the characters and their old copies; links in them are removed, not followed. The server and
 // any folder job have been stopped by the caller. False: something is left, which ListGames still shows, or TidyMods
-// removes.
+// removes; or its last save can't be finished now (OpenSaves), and then nothing was touched.
 bool RemoveMod(const ModPlace& tPlace, const std::string& sId);
+// WRITES. After TidyMods: finishes in every game what was cut off, a restore or a last save. What can't be finished waits.
+void FinishSaves(const ModPlace& tPlace);
+// For message 1 (KeptSaves), of all games, and that the player has seen it.
+std::vector<std::string> AllKeptSaves(const ModPlace& tPlace);
+bool ForgetAllKeptSaves(const ModPlace& tPlace);
 // WRITES. Once when the setup starts, before anything is listed and before the server or a folder job starts: finishes
 // an adding that was cut off, then deletes .gone-* and a .new that nothing came into for 7 days. Does nothing without a
 // Mods folder. Can take seconds, so not on the UI thread.

@@ -319,10 +319,21 @@ public class SetupActivity extends Activity {
             String sharedDir = AppSupport.sharedDir(this);
             work(() -> {
                 PhoneSetup.modTidy(dataDir, sharedDir);
-                return true;
-            }, (screen, tidied) -> {
-                sTidied = tidied;
-                screen.enter();
+                return PhoneSetup.keptSaves(dataDir, sharedDir);
+            }, (screen, kept) -> {
+                sTidied = kept.isEmpty() || screen.mVisible;
+                if (kept.isEmpty() || !screen.mVisible || screen.mPicked != null || screen.mAnswer != null) {
+                    screen.enter();
+                    return;
+                }
+                Page page = screen.mPage;
+                String open = screen.mOpen;
+                screen.mOpen = null;
+                screen.mMods.tellKept(kept, () -> {
+                    screen.mPage = page;
+                    screen.mOpen = open;
+                    screen.enter();
+                });
             });
             return;
         }

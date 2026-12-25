@@ -602,9 +602,9 @@ void LeavePending(bool bChanged = false) {
 }
 
 void TestRecoveryFirst() {
-    (void)TakeKeptSaves();
     LeavePending();
-    CHECK(OpenSaves(g_sSave, "").IsWhole() && TakeKeptSaves().empty());
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && KeptSaves(g_sSave).empty());
+    CHECK(Names(g_sRoot) == std::vector<std::string>{"Save"});
     CHECK(All(g_sSave) == (Files{{"Bram.d2s", D2s("Bram", 2)}, {kSoft, Stash(2)}}));
 
     // An import finishes it before it looks at what it replaces.
@@ -617,7 +617,29 @@ void TestRecoveryFirst() {
     CHECK(OpenSaves(g_sSave, "").IsWhole());
     CHECK(OpenSaves(g_sSave, "").IsWhole());
     CHECK(Get(g_sSave + "/Bram.d2s") == D2s("Bram", 7) && Get(g_sSave + "/" + kSoft) == Stash(7));
-    CHECK(TakeKeptSaves() == std::vector<std::string>{"Bram"} && TakeKeptSaves().empty());
+    CHECK(KeptSaves(g_sSave) == std::vector<std::string>{"Bram"});
+    CHECK(ForgetKeptSaves(g_sSave) && KeptSaves(g_sSave).empty() && Names(g_sRoot) == std::vector<std::string>{"Save"});
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && KeptSaves(g_sSave).empty());
+    // Killed at any step of it: it is told all the same, and once.
+    for (const Do eDo : {Do::KillBefore, Do::KillAfter}) {
+        for (int n = 0;; n++) {
+            g_sFor = "set aside, killed at " + std::to_string(n) + ", way " + std::to_string((int)eDo);
+            LeavePending(true);
+            g_eDo = eDo;
+            g_nAt = n;
+            const bool bKilled = Run([] { return OpenSaves(g_sSave, "").IsWhole() ? 0 : 1; }) == -1;
+            g_eDo = Do::Nothing;
+            CHECK(OpenSaves(g_sSave, "").IsWhole() && OpenSaves(g_sSave, "").IsWhole());
+            const std::vector<std::string> as = KeptSaves(g_sSave);
+            CHECK(as.size() == 1 && (as[0].empty() || as[0] == "Bram"));
+            CHECK(ForgetKeptSaves(g_sSave) && OpenSaves(g_sSave, "").IsWhole() && KeptSaves(g_sSave).empty());
+            if (!bKilled) {
+                CHECK(n > 3);
+                break;
+            }
+        }
+    }
+    g_sFor.clear();
 
     // No space: this kind waits, the other does not. An old character of the waiting kind is not replaced either.
     LeavePending();

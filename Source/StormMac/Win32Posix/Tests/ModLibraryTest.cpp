@@ -1249,6 +1249,39 @@ void TestMoved() {
 }
 
 // Another character under the name of one that was brought over and opened: Opened goes before the file comes.
+// A mod with a shared stash and no character is listed, counted and removed; one whose last save can't be finished stays.
+void TestStash() {
+    Place t;
+    t.Leave("left", "Left", 0);
+    fs::remove(t.t.sSharedDir + "/Mods/left/state.ini");
+    CHECK(ListGames(t.t).size() == 1);
+    const std::string sSave = GameSaveDir(t.t, "left"), sStash = sSave + "/SharedStash-Hardcore.d2pstash";
+    StashFile::Stash tStash;
+    tStash.aStacks = {{{{'r', '0', '1', ' '}}, 99}, {{{'r', '0', '2', ' '}}, 13}};
+    StashFile::Bytes aBytes;
+    CHECK(StashFile::Build(tStash, "left", StashFile::Kind::Hardcore, &aBytes));
+    WriteFile(sStash, std::string(aBytes.begin(), aBytes.end()));
+    const std::vector<GameInfo> aGames = ListGames(t.t);
+    CHECK(aGames.size() == 2 && aGames[1].sId == "left" && aGames[1].nCharacters == 0 && aGames[1].bStash);
+    CHECK_IS(LossText(0, CountStash(OpenSaves(sSave, "left"))), "a shared stash with 112 items");
+
+    // A restore that can't be finished.
+    WriteFile(sSave + " restore/list", "nonsense");
+    FinishSaves(t.t);
+    const std::string sBefore = t.Tree();
+    CHECK(!RemoveMod(t.t, "left") && t.Tree() == sBefore);
+    fs::remove_all(sSave + " restore");
+
+    // What was set aside is told until somebody has seen it.
+    WriteFile(sSave + " set aside", "Name=Bram\nName=\n");
+    CHECK((AllKeptSaves(t.t) == std::vector<std::string>{"Bram", ""}) && AllKeptSaves(t.t).size() == 2);
+    CHECK(ForgetAllKeptSaves(t.t) && AllKeptSaves(t.t).empty());
+    CHECK(RemoveMod(t.t, "left") && !fs::exists(t.t.sSharedDir + "/Mods/left") && ListGames(t.t).size() == 1);
+    // Diablo II's own folder is not made by looking.
+    FinishSaves(t.t);
+    CHECK(!fs::exists(GameSaveDir(t.t, "")));
+}
+
 void TestForgetOpened() {
     const std::string sCopied = TestSave::Make({"Hero", 100}), sOther = TestSave::Make({"Hero", 200});
     const uint32_t nCopied = Crc32(0, sCopied.data(), sCopied.size()), nOther = Crc32(0, sOther.data(), sOther.size());
@@ -1454,7 +1487,7 @@ const struct {
     {"Tidy", TestTidy},
     {"Faults", TestFaults},
     {"Moved", TestMoved},
-    {"ForgetOpened", TestForgetOpened},
+    {"ForgetOpened", TestForgetOpened}, {"Stash", TestStash},
     {"Tails", TestTails},
     {"TidyPart", TestTidyPart},
     {"Words", TestWords},

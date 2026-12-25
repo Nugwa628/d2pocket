@@ -48,10 +48,10 @@ final class ModPages {
     /**
      * PICK asks for a folder or a file on the phone. FOUND asks for the name of the mod that came in
      * (PhoneSetup.modIncoming). REFUSED shows a folder job's words, or others that end with OK.
-     * The last four are for characters from the separate app (CharacterMove): bring them over, one that exists, the
-     * answer to "Check old app", and that there are none.
+     * OFFER to NOTHING are for characters from the separate app (CharacterMove): bring them over, one that exists, the
+     * answer to "Check old app", and that there are none. KEPT tells of a last save that could not be completed.
      */
-    enum Page { CHOOSE, MODS, ADD, PICK, FOUND, REFUSED, REMOVE, OFFER, REPLACE, CHECKED, NOTHING }
+    enum Page { CHOOSE, MODS, ADD, PICK, FOUND, REFUSED, REMOVE, OFFER, REPLACE, CHECKED, NOTHING, KEPT }
 
     /** Where Back leads from adding a mod. */
     private enum Way { FILES, MODS, GAME }
@@ -77,9 +77,14 @@ final class ModPages {
     private String mText = "";
     private String mNote = "";
     private Page mNext = Page.ADD;
+    private Page mBefore = Page.CHOOSE;  // KEPT
+    private String mKept = "";
+    private Runnable mAfter;
 
     private List<PhoneSetup.Game> mGames;     // read anew each time a page opens
     private CharacterMove.Info mInfo;         // for the list, with it
+    private PhoneSetup.Loss mLoss;            // for REMOVE
+    private boolean mStashDamaged;            // in the file that mBackedUp is about
     private PhoneSetup.Incoming mIncoming;
     private NameField mField;
     private boolean mTyping;
@@ -89,7 +94,7 @@ final class ModPages {
     }
 
     void save(Bundle state) {
-        state.putString("modsPage", (mPage == Page.NOTHING ? Page.MODS : mPage).name());
+        state.putString("modsPage", (mPage == Page.NOTHING ? Page.MODS : mPage == Page.KEPT ? mBefore : mPage).name());
         state.putString("modsWay", mWay.name());
         state.putString("modsGame", mGame);
         state.putBoolean("modsCheck", mCheck);
@@ -214,7 +219,7 @@ final class ModPages {
     /** On the others a PC may go on. */
     boolean isWithoutServer() {
         return mPage == Page.CHOOSE || mPage == Page.MODS || mPage == Page.REMOVE || mPage == Page.OFFER
-                || mPage == Page.REPLACE || mPage == Page.CHECKED;
+                || mPage == Page.REPLACE || mPage == Page.CHECKED || mPage == Page.KEPT;
     }
 
     /** The screen was left, or another app beside it is in use. That can be the separate one, so what was checked is old. */
@@ -229,6 +234,7 @@ final class ModPages {
     void refresh() {
         mGames = null;
         mInfo = null;
+        mLoss = null;
         mIncoming = null;
     }
 
@@ -247,6 +253,9 @@ final class ModPages {
             case NOTHING:
             case OFFER:
                 goOn();
+                break;
+            case KEPT:
+                endKept();
                 break;
             case REMOVE:
             case REPLACE:
@@ -367,6 +376,9 @@ final class ModPages {
                 break;
             case REMOVE:
                 showRemove();
+                break;
+            case KEPT:
+                showKept();
                 break;
             case OFFER:
                 showOffer();
@@ -518,7 +530,7 @@ final class ModPages {
                 askApp(check, Page.MODS);
             }));
         }
-        if (game.characters > 0) {
+        if (game.characters > 0 || game.stash) {
             buttons.add(rowButton(R.string.mods_back_up, game, () -> backUp(game)));
         }
         buttons.add(rowButton(R.string.mods_remove, game, () -> {
@@ -915,6 +927,43 @@ final class ModPages {
         return mScreen.getResources();
     }
 
+    // ---- a last save that could not be completed ----
+
+    /** Before anything else is shown; after goes on as if this page had not been. */
+    void tellKept(String text, Runnable after) {
+        mBefore = mPage;
+        mAfter = after;
+        mKept = text;
+        go(Page.KEPT);
+    }
+
+    private void showKept() {
+        if (!begin(R.string.mods_kept_title, mKept)) {
+            return;
+        }
+        mScreen.addText(mKept);
+        mScreen.addButton(R.string.setup_ok, true, this::endKept);
+        mScreen.end();
+        // Once it is on the screen: ended before that, the next start tells it again.
+        mScreen.getWindow().getDecorView().postDelayed(() -> {
+            if (mScreen.isInUse() && mPage == Page.KEPT) {
+                keptSeen();
+            }
+        }, 500);
+    }
+
+    private void keptSeen() {
+        String dataDir = dataDir();
+        String sharedDir = sharedDir();
+        new Thread(() -> PhoneSetup.keptSavesSeen(dataDir, sharedDir), "seen").start();
+    }
+
+    private void endKept() {
+        keptSeen();
+        mPage = mBefore;
+        mAfter.run();
+    }
+
     // ---- removing and backing up ----
 
     private void showRemove() {
@@ -923,18 +972,36 @@ final class ModPages {
             go(Page.MODS);
             return;
         }
+        if (mLoss == null) {
+            String dataDir = dataDir();
+            String sharedDir = sharedDir();
+            mScreen.work(() -> PhoneSetup.modLoss(dataDir, sharedDir, game.id), (screen, loss) -> {
+                screen.mods().mLoss = loss;
+                screen.showNow();
+            });
+            return;
+        }
         String title = mScreen.getString(R.string.mods_remove_title, game.name);
-        String text = game.characters == 0 ? mScreen.getString(R.string.mods_remove_none)
-                : mScreen.getResources().getQuantityString(R.plurals.mods_remove_text, game.characters,
-                        game.characters);
-        if (!mScreen.begin(title, text, String.valueOf(mBackedUp))) {
+        String text = mLoss.loss.isEmpty() ? mScreen.getString(R.string.mods_remove_none)
+                : mScreen.getString(R.string.mods_remove_text, mLoss.loss);
+        if (!mScreen.begin(title, text, mLoss.problem, String.valueOf(mBackedUp))) {
+            return;
+        }
+        if (!mLoss.problem.isEmpty()) {
+            mScreen.addText(mLoss.problem);
+            mScreen.addDim(mScreen.getString(R.string.mods_one_by_one));
+            mScreen.addButton(R.string.setup_back, true, this::goBack);
+            mScreen.end();
             return;
         }
         mScreen.addText(text);
         if (mBackedUp) {
             mScreen.addDim(mScreen.getString(R.string.mods_backed_up_first));
+            if (mStashDamaged) {
+                mScreen.addDim(mScreen.getString(R.string.mods_stash_damaged));
+            }
         }
-        if (game.characters > 0 && !mBackedUp) {
+        if (!mLoss.loss.isEmpty() && !mBackedUp) {
             mScreen.addButton(R.string.mods_back_up_first, false, () -> backUp(game));
         }
         mScreen.addButton(R.string.mods_remove, false, () -> remove(game.id));
@@ -981,18 +1048,19 @@ final class ModPages {
                 (screen, saved) -> screen.mods().backedUp(saved));
     }
 
-    private static boolean writeBackup(ContentResolver resolver, Uri file, String dataDir, String sharedDir, String id) {
+    private static PhoneSetup.Backup writeBackup(ContentResolver resolver, Uri file, String dataDir, String sharedDir, String id) {
         PhoneSetup.stopAndWait();
         PhoneSetup.folderEnd();
         boolean opened = false;
         boolean saved = false;
+        PhoneSetup.Backup written = null;
         try {
-            long[] written = null;
             try (ParcelFileDescriptor out = resolver.openFileDescriptor(file, "wt")) {
                 opened = out != null;
                 written = opened ? PhoneSetup.backUp(dataDir, sharedDir, id, out.getFd()) : null;
             }
-            saved = written != null && Arrays.equals(written, readBack(resolver, file));
+            saved = written != null && written.problem == null
+                    && Arrays.equals(new long[] {written.size, written.crc}, readBack(resolver, file));
         } catch (IOException | RuntimeException e) {  // a provider throws what it likes
             Log.w("D2Pocket", "Failed to write the backup", e);
         }
@@ -1003,7 +1071,13 @@ final class ModPages {
                 Log.w("D2Pocket", "Failed to delete the broken backup", e);
             }
         }
-        return saved;
+        if (written == null) {
+            written = new PhoneSetup.Backup();
+        }
+        if (!saved && written.problem == null) {
+            written.problem = "";
+        }
+        return written;
     }
 
     /** Its size and its CRC-32, as PhoneSetup.backUp has them. */
@@ -1022,16 +1096,19 @@ final class ModPages {
         }
     }
 
-    private void backedUp(boolean saved) {
-        if (!saved) {
-            say(mScreen.getString(R.string.mods_not_backed_up_title), mScreen.getString(R.string.mods_not_backed_up_text),
-                    "", mPage);
+    private void backedUp(PhoneSetup.Backup backup) {
+        if (backup.problem != null) {
+            boolean unfinished = !backup.problem.isEmpty();
+            say(mScreen.getString(R.string.mods_not_backed_up_title),
+                    unfinished ? backup.problem : mScreen.getString(R.string.mods_not_backed_up_text),
+                    unfinished ? mScreen.getString(R.string.mods_one_by_one) : "", mPage);
         } else if (mPage == Page.REMOVE) {
             mBackedUp = true;
+            mStashDamaged = backup.stashDamaged;
             go(Page.REMOVE);
         } else {
-            say(mScreen.getString(R.string.mods_backed_up_title), mScreen.getString(R.string.mods_backed_up_text), "",
-                    Page.MODS);
+            say(mScreen.getString(R.string.mods_backed_up_title), mScreen.getString(R.string.mods_backed_up_text),
+                    backup.stashDamaged ? mScreen.getString(R.string.mods_stash_damaged) : "", Page.MODS);
         }
     }
 

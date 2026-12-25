@@ -191,7 +191,6 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
     <h2 id="characters-title">Characters</h2>
     <p id="game-row" hidden><label for="game">Game:</label> <select id="game"></select></p>
     <p id="problem" class="warn" role="alert"></p>
-    <div id="notes" role="status"></div>
     <p id="none">There are no characters on your phone yet.</p>
     <ul id="list" aria-labelledby="characters-title"></ul>
     <p id="more" class="dim"></p>
@@ -1095,12 +1094,6 @@ async function loadCharacters() {
         put("more", others ? them + " can’t be shown here. “Download all” has every one." : "");
         put("problem", answer.problem ? answer.problem +
             (list.length ? " Until then you can download the characters one by one." : "") : "");
-        for (const text of answer.notes || []) {
-            const note = document.createElement("p");
-            note.className = "warn";
-            note.textContent = text;
-            $("notes").append(note);
-        }
         $("none").hidden = list.length + others > 0;
         $("list").hidden = !list.length;
         $("backup").hidden = Boolean(answer.problem) || !(list.length + others || answer.stash);

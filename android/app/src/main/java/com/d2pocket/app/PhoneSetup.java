@@ -97,6 +97,7 @@ final class PhoneSetup {
         String name;
         boolean installed;  // false: its files are missing, and only the characters are left
         int characters;
+        boolean stash;      // a shared stash is beside them
         long bytes;
         String size;        // "168 MB"
         String patchSha;
@@ -376,6 +377,16 @@ final class PhoneSetup {
     /** A worker, once when the setup opens: before games, the server and a folder job. Ends what was cut off. */
     static native void modTidy(String dataDir, String sharedDir);
 
+    /** After modTidy: what to tell of saves that could not be completed. Empty, as nearly always, for none. */
+    static String keptSaves(String dataDir, String sharedDir) {
+        return text(keptSavesBytes(dataDir, sharedDir));
+    }
+
+    private static native byte[] keptSavesBytes(String dataDir, String sharedDir);
+
+    /** A worker: the player has seen it, so it is not told again. */
+    static native void keptSavesSeen(String dataDir, String sharedDir);
+
     /** Diablo II first, then the mods by name. Opens every archive: when a page opens, not at each drawing. */
     static List<Game> games(String dataDir, String sharedDir) {
         List<Game> games = new ArrayList<>();
@@ -388,6 +399,7 @@ final class PhoneSetup {
                 game.name = one.getString("name");
                 game.installed = one.getBoolean("installed");
                 game.characters = one.getInt("characters");
+                game.stash = one.getBoolean("stash");
                 game.bytes = one.getLong("bytes");
                 game.size = one.getString("size");
                 game.patchSha = one.getString("patchSha");
@@ -452,14 +464,58 @@ final class PhoneSetup {
     /** A worker: Cancel on "Mod found", with the server as in modAdd. False: it was not there to be cancelled. */
     static native boolean modDrop(String dataDir, String sharedDir);
 
+    /** What goes with a mod. */
+    static final class Loss {
+        String loss;     // "3 characters and a shared stash with 212 items", or empty
+        String problem;  // why it can't be removed or backed up now, or empty
+    }
+
+    /** A worker. */
+    static Loss modLoss(String dataDir, String sharedDir, String id) {
+        try {
+            JSONObject json = new JSONObject(text(modLossJson(dataDir, sharedDir, id)));
+            Loss loss = new Loss();
+            loss.loss = json.getString("loss");
+            loss.problem = json.getString("problem");
+            return loss;
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static native byte[] modLossJson(String dataDir, String sharedDir, String id);
+
     /** A worker, with the server and any folder job stopped before. False: some of it could not be removed. */
     static native boolean modRemove(String dataDir, String sharedDir, String id);
 
     /**
-     * A worker, with the server and any folder job stopped before: writes the zip of all of a game's characters, id ""
-     * for Diablo II. Its size and CRC-32, or null. fd stays the caller's to close.
+     * A worker, with the server and any folder job stopped before: writes the zip of all of a game's characters and its
+     * shared stash, id "" for Diablo II. fd stays the caller's to close.
      */
-    static native long[] backUp(String dataDir, String sharedDir, String id, int fd);
+    static Backup backUp(String dataDir, String sharedDir, String id, int fd) {
+        try {
+            JSONObject json = new JSONObject(text(backUpJson(dataDir, sharedDir, id, fd)));
+            Backup backup = new Backup();
+            backup.problem = json.optString("problem", null);
+            if (backup.problem == null) {
+                backup.size = json.getLong("size");
+                backup.crc = json.getLong("crc");
+                backup.stashDamaged = json.getBoolean("stashDamaged");
+            }
+            return backup;
+        } catch (JSONException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    static final class Backup {
+        String problem;  // null: it was written; else why not, or empty when the file could not be written
+        long size;
+        long crc;        // CRC-32
+        boolean stashDamaged;
+    }
+
+    private static native byte[] backUpJson(String dataDir, String sharedDir, String id, int fd);
 
     // ---- characters from the separate app, into an installed mod ----
     // Workers, one at a time, with the server and any folder job stopped before.

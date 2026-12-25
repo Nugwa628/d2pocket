@@ -493,7 +493,34 @@ JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_folderImport(JNIEnv* 
 JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_modTidy(JNIEnv* pEnv, jclass, jstring sDataDir,
                                                                jstring sSharedDir) {
     const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
-    TidyMods(ToPlace(pEnv, sDataDir, sSharedDir));
+    const ModPlace tPlace = ToPlace(pEnv, sDataDir, sSharedDir);
+    TidyMods(tPlace);
+    FinishSaves(tPlace);
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_keptSavesBytes(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                            jstring sSharedDir) {
+    std::string s;
+    for (const std::string& sName : AllKeptSaves(ToPlace(pEnv, sDataDir, sSharedDir))) {
+        s += (s.empty() ? "" : "\n\n") + SaveKeptText(sName);
+    }
+    return ToBytes(pEnv, s);
+}
+
+JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_keptSavesSeen(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                     jstring sSharedDir) {
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    (void)ForgetAllKeptSaves(ToPlace(pEnv, sDataDir, sSharedDir));  // where that fails it is told again
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modLossJson(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                         jstring sSharedDir, jstring sId) {
+    const std::string sGame = ToString(pEnv, sId);
+    const std::string sSaveDir = GameSaveDir(ToPlace(pEnv, sDataDir, sSharedDir), sGame);
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    const OpenSaves tSaves(sSaveDir, sGame);
+    return ToBytes(pEnv, "{\"loss\":" + Quote(LossText(CountCharacters(sSaveDir), CountStash(tSaves))) + ",\"problem\":" +
+                             Quote(UnfinishedText(tSaves)) + "}");
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_gamesJson(JNIEnv* pEnv, jclass, jstring sDataDir,
@@ -502,7 +529,7 @@ JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_gamesJson(JNIEnv* 
     for (const GameInfo& t : ListGames(ToPlace(pEnv, sDataDir, sSharedDir))) {
         s += (s.empty() ? "" : ",") + ("{\"id\":" + Quote(t.sId)) + ",\"name\":" + Quote(t.sName) +
              ",\"installed\":" + Bool(t.bInstalled) + ",\"characters\":" + std::to_string(t.nCharacters) +
-             ",\"bytes\":" + std::to_string(t.nBytes) + ",\"size\":" +
+             ",\"stash\":" + Bool(t.bStash) + ",\"bytes\":" + std::to_string(t.nBytes) + ",\"size\":" +
              Quote(Amount(t.nBytes, InGiga(t.nBytes), Round::Near, true)) + ",\"patchSha\":" + Quote(t.sPatchSha) +
              ",\"starting\":" + Bool(t.bStarting) + ",\"playedLast\":" + Bool(t.bPlayedLast) + "}";
     }
@@ -569,24 +596,25 @@ JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_PhoneSetup_modRemove(JNIEnv* pE
     return RemoveMod(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId));
 }
 
-JNIEXPORT jlongArray JNICALL Java_com_d2pocket_app_PhoneSetup_backUp(JNIEnv* pEnv, jclass, jstring sDataDir,
-                                                                    jstring sSharedDir, jstring sId, jint nFd) {
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_backUpJson(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                        jstring sSharedDir, jstring sId, jint nFd) {
     const ModPlace tPlace = ToPlace(pEnv, sDataDir, sSharedDir);
     const std::string sGame = ToString(pEnv, sId), sSaveDir = GameSaveDir(tPlace, sGame);
     const BackupLabel tLabel = LabelOf(tPlace, sGame);
     std::string sZip;
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    const OpenSaves tSaves(sSaveDir, sGame);
+    if (!tSaves.IsWhole()) {
+        return ToBytes(pEnv, "{\"problem\":" + Quote(UnfinishedText(tSaves)) + "}");
+    }
     // A name that the backup leaves out still is a character the player was told of.
     if (sSaveDir.empty() || !MakeBackup(sSaveDir, kMaxBackup, &sZip, &tLabel) ||
         CharactersIn(sZip) < CountCharacters(sSaveDir) || !WriteAll(nFd, sZip) ||
         (fsync(nFd) != 0 && errno != EINVAL && errno != EROFS)) {
-        return nullptr;
+        return ToBytes(pEnv, "{\"problem\":\"\"}");
     }
-    const jlong anWritten[] = {(jlong)sZip.size(), (jlong)Crc32(0, sZip.data(), sZip.size())};
-    jlongArray aOut = pEnv->NewLongArray(2);
-    if (aOut) {
-        pEnv->SetLongArrayRegion(aOut, 0, 2, anWritten);
-    }
-    return aOut;
+    return ToBytes(pEnv, "{\"size\":" + std::to_string(sZip.size()) + ",\"crc\":" + std::to_string(Crc32(0, sZip.data(), sZip.size())) +
+                             ",\"stashDamaged\":" + Bool(!CountStash(tSaves).bRead) + "}");
 }
 
 // ---- characters from the separate app ----

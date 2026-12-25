@@ -1253,14 +1253,9 @@ struct Server::Impl {
                      ",\"hardcore\":" + (tOne.bHardcore ? "true" : "false") +
                      ",\"modified\":" + std::to_string(tOne.nModifiedMs) + Field("note", PcSizeText(tOne.nSize)) + "}";
         }
-        std::vector<std::string> asNotes;
-        for (const std::string& sName : TakeKeptSaves()) {
-            asNotes.push_back(SaveKeptText(sName));
-        }
         const std::string sFiles = std::to_string(CountCharacters(tGame.sSaveDir));
         return {200, "{\"characters\":[" + sList + "],\"files\":" + sFiles +
-                         (HasStash(tGame.sSaveDir) ? ",\"stash\":true" : "") + Field("problem", UnfinishedText(tSaves)) +
-                         (asNotes.empty() ? "" : ",\"notes\":" + JsonList(asNotes)) + "}"};
+                         (HasStash(tGame.sSaveDir) ? ",\"stash\":true" : "") + Field("problem", UnfinishedText(tSaves)) + "}"};
     }
 
     // ,"key":"text", or nothing for an empty text.

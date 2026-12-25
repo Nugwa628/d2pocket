@@ -184,8 +184,11 @@ private:
     bool m_bTooNew = false;
     int m_nError = 0;
 };
-// Whose saves an OpenSaves of this process had to set aside, once each: message 1 is due (SaveKeptText). "" where it is not known.
-std::vector<std::string> TakeKeptSaves();
+// Whose saves an OpenSaves had to set aside, once each: message 1 is due (SaveKeptText). "" where it is not known. They are in a
+// small file beside Save, also when the program ends right after it, until the player has seen it and somebody says so.
+std::vector<std::string> KeptSaves(const std::string& sSaveDir);
+// False when it could not be written: then it is told again.
+bool ForgetKeptSaves(const std::string& sSaveDir);
 
 extern const char* const kStashFiles[2];  // by StashFile::Kind
 bool HasStash(const std::string& sSaveDir);
