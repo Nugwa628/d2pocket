@@ -10,6 +10,7 @@
 #include <sanitizer/common_interface_defs.h>
 #endif
 
+#include <algorithm>
 #include <memory>
 #include <new>
 #include <random>
@@ -43,7 +44,12 @@
 #include "Source/D2Game/Game/Event.h"
 #include "Source/D2Game/Player/PlayerMsg.h"
 #include "Source/D2Game/Player/PlayerTrade.h"
+#include "Source/D2Game/Items/Items/Drop.h"
+#include "Source/D2Game/Player/Player.h"
+#include "Source/D2Game/Player/PlayerSave.h"
+#include "Source/D2Game/Quests/QUESTS.h"
 #include "Source/D2Game/Unit/Item.h"
+#include "Source/D2Game/Unit/SUnit.h"
 #include "Source/D2Net/Src/Server.h"
 #include "Source/Fog/Fog.h"
 #include "Source/Fog/Memory.h"
@@ -78,6 +84,32 @@ extern "C" void __wrap__ZN8D2Common8DATATBLS7TokTbls17GetGridDimensionsEiiP23D2G
 // In a Wi-Fi game both have a seat.
 static bool g_bWifi;
 extern "C" int __wrap__ZN6D2Game4GAME7Clients6SeatOfEi(int32_t) { return g_bWifi ? 0 : -1; }
+
+// The last amount of gold shown to somebody in a trade.
+static int g_nGoldShown = -1;
+extern "C" void __real__ZN6D2Game4GAME4SCmd13SendTradeGoldEP12D2ClientStrcjh(D2ClientStrc*, uint32_t, uint8_t);
+extern "C" void __wrap__ZN6D2Game4GAME4SCmd13SendTradeGoldEP12D2ClientStrcjh(D2ClientStrc* pClient, uint32_t nGold, uint8_t nWhose) {
+    g_nGoldShown = (int)nGold;
+    __real__ZN6D2Game4GAME4SCmd13SendTradeGoldEP12D2ClientStrcjh(pClient, nGold, nWhose);
+}
+
+// A player's new mode without the picture that belongs to it.
+extern "C" void __wrap__ZN6D2Game4UNIT5SUnit27FreeCombatAndChangeAnimModeEP9SGAMEDATAP10D2UnitStrcj(::SGAMEDATA*, D2UnitStrc* pUnit, DWORD dwMode) {
+    pUnit->eAnimMode.ePlayerMode = dwMode;
+}
+
+extern "C" void __wrap__ZN8D2Common5Units15UpdateAnimSpeedEP10D2UnitStrcPci(D2UnitStrc*, char*, int) {}
+
+// No copy of an item can be made, from the given one on.
+static int g_nCopies = -1;
+extern "C" D2UnitStrc* __real__ZN6D2Game5ITEMS5Items4Drop27DuplicateFromSerializedDataEP9SGAMEDATAP10D2UnitStrcS6_i(::SGAMEDATA*, D2UnitStrc*, D2UnitStrc*, BOOL);
+extern "C" D2UnitStrc* __wrap__ZN6D2Game5ITEMS5Items4Drop27DuplicateFromSerializedDataEP9SGAMEDATAP10D2UnitStrcS6_i(::SGAMEDATA* pGame, D2UnitStrc* pItem, D2UnitStrc* pTo, BOOL bSockets) {
+    if (g_nCopies >= 0 && g_nCopies-- == 0) {
+        g_nCopies = 0;
+        return nullptr;
+    }
+    return __real__ZN6D2Game5ITEMS5Items4Drop27DuplicateFromSerializedDataEP9SGAMEDATAP10D2UnitStrcS6_i(pGame, pItem, pTo, bSockets);
+}
 
 namespace {
 
@@ -140,6 +172,7 @@ void MakeTables() {
     }
     t.nTxtStatesSize = 200;
     t.pTxtStates = Zeroed<D2StatesTxt>(200);
+    t.pSkillsPerClassCounter = (decltype(t.pSkillsPerClassCounter))Zeroed<uint32_t>(7);
     t.nTxtLevelsSize = 2;
     t.pTxtLevelDefs = Zeroed<D2LevelDefsTxt>(2);
     t.nTxtPetTypeSize = PETTYPE_hireable + 1;
@@ -244,21 +277,28 @@ D2UnitStrc* MakePlayer(int nGuid, D2ClientStrc* pClient) {
 void MakeGame() {
     g_pGame = Zeroed<::SGAMEDATA>();
     g_pGame->bExpansion = 1;
+    g_pGame->wItemFormat = 101;
     g_pGame->pArenaCtrl = Zeroed<D2ArenaControlStrc>();
     D2Game::GAME::Event::AllocTimerQueue(g_pGame);
     g_pRoom = Zeroed<D2RoomStrc>();
     g_pRoom->pDrlgAct = Zeroed<D2DrlgActStrc>();
     g_pRoom->pRoomEx = Zeroed<D2RoomExStrc>();
     g_pRoom->pRoomEx->pLevel = Zeroed<D2DrlgLevelStrc>();
+    g_pRoom->pRoomEx->pLevel->eD2LevelId = LEVEL_RogueEncampment;
     g_pRoom->ppRoomList = Zeroed<D2RoomStrc*>();
     g_pRoom->ppRoomList[0] = g_pRoom;
     g_pRoom->nRoomListCount = 1;
     g_pClient = Zeroed<D2ClientStrc>();
     g_pPlayer = MakePlayer(7, g_pClient);
-    g_pOther = MakePlayer(8, Zeroed<D2ClientStrc>());
-    g_pClient->pPlayer = g_pPlayer;
-    g_pClient->pGame = g_pGame;
-    g_pClient->fClientFlags = 1;
+    auto* pOtherClient = Zeroed<D2ClientStrc>();
+    g_pOther = MakePlayer(8, pOtherClient);
+    for (D2ClientStrc* p : {g_pClient, pOtherClient}) {
+        p->pPlayer = p == g_pClient ? g_pPlayer : g_pOther;
+        p->pGame = g_pGame;
+        p->fClientFlags = 1;
+    }
+    g_pGame->pClient = g_pClient;
+    g_pClient->pNext = pOtherClient;
 }
 
 D2UnitStrc* MakeMonster(int nClass, int nGuid) {
@@ -495,6 +535,14 @@ void Talker() {
     Nothing(Msg(0x33, {pNpc->nUnitGUID, pMine->nUnitGUID, 0, 0}), "selling to someone without a shop");
 }
 
+void Link() {
+    for (D2UnitStrc* p : {g_pPlayer, g_pOther}) {
+        p->uSideData.pServerSide.bInteracting = 1;
+        p->uSideData.pServerSide.dwInteractGUID = 15 - p->nUnitGUID;
+        p->uSideData.pServerSide.dwInteractType = UNIT_PLAYER;
+    }
+}
+
 void Trade() {
     PotionsStack();
     D2UnitStrc* pMine = PutInBag(MakeItem(kPotion), 0, 0);
@@ -513,6 +561,7 @@ void Trade() {
     }
     Nothing(Msg(0x19, {pShown->nUnitGUID}), "taking what the other one shows");
 
+    Link();
     g_pPlayer->pUnitData.pUnitDataPlayer->pTradeCopyInventory = Zeroed<D2TradeRecordStrc>();
     D2UnitStrc* pHeld = Hold(MakeItem(kGem));
     Nothing(Msg(0x17, {pHeld->nUnitGUID}), "dropping an item during a trade");
@@ -561,11 +610,8 @@ int Gold(D2UnitStrc* p) { return StatsEx::StatsGetCurrentStat(p, UNITSTAT_gold, 
 bool Trading() { return g_pPlayer->pUnitData.pUnitDataPlayer->pTradeCopyInventory && g_pOther->pUnitData.pUnitDataPlayer->pTradeCopyInventory; }
 
 void OpenTrade() {
+    Link();
     for (D2UnitStrc* p : {g_pPlayer, g_pOther}) {
-        D2UnitStrc* pTo = p == g_pPlayer ? g_pOther : g_pPlayer;
-        p->uSideData.pServerSide.bInteracting = 1;
-        p->uSideData.pServerSide.dwInteractGUID = pTo->nUnitGUID;
-        p->uSideData.pServerSide.dwInteractType = UNIT_PLAYER;
         p->eUnitFlagsEx &= ~0xc00000;
     }
     g_pPlayer->pUnitData.pUnitDataPlayer->dwTradeState = TRADESTATE_INIT_SIDE_B;
@@ -692,6 +738,251 @@ void LessGold() {
 }
 #endif
 
+uint32_t TradeState(D2UnitStrc* p) { return p->pUnitData.pUnitDataPlayer->dwTradeState; }
+
+// An NPC who gives a potion once, when his words end.
+int g_nRewards;
+void __fastcall Reward(D2QuestDataStrc* pQuest, D2QuestArgStrc* pArgs) {
+    if (!pQuest->nStateFlag && D2Game::Quests::QUESTS::ItemRewardItemInInventory(pArgs->pGame, pArgs->pPlayer, 0x20746f70, 0, QUALITY_NORMAL, 1)) {
+        pQuest->nStateFlag = 1;
+        ++g_nRewards;
+    }
+}
+
+D2QuestDataStrc* MakeQuest() {
+    auto* pQuest = Zeroed<D2QuestDataStrc>();
+    pQuest->pGame = g_pGame;
+    pQuest->sStateFunctions.fpQuestStateHandler[11] = Reward;
+    g_pGame->pQuestControl = Zeroed<D2QuestControlStrc>();
+    g_pGame->pQuestControl->pQuestData = pQuest;
+    return pQuest;
+}
+
+// What a cancelled trade would take back again doesn't happen during one.
+void NotInTrade() {
+    PotionsStack();
+    D2UnitStrc* pBook = PutInBag(MakeItem(kBook), 0, 0);
+    ItemTbls::ItemsGetSize()->pItems[kBook].bStackable = 1;
+    ItemTbls::ItemsGetSize()->pItems[kBook].dwMaxStack = 20;
+    Items::SetMagicSuffix(pBook, 0, 0);
+    D2UnitStrc* pScroll = PutOnGround(MakeItem(kScroll));
+    Items::SetMagicSuffix(pScroll, 0, 0);
+    const uint32_t nScroll = pScroll->nUnitGUID;
+    D2QuestDataStrc* pQuest = MakeQuest();
+    OpenTrade();
+    Check(Trading(), "the trade doesn't open");
+    Send(Msg(0x29, {nScroll, Find(g_pPlayer, kBook)->nUnitGUID}));
+    Check(D2Game::UNIT::SUnit::FindUnitFromTable(g_pGame, UNIT_ITEM, nScroll) == pScroll, "a scroll from the ground went into the book during a trade");
+    Send(Msg(0x31, {9, 1}));
+    Check(!g_nRewards && !pQuest->nStateFlag, "a reward was given during a trade");
+    Send(Button(2));
+    Frames();
+    Check(Kinds(g_pPlayer) == std::multiset<int>{kBook}, "after the trade: " + std::to_string(Kinds(g_pPlayer).size()) + " items");
+    Send(Msg(0x31, {9, 1}));
+    Check(g_nRewards == 1 && Kinds(g_pPlayer) == std::multiset<int>{kBook, kPotion}, "no reward after the trade");
+}
+
+// Something made while the pointer holds an item: both are kept.
+void MadeWhileHolding() {
+    D2QuestDataStrc* pQuest = MakeQuest();
+    D2UnitStrc* pHeld = Hold(MakeItem(kSword));
+    Nothing(Msg(0x31, {9, 1}), "a reward while holding an item");
+    Check(!pQuest->nStateFlag, "the quest is done without a reward");
+    memcpy(&ItemTbls::ItemsGetSize()->pItems[kOrgan].dwTMogType, "gem ", 4);
+    D2UnitStrc* pOrgan = PutInBag(MakeItem(kOrgan), 5, 0);
+    Nothing(Msg(0x4c, {pOrgan->nUnitGUID}), "transforming an item while holding another");
+    D2Game::Quests::QUESTS::ItemRewardItemInInventory(g_pGame, g_pPlayer, 0x20746f70, 0, QUALITY_NORMAL, 1);
+    Check(Inventory::INVENTORYGetHandItem(g_pPlayer->pInventory) == pHeld && Kinds(g_pPlayer) == std::multiset<int>{kSword, kOrgan, kPotion}, "an item made by the server takes the pointer's place");
+    Inventory::SetCursorItem(g_pPlayer->pInventory, nullptr);
+    Send(Msg(0x31, {9, 1}));
+    Check(g_nRewards == 1 && pQuest->nStateFlag == 1, "no reward with an empty pointer");
+}
+
+// An action begun before the trade doesn't happen in it, and nobody trades from outside the town.
+void OnlyInTown() {
+    FillBags();
+    for (D2UnitStrc* p : {g_pPlayer, g_pOther}) {
+        p->pUnitData.pUnitDataPlayer->bHasPendingInteract = 1;
+    }
+    g_pOther->eAnimMode.ePlayerMode = eD2PlayerAnimMode_ns::Cast;
+    OpenTrade();
+    Check(Trading(), "the trade doesn't open");
+    for (D2UnitStrc* p : {g_pPlayer, g_pOther}) {
+        Check(!p->pUnitData.pUnitDataPlayer->bHasPendingInteract, "an action from before the trade is still to come");
+    }
+    Check(g_pOther->eAnimMode.ePlayerMode == eD2PlayerAnimMode_ns::TownNeutral, "a skill from before the trade goes on");
+    Offer(g_pPlayer, kGem);
+    auto* pWild = (D2RoomStrc*)memcpy(Zeroed<D2RoomStrc>(), g_pRoom, sizeof(D2RoomStrc));
+    pWild->pRoomEx = Zeroed<D2RoomExStrc>();
+    pWild->pRoomEx->pLevel = Zeroed<D2DrlgLevelStrc>();
+    pWild->pRoomEx->pLevel->eD2LevelId = LEVEL_BloodMoor;
+    for (D2UnitStrc* pGone : {g_pPlayer, g_pOther}) {
+        if (!Trading()) {
+            OpenTrade();
+        }
+        Check(Trading(), "no second trade");
+        pGone->pPath.pDynamicPath->pRoom = pWild;
+        Send(Button(8, 5));
+        Frames();
+        Check(!Trading() && !TradeState(g_pPlayer) && !TradeState(g_pOther), "the trade goes on outside the town");
+        Check(Kinds(g_pPlayer) == std::multiset<int>{kGem, kSword} && Kinds(g_pOther) == std::multiset<int>{kPotion, kArmor}, "the items aren't back");
+        OpenTrade();
+        Check(!Trading(), "a trade opens outside the town");
+        Frames();
+        pGone->pPath.pDynamicPath->pRoom = g_pRoom;
+    }
+}
+
+// Who accepted sees no gold after the offer changed, so none may move.
+void GoldAfterItem() {
+    FillBags();
+    OpenTrade();
+    Send(Button(8, 700));
+    Send(Button(8, 300), g_pOther);
+    D2UnitStrc* pGem = Find(g_pPlayer, kGem);
+    Send(Msg(0x19, {pGem->nUnitGUID}));
+    Frames();
+    Send(Button(4), g_pOther);
+    Check(TradeState(g_pOther) == TRADESTATE_PLAYER_ACCEPTED, "not accepted");
+    g_nGoldShown = -1;
+    Send(Msg(0x18, {pGem->nUnitGUID, 0, 0, INVPAGE_TRADEGRID2}));
+    Frames();
+    const bool bShownNone = g_nGoldShown == 0;
+    for (D2UnitStrc* p : {g_pPlayer, g_pOther}) {
+        const auto* pCopy = p->pUnitData.pUnitDataPlayer->pTradeCopyInventory;
+        Check(pCopy && (!bShownNone || !pCopy->nGoldOffered), "both see 0 gold, the server moves " + std::to_string(pCopy ? pCopy->nGoldOffered : -1));
+    }
+    printf("      after an item is added to an accepted offer the gold is %s\n", bShownNone ? "shown as 0" : "left as it was");
+}
+
+// The link between the two is gone on one side: both get their things back and can trade again.
+void LinkGone() {
+    FillBags();
+    auto Unlink = [](D2UnitStrc* p) {
+        p->uSideData.pServerSide.bInteracting = 0;
+        p->uSideData.pServerSide.dwInteractGUID = (uint32_t)-1;
+        p->uSideData.pServerSide.dwInteractType = UNIT_COUNT;
+    };
+    auto Over = [](const std::string& sWhat) {
+        for (D2UnitStrc* p : {g_pPlayer, g_pOther}) {
+            const auto* pData = p->pUnitData.pUnitDataPlayer;
+            Check(!pData->pTradeCopyInventory && !pData->dwTradeState && !p->uSideData.pServerSide.bInteracting, sWhat + ": player " + std::to_string(p->nUnitGUID) + " is still in the trade");
+        }
+        Check(Kinds(g_pPlayer) == std::multiset<int>{kGem, kSword} && Kinds(g_pOther) == std::multiset<int>{kPotion, kArmor}, sWhat + ": the items aren't back");
+    };
+    for (D2UnitStrc* pAlone : {g_pPlayer, g_pOther}) {
+        for (D2UnitStrc* pSender : {g_pPlayer, g_pOther}) {
+            const std::string sWho = std::to_string(pAlone->nUnitGUID) + " unlinked, " + std::to_string(pSender->nUnitGUID) + " sends";
+            OpenTrade();
+            Check(Trading(), sWho + ": the trade doesn't open");
+            Offer(g_pPlayer, kGem);
+            Offer(g_pOther, kArmor);
+            Unlink(pAlone);
+            Send(Button(4), pSender);
+            Frames();
+            Over(sWho);
+
+            OpenTrade();
+            Unlink(pAlone);
+            Send(Msg(0x19, {Find(pSender, pSender == g_pPlayer ? kSword : kPotion)->nUnitGUID}), pSender);
+            Frames();
+            Check(!Trading(), sWho + " an item: still in the trade");
+            for (D2UnitStrc* p : {g_pPlayer, g_pOther}) {
+                if (D2UnitStrc* pHeld = Inventory::INVENTORYGetHandItem(p->pInventory)) {
+                    Send(Msg(0x18, {pHeld->nUnitGUID, 7, 0, INVPAGE_INVENTORY}), p);
+                }
+            }
+            Frames();
+            Over(sWho + " an item");
+
+            Link();  // only asked for
+            g_pPlayer->pUnitData.pUnitDataPlayer->dwTradeState = TRADESTATE_INIT_SIDE_B;
+            g_pOther->pUnitData.pUnitDataPlayer->dwTradeState = TRADESTATE_INIT_SIDE_A;
+            Unlink(pAlone);
+            Send(Button(3), pSender);
+            Frames();
+            Over(sWho + ", asked");
+        }
+    }
+    OpenTrade();
+    g_pGame->pUnitList[UNIT_PLAYER][8] = nullptr;  // the other one has left
+    Send(Msg(0x19, {Find(g_pPlayer, kSword)->nUnitGUID}));
+    Check(!g_pPlayer->pUnitData.pUnitDataPlayer->pTradeCopyInventory, "in a trade with nobody");
+}
+
+// How many items a save made now would have.
+int Saved(D2UnitStrc* p) {
+    static uint16_t s_aSave[0x4000];
+    memset(s_aSave, 0, sizeof(s_aSave));
+    const int nSize = D2Game::PLAYER::PlayerSave::GetCopyInventory(g_pGame, p, s_aSave, sizeof(s_aSave), 1, 0, 0);
+    return nSize < 4 ? -1 : s_aSave[1];
+}
+
+// In the frame of a cancelled trade the old items are still there beside the restored ones: each is used once.
+void SameFrame() {
+    D2UnitStrc* pNpc = MakeNpc(kNpc);
+    auto OnGround = [] {
+        int n = 0;
+        for (D2UnitStrc* pFirst : g_pGame->pUnitList[3]) {
+            for (D2UnitStrc* p = pFirst; p; p = p->pListNext) {
+                n += p->eAnimMode.eItemMode == eD2ItemAnimMode_ns::Ground || p->eAnimMode.eItemMode == eD2ItemAnimMode_ns::Dropped;
+            }
+        }
+        return n;
+    };
+    int nPrice = 0;
+    for (int nTry = 0; nTry < 14; nTry++) {
+        const uint8_t nCmd = std::initializer_list<uint8_t>{0x33, 0x17, 0x20, 0x4c, 0x28, 0x18, 0x1f}.begin()[nTry / 2];
+        g_pPlayer->uSideData.pServerSide.bInteracting = 0;
+        for (uint32_t nGuid : Carried(g_pPlayer)) {
+            D2Game::ITEMS::Items::Drop::DeleteItemAndFreeUnit(g_pGame, D2Game::UNIT::SUnit::FindUnitFromTable(g_pGame, UNIT_ITEM, nGuid));
+        }
+        PutInBag(MakeItem(kGem), 0, 0);
+        PutInBag(MakeItem(kGem), 1, 0);
+        StatsEx::SetUnitStat(g_pPlayer, UNITSTAT_level, 10, 0);
+        StatsEx::SetUnitStat(g_pPlayer, UNITSTAT_gold, 5000, 0);
+        if (!nTry) {  // what one brings
+            Talk(pNpc);
+            Send(Msg(0x33, {pNpc->nUnitGUID, Find(g_pPlayer, kGem)->nUnitGUID, 0, 0}));
+            Frames();
+            nPrice = Gold(g_pPlayer) - 5000;
+            Check(nPrice > 0 && Kinds(g_pPlayer).size() == 1, "nothing sold");
+            g_pPlayer->uSideData.pServerSide.bInteracting = 0;
+            PutInBag(MakeItem(kGem), 2, 0);
+            StatsEx::SetUnitStat(g_pPlayer, UNITSTAT_gold, 5000, 0);
+        }
+        const int nGround = OnGround(), nSaved = Saved(g_pPlayer);
+        OpenTrade();
+        Offer(g_pPlayer, kGem);
+        auto aOld = Carried(g_pPlayer);
+        Send(Button(2));
+        const int nNow = Saved(g_pPlayer);
+        Check(nNow == nSaved, "a save in the frame of the cancel has " + std::to_string(nNow) + " items, not " + std::to_string(nSaved));
+        Talk(pNpc);
+        std::vector<uint32_t> aAny(aOld.begin(), aOld.end());
+        for (uint32_t nGuid : Carried(g_pPlayer)) {
+            aAny.push_back(nGuid);
+        }
+        if (nTry % 2) {
+            std::reverse(aAny.begin(), aAny.end());
+        }
+        for (uint32_t nGuid : aAny) {
+            Send(Msg(0x19, {nGuid}));
+            switch (nCmd) {
+                case 0x33: Send(Msg(0x33, {pNpc->nUnitGUID, nGuid, 0, 0})); break;
+                case 0x20: Send(Msg(0x20, {nGuid, 100, 100})); break;
+                case 0x18: Send(Msg(0x18, {nGuid, 8, 0, INVPAGE_INVENTORY})); break;
+                case 0x1f: Send(Msg(0x1f, {nGuid, aAny[0], 0, 0})); break;
+                case 0x28: Send(Msg(0x28, {nGuid, aAny[0]})); break;
+                default: Send(Msg(nCmd, {nGuid}));
+            }
+        }
+        Frames();
+        const int nHas = (int)Kinds(g_pPlayer).size(), nSold = (Gold(g_pPlayer) - 5000) / nPrice, nDropped = OnGround() - nGround;
+        Check(nHas + nSold + nDropped == 2, "message " + std::to_string(nCmd) + " in the frame of a cancel: 2 items became " + std::to_string(nHas) + " carried, " + std::to_string(nSold) + " sold, " + std::to_string(nDropped) + " dropped");
+    }
+}
+
 // Both send anything at any time: together they keep what they had.
 void TradeStorm(bool bWifi) {
     g_bWifi = bWifi;
@@ -746,11 +1037,19 @@ void TradeStorm(bool bWifi) {
 }
 
 // The mercenary wears a piece of armour no copy can be made of; the player holds another one.
-void Hireling() {
+D2UnitStrc* Hire() {
     D2UnitStrc* pHired = MakeMonster(kHired, 12);
     auto* pPet = Zeroed<D2PetStrc>();
     pPet->nPetGUID = 12;
     g_pPlayer->pUnitData.pUnitDataPlayer->pPets->pPetList[PETTYPE_hireable].pPets = pPet;
+    for (int nStat : {UNITSTAT_strength, UNITSTAT_dexterity, UNITSTAT_level}) {
+        StatsEx::SetUnitStat(pHired, nStat, 50, 0);
+    }
+    return pHired;
+}
+
+void Hireling() {
+    D2UnitStrc* pHired = Hire();
     auto TooLarge = [] {
         D2UnitStrc* p = MakeItem(kArmor);
         auto* pList = (D2StatListExStrc*)StatsEx::AllocStatList(nullptr, 0x40, 0, UNIT_ITEM, (int)p->nUnitGUID);
@@ -771,6 +1070,35 @@ void Hireling() {
     Hold(TooLarge());
     Nothing(Short(0x61, 0), "putting on what can't be copied");
     Check(Carried(pHired) == aBefore, "the mercenary's armour is gone");
+}
+
+// The memory for a copy is missing in the middle of the change.
+void HirelingNoCopy() {
+    D2UnitStrc* pHired = Hire();
+    D2UnitStrc* pWorn = MakeItem(kArmor);
+    pWorn->eAnimMode.eItemMode = eD2ItemAnimMode_ns::Equipment;
+    Items::SetBodyLoc(pWorn, BODYLOC_TORSO);
+    Inventory::GetItemAtBodyLoc(pHired->pInventory, pWorn, BODYLOC_TORSO);
+    Inventory::PutItemInInventory(pHired->pInventory, pWorn, 3);
+    auto Fails = [&](uint16_t nBodyLoc, int nCopies) {
+        const std::string sWhat = "place " + std::to_string(nBodyLoc) + ", copy " + std::to_string(nCopies) + " fails";
+        const auto aBefore = Carried(pHired);
+        g_nCopies = nCopies;
+        Nothing(Short(0x61, nBodyLoc), sWhat);
+        Check(!g_nCopies, sWhat + ": never made");
+        g_nCopies = -1;
+        D2Game::UNIT::ProcessInventoryUpdates(g_pGame, pHired);
+        Check(Carried(pHired) == aBefore && Inventory::GetItemByGridOffset(pHired->pInventory, BODYLOC_TORSO) == pWorn, sWhat + ": the mercenary's armour is gone");
+    };
+    for (int nCopies : {0, 1}) {
+        Fails(BODYLOC_TORSO, nCopies);
+    }
+    Hold(MakeItem(kArmor));
+    for (int nCopies : {0, 1, 2, 3}) {
+        Fails(0, nCopies);
+    }
+    Send(Short(0x61, 0));
+    Check(Kinds(g_pPlayer) == std::multiset<int>{kArmor} && Carried(pHired).size() == 1 && Inventory::GetItemByGridOffset(pHired->pInventory, BODYLOC_TORSO) != pWorn, "the honest change fails");
 }
 
 // Item messages with everything mixed up: whatever was there is still there, once.
@@ -905,12 +1233,19 @@ int main(int argc, char** argv) {
     Case("an NPC without a shop buys nothing", Talker);
     Case("a trade keeps its items to itself", Trade);
     Case("a trade changes both sides in one message", Swap);
+    Case("a trade takes no scroll and no reward with it", NotInTrade);
+    Case("an item made while the pointer holds one leaves it there", MadeWhileHolding);
+    Case("a trade is only in town, and nothing begun before goes on in it", OnlyInTown);
+    Case("gold shown as none is none", GoldAfterItem);
+    Case("a trade whose link is gone ends for both", LinkGone);
+    Case("nothing is doubled in the frame of a cancel", SameFrame);
 #if D2_WIFI_PLAY
     Case("less gold locks the other one's Accept in a Wi-Fi game", LessGold);
     Case("40000 mixed up trade messages in a Wi-Fi game", [] { TradeStorm(true); });
 #endif
     Case("40000 mixed up trade messages lose and double nothing", [] { TradeStorm(false); });
     Case("a mercenary's items without a copy stay where they are", Hireling);
+    Case("a mercenary's change that fails halfway is taken back", HirelingNoCopy);
     Case("60000 mixed up item messages lose and double nothing", Mixed);
     printf("%d failure(s)\n", g_nFailures);
     fflush(stdout);

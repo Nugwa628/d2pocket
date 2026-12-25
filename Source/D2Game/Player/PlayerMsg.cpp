@@ -3682,6 +3682,13 @@ eD2ServerIncomingStatus __fastcall ReceiveNpcGossip(::SGAMEDATA * pGame, D2UnitS
       return SERVERSTATUS_BAD_PARAMS;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // His words may end with a reward, and our client drops what the pointer holds when an item is put into the bag.
+    if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pUnit->pInventory)) {
+      return SERVERSTATUS_OK;
+    }
+
+#endif
     Quests::QUESTS::OnNpcGossip(pGame, pUnit, pPacket->dwNpcGUID, pPacket->nGossipId);
     return SERVERSTATUS_OK;
 }
@@ -4370,6 +4377,10 @@ eD2ServerIncomingStatus __fastcall ReceiveTransmogrifyItem2(::SGAMEDATA * pGame,
     if (pItem && !D2Common::INVENTORY::Inventory::CheckDoItemBelongToInventory(pUnit->pInventory, pItem)) {
       return SERVERSTATUS_BAD_TARGET;
     }
+    // What it becomes is put into the bag over the pointer.
+    if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pUnit->pInventory)) {
+      return SERVERSTATUS_OK;
+    }
 
 #endif
     SKILLS::SkillsServer::Transmorgify(pGame, pUnit, pItem);
@@ -4819,20 +4830,15 @@ static BOOL __stdcall sMercSwapEquippedItem(D2UnitStrc * pUnit, D2UnitStrc * pUn
 
     D2UnitStrc* pNewItem = ITEMS::Items::Drop::DuplicateFromSerializedData(pGame, pUnit1, pUnit2, 1);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-    if (!pNewItem) {
-      return 0;
-    }
-#endif
-    D2Common::Units::ChangeAnimMode(pNewItem, 4);
-    const int nItemGUID = UnitGetId(pUnit1);
-    GAME::Event::RemoveUnitTimersByType(pGame, pUnit2, UNITEVENTCALLBACK_PERIODICSTATS, nItemGUID);
-    GAME::Event::RemoveUnitTimersByType(pGame, pUnit, UNITEVENTCALLBACK_PERIODICSTATS, nItemGUID);
-    BOOL bBadParams;
-#if !defined(_WIN32) && D2_BACKEND_POSIX
-    ITEMS::ItemMode::EquipItemToBodyLoc(pGame, pUnit2, UnitGetId(pNewItem), (eD2BodyLoc)nBodyLoc, 1, &bBadParams);
-    if (D2Common::INVENTORY::Inventory::GetItemByGridOffset(pMercInventory, nBodyLoc) != pNewItem) {
-      ITEMS::Items::Drop::DeleteItemAndFreeUnit(pGame, pNewItem);
+    D2UnitStrc* pCursorItem = pNewItem && pOldItem ? ITEMS::Items::Drop::DuplicateFromSerializedData(pGame, pOldItem, pUnit, 1) : nullptr;
+    auto PutBack = [&] {
+      for (D2UnitStrc* pCopy : {pNewItem, pCursorItem}) {
+        if (pCopy) {
+          ITEMS::Items::Drop::DeleteItemAndFreeUnit(pGame, pCopy);
+        }
+      }
       if (pOldItem) {
+        D2Common::ITEMS::Items::EditItemDataD2ItemCmd(pOldItem, ITEMCMD_BODYLOC_TAKE_ITEM, 0);
         D2Common::ITEMS::Items::EditItemDataItemFlag(pOldItem, ITEMFLAG_REMOVED, 0);
         D2Common::INVENTORY::Inventory::GetItemAtBodyLoc(pMercInventory, pOldItem, nBodyLoc);
         D2Common::INVENTORY::Inventory::PutItemInInventory(pMercInventory, pOldItem, 3);
@@ -4843,6 +4849,20 @@ static BOOL __stdcall sMercSwapEquippedItem(D2UnitStrc * pUnit, D2UnitStrc * pUn
         ITEMS::ItemMode::OnInventoryRefreshed(pGame, pUnit2, 0);
       }
       return 0;
+    };
+    if (!pNewItem || pOldItem && !pCursorItem) {
+      return PutBack();
+    }
+#endif
+    D2Common::Units::ChangeAnimMode(pNewItem, 4);
+    const int nItemGUID = UnitGetId(pUnit1);
+    GAME::Event::RemoveUnitTimersByType(pGame, pUnit2, UNITEVENTCALLBACK_PERIODICSTATS, nItemGUID);
+    GAME::Event::RemoveUnitTimersByType(pGame, pUnit, UNITEVENTCALLBACK_PERIODICSTATS, nItemGUID);
+    BOOL bBadParams;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    ITEMS::ItemMode::EquipItemToBodyLoc(pGame, pUnit2, UnitGetId(pNewItem), (eD2BodyLoc)nBodyLoc, 1, &bBadParams);
+    if (D2Common::INVENTORY::Inventory::GetItemByGridOffset(pMercInventory, nBodyLoc) != pNewItem) {
+      return PutBack();
     }
 #else
     ITEMS::ItemMode::EquipItemToBodyLoc(pGame, pUnit2, !pNewItem ? -1 : UnitGetId(pNewItem), (eD2BodyLoc)nBodyLoc, 1, &bBadParams);
@@ -4850,7 +4870,9 @@ static BOOL __stdcall sMercSwapEquippedItem(D2UnitStrc * pUnit, D2UnitStrc * pUn
     ITEMS::ItemMode::RemoveItemIfOnCursor(pGame, pUnit, pUnit1);
     D2Common::INVENTORY::Inventory::SetCursorItem(pPlayerInv, nullptr);
     if (pOldItem) {
+#if defined(_WIN32) || !D2_BACKEND_POSIX
       D2UnitStrc* pCursorItem = ITEMS::Items::Drop::DuplicateFromSerializedData(pGame, pOldItem, pUnit, 1);
+#endif
       D2Common::INVENTORY::Inventory::SetCursorItem(pPlayerInv, pCursorItem);
       ITEMS::ItemMode::PutItemOnCursor(pGame, pUnit, pCursorItem);
     }
@@ -4896,6 +4918,19 @@ static eD2ServerIncomingStatus __stdcall sEquipOrUnequipMercItem(D2UnitStrc * pU
     D2Common::INVENTORY::Inventory::UpsertToUpdateList(pUnit2->pInventory, pEquippedItem);
     D2Common::Units::RefreshInventory(pUnit2, 1);
     D2InventoryStrc* pClonedItemResult = (D2InventoryStrc*)ITEMS::Items::Drop::DuplicateFromSerializedData(pGame, pEquippedItem, pUnit, 1);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pClonedItemResult) {
+      D2Common::ITEMS::Items::EditItemDataD2ItemCmd(pEquippedItem, ITEMCMD_BODYLOC_TAKE_ITEM, 0);
+      D2Common::INVENTORY::Inventory::GetItemAtBodyLoc(pUnit2->pInventory, pEquippedItem, eBodyLoc);
+      D2Common::INVENTORY::Inventory::PutItemInInventory(pUnit2->pInventory, pEquippedItem, 3);
+      D2Common::ITEMS::Items::SetBodyLoc(pEquippedItem, (eD2BodyLoc)eBodyLoc);
+      D2Common::Units::ChangeAnimMode(pEquippedItem, 1);
+      D2Common::ITEMS::Items::SetItemDataPage(pEquippedItem, INVPAGE_None);
+      ITEMS::ItemMode::AddStatsListForMercSwap(pGame, pEquippedItem, pUnit2, 0);
+      ITEMS::ItemMode::OnInventoryRefreshed(pGame, pUnit2, 0);
+      return SERVERSTATUS_BAD_DATA;
+    }
+#endif
     D2Common::INVENTORY::Inventory::SetCursorItem(pPlayerInv, (D2UnitStrc*)pClonedItemResult);
     ITEMS::ItemMode::PutItemOnCursor(pGame, pUnit, (D2UnitStrc*)pClonedItemResult);
     D2Common::ITEMS::Items::EditItemDataItemFlag(pEquippedItem, ITEMFLAG_REMOVED, 1);
@@ -5205,10 +5240,10 @@ const char * FaultOf(const char * pBytes, uint32_t nSize) {
     return sNumberAt(pBytes, nTypeAt) > UNIT_COUNT ? "the kind of unit in a play message" : nullptr;
 }
 
-// Whether a message changes what a trade in progress has saved: items used up, sold, bought, dropped or left behind.
+// Whether a message changes what a trade in progress has saved: items used up, sold, bought, dropped, left behind or given as a reward.
 static bool sBreaksTrade(uint8_t nCmd) {
-    return nCmd >= 0x05 && nCmd <= 0x11 || nCmd >= 0x32 && nCmd <= 0x38 || nCmd == 0x17 || nCmd == 0x20 || nCmd == 0x26 || nCmd == 0x2f
-        || nCmd == 0x44 || nCmd == 0x49 || nCmd == 0x4c || nCmd == 0x50 || nCmd == 0x61 || nCmd == 0x62;
+    return nCmd >= 0x05 && nCmd <= 0x11 || nCmd >= 0x32 && nCmd <= 0x38 || nCmd == 0x17 || nCmd == 0x20 || nCmd == 0x26 || nCmd == 0x29
+        || nCmd == 0x2f || nCmd == 0x31 || nCmd == 0x44 || nCmd == 0x49 || nCmd == 0x4c || nCmd == 0x50 || nCmd == 0x61 || nCmd == 0x62;
 }
 
 // Whether a message names an item twice, or one that lies in a trade window and may only be taken back.
@@ -5271,6 +5306,7 @@ eD2ServerIncomingStatus __fastcall HandleIncomingPacketAfterClientCheck(::SGAMED
       memcpy(aText, pBytes, nSize);
       pBytes = aText;
     }
+    PlayerTrade::EndBrokenTrades(pGame);
     if (sIsInTrade(pUnit) && sBreaksTrade(*pBytes) || sNamesItemWrongly(pGame, pBytes)) {
       return SERVERSTATUS_BAD_PARAMS;
     }

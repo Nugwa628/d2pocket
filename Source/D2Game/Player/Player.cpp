@@ -704,6 +704,9 @@ uint32_t __fastcall CheckItemMovePermission(::SGAMEDATA * pGame, D2UnitStrc * pU
     if (UNIT::SUnit::GetInteractInfo(pUnit, &eInteractUnitType, &nInteractUnitId)) {
       D2UnitStrc* pInteractUnit = UNIT::SUnit::FindUnitFromTable(pGame, eInteractUnitType, nInteractUnitId);
       if (!pInteractUnit) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        PlayerTrade::EndBrokenTrades(pGame);
+#endif
         UNIT::SUnit::ClearInteractInfo(pUnit);
         return 0;
       }

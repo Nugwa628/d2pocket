@@ -3625,7 +3625,12 @@ static D2_FORCEINLINE int ITEMMODE_ItemToInventoryInline(char* szSourceFile, int
     if (D2Common::ITEMS::Items::IsActiveCharm(pItem, pUnit)) {
       sITEMSAddStatsList(pGame, pItem, pUnit, 0);
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    D2UnitStrc* pHeld = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory);
+    if (bClearCursor && (!pHeld || pHeld == pItem)) {
+#else
     if (bClearCursor) {
+#endif
       D2Common::INVENTORY::Inventory::SetCursorItem(pInventory, nullptr);
     }
 
@@ -3728,7 +3733,12 @@ int __fastcall ItemToInventory(char * szSourceFile, int32_t bAutoPlaceGrid2, ::S
     if (D2Common::ITEMS::Items::IsActiveCharm(pItem, pUnit)) {
       sITEMSAddStatsList(pGame, pItem, pUnit, 0);
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    D2UnitStrc* pHeld = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory);
+    if (bClearCursor && (!pHeld || pHeld == pItem)) {
+#else
     if (bClearCursor) {
+#endif
       D2Common::INVENTORY::Inventory::SetCursorItem(pInventory, nullptr);
     }
 

@@ -1676,6 +1676,22 @@ static D2_FORCEINLINE void PLRMODES_ClearPendingInteract(D2UnitStrc * pUnit) {
     }
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+void __fastcall DropBegunAction(::SGAMEDATA * pGame, D2UnitStrc * pUnit) {
+    PLRMODES_ClearPendingInteract(pUnit);
+    switch (UnitGetMode(pUnit)) {
+      case eD2PlayerAnimMode_ns::Neutral:
+      case eD2PlayerAnimMode_ns::Walk:
+      case eD2PlayerAnimMode_ns::Run:
+      case eD2PlayerAnimMode_ns::TownNeutral:
+      case eD2PlayerAnimMode_ns::TownWalk:
+        break;
+      default:
+        PlrModesSetIdleMode(pGame, pUnit, 1, 0, 0);
+    }
+}
+
+#endif
 int32_t __fastcall PlrModesModeCallbackWalkRunBlock(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int32_t nArg1, int32_t nArg2) {
     UNIT::SUnit::GetTarget(pGame, pUnit);
     if (D2Common::DATATBLS::ItemStats::StatsGetState(pUnit, STATE_blaze)) {
@@ -1686,6 +1702,9 @@ int32_t __fastcall PlrModesModeCallbackWalkRunBlock(::SGAMEDATA * pGame, D2UnitS
     }
 
     int32_t nPathResult = UNIT::SUnit::ProcessUnitMovement(pGame, pUnit);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    PlayerTrade::EndBrokenTrades(pGame);
+#endif
     const DWORD dwTickCount = GetTickCount();
     D2UnitDataPlayerStrc* pPlayerData = D2Common::Units::GetPlayerData(pUnit);
     if (dwTickCount > pPlayerData->dwPosHistoryTick + 0x19) {

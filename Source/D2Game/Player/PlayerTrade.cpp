@@ -17,6 +17,7 @@
 #include "Source/D2Game/Items/ItemMode.h"
 #include "Source/D2Game/Items/Items/Drop.h"
 #include "Source/D2Game/Player/Player.h"
+#include "Source/D2Game/Player/PlayerModes.h"
 #include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Quests/A1Q4.h"
 #include "Source/D2Game/Quests/A2Q2.h"
@@ -1769,6 +1770,9 @@ void __fastcall TradeTransferItemToCursor(::SGAMEDATA * pGame, D2UnitStrc * pUni
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    pTradeRecord->nGoldOffered = pTradeCopyOther->nGoldOffered = 0;
+#endif
     GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pUnit, ".\\PLAYER\\PlrTrade.cpp", 0xcff), 0, '\0');
     GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pUnit, ".\\PLAYER\\PlrTrade.cpp", 0xd00), 0, '\x01');
     GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pOtherUnit, ".\\PLAYER\\PlrTrade.cpp", 0xd01), 0, '\0');
@@ -2211,6 +2215,55 @@ static bool sTradesWith(D2UnitStrc * pUnit, D2UnitStrc * pOther) {
     return pUnit != pOther && UNIT::SUnit::GetInteractInfo(pUnit, &eType, &dwGUID) && eType == UNIT_PLAYER && dwGUID == UnitGetId(pOther);
 }
 
+static bool sIsInTown(D2UnitStrc * pUnit) {
+    D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(pUnit);
+    return pRoom && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(pRoom);
+}
+
+// Like PlrTradeCancelTradeAndCleanup, for one side only.
+static void sEndTradeFor(::SGAMEDATA * pGame, D2UnitStrc * pUnit) {
+    D2UnitDataPlayerStrc* pPlayerData = D2Common::Units::GetPlayerData(pUnit);
+    D2Common::Units::RefreshInventory(pUnit, 1);
+    pUnit->eUnitFlagsEx |= 0x800000;
+    eD2UnitType eType;
+    uint32_t dwGUID;
+    if (UNIT::SUnit::GetInteractInfo(pUnit, &eType, &dwGUID) && eType == UNIT_PLAYER) {
+      UNIT::SUnit::ClearInteractInfo(pUnit);
+    }
+
+    RemoveTradeItemMabye(pGame, pUnit, 1);
+    PlrTradeFreeTradeCopyInventory(pGame, pUnit);
+    pPlayerData->dwTradeState = TRADESTATE_CANCEL_BEGIN;
+    pPlayerData->nAcceptTradeTick = GetTickCount();
+    ITEMS::ItemMode::RebuildBookScrollSkillQuantities(pGame, pUnit);
+    GAME::SCmd::SendTradeRequest(UNIT::SUnit::UnitGetClient(pUnit, __FILE__, __LINE__), 0xc);
+    GAME::Event::RemoveUnitTimersByType(pGame, pUnit, UNITEVENTCALLBACK_REFRESHVENDOR, 0);
+    GAME::Event::SetEvent(pGame, pUnit, 0xd, pGame->dwGameFrame + 1, 0, 0);
+}
+
+void __fastcall EndBrokenTrades(::SGAMEDATA * pGame) {
+    D2UnitStrc* aEnded[8];
+    int nEnded = 0;
+    for (D2ClientStrc* pClient = pGame->pClient; pClient && nEnded < 8; pClient = pClient->pNext) {
+      D2UnitStrc* pUnit = GAME::Clients::ClientGetControlUnit(pClient, 0);
+      D2UnitDataPlayerStrc* pPlayerData = pUnit ? D2Common::Units::GetPlayerData(pUnit) : nullptr;
+      if (!pPlayerData || !pPlayerData->pTradeCopyInventory && pPlayerData->dwTradeState != TRADESTATE_INIT_SIDE_A && pPlayerData->dwTradeState != TRADESTATE_INIT_SIDE_B) {
+        continue;
+      }
+
+      eD2UnitType eType;
+      uint32_t dwGUID;
+      D2UnitStrc* pPartner = UNIT::SUnit::GetInteractInfo(pUnit, &eType, &dwGUID) && eType == UNIT_PLAYER ? UNIT::SUnit::FindUnitFromTable(pGame, UNIT_PLAYER, dwGUID) : nullptr;
+      if (!pPartner || !sTradesWith(pPartner, pUnit) || pPlayerData->pTradeCopyInventory && (!sIsInTown(pUnit) || !sIsInTown(pPartner))) {
+        aEnded[nEnded++] = pUnit;
+      }
+    }
+
+    for (int i = 0; i < nEnded; i++) {
+      sEndTradeFor(pGame, aEnded[i]);
+    }
+}
+
 static void sFlushPendingInventoryUpdates(::SGAMEDATA * pGame, D2UnitStrc * pPlayer) {
     if (!UNIT::HasPendingInventoryUpdates(pGame, pPlayer)) {
       return;
@@ -2294,8 +2347,7 @@ eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, D2UnitStrc *
       D2UnitStrc* pTradePartner = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_PLAYER, dwInteractGUID);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
       if (pTradePartner && !sTradesWith(pTradePartner, pUnit)) {
-        UNIT::SUnit::ClearInteractInfo(pUnit);
-        GAME::SCmd::SendTradeRequest(UNIT::SUnit::UnitGetClient(pUnit, ".\\PLAYER\\PlrTrade.cpp", 0xc06), 0xc);
+        sEndTradeFor(pGame, pUnit);
         return SERVERSTATUS_OK;
       }
 #endif
@@ -2344,6 +2396,15 @@ eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, D2UnitStrc *
               return SERVERSTATUS_OK;
             }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            if (!sIsInTown(pUnit) || !sIsInTown(pTradePartner)) {
+              PlrTradeCancelTradeAndCleanup(pGame, pUnit, pTradePartner, pPlayerData, pPartnerData, 9);
+              return SERVERSTATUS_OK;
+            }
+
+            PlayerModes::DropBegunAction(pGame, pUnit);
+            PlayerModes::DropBegunAction(pGame, pTradePartner);
+#endif
             TradeSendTradeCompleteToPlayers(pUnit, pTradePartner, pPlayerData, pPartnerData);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
             if (!sInitCopyInventoryForTrade(pGame, pUnit) || !sInitCopyInventoryForTrade(pGame, pTradePartner)) {
@@ -2488,6 +2549,9 @@ void __fastcall PlrTradeAbortTrade(::SGAMEDATA * pGame, D2UnitStrc * pUnit) {
     uint32_t nSelfGUID;
     uint32_t nInteractGUID;
     eD2UnitType eInteractType;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    EndBrokenTrades(pGame);
+#endif
     _bValid = UNIT::SUnit::GetInteractInfo(pUnit, &eInteractType, &nInteractGUID);
     if (!(_bValid && eInteractType == UNIT_PLAYER)) {
       return;
@@ -2583,6 +2647,12 @@ void __fastcall PlrTradeAddItemToTrade(::SGAMEDATA * pGame, D2UnitStrc * pUnit, 
     D2UnitDataPlayerStrc* pPlayerData = D2Common::Units::GetPlayerData(pUnit);
     D2UnitDataPlayerStrc* pPartnerData = D2Common::Units::GetPlayerData(pTradePartner);
     if (pPlayerData->dwTradeState == 4 || pPartnerData->dwTradeState == 4) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      // Both see no gold from here on: none may move.
+      if (pPlayerData->pTradeCopyInventory && pPartnerData->pTradeCopyInventory) {
+        pPlayerData->pTradeCopyInventory->nGoldOffered = pPartnerData->pTradeCopyInventory->nGoldOffered = 0;
+      }
+#endif
       GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pUnit, ".\\PLAYER\\PlrTrade.cpp", 0xcc7), 0, '\0');
       GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pUnit, ".\\PLAYER\\PlrTrade.cpp", 0xcc8), 0, '\x01');
       GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pTradePartner, ".\\PLAYER\\PlrTrade.cpp", 0xcc9), 0, '\0');

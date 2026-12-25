@@ -140,6 +140,10 @@ void __fastcall RemoveTradeItemMabye(::SGAMEDATA * pGame, struct D2UnitStrc * pU
 void __fastcall PlrTradeCancelTradeAndCleanup(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2UnitStrc * pUnit2, struct D2UnitDataPlayerStrc * pPlayerData, struct D2UnitDataPlayerStrc * pPlayerData2, uint32_t dwTradeStateForUnit);
 // Several exits go through GuardStack tails with the status (0, 1 or 3) in AL.
 eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, uint16_t nButtonId, uint32_t nGoldAmount);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Ends the trades in which one side no longer takes part, or has left the town: both get back what they had.
+void __fastcall EndBrokenTrades(::SGAMEDATA * pGame);
+#endif
 #if D2_WIFI_PLAY
 // Whether a trade was completed since the last call: both sides have their items and gold by then, and everybody is saved. Server thread.
 bool TakeTradeCompleted();

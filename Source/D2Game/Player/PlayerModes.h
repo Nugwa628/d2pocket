@@ -35,6 +35,10 @@ int32_t __fastcall PlrModesHasAnimEventLastOrComing5Frames(::SGAMEDATA * pGame, 
 // Attempts to cancel current player mode and initiate movement to a target location. Validates unit state, checks for blocking modes, and dispatches path-finding for the move.
 // @sourcefile .\PLAYER\PlrModes.cpp
 int __fastcall PlrModesTryCancelModeAndMoveToLocation(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, int nModeIndex, int bCheckInterrupt, struct D2SkillStrc * pSkill);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Forgets what the player was about to do on arriving, and stops a skill that hasn't had its effect yet.
+void __fastcall DropBegunAction(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit);
+#endif
 void __fastcall PlrModesSetIdleMode(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, DWORD nMode, int32_t nX, int32_t nY);
 int32_t __fastcall PlrModesModeCallbackDeathDead2(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, int32_t nArg1, int32_t nArg2);
 int32_t __fastcall PlrModesModeCallbackNeutral(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, int32_t nArg1, int32_t nArg2);
