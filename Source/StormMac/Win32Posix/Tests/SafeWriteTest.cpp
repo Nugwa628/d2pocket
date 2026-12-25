@@ -1288,7 +1288,9 @@ void TestMapKill() {
         WalkList(s, 5, &aFive);
         const Cells aGot = LoadCells(3), aOld = CellsOf({&g_tA, &g_tC});
         CHECK_AT(aThree.size() >= 2 && aFive.size() >= 1 && std::includes(aGot.begin(), aGot.end(), aOld.begin(), aOld.end()), nKill);
-        nMoved += aThree.size() + aFive.size() > 3;
+        const bool bMoved = aThree.size() + aFive.size() > 3;
+        nMoved += bMoved;
+        g_nReplaceMs *= bMoved ? 0.9 : 1.1;  // how busy the disk is changes while this runs: aim at half the kills after an entry
         // The last entry linked is not the last in the file: the kill came before the link.
         const uint32_t nLast = std::max(aThree.back(), aFive.back());
         nInside += nLast + 32 + Word(s, nLast + 16) + Word(s, nLast + 20) + Word(s, nLast + 24) + Word(s, nLast + 28) < s.size();
