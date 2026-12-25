@@ -76,7 +76,7 @@ public:
     bool BeforeSending(const uint8_t* pMessage, size_t nSize);  // every whole play message; synced if it touches something new; false: don't send
     SaveState Arrived(const Bundle& tBundle);  // checks, note, WritePair, note
     bool Open(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print* ptCharacter,
-              Print* ptStash);  // for collecting; the prints are of the files on disk now
+              Print* ptStash, std::string* psWhy = nullptr);  // for collecting; the prints are of the files on disk now. *psWhy: "" if it is the note
     Collected Weigh(const Bundle& tBundle, uint64_t nHostingNow);  // bMayDrop only if the host now hosts another game than the bundle's
     Collected Decide(Choice eChoice);  // writes
     void KeepLonger(uint64_t nNote);   // as HostSaves::KeepLonger

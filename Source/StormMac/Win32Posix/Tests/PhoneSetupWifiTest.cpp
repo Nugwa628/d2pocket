@@ -7,6 +7,7 @@
 #include <arpa/inet.h>
 #include <netinet/in.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 
 #include <regex>
@@ -504,6 +505,38 @@ void TestJoinAgain() {
         CHECK(Files() == tBefore);
         tGame.Close();
         CHECK_REPLY(t.Send("/api/restore?r=1", sZip), 200, "The characters and the shared stash are back.");
+    });
+}
+
+// The page changes something just now: joining, hosting and fetching say that, and a note that is gone is still the note's own fault.
+void TestBusy() {
+    NewPhone();
+    PutBram();
+    On([] {
+        GuestSaves tFirst;
+        Joined(&tFirst);
+        tFirst.End();
+        std::vector<NoteInfo> aNotes;
+        CHECK(LookAtNotes(GameOfMaira().sPatchSha, &aNotes) == NotesState::Read && aNotes.size() == 1);
+        const std::string sBusy = "Files and Characters is open. Close it, then try again.";
+        Secret tSecret;
+        uint32_t nWritten;
+        Print tCharacter, tStash;
+        Bundle tOwn;
+        Verdict e;
+        std::string sWhy;
+        const int nFd = open(Path("Save/SharedStash.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+        CHECK(nFd >= 0 && flock(nFd, LOCK_EX | LOCK_NB) == 0);
+        GuestSaves tGuest;
+        CHECK(!aNotes.empty() && !tGuest.Open(aNotes[0].nId, &tSecret, &nWritten, &tCharacter, &tStash, &sWhy) && sWhy == sBusy);
+        sWhy.clear();
+        CHECK(!tGuest.Begin("Bram", true, &tOwn, &e, &sWhy) && e == Verdict::Failed && sWhy == sBusy);
+        sWhy.clear();
+        HostSaves tHost;
+        CHECK(!tHost.Begin(kHosting + 1, "Bram", true, &tOwn, &e, &sWhy) && e == Verdict::Failed && sWhy == sBusy);
+        close(nFd);
+        CHECK(!aNotes.empty() && tGuest.Open(aNotes[0].nId, &tSecret, &nWritten, &tCharacter, &tStash, &sWhy) && sWhy.empty());
+        CHECK(!tGuest.Open(12345, &tSecret, &nWritten, &tCharacter, &tStash, &sWhy) && sWhy.empty());
     });
 }
 
@@ -1049,7 +1082,7 @@ int main(int argc, char** argv) {
     const struct {
         const char* szName;
         void (*pfn)();
-    } aTests[] = {{"hosting", TestHosting}, {"guest", TestGuest}, {"again", TestJoinAgain}, {"kept", TestKept}, {"frame", TestFrameFirst}, {"spelling", TestSpelling},
+    } aTests[] = {{"hosting", TestHosting}, {"guest", TestGuest}, {"again", TestJoinAgain}, {"busy", TestBusy}, {"kept", TestKept}, {"frame", TestFrameFirst}, {"spelling", TestSpelling},
                   {"aside", TestAside}, {"notes", TestNotes}, {"other", TestOtherGame}, {"unread", TestUnread}, {"broken", TestBroken}, {"words", TestWords}, {"starts", TestStarts}, {"page", TestPage}};
     MakeWorld("phone_setup_wifi_test");
     MakeTables();

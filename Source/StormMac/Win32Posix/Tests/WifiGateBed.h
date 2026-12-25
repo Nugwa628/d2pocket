@@ -394,7 +394,7 @@ SaveState GuestSaves::Arrived(const Bundle& t) {
     g.aNotes[m_p->nNote].nWritten = t.nNumber;
     return SaveState::Written;
 }
-bool GuestSaves::Open(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print*, Print*) {
+bool GuestSaves::Open(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print*, Print*, std::string*) {
     const Guard tLock(g.t);
     const auto it = g.aNotes.find(nNote);
     if (it == g.aNotes.end())

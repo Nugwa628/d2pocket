@@ -74,8 +74,9 @@ void GuestHalf::PrepareJob() {
         m_tInterface = *it;
     }
     if (m_tWish.bCollect) {
-        if (!m_tSaves.Open(m_tWish.nNote, &m_tCollect, &m_nWritten, &m_tCharacterNow, &m_tStashNow)) {
-            return Post([this] { Failed("This phone can't read its note about that game."); });
+        std::string sNoteWhy;
+        if (!m_tSaves.Open(m_tWish.nNote, &m_tCollect, &m_nWritten, &m_tCharacterNow, &m_tStashNow, &sNoteWhy)) {
+            return Post([this, sNoteWhy] { Failed(sNoteWhy.empty() ? "This phone can't read its note about that game." : sNoteWhy); });
         }
         return Post([this] { Connect(); });
     }

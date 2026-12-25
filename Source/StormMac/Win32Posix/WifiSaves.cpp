@@ -54,6 +54,7 @@ constexpr const char* kUpdate = "Please update D2Pocket.";
 constexpr const char* kFull = "Your phone has no free space.";
 constexpr const char* kStartAgain = "Close D2Pocket and start it again.";
 constexpr const char* kRestart = "Your phone can't read your characters now. Restart the phone and try again.";
+constexpr const char* kBusy = "Files and Characters is open. Close it, then try again.";  // the page changes something: it locks only then
 
 int64_t UnixTime() { return time(nullptr); }
 bool IsSpace(int nError) { return nError == ENOSPC || nError == EDQUOT || nError == EFBIG; }
@@ -310,7 +311,7 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
     pt->pLock = std::make_unique<StashFile::Lock>(sFolder, ModId());
     if (!pt->pLock->IsHeld()) {
         return No(IsSpace(pt->pLock->Error()) ? Verdict::NoSpaceHere : Verdict::Failed,
-                  pt->pLock->Error() == EWOULDBLOCK ? "Another program is using your characters." : Unreadable(pt->pLock->Error(), "the saves can't be locked"));
+                  pt->pLock->Error() == EWOULDBLOCK ? kBusy : Unreadable(pt->pLock->Error(), "the saves can't be locked"));
     }
     const PhoneSetup::RestoreFinish tRestore = PhoneSetup::FinishRestore(*pt->pLock);  // before Recover; SetAside is told by the setup
     if (!tRestore.MayLoad()) {
@@ -2165,7 +2166,7 @@ SaveState Playing::Arrived(const Bundle& tBundle) {
     return Write(tBundle, tFacts, tCharacter, tStash);
 }
 
-static std::unique_ptr<Playing> OpenNote(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print* ptCharacter, Print* ptStash) {
+static std::unique_ptr<Playing> OpenNote(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print* ptCharacter, Print* ptStash, std::string* psWhy) {
     Note tNote;
     if (!Notebook::The().Find(nNote, &tNote) || tNote.sGame != ModId()) {
         return nullptr;
@@ -2174,9 +2175,14 @@ static std::unique_ptr<Playing> OpenNote(uint64_t nNote, Secret* ptCollect, uint
     p->tMine.sName = tNote.tOwner.sName;
     p->tMine.eKind = KindOf(tNote.bHardcore);
     p->tMine.pLock = std::make_unique<StashFile::Lock>(InstallDir() + "/Save", ModId());
+    if (!p->tMine.pLock->IsHeld()) {
+        const int nLockError = p->tMine.pLock->Error();
+        *psWhy = nLockError == EWOULDBLOCK ? kBusy : IsSpace(nLockError) ? kFull : Unreadable(nLockError, "the saves can't be locked");
+        return nullptr;
+    }
     Found tCharacter, tStash;
     int nError = 0;
-    if (!p->tMine.pLock->IsHeld() || !p->Look(&tCharacter, &tStash, &nError) || !tCharacter || (tNote.bStash && !tStash) ||
+    if (!p->Look(&tCharacter, &tStash, &nError) || !tCharacter || (tNote.bStash && !tStash) ||
         (tNote.bStash && Notebook::The().ReadBase(nNote, &p->aBase) != OnDisk::State::Whole)) {
         return nullptr;
     }
@@ -2192,10 +2198,14 @@ static std::unique_ptr<Playing> OpenNote(uint64_t nNote, Secret* ptCollect, uint
     *ptStash = tStash ? *tStash : Print{};
     return p;
 }
-bool GuestSaves::Open(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print* ptCharacter, Print* ptStash) {
+bool GuestSaves::Open(uint64_t nNote, Secret* ptCollect, uint32_t* pnWritten, Print* ptCharacter, Print* ptStash, std::string* psWhy) {
+    std::string sWhy;
     const Guard tGuard(m_p->t);
     m_p->Reset();
-    (void)Tries([&] { m_p->p = OpenNote(nNote, ptCollect, pnWritten, ptCharacter, ptStash); });
+    (void)Tries([&] { m_p->p = OpenNote(nNote, ptCollect, pnWritten, ptCharacter, ptStash, &sWhy); });
+    if (psWhy) {
+        *psWhy = sWhy;
+    }
     return m_p->p != nullptr;
 }
 

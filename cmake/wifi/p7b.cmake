@@ -26,7 +26,7 @@ if(D2_WIFI_PLAY AND TARGET d2_phone_setup_test)
         ${_p7b_saves}
         $<TARGET_OBJECTS:d2_win32posix_kernel>)
     d2_win32posix_setup(d2_phone_setup_wifi_test)
-    foreach(_part hosting guest again kept frame spelling aside notes other unread broken words starts page)
+    foreach(_part hosting guest again busy kept frame spelling aside notes other unread broken words starts page)
         d2_add_test(d2_phone_setup_wifi_test_${_part} d2_phone_setup_wifi_test ARGS ${_part})
     endforeach()
 
