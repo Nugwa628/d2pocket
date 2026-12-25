@@ -5,6 +5,7 @@
 #include "Source/StormMac/Win32Posix/Tests/WifiSavesMade.h"
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/file.h>
@@ -17,6 +18,10 @@
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 #include "Source/StormMac/Win32Posix/StashFile.h"
+
+namespace PhoneSetup {
+extern int (*g_pfnSaveFault)();  // PhoneSetupSaves.cpp, for tests
+}
 
 namespace {
 
@@ -454,7 +459,7 @@ void TestGuest() {
             CHECK(Files() == tBefore);
             CHECK_REPLY(t.Get("/api/backup?n=Bram"), 200, "Bram.d2s");
             CHECK_REPLY(t.Get("/api/backup"), 409, "The game is still open.");
-            CHECK(!Has(t.Get("/api/kept").sBody, "problem"));  // nothing is kept here
+            CHECK(Has(t.Get("/api/kept").sBody, "problem") == !bAlone);  // the copy from before this game
             tGame.Close();
             CHECK_REPLY(t.Send("/api/restore?r=1", sZip), 200, "The characters and the shared stash are back.");
             CHECK(Get("Save/Bram.d2s") == Hero(0) && Get(kStashFile) == S(3));
@@ -551,7 +556,7 @@ void TestKept() {
         CHECK(Has(r.sBody, "Cara, for Maira’s guest in Diablo II. 1 day old.") && Has(r.sBody, "Dora, for Maira’s guest in Diablo II. 12 days old."));
         CHECK(Has(r.sBody, "that player keeps their older Cara and loses what Cara won since then.") && Has(r.sBody, "This can’t be undone."));
         const std::string sOne = "\\{\"id\":[0-9]{1,3},\"text\":\"[^\"]*\",\"ask\":\"[^\"]*\"\\}";
-        CHECK(std::regex_match(r.sBody, std::regex("\\{\"kept\":\\[" + sOne + "," + sOne + "," + sOne + "\\],\"aside\":\\[\\]\\}")));
+        CHECK(std::regex_match(r.sBody, std::regex("\\{\"kept\":\\[" + sOne + "," + sOne + "," + sOne + "\\],\"aside\":\\[\\],\"copies\":\\[\\]\\}")));
         // Neither a secret nor an id, in no spelling that a program would use, no file and no address.
         for (const char* sz : {"abab", "ABAB", "cdcd", "CDCD", "171", "WifiFrame", "d2pframe", "private", "Level", "level", "gold"}) {
             CHECK(!Has(r.sBody, sz));
@@ -629,6 +634,9 @@ void TestFrameFirst() {
         if (!bNewer) {
             On([&] {
                 Page t;
+                CHECK(chmod(Path(kFrame).c_str(), 0) == 0);  // it can't be finished now
+                CHECK_REPLY(t.Get("/api/backup?n=Maira"), 409, "Maira can’t be downloaded yet: the last save or a restore is not finished, so this could be an older save. Start the game once: that finishes it.");
+                CHECK(chmod(Path(kFrame).c_str(), 0644) == 0 && Get("Save/Maira.d2s") == Host(0));
                 CHECK(Has(t.Get("/api/backup?n=Maira").sBody, Text(Host(1))));
             });
             Put("Save/Maira.d2s", Host(0));
@@ -781,6 +789,451 @@ void TestAside() {
     });
 }
 
+// ---- the copies from before Wi-Fi games ----
+
+constexpr char kHardStash[] = "Save/SharedStash-Hardcore.d2pstash";
+Bytes SHard(int nItems) { return S(nItems, 0, 0, 0, StashFile::Kind::Hardcore); }
+Bytes Hard(uint32_t nGold, bool bDead = false) {
+    Bytes a = Hero(nGold, "Cora");
+    a[0x24] |= bDead ? 0x0C : 0x04;
+    return Summed(std::move(a));
+}
+void PutCopy(const std::string& sFolder, const std::vector<std::pair<std::string, Bytes>>& aFiles) {
+    mkdir(Path("Save backup").c_str(), 0755);
+    mkdir(Path("Save backup/" + sFolder).c_str(), 0755);
+    for (const auto& [sFile, a] : aFiles) {
+        close(open(Path("Save backup/" + sFolder + "/" + sFile).c_str(), O_CREAT | O_WRONLY, 0644));  // Put makes no empty one
+        if (!a.empty()) {
+            Put("Save backup/" + sFolder + "/" + sFile, a);
+        }
+    }
+}
+const char kSoftFile[] = "SharedStash-Softcore.d2pstash";
+const char kAlone[] = "The character was deleted before this copy of the shared stash was made.\n";
+// The one new folder that a restore made.
+std::string BeforeRestore() {
+    for (const std::string& s : List("Save backup")) {
+        if (Has(s, "Before restore")) {
+            return "Save backup/" + s;
+        }
+    }
+    return "";
+}
+
+// The game makes them as it does, and the page lists them and brings them back.
+void TestCopies() {
+    NewPhone();
+    PutMaira();
+    for (uint32_t i = 0; i < 5; i++) {  // the three newest stay
+        Put("Save/Maira.d2s", Host(i));
+        Put(kStashFile, S(4 + (int)i));
+        On([] {
+            HostSaves t;
+            Bundle tZero;
+            Verdict e;
+            std::string sWhy;
+            CHECK(t.Begin(kHosting, "Maira", true, &tZero, &e, &sWhy));
+        });
+        for (const std::string& s : List("Save backup")) {  // as if a day lay between them
+            if (Has(s, "Maira Wi-Fi ") && !Has(s, " 120000")) {
+                CHECK(rename(Path("Save backup/" + s).c_str(), Path("Save backup/Maira Wi-Fi 2026-06-0" + std::to_string(i + 1) + " 120000").c_str()) == 0);
+            }
+        }
+    }
+    PutCopy("Bram Wi-Fi 2026-05-03 140500", {{"Bram.d2s", Hero(1)}});
+    PutCopy("Dora Wi-Fi 2026-05-02 090000 01", {{kSoftFile, S(2)}, {"keep.txt", B(kAlone)}});
+    PutCopy("Cora Wi-Fi 2026-05-01 235959", {{"Cora.d2s", Hard(1)}});
+    Put("Save/Maira.key", B("keys"));
+    Put("Save/Dora.key", B("keys"));
+    // Not told: one that was never finished, other folders, and names that are no copy's.
+    PutCopy("Bram Wi-Fi 2026-05-04 140500", {{kSoftFile, S(2)}});
+    PutCopy("Bram 2026-05-04 140500", {{"Bram.d2s", Hero(2)}});
+    PutCopy("Br.m Wi-Fi 2026-05-04 140500", {{"Br.m.d2s", Hero(2)}});
+    PutCopy("Bram Wi-Fi yesterday", {{"Bram.d2s", Hero(2)}});
+    On([] {
+        Page t;
+        const Reply r = t.Get("/api/kept");
+        CHECK(IdIn(r.sBody, "copies", 5) == "6" && IdIn(r.sBody, "copies", 6) == "0");
+        const size_t nMaira = r.sBody.find("\"text\":\"Maira and the shared stash for softcore characters, 5 June 2026, 12:00.\""), nBram = r.sBody.find("\"text\":\"Bram, 3 May 2026, 14:05. Without a shared stash.\""),
+                     nDora = r.sBody.find("\"text\":\"The shared stash for softcore characters, 2 May 2026, 09:00. Dora was not on your phone then.\""), nCora = r.sBody.find("\"text\":\"Cora, 1 May 2026, 23:59. Without a shared stash.\"");
+        Say(nMaira < nBram && nBram < nDora && nDora < nCora && nCora != std::string::npos, __LINE__, r);
+        CHECK(Has(r.sBody, "\"file\":\"Bram 2026-05-03 1405.zip\"") && Has(r.sBody, "\"file\":\"Shared stash 2026-05-02 0900.zip\"") && !Has(r.sBody, "Wi-Fi 20") && !Has(r.sBody, "\"problem\":\"Y"));
+        const Files tBefore;
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=0"), 200, "{\"notes\":[]}");
+        CHECK(t.Send("/api/copy?k=1").nCode == 400 && t.Send("/api/copy?k=1&r=2").nCode == 400 && t.Send("/api/copy?k=9&r=1").nCode == 404 && t.Get("/api/copy/file?k=9").nCode == 404);
+        CHECK(t.Get("/api/copy?k=1&r=1").nCode == 405);
+        CHECK(Files() == tBefore);
+        // The newest, as a pair: 4 is what was there before the last game, as now.
+        CHECK_REPLY(t.Send("/api/copy?k=2&r=1"), 200, "{\"text\":\"The characters and the shared stash are back.\"}");
+        CHECK(Get("Save/Maira.d2s") == Host(3) && Get(kStashFile) == S(7) && Get("Save/Maira.key") == B("keys"));
+        const std::string sKept = BeforeRestore();
+        CHECK(Get(sKept + "/Maira.d2s") == Host(4) && Get(sKept + "/" + kSoftFile) == S(8) && Get(sKept + "/Maira.key") == B("keys"));
+        // The character alone, that isn't on the phone any more, and the stash alone.
+        CHECK_REPLY(t.Send("/api/copy?k=4&r=1"), 200, "The characters are back.");
+        CHECK(Get("Save/Bram.d2s") == Hero(1) && Get(kStashFile) == S(7) && Get("Save/Maira.d2s") == Host(3));
+        CHECK_REPLY(t.Send("/api/copy?k=5&r=1"), 200, "The shared stash is back.");
+        CHECK(Get(kStashFile) == S(2) && Get("Save/Bram.d2s") == Hero(1) && Get("Save/Maira.d2s") == Host(3) && Get("Save/Dora.d2s").empty());
+        // They are still there, with the same numbers.
+        CHECK(t.Get("/api/kept").sBody == r.sBody);
+        // Each as a file, which the page takes back like any backup.
+        const Reply tPair = t.Get("/api/copy/file?k=1"), tBram = t.Get("/api/copy/file?k=4"), tStash = t.Get("/api/copy/file?k=5");
+        CHECK(tPair.nCode == 200 && Has(tPair.sHead, "application/zip") && Has(tPair.sBody, Text(Host(4))) && Has(tPair.sBody, Text(S(8))));
+        CHECK(tBram.nCode == 200 && !Has(tBram.sBody, "StashSoftcore=none") && tStash.nCode == 200 && Has(tPair.sBody, "Maira.key") && !Has(tStash.sBody, "Dora"));
+        // Its day is that of the copy, not of the download: the player has to know what goes.
+        const Reply tAsk = t.Send("/api/restore?r=0", tPair.sBody);
+        CHECK_REPLY(tAsk, 200, "are as on 5 June 2026. What you put into the shared stash since 5 June 2026 is replaced.");
+        CHECK(Has(tAsk.sBody, "between a character and the shared stash since 5 June 2026 may then"));  // "Only characters"
+        std::vector<ZipEntry> aEntries;
+        CHECK(ReadZip(tBram.sBody, &aEntries) && aEntries.size() == 2);
+        for (const ZipEntry& e : aEntries) {
+            CHECK(e.nTime >> 16 == (46u << 9 | 5 << 5 | 3));
+        }
+        CHECK_REPLY(t.Send("/api/restore?r=1", tPair.sBody), 200, "The characters and the shared stash are back.");
+        CHECK(Get("Save/Maira.d2s") == Host(4) && Get(kStashFile) == S(8));
+        CHECK_REPLY(t.Send("/api/restore?r=1", tStash.sBody), 200, "The shared stash is back.");
+        CHECK_REPLY(t.Send("/api/restore?r=1", tBram.sBody), 200, "{\"nothing\":true}");  // the characters go in one by one; the stash stays
+        CHECK(Get(kStashFile) == S(2));
+    });
+}
+
+void TestCopiesRefused() {
+    // Half ones, and what doesn't belong together: told, and neither brought back nor given out.
+    Bytes aBad = Hero(1);
+    aBad[0x100] ^= 1;
+    const struct {
+        std::vector<std::pair<std::string, Bytes>> aFiles;
+        bool bListed;
+    } aBroken[] = {
+        {{{kSoftFile, S(2)}, {"keep.txt", B("Much was gone from the shared stash after this game.\n")}}, false},  // its character is missing
+        {{{"keep.txt", B(kAlone)}}, false},
+        {{{"SharedStash-Hardcore.d2pstash", SHard(2)}, {kSoftFile, S(2)}, {"keep.txt", B(kAlone)}}, false},
+        {{{kSoftFile, Bytes()}, {"Bram.d2s", Hero(1)}}, false},
+        {{{"SharedStash-Hardcore.d2pstash", SHard(2)}, {"Bram.d2s", Hero(1)}}, false},  // the other kind
+        {{{"SharedStash-Hardcore.d2pstash", SHard(2)}, {kSoftFile, S(2)}, {"Bram.d2s", Hero(1)}}, false},
+        {{{"Bram.d2s", B("short")}}, false},
+        {{{kSoftFile, S(2)}, {"Bram.d2s", aBad}}, true},  // only the full check sees these
+        {{{kSoftFile, B("rubbish")}, {"Bram.d2s", Hero(1)}}, true},
+        {{{"Bram.d2s", Hero(1, "Cora")}}, true},
+    };
+    for (const auto& tCase : aBroken) {
+        NewPhone();
+        PutBram();
+        PutCopy("Bram Wi-Fi 2026-05-03 140500", tCase.aFiles);
+        On([&] {
+            Page t;
+            const Reply r = t.Get("/api/kept");
+            CHECK_REPLY(r, 200, tCase.bListed ? "\"restore\":\"Bring back Bram" : "Bram, 3 May 2026, 14:05. This copy is damaged or not complete, so it can’t be brought back.\"}]");
+            const Files tBefore;
+            for (const char* sz : {"/api/copy?k=1&r=0", "/api/copy?k=1&r=1"}) {
+                CHECK_REPLY(t.Send(sz), 422, "can’t use this save, so nothing was changed.");
+            }
+            CHECK(tCase.bListed || t.Get("/api/copy/file?k=1").nCode == 422);
+            CHECK(Files() == tBefore);
+        });
+    }
+    // It went, or became a half, after the page had listed it. And one that can't be read now.
+    NewPhone();
+    PutBram();
+    PutCopy("Bram Wi-Fi 2026-05-03 140500", {{kSoftFile, S(2)}, {"Bram.d2s", Hero(1)}});
+    On([] {
+        Page t;
+        const std::string sFile = "Save backup/Bram Wi-Fi 2026-05-03 140500/Bram.d2s";
+        CHECK(IdIn(t.Get("/api/kept").sBody, "copies") == "1");
+        const Files tBefore;
+        chmod(Path(sFile).c_str(), 0);
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 500, "Your phone can’t read this save now.");
+        CHECK_REPLY(t.Get("/api/kept"), 200, "\"copies\":[],\"problem\":\"Your phone may also keep saves");
+        chmod(Path(sFile).c_str(), 0644);
+        unlink(Path(sFile).c_str());
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 404, "This save is not on your phone any more.");
+        CHECK_REPLY(t.Get("/api/copy/file?k=1"), 404, "gone");
+        CHECK(Files() == tBefore);
+        // Two spellings: nobody can tell which one it replaces.
+        Put(sFile, Hero(1));
+        rename(Path("Save/Bram.d2s").c_str(), Path("Save/bRAM.d2s").c_str());
+        Put("Save/BRAM.d2s", Hero(5, "BRAM"));
+        for (const char* sz : {"/api/copy?k=1&r=0", "/api/copy?k=1&r=1"}) {
+            CHECK_REPLY(t.Send(sz), 409, "Your phone has BRAM and bRAM, and it is not clear which of them Bram would replace. Nothing was changed.");
+        }
+        CHECK(Get("Save/bRAM.d2s") == Hero(0) && Get(kStashFile) == S(3) && BeforeRestore().empty());
+    });
+    // A Wi-Fi game runs, and "Join again" is open.
+    for (const bool bGuest : {false, true}) {
+        NewPhone();
+        bGuest ? PutBram() : PutMaira();
+        PutCopy("Bram Wi-Fi 2026-05-03 140500", {{kSoftFile, S(2)}, {"Bram.d2s", Hero(1)}});
+        Page t;
+        CHECK(IdIn(t.Get("/api/kept").sBody, "copies") == "1");
+        OtherProcess tGame([&](const auto& fnReady) {
+            HostSaves tHost;
+            GuestSaves tGuest;
+            Bundle tZero;
+            Verdict e;
+            std::string sWhy;
+            CHECK(bGuest ? tGuest.Begin("Bram", true, &tZero, &e, &sWhy) : tHost.Begin(kHosting, "Maira", true, &tZero, &e, &sWhy));
+            fnReady();
+        });
+        const Files tBefore;
+        for (const char* sz : {"/api/copy?k=1&r=0", "/api/copy?k=1&r=1"}) {
+            CHECK_REPLY(t.Send(sz), 409, "The game is still open.");
+        }
+        CHECK_REPLY(t.Get("/api/copy/file?k=1"), 409, "The game is still open.");
+        CHECK_REPLY(t.Get("/api/kept"), 200, "\"copies\":[],\"problem\":\"Your phone may also keep saves from Wi-Fi games. Close the game");
+        CHECK(Files() == tBefore);
+        tGame.Close();
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 200, "are back.");
+    }
+}
+
+// Those of a mod, and one that was removed after the page had listed them.
+void TestCopiesOfMod() {
+    NewPhone();
+    PutBram();
+    InstallMod("other", "");
+    Put("Mods/other/Save/Bram.d2s", Hero(5));
+    PutCopy("Bram Wi-Fi 2026-05-01 140500", {{"Bram.d2s", Hero(1)}});
+    for (const char* sz : {"Mods/other/Save backup", "Mods/other/Save backup/Bram Wi-Fi 2026-05-03 140500"}) {
+        mkdir(Path(sz).c_str(), 0755);
+    }
+    Put("Mods/other/Save backup/Bram Wi-Fi 2026-05-03 140500/Bram.d2s", Hero(2));
+    On([] {
+        Page t;
+        const Reply r = t.Get("/api/kept");
+        CHECK_REPLY(r, 200, "{\"id\":1,\"text\":\"Bram of Other game, 3 May 2026, 14:05. Without a shared stash.\"");
+        CHECK(Has(r.sBody, "{\"id\":2,\"text\":\"Bram, 1 May 2026, 14:05."));
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 200, "The characters are back.");
+        CHECK(Get("Mods/other/Save/Bram.d2s") == Hero(2) && Get("Save/Bram.d2s") == Hero(0) && Get(kStashFile) == S(3));
+        CHECK_REPLY(t.Send("/api/restore?r=1", t.Get("/api/copy/file?k=1").sBody), 422, "not from Diablo II");
+        CHECK(rename(Path("data/Mods/other").c_str(), Path("data/gone").c_str()) == 0);
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 409, "Add the mod again first.");
+        CHECK_REPLY(t.Get("/api/copy/file?k=1"), 409, "Add the mod again first.");
+        CHECK(!Has(t.Get("/api/kept").sBody, "Other game") && Has(t.Get("/api/kept").sBody, "{\"id\":2,"));
+    });
+}
+
+// What has to be said first: a newer save waits at a host, and a dead one would live again.
+void TestCopiesAsk() {
+    NewPhone();
+    PutBram();
+    PutCopy("Bram Wi-Fi 2026-05-03 140500", {{"Bram.d2s", Hero(1)}});
+    PutCopy("Dora Wi-Fi 2026-05-02 140500", {{kSoftFile, S(2)}, {"keep.txt", B(kAlone)}});
+    On([] {
+        Bundle tZero;
+        Verdict e;
+        std::string sWhy;
+        GuestSaves t;
+        CHECK(t.Begin("Bram", true, &tZero, &e, &sWhy));
+        ::Win32Posix::Wifi::Game tGame;
+        tGame.sHost = "Maira";
+        CHECK(t.MakeNote(tGame, kHosting, kSeat, SecretOf(0xAB)));
+        const uint8_t aOpen[] = {0x4F, 0x00, 0x01, 0x00, 0x00, 0x01, 0x00};
+        CHECK(t.BeforeSending(aOpen, sizeof(aOpen)));
+    });
+    On([] {
+        Page t;
+        const std::string sNewer = "Maira’s phone may still keep a newer Bram and a newer shared stash.";
+        CHECK(IdIn(t.Get("/api/kept").sBody, "copies", 2) == "3");  // the first is from just now
+        for (const char* sz : {"/api/copy?k=1&r=0", "/api/copy?k=2&r=0", "/api/copy?k=3&r=0"}) {
+            CHECK_REPLY(t.Send(sz), 200, sNewer);
+        }
+        CHECK_REPLY(t.Send("/api/copy?k=2&r=1"), 200, "are back.");  // it isn't blocked: the host may never come back
+    });
+    for (const bool bDeadCopy : {false, true}) {
+        for (const bool bDeadHere : {false, true}) {
+            NewPhone();
+            Put("Save/Cora.d2s", Hard(5, bDeadHere));
+            Put(kStashFile, S(3));
+            Put(kHardStash, SHard(5));
+            PutCopy("Cora Wi-Fi 2026-05-03 140500", {{"SharedStash-Hardcore.d2pstash", SHard(2)}, {"Cora.d2s", Hard(1, bDeadCopy)}});
+            On([&] {
+                Page t;
+                CHECK(IdIn(t.Get("/api/kept").sBody, "copies") == "1");
+                const std::string sZip = t.Get("/api/copy/file?k=1").sBody;
+                // The same words wherever a save comes in.
+                for (const Reply& r : {t.Send("/api/copy?k=1&r=0"), t.Send("/api/restore?r=0", sZip), t.Upload("Cora", Hard(1, bDeadCopy), false)}) {
+                    CHECK(r.nCode == 200 || Has(r.sBody, "\"error\":\"exists\""));
+                    CHECK(Has(r.sBody, "Cora has died since this save was made. Death is final for a hardcore character: if you go on, you bring Cora back to life.") == (bDeadHere && !bDeadCopy));
+                    CHECK(Has(r.sBody, "In this save Cora is dead, and can’t play.") == bDeadCopy);
+                    CHECK(!Has(r.sBody, "that death was final"));
+                }
+                CHECK(Get("Save/Cora.d2s") == Hard(5, bDeadHere));
+                CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 200, "The characters and the shared stash are back.");
+                CHECK(Get("Save/Cora.d2s") == Hard(1, bDeadCopy) && Get(kHardStash) == SHard(2) && Get(kStashFile) == S(3));
+            });
+        }
+    }
+    // Not on the phone any more: nobody knows. Several in one backup.
+    NewPhone();
+    PutCopy("Cora Wi-Fi 2026-05-03 140500", {{"Cora.d2s", Hard(1)}});
+    PutCopy("Bram Wi-Fi 2026-05-02 140500", {{"Bram.d2s", Hero(1)}});
+    On([] {
+        Page t;
+        CHECK(IdIn(t.Get("/api/kept").sBody, "copies", 1) == "2");
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=0"), 200, "{\"notes\":[\"If Cora has died since this save was made, that death was final.\"]}");
+        CHECK_REPLY(t.Send("/api/copy?k=2&r=0"), 200, "{\"notes\":[]}");
+    });
+    NewPhone();
+    const auto HardNamed = [](const std::string& sName, uint8_t nDied) {
+        Bytes a = Hero(1, sName);
+        a[0x24] |= (uint8_t)(4 | nDied);
+        return Summed(std::move(a));
+    };
+    for (const char* sz : {"Anna", "Cora", "Dora", "Edda"}) {
+        Put(std::string("Save/") + sz + ".d2s", HardNamed(sz, 0));
+    }
+    Put("Save/Fern.d2s", HardNamed("Fern", 8));
+    PutBram();
+    On([&] {
+        Page t;
+        const std::string sZip = t.Get("/api/backup").sBody;
+        Put("Save/Anna.d2s", HardNamed("Anna", 8));
+        Put("Save/Cora.d2s", HardNamed("Cora", 8));
+        Put("Save/Dora.d2s", Bytes());
+        const Reply r = t.Send("/api/restore?r=0", sZip);
+        CHECK_REPLY(r, 200, "\"Anna and Cora have died since this save was made. Death is final for a hardcore character: if you go on, you bring them back to life.\"");
+        CHECK(Has(r.sBody, "\"If Dora has died since this save was made, that death was final.\"") && Has(r.sBody, "\"In this save Fern is dead, and can’t play.\"") && !Has(r.sBody, "Edda"));
+    });
+    // A softcore one that died once isn't dead.
+    NewPhone();
+    Bytes aDied = Hero(5);
+    aDied[0x24] |= 0x08;
+    Put("Save/Bram.d2s", Summed(std::move(aDied)));
+    PutCopy("Bram Wi-Fi 2026-05-03 140500", {{"Bram.d2s", Hero(1)}});
+    On([] {
+        Page t;
+        (void)t.Get("/api/kept");
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=0"), 200, "{\"notes\":[]}");
+    });
+}
+
+// Ended or failing at each change on the disk: after the next start all is as before or all is as in the copy, and both are still there.
+void TestCopiesKilled() {
+    enum What { Both, Character, Stash, kWhats };
+    static int s_nLeft, s_nError;
+    for (int e = 0; e < kWhats; e++) {
+        for (const int nError : {0, ENOSPC, EIO}) {  // 0: ended
+            bool bPast = false;
+            int nBack = 0, nStays = 0, n = 0;
+            for (; !bPast && n < 200 && g_nFailures < 5; n++) {
+                NewPhone();
+                PutBram();
+                Put("Save/Bram.key", B("keys"));
+                const std::string sFolder = "Bram Wi-Fi 2026-05-03 140500";
+                std::vector<std::pair<std::string, Bytes>> aFiles;
+                if (e != Character) {
+                    aFiles.emplace_back(kSoftFile, S(6));
+                }
+                e == Stash ? aFiles.emplace_back("keep.txt", B(kAlone)) : aFiles.emplace_back("Bram.d2s", Hero(1));
+                PutCopy(sFolder, aFiles);
+                int anPipe[2];
+                CHECK(pipe(anPipe) == 0);
+                fflush(nullptr);
+                const pid_t nPid = fork();
+                if (!nPid) {
+                    alarm(60);
+                    setenv("D2_INSTALL_DIR", g_sRoot.c_str(), 1);
+                    Page t;
+                    (void)t.Get("/api/kept");
+                    s_nLeft = n;
+                    s_nError = nError;
+                    PhoneSetup::g_pfnSaveFault = [] {
+                        if (s_nLeft-- != 0) {
+                            return 0;
+                        }
+                        return s_nError ? s_nError : (_exit(3), 0);
+                    };
+                    const Reply r = t.Send("/api/copy?k=1&r=1");
+                    PhoneSetup::g_pfnSaveFault = nullptr;
+                    const char c = s_nLeft >= 0 ? 'p' : r.nCode == 200 ? 'y' : 'n';
+                    (void)!write(anPipe[1], &c, 1);
+                    _exit(0);
+                }
+                close(anPipe[1]);
+                char c = 'k';
+                (void)!read(anPipe[0], &c, 1);
+                close(anPipe[0]);
+                waitpid(nPid, nullptr, 0);
+                bPast = c == 'p';
+                bool bBack = false;
+                On([&] {
+                    CHECK(FinishRestore(StashFile::Lock(Path("Save"), "")).MayLoad() && OpenSaves(Path("Save"), "").IsWhole());
+                    const bool bNew = (e == Stash || Get("Save/Bram.d2s") == Hero(1)) && (e == Character || Get(kStashFile) == S(6));
+                    const bool bOld = Get("Save/Bram.d2s") == Hero(0) && Get(kStashFile) == S(3);
+                    const bool bRest = (e != Stash || Get("Save/Bram.d2s") == Hero(0)) && (e != Character || Get(kStashFile) == S(3)) && Get("Save/Bram.key") == B("keys");
+                    CHECK((bNew || bOld) && bRest && (c != 'y' || bNew) && (c != 'n' || bOld));
+                    for (const auto& [sFile, a] : aFiles) {
+                        CHECK(Get("Save backup/" + sFolder + "/" + sFile) == a);
+                    }
+                    const std::string sKept = BeforeRestore();
+                    CHECK(!bNew || (Get(sKept + "/Bram.d2s") == Hero(0) && Get(sKept + "/" + kSoftFile) == S(3)));
+                    Page t;  // and it can be brought back again
+                    (void)t.Get("/api/kept");
+                    CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 200, "back.");
+                    if (bNew) {
+                        Put("back", B("1"));
+                    }
+                });
+                bBack = !Get("back").empty();
+                nBack += bBack;
+                nStays += !bBack;
+            }
+            CHECK(bPast && nBack > 0 && nStays > 5);
+        }
+    }
+}
+
+// The .key and maps that the character has now go along; one that the game can't load, or is too large, must not have the copy refused.
+void TestCopiesSmallFiles() {
+    Bytes aKeys(0x476);  // the size and version that count, and a command that isn't one
+    aKeys[0] = 0x25;
+    aKeys[5] = 0xFF;
+    const Bytes aBadMap(500, 0xFF), aLarge(2 << 20, 0);
+    NewPhone();
+    PutBram();
+    Put("Save/Bram.key", aKeys);
+    Put("Save/Bram.ma0", aBadMap);
+    Put("Save/Bram.ma1", aLarge);
+    Put("Save/Bram.ma2", B("good"));
+    Put("Save/BRAM.ma2", B("other"));
+    PutCopy("Bram Wi-Fi 2026-05-03 140500", {{kSoftFile, S(2)}, {"Bram.d2s", Hero(1)}});
+    On([&] {
+        CHECK(!SmallFileIsSafe("key", Text(aKeys), SaveLimits()) && !SmallFileIsSafe("ma0", Text(aBadMap), SaveLimits()));
+        Page t;
+        CHECK(IdIn(t.Get("/api/kept").sBody, "copies") == "1");
+        const std::string sZip = t.Get("/api/copy/file?k=1").sBody;
+        CHECK(Has(sZip, "Bram.d2s") && Has(sZip, "good") && !Has(sZip, "other") && !Has(sZip, "Bram.key") && !Has(sZip, "Bram.ma0") && !Has(sZip, "Bram.ma1"));
+        CHECK_REPLY(t.Send("/api/restore?r=0", sZip), 200, "\"whole\"");
+        CHECK_REPLY(t.Send("/api/copy?k=1&r=1"), 200, "are back.");
+        CHECK(Get("Save/Bram.d2s") == Hero(1) && Get(kStashFile) == S(2) && Get("Save/Bram.ma2") == B("good"));
+        CHECK(Get(BeforeRestore() + "/Bram.key") == aKeys);
+    });
+}
+
+// Copies with keep.txt have no limit in number. The list has one, and says so.
+void TestCopiesMany() {
+    using namespace ::Win32Posix::Wifi;
+    NewPhone();
+    PutBram();
+    char sz[64];
+    for (size_t i = 0; i <= kMostCopiesShown; i++) {
+        snprintf(sz, sizeof(sz), "Bram Wi-Fi 2026-05-03 14%02zu%02zu", i / 60, i % 60);
+        PutCopy(sz, {{"Bram.d2s", Hero(1)}, {"keep.txt", B("x")}});
+    }
+    On([&] {
+        Page t;
+        const Reply r = t.Get("/api/kept");
+        CHECK(IdIn(r.sBody, "copies", kMostCopiesShown - 1) == std::to_string(kMostCopiesShown) && IdIn(r.sBody, "copies", kMostCopiesShown) == "0");
+        CHECK_REPLY(r, 200, "\"older\":\"Only the newest 100 copies are shown. Older ones are still on your phone.\"");
+        bool bAll, bMore;
+        const auto a = ListCopies(Path("Save backup"), kMostCopiesShown, &bAll, &bMore);
+        CHECK(a.size() == kMostCopiesShown && bAll && bMore && a[0].sFolder == sz);
+        for (const auto& e : a) {
+            CHECK(e.bCharacter && e.aCharacter.empty() && e.aStash.empty());
+        }
+        CHECK(ListCopies(Path("Save backup"), kMostCopiesShown + 1, &bAll, &bMore).size() == kMostCopiesShown + 1 && !bMore);
+    });
+}
+
 void TestNotes() {
     const std::string sSha(64, 'a');
     NewPhone();
@@ -871,7 +1324,7 @@ void TestUnread() {
         CHECK_REPLY(t.Send("/api/aside?k=1&r=1"), 422, "can’t use this save, so nothing was changed.");
         CHECK(List("private").size() == 1);
         CHECK_REPLY(t.Send("/api/aside/delete?k=1"), 200, "{}");
-        CHECK(List("private").empty() && t.Get("/api/kept").sBody == "{\"kept\":[],\"aside\":[]}");
+        CHECK(List("private").empty() && t.Get("/api/kept").sBody == "{\"kept\":[],\"aside\":[],\"copies\":[]}");
     });
     NewPhone();
     PutMaira();
@@ -983,7 +1436,7 @@ void TestBroken() {
             CHECK_REPLY(t.Get("/api/kept"), 200, "Bram, for Maira’s guest in Other game.");
             const Bytes aBefore = Get(sFrame);
             CHECK(chmod(Path(szFolder).c_str(), 0) == 0 && (!bUnseen || chmod(Path("data/Mods").c_str(), 0) == 0));
-            CHECK_REPLY(t.Get("/api/kept"), 200, "{\"kept\":[],\"aside\":[],\"problem\":\"Your phone may also keep");
+            CHECK_REPLY(t.Get("/api/kept"), 200, "{\"kept\":[],\"aside\":[],\"copies\":[],\"problem\":\"Your phone may also keep");
             CHECK_REPLY(t.Send("/api/kept/delete?k=1"), 409, "\"error\":\"unfinished\"");
             CHECK(Get(sFrame) == aBefore);
             CHECK(chmod(Path(szFolder).c_str(), 0755) == 0 && chmod(Path("data/Mods").c_str(), 0755) == 0);
@@ -1071,7 +1524,7 @@ void TestStarts() {
 }
 
 void TestPage() {
-    for (const char* sz : {"id=\"kept\"", "\"/api/kept\"", "\"/api/kept/delete\"", "\"/api/aside/delete\"", "\"/api/aside?k=\"", "ask(name, body, game, answer.text)"}) {
+    for (const char* sz : {"id=\"kept\"", "\"/api/kept\"", "\"/api/kept/delete\"", "\"/api/aside/delete\"", "\"/api/aside\"", "from + \"?k=\" + id + \"&r=\"", "ask(name, body, game, answer.text)", "id=\"copies-list\"", "put(\"copies-older\", answer.older", "\"/api/copy\"", "\"/api/copy/file?k=\""}) {
         CHECK(Has(kPage, sz));
     }
 }
@@ -1083,7 +1536,7 @@ int main(int argc, char** argv) {
         const char* szName;
         void (*pfn)();
     } aTests[] = {{"hosting", TestHosting}, {"guest", TestGuest}, {"again", TestJoinAgain}, {"busy", TestBusy}, {"kept", TestKept}, {"frame", TestFrameFirst}, {"spelling", TestSpelling},
-                  {"aside", TestAside}, {"notes", TestNotes}, {"other", TestOtherGame}, {"unread", TestUnread}, {"broken", TestBroken}, {"words", TestWords}, {"starts", TestStarts}, {"page", TestPage}};
+                  {"aside", TestAside}, {"copies", TestCopies}, {"copiesrefused", TestCopiesRefused}, {"copiesofmod", TestCopiesOfMod}, {"copiesask", TestCopiesAsk}, {"copieskilled", TestCopiesKilled}, {"copiessmall", TestCopiesSmallFiles}, {"copiesmany", TestCopiesMany}, {"notes", TestNotes}, {"other", TestOtherGame}, {"unread", TestUnread}, {"broken", TestBroken}, {"words", TestWords}, {"starts", TestStarts}, {"page", TestPage}};
     MakeWorld("phone_setup_wifi_test");
     MakeTables();
     for (const auto& t : aTests) {

@@ -220,6 +220,12 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
             the next Wi-Fi game that you host with the same game or mod. Your phone keeps them for at least 30 days.</p>
         <ul id="kept-list" aria-labelledby="kept-title"></ul>
         <ul id="aside-list" aria-labelledby="kept-title"></ul>
+        <h3 id="copies-title">Copies from before Wi-Fi games</h3>
+        <p id="copies-about" class="dim">Your phone makes one before each Wi-Fi game, and before a save from another phone replaces
+            yours. It keeps the newest three for each character. One stays longer if much was gone from the shared stash after the
+            game, or if the character was deleted before.</p>
+        <ul id="copies-list" aria-labelledby="copies-title"></ul>
+        <p id="copies-older" class="dim"></p>
     </div>
 )PAGE"
 #endif
@@ -1165,8 +1171,8 @@ async function loadCharacters(each = false) {
         await loadCharacters();
     }, () => {});
     const remove = (path, { id, text, ask }) => ["Delete", () => askDelete(path, id, text, ask)];
-    const bringBack = ({ id, text, restore }) => ["Bring back", async () => {
-        const path = "/api/aside?k=" + id + "&r=";
+    const bringBack = (from, { id, text, restore }) => ["Bring back", async () => {
+        const path = from + "?k=" + id + "&r=";
         const asked = await request("POST", path + 0);
         if (asked.status !== 200) {
             result(asked.answer.text || kKeptNotTaken);
@@ -1181,17 +1187,38 @@ async function loadCharacters(each = false) {
     }];
     $("kept-list").replaceChildren(...answer.kept.map((one) => row(one.text, remove("/api/kept/delete", one))));
     $("aside-list").replaceChildren(...answer.aside.map((one) => row(one.text,
-        ...(one.restore ? [bringBack(one)] : []), remove(kAside, one))));
+        ...(one.restore ? [bringBack("/api/aside", one)] : []), remove(kAside, one))));
+    const fetchCopy = ({ id, file }) => ["Download", async () => {
+        const got = await request("GET", "/api/copy/file?k=" + id, undefined, "blob", 120000);
+        if (got.status === 200) return keepFile(got.answer, file);
+        result(got.answer.text || kKeptNotTaken);
+        await loadCharacters();
+    }];
+    $("copies-list").replaceChildren(...answer.copies.map((one) => row(one.text,
+        ...(one.restore ? [bringBack("/api/copy", one), fetchCopy(one)] : []))));
+    put("copies-older", answer.older || "");
     put("kept-problem", answer.problem || "");
     $("kept-about").hidden = $("kept-list").hidden = !answer.kept.length;
     $("aside-list").hidden = !answer.aside.length;
-    $("kept").hidden = !(answer.problem || answer.kept.length || answer.aside.length);
+    $("copies-title").hidden = $("copies-about").hidden = $("copies-list").hidden = !answer.copies.length;
+    $("kept-title").hidden = !(answer.problem || answer.kept.length || answer.aside.length);
+    $("kept").hidden = $("kept-title").hidden && !answer.copies.length;
 }
 const kKeptNotTaken = "Your phone did not do it. Load the page again.";
 
 )PAGE"
 #endif
     R"PAGE($("backup").onclick = () => download($("backup"));
+
+function keepFile(blob, name) {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(blob);
+    link.download = name;
+    document.body.append(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+}
 
 // One character, or all with the shared stash.
 async function download(button, character = "") {
@@ -1215,14 +1242,8 @@ async function download(button, character = "") {
         if (stash === "damaged") put("backup-note", "The shared stash on your phone is damaged or can’t be read. It is in the backup as it is, and can’t be restored from it.");
         const day = new Date();
         const two = (n) => String(n).padStart(2, "0");
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(answer);
         const date = day.getFullYear() + "-" + two(day.getMonth() + 1) + "-" + two(day.getDate());
-        link.download = name.replace(/[\\/:*?"<>|]/g, "_") + " " + (character || "characters") + " " + date + ".zip";
-        document.body.append(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+        keepFile(answer, name.replace(/[\\/:*?"<>|]/g, "_") + " " + (character || "characters") + " " + date + ".zip");
     } catch (error) {
         if (error.kind === "token") fail(error);
         else put("backup-note", "The download did not work. Try again.");

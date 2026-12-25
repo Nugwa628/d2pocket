@@ -9,6 +9,10 @@
 
 namespace Win32Posix::Wifi {
 
+namespace OnDisk {
+enum class State;  // WifiFrameFile.h
+}
+
 // The game's tables for checking characters, answered by the gate; any thread. Null until IsReady, then always the same.
 std::shared_ptr<const Check::ItemTables> Tables();
 
@@ -105,6 +109,24 @@ struct Undelivered {
 enum class KeptState { All, Unreadable, Damaged };
 KeptState ListUndelivered(std::vector<Undelivered>* pa, const std::string* psGame = nullptr);  // null: every game's; else no other file is opened
 bool DeleteUndelivered(const std::array<uint8_t, 16>& aId, const std::string& sGame);  // false: it is still there, or that game has none
+
+// The copies that this phone made of its own pair before a Wi-Fi game, and before a fetched save took its place. Only while holding the
+// StashFile::Lock of their game: a running one makes and deletes them.
+struct PairCopy {
+    std::string sFolder;  // in "Save backup"
+    std::string sName;
+    int64_t nWhen = 0;    // seconds since 1970
+    bool bHardcore = false;
+    bool bCharacter = false;  // false: the stash alone, since the character was deleted before
+    bool bStash = false;
+    Bytes aCharacter, aStash;  // none in a list
+    OnDisk::State eState{};  // Missing. Damaged: half of it, or what doesn't belong together. The saves in it aren't checked here
+};
+bool IsCopyName(const std::string& sFolder, PairCopy* pt);  // fills the name and the time
+// Missing also for one that was never finished.
+PairCopy ReadCopy(const std::string& sBackupDir, const std::string& sFolder);
+// The newest nMost. *pbAll false: some can't be read now. *pbMore: there are older ones.
+std::vector<PairCopy> ListCopies(const std::string& sBackupDir, size_t nMost, bool* pbAll, bool* pbMore);
 
 // As Notes, for the file page's process: waits for the disk, reads afresh each time and keeps nothing in memory. The caller holds the
 // game's StashFile::Lock. Never NotYet.

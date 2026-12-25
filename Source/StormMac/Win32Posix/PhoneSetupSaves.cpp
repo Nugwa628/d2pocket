@@ -215,6 +215,10 @@ bool MapIsSafe(const std::string& sData, const SaveLimits& tLimits) {
 // The files of one character by type; null: it has none of that type.
 using ByType = std::array<const std::string*, kTypeCount>;
 
+bool FileIsSafe(int nType, const std::string& s, const SaveLimits& tLimits) {
+    return nType == kKey ? KeysAreSafe(s) : nType == kMap ? MapListIsSafe(s) : nType == kD2s || MapIsSafe(s, tLimits);
+}
+
 bool CharacterIsSafe(const std::string& sName, const ByType& apFiles, const SaveLimits& tLimits, SaveHeader* ptHeader) {
     int64_t nTotal = 0;
     for (int i = 0; i < kTypeCount; i++) {
@@ -223,7 +227,7 @@ bool CharacterIsSafe(const std::string& sName, const ByType& apFiles, const Save
         }
         const std::string& s = *apFiles[i];
         nTotal += (int64_t)s.size();
-        if (!(i == kKey ? KeysAreSafe(s) : i == kMap ? MapListIsSafe(s) : i == kD2s || MapIsSafe(s, tLimits))) {
+        if (!FileIsSafe(i, s, tLimits)) {
             return false;
         }
     }
@@ -599,7 +603,7 @@ std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLim
 }
 
 bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel,
-                const std::string& sOnly, std::vector<std::string>* pasTwice) {
+                const std::string& sOnly, std::vector<std::string>* pasTwice, time_t nAsOf) {
     psZip->clear();
     if (pasTwice) {
         pasTwice->clear();
@@ -698,7 +702,7 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
         if (nRoom < 0 || !ReadRegular(tDir.Get(), tEntry.sFile, nRoom, &sData, &tStat)) {
             return false;
         }
-        Add(tEntry.sFile, sData, tStat.st_mtime);
+        Add(tEntry.sFile, sData, nAsOf ? nAsOf : tStat.st_mtime);
         nCharacters += tEntry.nType == kD2s;
     }
     std::string sStashes;  // the label's lines
@@ -715,7 +719,7 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
             if (nRoom < 0 || !ReadRegular(tDir.Get(), sFile, nRoom, &sData, &tStat)) {
                 return false;
             }
-            Add(sFile, sData, tStat.st_mtime);
+            Add(sFile, sData, nAsOf ? nAsOf : tStat.st_mtime);
         }
         sStashes += std::string("\n") + kStashKeys[i] + (bThere ? "=file" : "=none");
     }
@@ -725,7 +729,7 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
         if (RoomFor(kBackupLabelFile) < (int64_t)sText.size()) {
             return false;
         }
-        Add(kBackupLabelFile, sText, time(nullptr));
+        Add(kBackupLabelFile, sText, nAsOf ? nAsOf : time(nullptr));
     }
     if (nTotal > nMaxBytes) {
         return false;
@@ -1415,6 +1419,11 @@ bool SplitSaveName(const std::string& sFile, std::string* psName, std::string* p
     }
     return IsCharacterName(*psName) &&
            std::any_of(std::begin(kTypes), std::end(kTypes), [&](const char* sz) { return *psType == sz; });
+}
+
+bool SmallFileIsSafe(const std::string& sType, const std::string& sData, const SaveLimits& tLimits) {
+    const int nType = (int)(std::find(std::begin(kTypes), std::end(kTypes), sType) - std::begin(kTypes));
+    return nType != kD2s && nType < kTypeCount && FileIsSafe(nType, sData, tLimits);
 }
 
 BackupFault CheckBackup(const std::string& sZip, const RequestedGame& tGame, Backup* ptBackup) {

@@ -995,7 +995,8 @@ void TestDeleted() {
                     Disk::FailPart(eWhat == NoRoom ? "Save backup" : "keep.txt", ENOSPC);
                 }
                 CHECK(c.t.Decide(Choice::Take).eWhat == Collected::Failed);
-                CHECK(Get("Save/Bram.d2s").empty() && Get(kStashFile) == aStash && Copies() == nCopies && StashCopies("Bram", aStash) == 0);
+                CHECK(Get("Save/Bram.d2s").empty() && Get(kStashFile) == aStash && StashCopies("Bram", aStash) == 0);
+                CHECK(Copies() == nCopies + (eWhat == NotSynced));  // that disk can't promise a deletion either: a rest without its mark stays
                 Disk::BeforeStep(nullptr);
                 Disk::Arm(Disk::Do::Nothing, -1);
             } else if (eWhat == Unreadable) {
@@ -1009,6 +1010,7 @@ void TestDeleted() {
             CHECK(c.t.Decide(Choice::Take).eWhat == Collected::Delivered);
             CHECK(Get("Save/Bram.d2s") == C(1) && Get(kStashFile) == (bAlong ? S(4) : aStash));
             CHECK(StashCopies("Bram", aStash) == (eWhat == NoStash ? 0 : 1));
+            CHECK(eWhat != NotSynced || Copies() == nCopies + 1);  // until the next copy
         });
         if (eWhat != Copied) {
             continue;
@@ -2183,7 +2185,8 @@ void TestAges() {
         On([&] {
             const auto t = FrameFile::Load(Path("private/WifiFrame.d2pframe"), "");
             CHECK(t.tFrame.aKept.size() == (nDays < 30 ? 1u : 0u));
-            CHECK(t.tFrame.aKept.empty() || (t.tFrame.aKept[0].tAge.nKept == 0 && t.tFrame.aKept[0].tAge.nAll == nDays * kDay));
+            const uint32_t nPassed = t.tFrame.aKept.empty() ? 0 : t.tFrame.aKept[0].tAge.nAll - (uint32_t)(nDays * kDay);  // real seconds: the test may be slow
+            CHECK(t.tFrame.aKept.empty() || (nPassed < 100 && t.tFrame.aKept[0].tAge.nKept <= nPassed));
         });
     }
 }
@@ -2386,6 +2389,71 @@ void TestCopiesAndClock() {
         std::string sWhy;
         CHECK(!t.Begin("Bram", true, &tZero, &e, &sWhy) && e == Verdict::Failed && Get("Save backup") == B("a file"));
         CHECK(sWhy == "Your phone can't read your characters now. Restart the phone and try again.");
+    });
+}
+
+// The fourth copy sends the oldest away. Stopped at any moment, no copy looks as if there had been no stash: names after "SharedStash" too.
+void TestCopiesCut() {
+    for (const char* szName : {"Bram", "Tara", "bram"}) {
+        for (const Disk::Do eDo : {Disk::Do::KillBefore, Disk::Do::KillAfter, Disk::Do::Power, Disk::Do::PowerMix}) {
+            bool bPast = false;
+            for (int n = 0; !bPast && n < 200 && g_nFailures < 5; n++) {
+                NewPhone();
+                Put(std::string("Save/") + szName + ".d2s", C(0, szName));
+                Put(kStashFile, S(3));
+                mkdir(Path("Save backup").c_str(), 0755);
+                for (const char* sz : {"1", "2", "3", "4"}) {
+                    const std::string sCopy = std::string("Save backup/") + szName + " Wi-Fi 2001-01-01 00000" + sz;
+                    mkdir(Path(sCopy).c_str(), 0755);
+                    Put(sCopy + "/SharedStash-Softcore.d2pstash", S(5));
+                    Put(sCopy + "/" + szName + ".d2s", C(9, szName));
+                    if (sz[0] == '1') {
+                        Put(sCopy + "/keep.txt", B("x"));
+                    }
+                }
+                const auto Look = [&](bool bDone) {
+                    bool bAll, bMore;
+                    const auto a = ListCopies(Path("Save backup"), 100, &bAll, &bMore);
+                    CHECK(bAll && a.size() >= 4 && (!bDone || a.size() == 4) && a.back().sFolder.back() == '1');
+                    for (const PairCopy& t : a) {
+                        CHECK(t.eState == OnDisk::State::Whole && t.bCharacter && t.bStash);
+                    }
+                };
+                setenv("D2_INSTALL_DIR", g_sRoot.c_str(), 1);
+                bPast = !Disk::RunAndKill(eDo, n, [&] {
+                    GuestSaves t;
+                    Bundle tZero;
+                    Verdict e;
+                    std::string sWhy;
+                    return t.Begin(szName, true, &tZero, &e, &sWhy) ? 0 : 1;
+                });
+                On([&] { Look(bPast); });
+                On([&] {  // the next game cleans up what is half gone
+                    GuestSaves t;
+                    Bundle tZero;
+                    Verdict e;
+                    std::string sWhy;
+                    CHECK(t.Begin(szName, true, &tZero, &e, &sWhy) && List("Save backup", szName).size() == 4);
+                    Look(true);
+                });
+            }
+            CHECK(bPast);
+        }
+    }
+    // A power cut may keep a later deletion and lose an earlier one, unless the folder is synced between them.
+    On([] {
+        const std::string sOldest = "Save backup/" + List("Save backup", "bram")[1] + "/";  // the first one has keep.txt
+        Disk::Arm(Disk::Do::Nothing, -1);
+        GuestSaves t;
+        Bundle tZero;
+        Verdict e;
+        std::string sWhy;
+        CHECK(t.Begin("bram", true, &tZero, &e, &sWhy));
+        Disk::Disarm();
+        const std::vector<std::string>& a = Disk::The().aLog;
+        const auto At = [&](const std::string& s, size_t nFrom = 0) { return std::find(a.begin() + (ptrdiff_t)std::min(nFrom, a.size()), a.end(), s) - a.begin(); };
+        const ptrdiff_t nCharacter = At("delete " + sOldest + "bram.d2s"), nStash = At("delete " + sOldest + "SharedStash-Softcore.d2pstash");
+        CHECK(nStash < (ptrdiff_t)a.size() && nCharacter < nStash && At("sync " + sOldest.substr(0, sOldest.size() - 1), (size_t)nCharacter) < nStash);
     });
 }
 
@@ -3160,7 +3228,7 @@ int main(int nArgs, char** aszArgs) {
         {"overlap", TestOverlap},       {"filepage", TestFilePage},        {"filename", TestFileName},    {"checks", TestHostChecks},
         {"collect", TestCollectRows},   {"refused", TestRefused},          {"failure", TestOneFailure},   {"stays", TestNoteStays},
         {"notes", TestNotes},           {"ages", TestAges},                {"changed", TestChangedMeanwhile}, {"numbers", TestNumbers},
-        {"notenumbers", TestNoteNumbers}, {"othernote", TestOtherNote},    {"clock", TestCopiesAndClock}, {"begin", TestBegin},
+        {"notenumbers", TestNoteNumbers}, {"othernote", TestOtherNote},    {"clock", TestCopiesAndClock}, {"copiescut", TestCopiesCut}, {"begin", TestBegin},
         {"times", TestTimes},           {"give", TestGive},                {"dead", TestDead},
         {"final", TestDeathIsFinal},    {"finalkilled", TestDeathKilled},  {"toomuch", TestTooMuch},
     };

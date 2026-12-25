@@ -51,6 +51,8 @@ std::string SaveKeptText(const std::string& sName);
 std::string UnfinishedText(const OpenSaves& tSaves);
 // The same for a lock that nobody gave (StashFile::Lock::Error).
 std::string UnfinishedText(int nError);
+// Why one character can't be downloaded while a last save or a restore waits: its file may be the older one.
+std::string MayBeOlderText(const std::string& sName, const OpenSaves& tSaves);
 // "" up to the 8,192 bytes that the original opens on a PC.
 std::string PcSizeText(int64_t nBytes);
 // Why a backup is not restored as a whole. "" for None and NoStash, which have nothing to say.
@@ -91,6 +93,19 @@ struct AsideWords {
 AsideWords SayAside(const std::string& sName, const std::string& sGame, bool bStash, int64_t nSince, int64_t nNow);
 // A damaged file that was put aside; there is nothing to bring back.
 AsideWords SayDamagedAside(const std::string& sGame, int64_t nSince, int64_t nNow);
+// A copy from before a Wi-Fi game. Without a character it is the stash alone, and sName is whose copy it would have been.
+struct CopyFacts {
+    std::string sName, sGame;  // sGame: as for SayAside
+    bool bCharacter = false, bStash = false, bHardcore = false, bWhole = false;
+    int64_t nWhen = 0;
+};
+AsideWords SayCopy(const CopyFacts& t);  // sRestore is "" for one that can't be used; sDelete never set
+std::string CopyFileName(const CopyFacts& t);
+extern const char* const kOlderCopies;  // the list has the newest only
+// The hardcore character died: on the phone since the save was made, or in the save already.
+std::string AliveAgainText(const std::vector<std::string>& as);
+std::string DeadInItText(const std::vector<std::string>& as);
+std::string MayHaveDiedText(const std::vector<std::string>& as);  // not on the phone, so nobody knows
 extern const char* const kAskDeleteUsed;  // after it was brought back
 extern const char* const kAsideNoGame;
 extern const char* const kAsideNotNow;

@@ -33,6 +33,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <map>
 #include <mutex>
 #include <system_error>
 #include <thread>
@@ -407,7 +408,7 @@ bool ReadQuery(const std::string& sQuery, char cFirst, std::string* psFirst, cha
 }
 
 enum class Route { Page, Pin, Status, Task, Begin, Chunk, ModBegin, ModChunk, Characters, Backup, Character, Restore,
-                   Kept, KeptDelete, Aside, AsideDelete };
+                   Kept, KeptDelete, Aside, AsideDelete, Copy, CopyFile };
 struct RouteInfo {
     const char* szPath;
     Route eRoute;
@@ -433,6 +434,8 @@ const RouteInfo kRoutes[] = {
     {"/api/kept/delete", Route::KeptDelete, true, true, 0},
     {"/api/aside", Route::Aside, true, true, 0},
     {"/api/aside/delete", Route::AsideDelete, true, true, 0},
+    {"/api/copy", Route::Copy, true, true, 0},
+    {"/api/copy/file", Route::CopyFile, false, true, 0},
 #endif
 };
 
@@ -1489,7 +1492,7 @@ struct Server::Impl {
             }
             // Else the zip could have an older one, and not say so. A game that is open has its newest one in its memory anyway.
             if (!tSaves.IsWhole(it->bHardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore) && !IsGameOpen(tSaves)) {
-                return Unfinished(tSaves);
+                return {409, "{\"error\":\"unfinished\"" + Field("text", MayBeOlderText(sOnly, tSaves)) + "}"};
             }
         } else if (!tSaves.IsWhole()) {
             return Unfinished(tSaves);
@@ -1559,6 +1562,7 @@ struct Server::Impl {
             for (const std::string& s : NewerElsewhere(tAll, tGame, tBackup.asNames, true)) {
                 t.asNotes.push_back(s);
             }
+            SayDeath(tBackup.aFiles, tGame.sSaveDir, &t.asNotes);
 #endif
             return {200, "{\"whole\":" + Json(t.sWhole) + ",\"only\":" + Json(t.sOnly) + ",\"notes\":" + JsonList(t.asNotes) + "}"};
         }
@@ -1615,17 +1619,65 @@ struct Server::Impl {
         return nAt == sBody.size();
     }
 
-    Answer AskReplace(const RequestedGame& tGame, const std::string& sName) const {
+#if D2_WIFI_PLAY
+    // Bits of the status: 4 hardcore, 8 died. 0 for what is no save.
+    static uint32_t StatusOf(const std::string& s) {
+        const auto At = [&](size_t n) { return static_cast<uint8_t>(s[n]); };
+        return s.size() < 0x28 ? 0 : At(5) || At(6) || At(7) || At(4) >= 0x5C ? At(0x24) : At(0x18);  // where ReadSaveHeader has it
+    }
+    // Said before these files take the place of what is there: hardcore characters that died since, may have, or are dead in them.
+    static void SayDeath(const std::vector<std::pair<std::string, std::string>>& aFiles, const std::string& sSaveDir, std::vector<std::string>* pasNotes) {
+        std::vector<std::string> asHere, asAlive, asDead, asUnknown;
+        (void)NamesIn(sSaveDir, &asHere);
+        for (const auto& [sFile, sData] : aFiles) {
+            std::string sName, sType;
+            const uint32_t nStatus = StatusOf(sData);
+            if (!SplitSaveName(sFile, &sName, &sType) || sType != "d2s" || !(nStatus & 4)) {
+                continue;
+            }
+            if (nStatus & 8) {
+                asDead.push_back(sName);
+                continue;
+            }
+            uint32_t nHere = 0;
+            for (const std::string& s : asHere) {
+                std::string sThere;
+                nHere |= strcasecmp(s.c_str(), sFile.c_str()) == 0 && ReadWhole(sSaveDir + "/" + s, &sThere) ? StatusOf(sThere) : 0;
+            }
+            if ((nHere & 12) == 12) {
+                asAlive.push_back(sName);
+            } else if (!(nHere & 4)) {
+                asUnknown.push_back(sName);
+            }
+        }
+        if (!asAlive.empty()) {
+            pasNotes->push_back(AliveAgainText(asAlive));
+        }
+        if (!asUnknown.empty()) {
+            pasNotes->push_back(MayHaveDiedText(asUnknown));
+        }
+        if (!asDead.empty()) {
+            pasNotes->push_back(DeadInItText(asDead));
+        }
+    }
+
+#endif
+    Answer AskReplace(const RequestedGame& tGame, const std::string& sName, const std::vector<SaveFile>& aFiles) const {
 #if D2_WIFI_PLAY
         const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
         const AllLocks tAll(tConfig);
         if (const int nError = tAll.ErrorFor(tGame.sId)) {
             return Unfinished(nError);
         }
-        return {409, "{\"error\":\"exists\"" + Field("text", OneText(NewerElsewhere(tAll, tGame, {sName}, false))) + "}"};
+        std::vector<std::string> asNotes = NewerElsewhere(tAll, tGame, {sName}, false);
+        for (const SaveFile& t : aFiles) {
+            SayDeath({{sName + "." + t.sType, t.sData}}, tGame.sSaveDir, &asNotes);
+        }
+        return {409, "{\"error\":\"exists\"" + Field("text", OneText(asNotes)) + "}"};
 #else
         (void)tGame;
         (void)sName;
+        (void)aFiles;
         return {409, JsonError("exists")};
 #endif
     }
@@ -1672,7 +1724,7 @@ struct Server::Impl {
                 sGames = GamesJson(tConfig);
                 return {200, "{\"saved\":" + Json(sName) + ",\"kept\":" +
                                  (eResult == ImportResult::SavedAndKept ? "true}" : "false}")};
-            case ImportResult::Exists: return AskReplace(tGame, sName);
+            case ImportResult::Exists: return AskReplace(tGame, sName, aFiles);
             case ImportResult::BadSave: return {422, JsonError("badsave")};
             case ImportResult::NoSpace: return {507, JsonError("space")};
             case ImportResult::Failed: break;
@@ -1686,6 +1738,7 @@ struct Server::Impl {
     // The page gets numbers for these, never the ids or names of files.
     std::vector<std::pair<std::string, std::array<uint8_t, 16>>> aKeptIds;  // with the game
     std::vector<std::string> asAsideFiles;
+    std::vector<std::pair<std::string, std::string>> aCopies;  // the game and the folder
 
     template <class T>
     static size_t NumberOf(std::vector<T>* pa, const T& t) {
@@ -1706,6 +1759,20 @@ struct Server::Impl {
     static Answer CantUse() { return {422, std::string("{\"error\":\"backup\"") + Field("text", kAsideUnread) + "}"}; }
     static Answer Stays() { return {500, std::string("{\"error\":\"write\"") + Field("text", kKeptStays) + "}"}; }
 
+    static_assert(Win32Posix::Wifi::kCopiesKept == 3, "the page says so: copies-about");
+    static_assert(Win32Posix::Wifi::kMostCopiesShown == 100, "kOlderCopies says so");
+    static CopyFacts FactsOf(const Win32Posix::Wifi::PairCopy& t, const std::string& sGame) {
+        CopyFacts tFacts;
+        tFacts.sName = t.sName;
+        tFacts.sGame = sGame;
+        tFacts.bCharacter = t.bCharacter;
+        tFacts.bStash = t.bStash;
+        tFacts.bHardcore = t.bHardcore;
+        tFacts.bWhole = t.eState == Win32Posix::Wifi::OnDisk::State::Whole;
+        tFacts.nWhen = t.nWhen;
+        return tFacts;
+    }
+
     Answer Kept() {
         using namespace Win32Posix::Wifi;
         const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
@@ -1713,9 +1780,22 @@ struct Server::Impl {
         std::vector<std::string> asFiles;
         const bool bFolder = NamesIn(sFolder, &asFiles);
         const AllLocks tAll(tConfig);
-        const bool bSome = !bFolder || std::any_of(asFiles.begin(), asFiles.end(), [](const std::string& s) { return StartsWith(s.c_str(), "WifiFrame"); });
+        std::vector<RequestedGame> aGames(1);
+        (void)FindGame(tConfig, "", &aGames[0]);
+        for (const GameInfo& t : tConfig.sSharedDir.empty() ? std::vector<GameInfo>() : ListGames(Place())) {
+            RequestedGame tGame;
+            if (!t.sId.empty() && FindGame(tConfig, t.sId, &tGame)) {
+                aGames.push_back(std::move(tGame));
+            }
+        }
+        const bool bCopies = std::any_of(aGames.begin(), aGames.end(), [](const RequestedGame& t) {
+            std::vector<std::string> as;
+            PairCopy tCopy;
+            return !NamesIn(t.sBackupDir, &as) || std::any_of(as.begin(), as.end(), [&](const std::string& s) { return IsCopyName(s, &tCopy); });
+        });
+        const bool bSome = !bFolder || bCopies || std::any_of(asFiles.begin(), asFiles.end(), [](const std::string& s) { return StartsWith(s.c_str(), "WifiFrame"); });
         if (tAll.Error() == EWOULDBLOCK) {
-            return {200, "{\"kept\":[],\"aside\":[]" + Field("problem", bSome ? KeptUnknownText(EWOULDBLOCK) : "") + "}"};
+            return {200, "{\"kept\":[],\"aside\":[],\"copies\":[]" + Field("problem", bSome ? KeptUnknownText(EWOULDBLOCK) : "") + "}"};
         }
         const auto GameName = [&](const std::string& sId) {
             RequestedGame tGame;
@@ -1763,6 +1843,33 @@ struct Server::Impl {
                 bUnread = bUnread || (eState != OnDisk::State::Damaged && eState != OnDisk::State::Missing);
             }
         }
+        std::vector<std::pair<std::string, PairCopy>> aFound;
+        std::map<std::string, std::string> aNames;
+        bool bOlder = false;
+        for (const RequestedGame& tGame : aGames) {
+            if (tAll.ErrorFor(tGame.sId)) {
+                continue;  // bUnread already
+            }
+            bool bAll, bMore;
+            for (PairCopy& t : ListCopies(tGame.sBackupDir, kMostCopiesShown, &bAll, &bMore)) {
+                aFound.emplace_back(tGame.sId, std::move(t));
+            }
+            aNames[tGame.sId] = tGame.sId.empty() ? "" : tGame.tLabel.sGame;
+            bUnread = bUnread || !bAll;
+            bOlder = bOlder || bMore;
+        }
+        std::stable_sort(aFound.begin(), aFound.end(), [](const auto& a, const auto& b) { return a.second.nWhen > b.second.nWhen; });
+        if (aFound.size() > kMostCopiesShown) {
+            aFound.resize(kMostCopiesShown);
+            bOlder = true;
+        }
+        std::string sCopies;
+        for (const auto& [sGame, t] : aFound) {
+            const CopyFacts tFacts = FactsOf(t, aNames[sGame]);
+            const AsideWords tWords = SayCopy(tFacts);
+            sCopies += (sCopies.empty() ? "" : ",") + ("{\"id\":" + std::to_string(NumberOf(&aCopies, {sGame, t.sFolder}))) + Field("text", tWords.sText) +
+                       Field("restore", tWords.sRestore) + Field("file", tFacts.bWhole ? CopyFileName(tFacts) : "") + "}";
+        }
         std::vector<std::string> asProblems;
         if (bDamaged) {
             asProblems.push_back(kKeptDamaged);
@@ -1770,7 +1877,7 @@ struct Server::Impl {
         if (bUnread) {
             asProblems.push_back(KeptUnknownText(EIO));
         }
-        return {200, "{\"kept\":[" + sKept + "],\"aside\":[" + sAside + "]" + Field("problem", OneText(asProblems)) + "}"};
+        return {200, "{\"kept\":[" + sKept + "],\"aside\":[" + sAside + "],\"copies\":[" + sCopies + "]" + Field("older", bOlder ? kOlderCopies : "") + Field("problem", OneText(asProblems)) + "}"};
     }
 
     Answer DeleteKept(const std::string& sQuery) {
@@ -1868,31 +1975,162 @@ struct Server::Impl {
         }
     };
 
-    // The pair as a backup of this game, with the small files that the character has now. 0, or the errno.
-    static int BackupOf(const Win32Posix::Wifi::FrameFile::Aside& tAside, const Win32Posix::Wifi::Bundle& tPair, const RequestedGame& tGame,
-                        std::string* psZip) {
+    struct Pair {
+        std::string sName;
+        bool bHardcore = false;
+        Win32Posix::Wifi::Bytes aCharacter, aStash;  // empty: there is none
+        time_t nAsOf = 0;                            // 0: not said
+    };
+    // The pair as a backup of this game, with the small files that the character has now, but none that would have the backup refused. bSilent: one without a stash says nothing about
+    // it, for a file that is restored some other day. 0, or the errno.
+    static int BackupOf(const Pair& t, const RequestedGame& tGame, bool bSilent, std::string* psZip) {
         using namespace Win32Posix::Wifi;
-        if (!IsCharacterName(tAside.sCharacter)) {
+        if (!IsCharacterName(t.sName)) {
             return EINVAL;
         }
         const CheckFolder tFolder(Device::PrivateFolder() + "/Aside check");
         const auto Text = [](const Bytes& a) { return std::string(a.begin(), a.end()); };
         std::vector<std::string> as;
-        if (!tFolder.bMade || !WriteWhole(tFolder.sPath + "/" + tAside.sCharacter + ".d2s", Text(tPair.aCharacter)) ||
-            (tPair.eStash == StashKind::Whole && !WriteWhole(tFolder.sPath + "/" + kStashFiles[tAside.bHardcore], Text(tPair.aStash))) ||
+        if (!tFolder.bMade || (!t.aCharacter.empty() && !WriteWhole(tFolder.sPath + "/" + t.sName + ".d2s", Text(t.aCharacter))) ||
+            (!t.aStash.empty() && !WriteWhole(tFolder.sPath + "/" + kStashFiles[t.bHardcore], Text(t.aStash))) ||
             !NamesIn(tGame.sSaveDir, &as)) {
             return errno ? errno : EIO;
         }
+        std::stable_partition(as.begin(), as.end(), [&](const std::string& s) { return s.compare(0, t.sName.size() + 1, t.sName + ".") == 0; });  // its own spelling first
+        std::vector<std::string> asTypes;
+        size_t nTotal = t.aCharacter.size();
         for (const std::string& s : as) {
             std::string sName, sType, sData;
-            if (!SplitSaveName(s, &sName, &sType) || sType == "d2s" || strcasecmp(sName.c_str(), tAside.sCharacter.c_str()) != 0) {
+            struct stat tStat;
+            if (t.aCharacter.empty() || !SplitSaveName(s, &sName, &sType) || sType == "d2s" || strcasecmp(sName.c_str(), t.sName.c_str()) != 0 ||
+                std::find(asTypes.begin(), asTypes.end(), sType) != asTypes.end()) {
                 continue;
             }
-            if (!ReadWhole(tGame.sSaveDir + "/" + s, &sData) || !WriteWhole(tFolder.sPath + "/" + s, sData)) {
+            if (lstat((tGame.sSaveDir + "/" + s).c_str(), &tStat) != 0) {
+                return errno;
+            }
+            if (!S_ISREG(tStat.st_mode) || tStat.st_size > kMaxCharacterBody - static_cast<int64_t>(nTotal)) {
+                continue;
+            }
+            if (!ReadWhole(tGame.sSaveDir + "/" + s, &sData)) {
                 return errno ? errno : EIO;
             }
+            if (!SmallFileIsSafe(sType, sData, tGame.tLimits)) {
+                continue;
+            }
+            if (!WriteWhole(tFolder.sPath + "/" + t.sName + "." + sType, sData)) {
+                return errno ? errno : EIO;
+            }
+            asTypes.push_back(sType);
+            nTotal += sData.size();
         }
-        return MakeBackup(tFolder.sPath, kMaxBackup, psZip, &tGame.tLabel) ? 0 : EIO;
+        return MakeBackup(tFolder.sPath, kMaxBackup, psZip, &tGame.tLabel, bSilent && t.aStash.empty() ? t.sName : "", nullptr, t.nAsOf) ? 0 : EIO;
+    }
+
+    // Asks, or puts the pair in place of what is there now, by the restore that every backup has.
+    Answer BringBack(const AllLocks& tAll, const std::string& sId, const Pair& tPair, bool bDo, const char* szAskDelete) {
+        RequestedGame tGame;
+        if (!FindGame(tConfig, sId, &tGame)) {
+            if (!tAll.AreHeld()) {
+                return Unfinished(tAll.Error());  // it may be there
+            }
+            return {409, std::string("{\"error\":\"game\"") + Field("text", kAsideNoGame) + "}"};
+        }
+        if (!tGame.bHasLimits) {
+            return PlayFirst();
+        }
+        const OpenSaves tSaves(tGame.sSaveDir, tGame.sId, true);
+        if (!tSaves.IsWhole()) {
+            return Unfinished(tSaves);
+        }
+        PhoneSetup::Backup tBackup;
+        Beside tBeside;
+        std::string sZip;
+        if (const int nError = BackupOf(tPair, tGame, false, &sZip)) {
+            return Restored(nError == ENOSPC || nError == EDQUOT ? RestoreResult::NoSpace : RestoreResult::Failed, tBackup, tBeside);
+        }
+        if (CheckBackup(sZip, tGame, &tBackup) != BackupFault::None || tBackup.asNames.size() != (tPair.aCharacter.empty() ? 0 : 1)) {
+            return CantUse();
+        }
+        for (StashThen& e : tBackup.aeStash) {
+            e = e == StashThen::File ? e : StashThen::Unknown;  // the character alone says nothing about the stash
+        }
+        if (!LookBeside(tGame.sSaveDir, tBackup, &tBeside)) {
+            return Restored(RestoreResult::Failed, tBackup, tBeside);
+        }
+        if (!tBeside.asSeveral.empty()) {
+            return {409, "{\"error\":\"several\"" + Field("text", SeveralText(tBeside.asSeveral)) + "}"};
+        }
+        if (!bDo) {
+            std::vector<std::string> asNotes = NewerElsewhere(tAll, tGame, tBackup.asNames, !tPair.aStash.empty());
+            SayDeath(tBackup.aFiles, tGame.sSaveDir, &asNotes);
+            return {200, "{\"notes\":" + JsonList(asNotes) + "}"};
+        }
+        const RestoreResult eResult = RestoreIntoGame(Place(), tGame, tSaves, tBackup);
+        Answer t = Restored(eResult, tBackup, tBeside);
+        if (eResult == RestoreResult::Done && szAskDelete) {
+            t.sBody.insert(t.sBody.size() - 1, Field("delete", szAskDelete));
+        }
+        return t;
+    }
+
+    // The copy with this number, read while its game is closed. False: *ptAnswer says why not.
+    bool FindCopy(const std::string& sNumber, const AllLocks& tAll, std::string* psGame, Pair* pt, Answer* ptAnswer) {
+        using namespace Win32Posix::Wifi;
+        const auto* ptCopy = ByNumber(aCopies, sNumber);
+        if (!ptCopy) {
+            *ptAnswer = Gone();
+            return false;
+        }
+        if (const int nError = tAll.ErrorFor(ptCopy->first)) {
+            *ptAnswer = Unfinished(nError);
+            return false;
+        }
+        RequestedGame tGame;
+        if (!FindGame(tConfig, ptCopy->first, &tGame)) {
+            *ptAnswer = {409, std::string("{\"error\":\"game\"") + Field("text", kAsideNoGame) + "}"};
+            return false;
+        }
+        PairCopy t = ReadCopy(tGame.sBackupDir, ptCopy->second);
+        *psGame = ptCopy->first;
+        *pt = {t.sName, t.bHardcore, std::move(t.aCharacter), std::move(t.aStash), t.nWhen};
+        switch (t.eState) {
+            case OnDisk::State::Whole: return true;
+            case OnDisk::State::Missing: *ptAnswer = Gone(); break;
+            case OnDisk::State::Damaged: *ptAnswer = CantUse(); break;
+            default: *ptAnswer = {500, std::string("{\"error\":\"read\"") + Field("text", kAsideNotNow) + "}"};
+        }
+        return false;
+    }
+
+    Answer RestoreCopy(const std::string& sQuery) {
+        std::string sNumber, sDo, sGame;
+        if (!ReadQuery(sQuery, 'k', &sNumber, 'r', &sDo) || (sDo != "0" && sDo != "1")) {
+            return {400, JsonError("request")};
+        }
+        const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+        const AllLocks tAll(tConfig);
+        Pair tPair;
+        Answer tAnswer;
+        return FindCopy(sNumber, tAll, &sGame, &tPair, &tAnswer) ? BringBack(tAll, sGame, tPair, sDo == "1", nullptr) : tAnswer;
+    }
+
+    Answer DownloadCopy(const std::string& sQuery) {
+        const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+        const AllLocks tAll(tConfig);
+        std::string sGame;
+        Pair tPair;
+        Answer tAnswer;
+        RequestedGame tGame;
+        if (!FindCopy(sQuery.compare(0, 2, "k=") == 0 ? sQuery.substr(2) : "", tAll, &sGame, &tPair, &tAnswer) || !FindGame(tConfig, sGame, &tGame)) {
+            return tAnswer;
+        }
+        if (const int nError = BackupOf(tPair, tGame, true, &tAnswer.sBody)) {
+            return Restored(nError == ENOSPC || nError == EDQUOT ? RestoreResult::NoSpace : RestoreResult::Failed, {}, {});
+        }
+        tAnswer.nCode = 200;
+        tAnswer.szType = "application/zip";
+        return tAnswer;
     }
 
     Answer RestoreAside(const std::string& sQuery) {
@@ -1923,44 +2161,7 @@ struct Server::Impl {
                 default: return {500, std::string("{\"error\":\"read\"") + Field("text", kAsideNotNow) + "}"};
             }
         }
-        RequestedGame tGame;
-        if (!FindGame(tConfig, tAside.sGame, &tGame)) {
-            if (!tAll.AreHeld()) {
-                return Unfinished(tAll.Error());  // it may be there
-            }
-            return {409, std::string("{\"error\":\"game\"") + Field("text", kAsideNoGame) + "}"};
-        }
-        if (!tGame.bHasLimits) {
-            return PlayFirst();
-        }
-        const OpenSaves tSaves(tGame.sSaveDir, tGame.sId, true);
-        if (!tSaves.IsWhole()) {
-            return Unfinished(tSaves);
-        }
-        PhoneSetup::Backup tBackup;
-        Beside tBeside;
-        std::string sZip;
-        if (const int nError = BackupOf(tAside, tPair, tGame, &sZip)) {
-            return Restored(nError == ENOSPC || nError == EDQUOT ? RestoreResult::NoSpace : RestoreResult::Failed, tBackup, tBeside);
-        }
-        if (CheckBackup(sZip, tGame, &tBackup) != BackupFault::None || tBackup.asNames.size() != 1) {
-            return CantUse();
-        }
-        for (StashThen& e : tBackup.aeStash) {
-            e = e == StashThen::File ? e : StashThen::Unknown;  // the character alone says nothing about the stash
-        }
-        if (sDo == "0") {
-            return {200, "{\"notes\":" + JsonList(NewerElsewhere(tAll, tGame, tBackup.asNames, tPair.eStash == StashKind::Whole)) + "}"};
-        }
-        if (!LookBeside(tGame.sSaveDir, tBackup, &tBeside)) {
-            return Restored(RestoreResult::Failed, tBackup, tBeside);
-        }
-        const RestoreResult eResult = RestoreIntoGame(Place(), tGame, tSaves, tBackup);
-        Answer t = Restored(eResult, tBackup, tBeside);
-        if (eResult == RestoreResult::Done) {
-            t.sBody.insert(t.sBody.size() - 1, Field("delete", kAskDeleteUsed));
-        }
-        return t;
+        return BringBack(tAll, tAside.sGame, {tAside.sCharacter, tAside.bHardcore, std::move(tPair.aCharacter), std::move(tPair.aStash)}, sDo == "1", kAskDeleteUsed);
     }
 #endif
 
@@ -1984,11 +2185,15 @@ struct Server::Impl {
             case Route::KeptDelete: return DeleteKept(tConn.tRequest.sQuery);
             case Route::Aside: return RestoreAside(tConn.tRequest.sQuery);
             case Route::AsideDelete: return DeleteAside(tConn.tRequest.sQuery);
+            case Route::Copy: return RestoreCopy(tConn.tRequest.sQuery);
+            case Route::CopyFile: return DownloadCopy(tConn.tRequest.sQuery);
 #else
             case Route::Kept:
             case Route::KeptDelete:
             case Route::Aside:
             case Route::AsideDelete:
+            case Route::Copy:
+            case Route::CopyFile:
 #endif
             case Route::Chunk:
             case Route::ModChunk: break;

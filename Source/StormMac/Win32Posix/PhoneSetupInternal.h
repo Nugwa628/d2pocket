@@ -275,6 +275,8 @@ struct Backup {
 };
 enum class BackupFault { None, Broken, OtherGame, NoStash, NoCharacters, StashDamaged, StashTooNew, StashTooLarge };
 struct RequestedGame;
+// Whether the game can load this file beside a character's .d2s: "key", "map" or "ma0" to "ma3".
+bool SmallFileIsSafe(const std::string& sType, const std::string& sData, const SaveLimits& tLimits);
 // Looks at all of the zip, which can be anybody's, and at nothing on the phone. *ptBackup is only for None.
 BackupFault CheckBackup(const std::string& sZip, const RequestedGame& tGame, Backup* ptBackup);
 // What stays beside it on the phone.

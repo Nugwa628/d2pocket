@@ -186,13 +186,29 @@ struct Mine {
 // alone, and keep.txt last. A folder with neither of the two was not finished.
 constexpr char kCopyMark[] = " Wi-Fi ";
 constexpr char kKeepFile[] = "keep.txt";
+constexpr char kStashAlone[] = "The character was deleted before this copy of the shared stash was made.\n";
 
 std::string CopiesFolder(const StashFile::Lock& tLock) { return tLock.Dir().substr(0, tLock.Dir().rfind('/')) + "/Save backup"; }
 
+// The stash last: what a stop leaves must not look like a copy without one.
 void DropCopy(const std::string& sFolder) {
     int nError;
-    for (const std::string& s : ListFolder(sFolder, &nError)) {
-        if (EndsWith(s, ".d2s") || EndsWith(s, ".d2pstash") || EndsWith(s, ".d2pnew") || s == kKeepFile) {
+    const std::vector<std::string> as = ListFolder(sFolder, &nError);
+    for (const bool bCharacter : {false, true}) {  // keep.txt goes first: beside a character it only says that the copy stays
+        for (const std::string& s : as) {
+            if (bCharacter ? !EndsWith(s, ".d2s") : s != kKeepFile) {
+                continue;
+            }
+            if (unlink((sFolder + "/" + s).c_str()) != 0) {
+                return;
+            }
+        }
+    }
+    if (nError || OnDisk::SyncFolderOf(sFolder + "/" + kKeepFile) != 0) {
+        return;  // synced even if an earlier run deleted them; what is left counts as never finished, and the next copy of this character cleans it up
+    }
+    for (const std::string& s : as) {
+        if (EndsWith(s, ".d2pstash") || EndsWith(s, ".d2pnew")) {
             unlink((sFolder + "/" + s).c_str());
         }
     }
@@ -250,7 +266,7 @@ int CopyPair(const StashFile::Lock& tLock, Kind eKind, const std::string& sName,
     if (eStash == OnDisk::State::Whole) {
         nError = FrameFile::Save(sFolder + "/" + sStash, aStash);
     }
-    const std::string sGone = "The character was deleted before this copy of the shared stash was made.\n";
+    const std::string sGone = kStashAlone;
     if (!nError) {
         nError = bCharacter ? FrameFile::Save(sFolder + "/" + sName + ".d2s", aCharacter)
                             : FrameFile::Save(sFolder + "/" + kKeepFile, Bytes(sGone.begin(), sGone.end()));
@@ -2497,6 +2513,96 @@ Recovered FinishFrameFile(const std::string& sSaveFolder, bool bHardcore) {
     std::string sName;
     const StashFile::Lock tLock(sSaveFolder, GameOf(sSaveFolder));
     return FinishOrLater(tLock, bHardcore, &nError, &sName);
+}
+
+bool IsCopyName(const std::string& sFolder, PairCopy* pt) {
+    const size_t nMark = sFolder.rfind(kCopyMark);
+    if (nMark == std::string::npos || !PhoneSetup::IsCharacterName(sFolder.substr(0, nMark))) {
+        return false;
+    }
+    const std::string sTime = sFolder.substr(nMark + sizeof(kCopyMark) - 1);
+    struct tm t = {};
+    const char* const pEnd = strptime(sTime.c_str(), "%Y-%m-%d %H%M%S", &t);
+    if (!pEnd || (*pEnd && *pEnd != ' ')) {
+        return false;
+    }
+    t.tm_isdst = -1;
+    pt->sFolder = sFolder;
+    pt->sName = sFolder.substr(0, nMark);
+    pt->nWhen = mktime(&t);
+    return true;
+}
+PairCopy ReadCopy(const std::string& sBackupDir, const std::string& sFolder) {
+    PairCopy t;
+    if (!IsCopyName(sFolder, &t)) {
+        return t;
+    }
+    const std::string sPath = sBackupDir + "/" + sFolder + "/";
+    Bytes aKeep, aStash[2];
+    OnDisk::State aeState[4];
+    int nError;
+    aeState[0] = OnDisk::ReadAll(sPath + t.sName + ".d2s", kMostCharacter, &t.aCharacter, &nError);
+    aeState[1] = OnDisk::ReadAll(sPath + kKeepFile, 4096, &aKeep, &nError);
+    for (int i = 0; i < 2; i++) {
+        aeState[2 + i] = OnDisk::ReadAll(sPath + PhoneSetup::kStashFiles[i], kMostStash, &aStash[i], &nError);
+    }
+    if (std::count(std::begin(aeState), std::end(aeState), OnDisk::State::NotNow)) {
+        t.eState = OnDisk::State::NotNow;
+        return t;
+    }
+    if (aeState[0] == OnDisk::State::Missing && aeState[1] == OnDisk::State::Missing) {
+        return t;
+    }
+    t.eState = OnDisk::State::Damaged;
+    const bool abStash[2] = {aeState[2] != OnDisk::State::Missing, aeState[3] != OnDisk::State::Missing};
+    if (std::count(std::begin(aeState), std::end(aeState), OnDisk::State::Damaged) || (abStash[0] && abStash[1])) {
+        return t;
+    }
+    if (aeState[0] == OnDisk::State::Whole) {
+        if (t.aCharacter.size() < 0x28) {
+            return t;
+        }
+        t.bHardcore = (ByteReader(t.aCharacter.data() + 0x24, 4).U32() & kStatusHardcore) != 0;
+        if (abStash[!t.bHardcore]) {
+            return t;
+        }
+    } else if ((!abStash[0] && !abStash[1]) || std::string(aKeep.begin(), aKeep.end()) != kStashAlone) {
+        return t;  // the character is missing, and it was there
+    } else {
+        t.bHardcore = abStash[1];
+    }
+    t.aStash = std::move(aStash[t.bHardcore]);
+    t.bCharacter = !t.aCharacter.empty();
+    t.bStash = !t.aStash.empty();
+    t.eState = abStash[t.bHardcore] && t.aStash.empty() ? OnDisk::State::Damaged : OnDisk::State::Whole;
+    return t;
+}
+std::vector<PairCopy> ListCopies(const std::string& sBackupDir, size_t nMost, bool* pbAll, bool* pbMore) {
+    int nError;
+    std::vector<PairCopy> aNamed, a;
+    for (const std::string& s : ListFolder(sBackupDir, &nError)) {
+        PairCopy t;
+        if (IsCopyName(s, &t)) {
+            aNamed.push_back(std::move(t));
+        }
+    }
+    *pbAll = !nError;
+    *pbMore = false;
+    std::stable_sort(aNamed.begin(), aNamed.end(), [](const PairCopy& x, const PairCopy& y) { return x.nWhen > y.nWhen; });
+    for (const PairCopy& tNamed : aNamed) {
+        PairCopy t = ReadCopy(sBackupDir, tNamed.sFolder);
+        *pbAll = *pbAll && t.eState != OnDisk::State::NotNow;
+        if (t.eState != OnDisk::State::Whole && t.eState != OnDisk::State::Damaged) {
+            continue;
+        }
+        if (a.size() == nMost) {
+            *pbMore = true;
+            break;
+        }
+        t.aCharacter = t.aStash = Bytes();
+        a.push_back(std::move(t));
+    }
+    return a;
 }
 
 void HookRecover() {

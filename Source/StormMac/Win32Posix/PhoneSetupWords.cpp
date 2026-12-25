@@ -329,6 +329,17 @@ std::string UnfinishedText(int nError) {
            "again. Nothing is lost.";
 }
 
+std::string MayBeOlderText(const std::string& sName, const OpenSaves& tSaves) {
+    const int nError = tSaves.Error();
+    if (tSaves.IsTooNew() || nError == ENOTSUP) {
+        return UnfinishedText(tSaves);
+    }
+    const bool bSpace = nError == ENOSPC || nError == EDQUOT;
+    return sName + " can’t be downloaded yet: the last save or a restore is not finished, so this could be an older save. " +
+           (bSpace ? "Free some space, then start the game once: that finishes it. Nothing is lost."
+                   : "Start the game once: that finishes it. If it doesn’t help, restart the phone and try again. Nothing is lost.");
+}
+
 std::string PcSizeText(int64_t nBytes) {
     return nBytes <= 8192 ? "" : "Too large for a PC: " + Number(nBytes) + " bytes, the original opens up to 8,192. Moving items "
                                  "to the shared stash makes it smaller.";
@@ -522,6 +533,48 @@ AsideWords SayDamagedAside(const std::string& sGame, int64_t nSince, int64_t nNo
               ". Your phone can’t read it. Your newest save from that game, or a guest’s, may be missing.";
     t.sDelete = "Delete this damaged file? Then nobody can try to repair it any more. The files you play with stay as they are. This can’t be undone.";
     return t;
+}
+
+static std::string LocalTime(int64_t nWhen, const char* szFormat) {
+    const time_t n = static_cast<time_t>(nWhen);
+    struct tm t = {};
+    char sz[64];
+    return localtime_r(&n, &t) && strftime(sz, sizeof(sz), szFormat, &t) ? sz : "";
+}
+AsideWords SayCopy(const CopyFacts& t) {
+    const std::string sKind = std::string("the shared stash for ") + kKinds[t.bHardcore] + " characters";
+    const std::string sWhat = !t.bCharacter ? sKind : t.sName + (t.bStash ? " and " + sKind : "");
+    const std::string sOf = t.sGame.empty() ? "" : " of " + t.sGame, sDay = LocalTime(t.nWhen, "%d %B %Y, %H:%M");
+    const std::string sWhen = sDay.substr(sDay[0] == '0');
+    AsideWords tWords;
+    if (!t.bWhole) {
+        tWords.sText = t.sName + sOf + ", " + sWhen + ". This copy is damaged or not complete, so it can’t be brought back.";
+        return tWords;
+    }
+    tWords.sText = (t.bCharacter ? sWhat : "T" + sWhat.substr(1)) + sOf + ", " + sWhen + "." +
+                   (!t.bCharacter ? " " + t.sName + " was not on your phone then." : t.bStash ? "" : " Without a shared stash.");
+    const std::string sTwice = " may exist twice or be missing.";
+    tWords.sRestore = "Bring back " + sWhat + " as of " + sWhen + "? " + (t.bCharacter && t.bStash ? "They replace the ones" : "It replaces the one") +
+                      " on your phone, and a copy of what is there now is kept on the phone. " +
+                      (!t.bCharacter ? "Your characters stay as they are now, so items that they moved to or from the shared stash since then" + sTwice
+                       : t.bStash    ? "Items that other characters moved to or from the shared stash since then" + sTwice
+                                     : "The shared stash stays as it is now, so items that " + t.sName + " moved to or from it since then" + sTwice) +
+                      " So may items that were traded in Wi-Fi games since then.";
+    return tWords;
+}
+const char* const kOlderCopies = "Only the newest 100 copies are shown. Older ones are still on your phone.";
+std::string CopyFileName(const CopyFacts& t) {
+    return (t.bCharacter ? t.sName : "Shared stash") + " " + LocalTime(t.nWhen, "%Y-%m-%d %H%M") + ".zip";
+}
+std::string AliveAgainText(const std::vector<std::string>& as) {
+    return NameList(as) + (as.size() == 1 ? " has" : " have") + " died since this save was made. Death is final for a hardcore character: if you go on, you bring " +
+           (as.size() == 1 ? as[0] : "them") + " back to life.";
+}
+std::string DeadInItText(const std::vector<std::string>& as) {
+    return "In this save " + NameList(as) + (as.size() == 1 ? " is" : " are") + " dead, and can’t play.";
+}
+std::string MayHaveDiedText(const std::vector<std::string>& as) {
+    return "If " + (as.size() == 1 ? as[0] : "one of " + NameList(as)) + " has died since this save was made, that death was final.";
 }
 
 const char* const kAskDeleteUsed =

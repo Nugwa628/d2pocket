@@ -101,6 +101,7 @@ constexpr hours kKeptFor{30 * 24};
 constexpr hours kKeptAtMost{90 * 24};  // after the save was made, however often Collect was refused
 constexpr int kMuchGonePercent = 50;  // more of the items or stacks gone: the copy from before is kept beyond kCopiesKept
 constexpr int kCopiesKept = 3;
+constexpr size_t kMostCopiesShown = 100;  // on the file page: the newest, of all games
 constexpr uint32_t kMostSaveNumber = 10000000;  // of one hosting
 constexpr size_t kMostKeptSaves = 1000;         // in the host's frame file
 constexpr size_t kMostDoneSecrets = 1000;       // there too: whose last save is confirmed

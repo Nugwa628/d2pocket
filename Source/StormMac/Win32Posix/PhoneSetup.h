@@ -106,13 +106,16 @@
 // While a game runs, its characters can't be changed, and nothing of any game be restored or deleted: 409 "unfinished" with
 // its "text". Lists and single downloads work. A folder of another game that can't be opened keeps away only what
 // belongs to that game.
-// GET  /api/kept    200 {"kept":[{"id":n,"text":"","ask":""}],"aside":[{"id":n,"text":"","restore":"","ask":""}],"problem":""}.
+// GET  /api/kept    200 {"kept":[{"id":n,"text":"","ask":""}],"aside":[{"id":n,"text":"","restore":"","ask":""}],
+//                   "copies":[{"id":n,"text":"","restore":"","file":""}],"problem":""}.
+//                   copies: of the player's own from before Wi-Fi games, the newest first. One without "restore" is damaged.
 //                   kept: saves for guests; aside: the host's own that were not used, and damaged files, which have no "restore".
 //                   problem: only if something can't be read; the lists have the rest. ask: the question before deleting.
 //                   An id is good until the server ends.
 // POST /api/kept/delete?k=<id>, POST /api/aside/delete?k=<id>  200 {}. 404 {"error":"gone","text":""}. 500 "write".
 // POST /api/aside?k=<id>&r=<0|1>  As /api/restore: r=0 changes nothing, 200 {"notes":[""]}; r=1 restores, 200 {"text":"",
 //                   "delete":""}: delete, if any, is the question whether the pair is to go now.
+// POST /api/copy?k=<id>&r=<0|1>  As /api/aside, without "delete". GET /api/copy/file?k=<id>  It as a zip of /api/backup.
 // POST /api/character  409 {"error":"exists","text":""}: text, if any, says that another phone may keep a newer one.
 // Every string from the disk goes out as JSON, and no path from a request is ever used on the phone.
 #pragma once
@@ -214,9 +217,9 @@ std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLim
 // damaged ones. False when they can't be read or come to more than nMaxBytes. ptLabel: goes in as kBackupLabelFile and counts
 // too; without one the zip has no label. sOnly: this character alone, without a stash. The caller has the folder open
 // (OpenSaves in PhoneSetupInternal.h) and whole; for a single character its own kind is enough. *pasTwice: two characters whose
-// names differ only in upper and lower case; no backup can hold both, so there is none.
+// names differ only in upper and lower case; no backup can hold both, so there is none. nAsOf: the day that the files are of, when it isn't now.
 bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel = nullptr,
-                const std::string& sOnly = "", std::vector<std::string>* pasTwice = nullptr);
+                const std::string& sOnly = "", std::vector<std::string>* pasTwice = nullptr, time_t nAsOf = 0);
 // Puts a character in the save folder. One that is there already is left alone unless bReplace; then all its
 // files go to a new folder under sBackupDir first. BadSave for one that goes beyond the limits. With a mod's folders its
 // own limits and its id have to be given: the defaults are Diablo II's. Failed when it is not clear which one it replaces. Finishes first what was cut off (OpenSaves); while
