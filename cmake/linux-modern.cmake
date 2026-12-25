@@ -86,6 +86,7 @@ file(GLOB _ogl_sources CONFIGURE_DEPENDS LIST_DIRECTORIES false
     "${CMAKE_SOURCE_DIR}/Source/MacSpecific/Source/CD2Textures/*.cpp")
 list(FILTER _ogl_sources EXCLUDE REGEX "/Source/D2OpenGL/Src/MacSdkOnWin32\\.cpp$")
 list(REMOVE_DUPLICATES D2_MODERN_SOURCES)
+list(FILTER D2_MODERN_SOURCES EXCLUDE REGEX "/Source/Game/Main\\.cpp$")
 list(SORT D2_MODERN_SOURCES)
 
 file(GLOB_RECURSE _modern_headers CONFIGURE_DEPENDS LIST_DIRECTORIES false
@@ -117,6 +118,8 @@ endfunction()
 
 add_library(d2_modern_objs OBJECT EXCLUDE_FROM_ALL ${D2_MODERN_SOURCES})
 d2_modern_game_setup(d2_modern_objs)
+add_library(d2_modern_main_obj OBJECT EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/Source/Game/Main.cpp")
+d2_modern_game_setup(d2_modern_main_obj)
 add_library(d2_modern_opengl_objs OBJECT EXCLUDE_FROM_ALL ${_ogl_sources})
 d2_modern_game_setup(d2_modern_opengl_objs)
 add_custom_target(d2_modern_opengl_built DEPENDS $<TARGET_OBJECTS:d2_modern_opengl_objs>)
@@ -188,6 +191,7 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
     d2_modern_game_setup(d2_uni_objs)
     target_link_libraries(d2_uni_objs PRIVATE SDL3::SDL3)
     target_link_libraries(d2_modern_objs PRIVATE SDL3::SDL3)
+    target_link_libraries(d2_modern_main_obj PRIVATE SDL3::SDL3)
     target_link_libraries(d2_modern_opengl_objs PRIVATE SDL3::SDL3)
     if(REDIVIVUS_OPENGL)
         set(_ogl_objs $<TARGET_OBJECTS:d2_modern_opengl_objs>)
@@ -211,7 +215,7 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
         set(_media_objs $<TARGET_OBJECTS:d2_modern_media>)
     endif()
     add_executable(d2_modern EXCLUDE_FROM_ALL
-        $<TARGET_OBJECTS:d2_modern_objs> $<TARGET_OBJECTS:d2_uni_objs> $<TARGET_OBJECTS:d2_win32posix_kernel>
+        $<TARGET_OBJECTS:d2_modern_objs> $<TARGET_OBJECTS:d2_modern_main_obj> $<TARGET_OBJECTS:d2_uni_objs> $<TARGET_OBJECTS:d2_win32posix_kernel>
         ${_posix_rest_objs} $<TARGET_OBJECTS:d2_modern_link_deps> ${_media_objs} ${_ogl_objs})
     set_target_properties(d2_modern PROPERTIES OUTPUT_NAME "diablo2")
     target_link_libraries(d2_modern PRIVATE SDL3::SDL3 OpenGL::GL OpenGL::GLU Threads::Threads ${CMAKE_DL_LIBS} m)
@@ -268,8 +272,24 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
     # UserPadTest.cpp's main runs its own tests and PadFormsTest.cpp's in processes of their own, then UserTest.cpp's main.
     set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/UserTest.cpp" PROPERTIES
         COMPILE_DEFINITIONS "main=UserTestMain")
+    # d2_stack_test  the stacks of the shared stash (SharedStacks.h) with the game's tables; without them it says it skipped.
+    add_library(d2_stack_test_main_obj OBJECT EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/Source/Game/Main.cpp")
+    d2_modern_game_setup(d2_stack_test_main_obj)
+    target_link_libraries(d2_stack_test_main_obj PRIVATE SDL3::SDL3)
+    target_compile_definitions(d2_stack_test_main_obj PRIVATE "main=D2GameMain")
+    add_executable(d2_stack_test EXCLUDE_FROM_ALL
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/StackTest.cpp"
+        $<TARGET_OBJECTS:d2_modern_objs> $<TARGET_OBJECTS:d2_stack_test_main_obj>
+        $<TARGET_OBJECTS:d2_uni_objs> $<TARGET_OBJECTS:d2_win32posix_kernel>
+        ${_posix_rest_objs} $<TARGET_OBJECTS:d2_modern_link_deps> ${_media_objs} ${_ogl_objs})
+    d2_modern_game_setup(d2_stack_test)
+    target_compile_definitions(d2_stack_test PRIVATE D2_STACK_TEST_LINKED=1)
+    target_link_libraries(d2_stack_test PRIVATE SDL3::SDL3 OpenGL::GL OpenGL::GLU Threads::Threads ${CMAKE_DL_LIBS} m)
+    set_target_properties(d2_stack_test PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN" ENABLE_EXPORTS ON)
 else()
     message(STATUS "linux-modern: no SDL3, OpenGL or GLU; d2_modern and d2_directsound_test are not defined")
+    add_executable(d2_stack_test EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/StackTest.cpp")
+    d2_modern_game_setup(d2_stack_test)
 endif()
 
 add_executable(d2_sockets_test EXCLUDE_FROM_ALL
@@ -392,10 +412,6 @@ add_executable(d2_save_skills_test EXCLUDE_FROM_ALL
 d2_modern_game_setup(d2_save_skills_test)
 target_compile_options(d2_save_skills_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_libraries(d2_save_skills_test PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
-
-# d2_stack_test  the stacks of the shared stash (SharedStacks.h) with the game's tables; without them it says it skipped.
-add_executable(d2_stack_test EXCLUDE_FROM_ALL "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/StackTest.cpp")
-d2_modern_game_setup(d2_stack_test)
 
 include("${CMAKE_SOURCE_DIR}/cmake/tests.cmake")
 d2_add_layer_tests()

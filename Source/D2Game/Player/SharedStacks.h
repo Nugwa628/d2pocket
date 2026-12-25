@@ -52,6 +52,19 @@ StashWire::Text Take(SGAMEDATA* pGame, D2UnitStrc* pPlayer, const StashWire::Tak
 // Gems, runes and materials from the bag onto their stacks; never rejuvenation potions, charms or tomes. How many had no room left.
 int StoreAll(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
 
+// Whether a code belongs to the listed class (not compactsave; seed, ilvl, picture, version and place may differ).
+bool IsListed(StashFile::Code tCode);
+// Compares two save-serialized item byte streams under the simple or listed stack rules.
+bool SavedBytesMatch(const uint8_t* pItem, size_t nItem, const uint8_t* pRef, size_t nRef, bool bListed);
+
+// Direct stash operations used by Put, Take and StoreAll above and by unit tests before StashOf is wired.
+using MakeFn = D2UnitStrc* (*)(SGAMEDATA*, D2UnitStrc*, uint16_t);
+uint8_t CountOf(const StashFile::Stash& tStash, StashFile::Code tCode);
+StashWire::Text PutInto(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::Stash& tStash, D2UnitStrc* pItem);
+StashWire::Text TakeFrom(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::Stash& tStash, const StashWire::Take& tTake,
+                         int* pnTaken, MakeFn pfnMake = &Make);
+int StoreAllInto(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::Stash& tStash, int* pnStored = nullptr);
+
 }  // namespace D2Game::PLAYER::SharedStacks
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX
