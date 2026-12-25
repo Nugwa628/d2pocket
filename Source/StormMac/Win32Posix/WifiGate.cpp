@@ -286,6 +286,10 @@ uint32_t Host::Commit(std::vector<Taken> aEverybody) {
     const auto p = m_p->Half();
     return p ? p->Commit(std::move(aEverybody)) : 0;
 }
+bool Host::IsFull() {
+    const auto p = m_p->Half();
+    return p && p->IsFull();
+}
 World Host::Wanted() {
     const auto p = m_p->Half();
     return p ? p->Wanted() : World::Runs;

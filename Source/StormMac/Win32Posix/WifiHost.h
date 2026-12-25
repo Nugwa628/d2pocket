@@ -51,6 +51,7 @@ public:
     Arrival TakeArrival();
     bool SaveWanted();
     uint32_t Commit(std::vector<Taken> aEverybody);
+    bool IsFull() { return m_tSaves.IsFull(); }
     World Wanted();
     void HasStopped();
     void Fault(int nSeat, const char* szRule);

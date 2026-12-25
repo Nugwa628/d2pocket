@@ -162,6 +162,7 @@ public:
     Arrival TakeArrival();  // the host's own client comes first, seat 0
     bool SaveWanted();      // once a frame: time, a join, an ask, a new try
     uint32_t Commit(std::vector<Taken> aEverybody);  // one frame, all or none; its number, 0: not taken
+    bool IsFull();  // nothing can be saved, so no trade; often the host's disk
     World Wanted();
     void HasStopped();  // after Stop and End
     void Fault(int nSeat, const char* szRule);  // this player is removed

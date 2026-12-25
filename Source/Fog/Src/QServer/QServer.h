@@ -394,6 +394,16 @@ struct D2QServerStrc * __stdcall QSInit(eD2GSConnectionType neD2GSConnectionType
 // @sourcefile .\Src\QServer\QServer.cpp
 int __stdcall Shutdown(struct D2QServerStrc * pQServer, char * pBytes, int nSize);
 int __stdcall SendPacketByClientId(struct D2QServerStrc * pQServer, int nClientId, char * pBytes, uint32_t nSize);
+#if D2_WIFI_PLAY
+// Wi-Fi play: a connection from the gate instead of the listener; its client id. The greeting (0xAF) goes out inside.
+int32_t QSrvTakeSocket(struct D2QServerStrc * pQServer, int nSocket);
+// No once the other end has closed, though the game still has the client. What it sent before is then already in the queues.
+BOOL QSrvIsOpen(struct D2QServerStrc * pQServer, int32_t nClientId);
+// Everything the clients have sent up to now is in the queues.
+BOOL QSrvHasReadAll(struct D2QServerStrc * pQServer);
+// Sends on what a client's socket had no room for.
+void QSrvSendKept(struct D2QServerStrc * pQServer);
+#endif
 void __stdcall QSHackList(struct D2QServerStrc * pQServer, int nClientId, char * szFile, int nLine);
 void __stdcall QSHackListIP(struct D2QServerStrc * pQServer, uint32_t nIpAddress, char * szFile, int nLine);
 // @wasnamed CloseRemoteConnection - one name on two different functions.

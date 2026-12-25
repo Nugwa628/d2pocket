@@ -347,6 +347,18 @@ int32_t __stdcall SrvProcessAllGames(int32_t bLimitFrameSkip);
 // Server main-loop dispatcher: iterates the global game-token table, locks each active game, flushes all client packets via FlushClientPackets, and destroys games that have been empty for &gt;300 seconds or whose frame counter falls in the 0x5dc–0x1d4c cleanup window. Throttled to run at most every 40 ms unless pTokenCursor or bForceDispatch overrides. Returns elapsed QPC ticks if any game was dispatched, else 0.
 int32_t __stdcall QServerDispatchAndCleanup(uint32_t * pTokenCursor, int32_t bForceDispatch);
 int __stdcall QServerInitServerState();
+#if D2_WIFI_PLAY
+// ---- a game hosted over Wi-Fi (QServerIsWifi) ---- all on the server's thread
+// The connections the gate has brought. Also for the start, before the server's thread is there: the host's own client waits for its greeting.
+void WifiTakeArrivals();
+// One turn of the server: arrivals, messages, a step of the world, the frame with everybody, leavers. bEnd: the game ends, whatever the gate says.
+// True: everybody is out and nothing more happens.
+bool WifiTurn(bool bEnd);
+// A save that something in the game wants: the next frame, soon.
+void WifiAskFrame();
+// Gives a player just loaded the shared stash that came with them. False: refuse them.
+bool WifiBeginStash(::SGAMEDATA * pGame, struct D2UnitStrc * pPlayer, struct D2ClientStrc * pClient);
+#endif
 // Module-private: no other module references these
 #if !defined(D2_MODULE_LIBRARIES) || defined(D2_MODULE_D2Game)
 void * __fastcall QServerGetTaskQueuePointer(uint8_t * pObject);

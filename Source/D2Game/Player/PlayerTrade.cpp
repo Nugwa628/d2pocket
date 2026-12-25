@@ -5,6 +5,9 @@
 #include "Source/D2Client/D2ClientStrc.h"
 #include <utility>
 #endif
+#if D2_WIFI_PLAY
+#include <vector>
+#endif
 #include "Source/D2Game/Player/PlayerTrade.h"
 #include "Source/D2Client/Game/Game/SGAMEDATA.h"
 #include "Source/D2Client/Unit/Item.h"
@@ -1489,6 +1492,49 @@ static BOOL sCubeHasAnyItemsInCube(D2UnitStrc * pPlayer) {
     return 0;
 }
 
+#if D2_WIFI_PLAY
+static WifiSaves geWifiSaves = WifiSaves::NoWifi;
+
+void SetWifiSaves(WifiSaves eSaves) {
+    geWifiSaves = eSaves;
+}
+
+static bool sIsTradingOff() {
+    return geWifiSaves == WifiSaves::HostIsFull;
+}
+
+// 0: too large to be saved.
+static size_t sSavedBytes(::SGAMEDATA * pGame, D2UnitStrc * pPlayer) {
+    SharedStash::Pair tPair;
+    StashWire::Text eText;
+    return SharedStash::TakePair(pGame, pPlayer, &tPair, &eText) ? tPair.aCharacter.size() : 0;
+}
+
+static bool sCanBothBeSaved(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2UnitStrc * pOtherUnit) {
+    return geWifiSaves == WifiSaves::NoWifi || sSavedBytes(pGame, pUnit) && sSavedBytes(pGame, pOtherUnit);
+}
+
+static size_t sOfferedBytes(D2UnitStrc * pPlayer) {
+    std::vector<uint8_t> aItem(D2_SAVE_FILE_MAX);
+    size_t nBytes = 0;
+    for (D2UnitStrc* p = D2Common::INVENTORY::Inventory::GetFirstItem(pPlayer->pInventory); p; p = D2Common::INVENTORY::Inventory::GetNextItem(p)) {
+      D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetCarriedItem(p);
+      if (D2Common::ITEMS::Items::GetContainingInventoryPage(pItem) == INVPAGE_TRADEGRID2) {
+        const int32_t nSize = D2Common::ITEMS::Items::SerializeItem(pItem, aItem.data(), aItem.size(), (D2StatListExStrc*)0x1, 1, 0);
+        nBytes += nSize > 0 ? nSize : D2_SAVE_FILE_MAX;
+      }
+    }
+    return nBytes;
+}
+
+// While they trade, a save has what they had before.
+static bool sFitsAfterTrade(::SGAMEDATA * pGame, D2UnitStrc * pPlayer, D2UnitStrc * pOther) {
+    const size_t nMostForGold = 64;
+    const size_t nBefore = sSavedBytes(pGame, pPlayer);
+    return nBefore && nBefore + sOfferedBytes(pOther) + nMostForGold <= D2_SAVE_FILE_MAX + sOfferedBytes(pPlayer);
+}
+#endif
+
 // Server-side trade initiation check between two players. Verifies neither player is already trading, the classic game is not completed (A4Q3), and both are in town. Enforces a 5-second accept-trade cooldown and a 1-second throttle on repeated trade messages. On success, sets mutual interact info, sends 0x77 TradeAction packets to both clients (initiator=0, target=1), and sets dwTradeState to 1/2 respectively.
 // @sourcefile .\PLAYER\PlrTrade.cpp
 // 1.14d mac: 0020fc37
@@ -1513,7 +1559,11 @@ void __fastcall CheckIfCanStartTradeWithPlayer(::SGAMEDATA * pGame, D2UnitStrc *
         SendEventMsg(pUnit, '\b', pDataOther->szCharName);
         pDataSelf->nAiState = dwTick;
       }
+#if D2_WIFI_PLAY
+    } else if (dwTick - pDataOther->nAcceptTradeTick < 5000 || sIsTradingOff() || !sCanBothBeSaved(pGame, pUnit, pOtherUnit)) {
+#else
     } else if (dwTick - pDataOther->nAcceptTradeTick < 5000) {
+#endif
       if (pDataSelf->nAiState + 1000 < dwTick) {
         pDataSelf->nAiState = dwTick;
         SendEventMsg(pUnit, '\t', pDataOther->szCharName);
@@ -2119,6 +2169,18 @@ static void __stdcall sPlrTradeExecuteTrade(::SGAMEDATA * pGame, D2UnitStrc * pU
       return;
     }
 
+#if D2_WIFI_PLAY
+    if (geWifiSaves != WifiSaves::NoWifi) {
+      const bool bFits = sFitsAfterTrade(pGame, pUnit, pUnit2);
+      if (!bFits || !sFitsAfterTrade(pGame, pUnit2, pUnit)) {
+        GAME::SCmd::SendTradeRequest(UNIT::SUnit::UnitGetClient(pUnit2, __FILE__, __LINE__), bFits ? 9 : 10);
+        GAME::SCmd::SendTradeRequest(UNIT::SUnit::UnitGetClient(pUnit, __FILE__, __LINE__), bFits ? 10 : 9);
+        sPlrTradeResetTradeState(pPlayerData1, pPlayerData2, pUnit2, pGame, pUnit);
+        return;
+      }
+    }
+#endif
+
     if (sHasMercItems(pGame, pUnit2, pUnit) && sHasMercItems(pGame, pUnit, pUnit2)) {
       if (pUnit2) {
         pUnit2->eUnitFlagsEx |= 0x800000;
@@ -2244,6 +2306,11 @@ static void sEndTradeFor(::SGAMEDATA * pGame, D2UnitStrc * pUnit) {
 void __fastcall EndBrokenTrades(::SGAMEDATA * pGame) {
     D2UnitStrc* aEnded[8];
     int nEnded = 0;
+#if D2_WIFI_PLAY
+    const bool bAll = sIsTradingOff();
+#else
+    const bool bAll = false;
+#endif
     for (D2ClientStrc* pClient = pGame->pClient; pClient && nEnded < 8; pClient = pClient->pNext) {
       D2UnitStrc* pUnit = GAME::Clients::ClientGetControlUnit(pClient, 0);
       D2UnitDataPlayerStrc* pPlayerData = pUnit ? D2Common::Units::GetPlayerData(pUnit) : nullptr;
@@ -2254,7 +2321,7 @@ void __fastcall EndBrokenTrades(::SGAMEDATA * pGame) {
       eD2UnitType eType;
       uint32_t dwGUID;
       D2UnitStrc* pPartner = UNIT::SUnit::GetInteractInfo(pUnit, &eType, &dwGUID) && eType == UNIT_PLAYER ? UNIT::SUnit::FindUnitFromTable(pGame, UNIT_PLAYER, dwGUID) : nullptr;
-      if (!pPartner || !sTradesWith(pPartner, pUnit) || pPlayerData->pTradeCopyInventory && (!sIsInTown(pUnit) || !sIsInTown(pPartner))) {
+      if (bAll || !pPartner || !sTradesWith(pPartner, pUnit) || pPlayerData->pTradeCopyInventory && (!sIsInTown(pUnit) || !sIsInTown(pPartner))) {
         aEnded[nEnded++] = pUnit;
       }
     }
@@ -2290,13 +2357,6 @@ eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, D2UnitStrc *
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     if (StashWire::IsCommand(nButtonId)) {
-#if D2_WIFI_PLAY
-      // Closed until package W: the client asks for this tab at every visit, and Personal goes on as before.
-      D2ClientStrc* pClient = UNIT::SUnit::UnitGetClient(pUnit, __FILE__, __LINE__);
-      if (nButtonId == StashWire::kCmdOpenTab && nGoldAmount == StashWire::PackOpenTab({StashWire::kTabPersonal, 0}) && pClient && GAME::Clients::SeatOf(pClient->nClientNo) >= 0) {
-        SharedStash::Begin(pGame, pUnit, StashFile::State::Missing, {}, {}, StashWire::kTextWifiClosed);
-      }
-#endif
       return SharedStash::HandleCommand(pGame, pUnit, nButtonId, nGoldAmount) ? SERVERSTATUS_OK : SERVERSTATUS_BAD_PARAMS;
     }
 #endif
@@ -2397,7 +2457,12 @@ eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, D2UnitStrc *
             }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-            if (!sIsInTown(pUnit) || !sIsInTown(pTradePartner)) {
+#if D2_WIFI_PLAY
+            const bool bMayOpen = sIsInTown(pUnit) && sIsInTown(pTradePartner) && sCanBothBeSaved(pGame, pUnit, pTradePartner);
+#else
+            const bool bMayOpen = sIsInTown(pUnit) && sIsInTown(pTradePartner);
+#endif
+            if (!bMayOpen) {
               PlrTradeCancelTradeAndCleanup(pGame, pUnit, pTradePartner, pPlayerData, pPartnerData, 9);
               return SERVERSTATUS_OK;
             }

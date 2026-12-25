@@ -1606,7 +1606,11 @@ void __fastcall QSrvCloseRemoteConnection(D2QServerStrc * pQServer, int nClientI
     }
 
     pClient->bClosePending = 1;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    int nCloseRc = pQServer->bUseNtLocalMode ? Safesock::CloseSocket(pClient->socket) : QServer::QServer98::EndConnection(pClient->nClientToken, pClient->socket);
+#else
     int nCloseRc = Safesock::CloseSocket(pClient->socket);
+#endif
     pClient->socket = -1;
     LeaveCriticalSection(&pClient->clientLock);
     if (nCloseRc) {
@@ -1618,6 +1622,39 @@ void __fastcall QSrvCloseRemoteConnection(D2QServerStrc * pQServer, int nClientI
       WSAGetLastError();
     }
 }
+
+#if D2_WIFI_PLAY
+int32_t QSrvTakeSocket(D2QServerStrc * pQServer, int nSocket) {
+    CQServerLock tLock(&pQServer->csClientLifecycle);
+    D2QServerClientContainerStrc* pContainer = QSrvAddClient(pQServer, nSocket, 0x0100007f);
+    const int32_t nClientId = pContainer->client.nClientToken;
+    pQServer->pfnOnClientAcceptedHook(pQServer, nClientId, ".\\Src\\QServer\\QServer.cpp", 0);
+    return nClientId;
+}
+
+BOOL QSrvIsOpen(D2QServerStrc * pQServer, int32_t nClientId) {
+    CQServerLock tLock(&pQServer->csClientLifecycle);
+    const D2QServerClientConnectionStrc* pClient = FindClientByClientId(pQServer, nClientId);
+    return pClient && !pClient->bClosePending && !QServer::QServer98::HasEnded(nClientId);
+}
+
+BOOL QSrvHasReadAll(D2QServerStrc * pQServer) {
+    CQServerLock tLock(&pQServer->csClientLifecycle);
+    for (int nBucket = 0; nBucket < pQServer->nClientBucketCount; nBucket++) {
+      for (const D2QServerClientConnectionStrc* pClient = pQServer->pQServerClientList[nBucket]; pClient; pClient = pClient->pNextByToken) {
+        u_long nWaiting = 0;
+        if (!pClient->bClosePending && !QServer::QServer98::HasEnded(pClient->nClientToken) && ioctlsocket(pClient->socket, 0x4004667f, &nWaiting) == 0 && nWaiting) {  // FIONREAD
+          return 0;
+        }
+      }
+    }
+    return 1;
+}
+
+void QSrvSendKept(D2QServerStrc * pQServer) {
+    QServer::QServer98::SendKept(pQServer);
+}
+#endif
 
 // 1.14d mac: 002f51d0
 void __stdcall QSHackList(D2QServerStrc * pQServer, int nClientId, char * szFile, int nLine) {

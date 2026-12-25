@@ -44,6 +44,21 @@ BOOL __fastcall SendToClientOnline(struct D2QServerStrc * pQServer, struct D2QSe
 DWORD __stdcall sServerThread(struct D2QServerStrc * pQServer);
 BOOL __fastcall CreateSocketOnline(struct D2QServerStrc * pQServer, u_short nPort);
 #endif // D2_MODULE_Fog
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#if !defined(D2_MODULE_LIBRARIES) || defined(D2_MODULE_Fog)
+// Closes the socket once what was sent has gone out; never waits. What CloseSocket gives.
+int EndConnection(uint32_t nClientToken, SOCKET hSocket);
+#endif
+#endif
+#if D2_WIFI_PLAY
+#if !defined(D2_MODULE_LIBRARIES) || defined(D2_MODULE_Fog)
+// False in Wi-Fi play, where the gate brings the connections.
+bool HasListener(const struct D2QServerStrc * pQServer);
+// The connection is over, but its socket stays open until the game closes it.
+bool HasEnded(uint32_t nClientToken);
+void SendKept(struct D2QServerStrc * pQServer);
+#endif
+#endif
 // 1 internal function (defined in .cpp)
 
 } // namespace Fog::Src::QServer::QServer98

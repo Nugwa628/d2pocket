@@ -7,6 +7,10 @@
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Client/Game/Game.data.h"
+#if D2_WIFI_PLAY
+#include "Source/D2Game/Game/Server.h"
+#include "Source/D2Net/D2Net.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -31,6 +35,12 @@ DWORD __stdcall QServerCooperativeThreadMain(void * lpThreadParam) {
     bEnteringGame = EnteringGame;
     LeaveCriticalSection(&Game::gHostGameStateCs);
     while (!bExitingGame) {
+#if D2_WIFI_PLAY
+      if (bEnteringGame && D2Net::Game::Server::QServerIsWifi()) {
+        D2Game::GAME::Server::WifiTurn(false);
+        Sleep(10);
+      } else
+#endif
       if (bEnteringGame) {
         D2Game::GAME::Server::HandleAnyIncomingPacket();
         bHasActiveGames = D2Game::GAME::Server::SrvProcessAllGames(1);
@@ -81,6 +91,11 @@ DWORD __stdcall QServerCooperativeThreadMain(void * lpThreadParam) {
       LeaveCriticalSection(&Game::gHostGameStateCs);
     }
 
+#if D2_WIFI_PLAY
+    while (D2Net::Game::Server::QServerIsWifi() && !D2Game::GAME::Server::WifiTurn(true)) {
+      Sleep(10);
+    }
+#endif
     D2Game::GAME::Server::QServerShutdownAllGames();
     D2Game::GAME::Server::QServerDispatchAndCleanup(nullptr, 1);
     DeleteCriticalSection(&Game::gHostGameStateCs);

@@ -60,6 +60,10 @@
 #include "Source/D2Game/Player/PlayerTrade.h"
 #include "Source/D2Game/Quests/QUESTS.h"
 #include "Source/D2Game/Skills/SkillsServer.h"
+#if D2_WIFI_PLAY
+#include "Source/D2Game/Game/Server.h"
+#include "Source/D2Net/D2Net.h"
+#endif
 #include "Source/D2Game/Unit/PlayerList.h"
 #include "Source/D2Game/Unit/SUNITNPC.h"
 #include "Source/D2Game/Unit/SUnit.h"
@@ -1091,6 +1095,12 @@ BOOL __fastcall SaveGameAllGameTypes(::SGAMEDATA * pGame, D2UnitStrc * pUnit, ch
     }
 
     pUnit->eUnitFlagsEx &= ~UNITFLAGEX_UPDATEINV;
+#if D2_WIFI_PLAY
+    if (D2Net::Game::Server::QServerIsWifi()) {
+      GAME::Server::WifiAskFrame();
+      return 1;
+    }
+#endif
     bIsInteracting = 0;
     eInteractUnitType = UNIT_COUNT;
     _bHasInteractInfo = UNIT::SUnit::GetInteractInfo(pUnit, &eInteractUnitType, &nInteractUnitGUID);
@@ -1250,6 +1260,11 @@ int __fastcall OldSaveGameLoadingPart(::SGAMEDATA * pGame, D2ClientStrc * pClien
 
       GAME::Clients::SetWeaponSwap(pClient, (sOldSaveHeader.dwCharFlags >> 13) & 1);
       int nClass = sOldSaveHeader.wClassId;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (nClass > 6) {
+        return 4;
+      }
+#endif
       *pdwParam = 0;
       GAME::Clients::SetClassOfClient(pClient, nClass);
       GAME::Clients::SetFileFlags(pClient, wCharFlags);
@@ -1667,11 +1682,26 @@ int32_t __fastcall ParseItemFromBuffer(D2UnknownItemRelatedStruct * pItemUnknown
     return 0x19;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// The original reads a record from 0x40 bytes, however few are left.
+static bool sOldItemFits(const char * pRecord, uint32_t nLeft) {
+    char aRecord[2 + 0x40] = {};
+    memcpy(aRecord, pRecord, nLeft < sizeof(aRecord) ? nLeft : sizeof(aRecord));
+    D2UnknownItemRelatedStruct sItemRecord;
+    return nLeft >= 2 && 2 + (uint32_t)ParseItemFromBuffer(&sItemRecord, aRecord + 2) <= nLeft;
+}
+#endif
+
 // Restores a player's item list from a save-game byte stream during load. Expects a "JM" (0x4D4A) section header followed by a uint16 item count; for each item validates the per-item "JM" tag, parses the record via ParseItemFromBuffer into a temp item struct, then instantiates it through PlrSaveRestoreItemFromSaveData (nItemMode==0, inventory items) or sPlrSaveRestoreEquippedItem (equipped items). Maintains a large on-stack uniqueness cache (5119 ints, 5 fields/entry: render flags, armor token, class, weapon class, filename ptr) to dedupe identical gfx records, and recurses into socketed/nested sub-items. Writes total bytes consumed back through pBytesRead. Bails (GuardStack 0xe) on any missing JM header. Server-side __fastcall.
 int __fastcall PlrSaveRestoreItemsFromStream(::SGAMEDATA * pGame, D2UnitStrc * pUnit, short * pStreamData, uint32_t nUnused4, uint32_t nStreamSize, int32_t nItemMode, int * pBytesRead) {
     // Records already restored, by code, file index, level and seeds.
     D2ItemDupeCacheEntryStrc aDupeCache[1024];
     char* pStreamPos = (char*)pStreamData;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nStreamSize < 4) {
+      return 0xe;
+    }
+#endif
     if (*(short*)pStreamPos != 0x4d4a) {
       return 0xe;
     }
@@ -1679,7 +1709,7 @@ int __fastcall PlrSaveRestoreItemsFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
     pStreamPos += 2;
     uint16_t nItems = *(uint16_t*)pStreamPos;
     pStreamPos += 2;
-    // The remaining size is counted down as records are read, but nothing reads it.
+    // The original counts the remaining size down as records are read, but never reads it.
     nStreamSize -= 4;
     int nBytesRead = 4;
     int nCached = 0;
@@ -1689,6 +1719,11 @@ int __fastcall PlrSaveRestoreItemsFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
       uint32_t nSockets;
       int nRead;
       memset(&sItemRecord, 0, sizeof(sItemRecord));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (!sOldItemFits(pStreamPos, nStreamSize)) {
+        return 0xe;
+      }
+#endif
       if (*(short*)pStreamPos != 0x4d4a) {
         return 0xe;
       }
@@ -1704,6 +1739,11 @@ int __fastcall PlrSaveRestoreItemsFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
           // A copy of an item already restored: skip the records of what is socketed in it as well.
           for (int nSkip = 0; nSkip < sItemRecord.nStorageType; nSkip++) {
             memset(&sItemRecord, 0, sizeof(sItemRecord));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            if (!sOldItemFits(pStreamPos, nStreamSize)) {
+              return 0xe;
+            }
+#endif
             if (*(short*)pStreamPos != 0x4d4a) {
               return 0xe;
             }
@@ -1742,6 +1782,11 @@ int __fastcall PlrSaveRestoreItemsFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
       // Then the items socketed in it.
       for (int nSocket = 0; nSocket < (int)nSockets; nSocket++) {
         memset(&sItemRecord, 0, sizeof(sItemRecord));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (!sOldItemFits(pStreamPos, nStreamSize)) {
+          return 0xe;
+        }
+#endif
         if (*(short*)pStreamPos != 0x4d4a) {
           return 0xe;
         }
@@ -1810,6 +1855,11 @@ static int sRefuseLostFiller(D2UnitStrc * pUnit, const D2UnitDataItemDetailsStrc
 // 1.14d mac: 0020937f
 int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint8_t * pItem, uint32_t eItemFormat, int32_t nStreamEnd, int32_t bUsePageHandler, uint32_t * ppnBytesConsumed) {
     uint8_t* pBegin = pItem;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nStreamEnd < 4) {
+      return 0xe;
+    }
+#endif
     if (*(uint16_t*)pItem != 0x4d4a) {
       return 0xe;
     }
@@ -1821,6 +1871,10 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
       D2UnitDataItemDetailsStrc itemDetails;
       int nBytesConsumed;
       int nRestoreResult = 0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      itemDetails.classId = -1;
+      nBytesConsumed = 0;
+#endif
       D2Common::ITEMS::Items::ITEMSReadInfoFromStreamVersioned(pItem, nStreamEnd - (pItem - pBegin), 1, &itemDetails, eItemFormat);
       if (itemDetails.classId == -1) {
         return 0xe;
@@ -1864,6 +1918,10 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
       }
 
       for (int nSocket = 0; nSocket < nUsedSockets; nSocket++) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        itemDetails.classId = -1;
+        nBytesConsumed = 0;
+#endif
         D2Common::ITEMS::Items::ITEMSReadInfoFromStreamVersioned(pItem, nStreamEnd - (pItem - pBegin), 1, &itemDetails, eItemFormat);
         D2UnitStrc* pSocketItem = ITEMS::Items::Drop::ITEMSCreateEx(pGame, nullptr, pItem, nStreamEnd - (pItem - pBegin), 1, &itemDetails, &nBytesConsumed, eItemFormat);
         if (!pSocketItem && nBytesConsumed <= 0) {
@@ -1933,6 +1991,11 @@ int __fastcall PlrSaveDispatchItemLoadByFormat(::SGAMEDATA * pGame, D2UnitStrc *
 // 1.14d mac: 002098fe
 static int32_t __stdcall sOldSaveGameLoadingPart7Part1(uint8_t * pCorpseData, uint32_t nFormat, int32_t nSize, uint32_t * pnBytesConsumed, D2UnitStrc * pUnit, ::SGAMEDATA * pGame) {
     *pnBytesConsumed = 0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nSize < 0xc) {
+      return 0xe;
+    }
+#endif
     pCorpseData += 0xc;
     nSize -= 0xc;
     D2UnitStrc* pCorpseUnit = UNIT::SUnit::CreateUnit(UNIT_PLAYER, !pUnit ? -1 : UnitGetClass(pUnit), 0, 0, pGame, nullptr, 1, 0x11, 0);
@@ -1951,6 +2014,9 @@ static int32_t __stdcall sOldSaveGameLoadingPart7Part1(uint8_t * pCorpseData, ui
     uint32_t nItemBytesRead = 0;
     int32_t nResult = PlrSaveDispatchItemLoadByFormat(pGame, pCorpseUnit, pCorpseData, nFormat, nSize, 1, &nItemBytesRead);
     if (nResult) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      UNIT::SUnit::FreeServerUnit(pGame, pCorpseUnit);
+#endif
       return nResult;
     }
 
@@ -1966,6 +2032,11 @@ int32_t __fastcall OldSaveGameLoadingPart7(::SGAMEDATA * pGame, D2UnitStrc * pUn
     if (nFormat < 0x47 || nFormat > 0x60) {
       return 1;
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nRemainingSize < 4) {
+      return 0xe;
+    }
+#endif
     if (*(uint16_t*)pSection != 0x4d4a) {
       return 0xe;
     }
@@ -2112,6 +2183,11 @@ D2_PACKED_BEGIN struct __attribute__((packed)) D2OldMercSaveStrc {
 static int32_t __stdcall sOldSaveGameLoadingPart8(D2UnitStrc * pUnit, uint8_t * pdwReadPos, uint32_t nVersion, uint32_t nBytesRemaining, uint32_t * pnBytesConsumed, ::SGAMEDATA * pGame) {
     *pnBytesConsumed = 0;
     if (nVersion == 0x47) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (nBytesRemaining < 8) {
+        return 0xe;
+      }
+#endif
       if (*(uint16_t*)pdwReadPos != 0x4d4a) {
         return 0xe;
       }
@@ -2296,6 +2372,11 @@ int32_t __fastcall SeverLoadFromOldSavegame(::SGAMEDATA * pGame, D2ClientStrc * 
     *ppUnit = pUnit;
     uint8_t* pSection = (uint8_t*)pSavefile + nRead;
     nSavefileSize -= nRead;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nSavefileSize < sizeof(D2SaveFileQuestsStrc)) {
+      return 2;
+    }
+#endif
     nResult = OldSaveGameLoadingPart2(pUnit, (int*)pSection, nVersion, &nRead);
     if (nResult) {
       return nResult;
@@ -2303,6 +2384,11 @@ int32_t __fastcall SeverLoadFromOldSavegame(::SGAMEDATA * pGame, D2ClientStrc * 
 
     pSection += nRead;
     nSavefileSize -= nRead;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nSavefileSize < sizeof(D2SaveFileWaypointsStrc)) {
+      return 3;
+    }
+#endif
     nResult = OldSaveGameLoadingPart3(pUnit, (uint32_t*)pSection, nVersion, &nRead);
     if (nResult) {
       return nResult;
@@ -2310,6 +2396,11 @@ int32_t __fastcall SeverLoadFromOldSavegame(::SGAMEDATA * pGame, D2ClientStrc * 
 
     pSection += nRead;
     nSavefileSize -= nRead;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nSavefileSize < sizeof(D2SaveFileNpcStrc)) {
+      return 0xb;
+    }
+#endif
     nResult = OldSaveGameLoadingPart4(pUnit, (uint32_t*)pSection, nVersion, &nRead);
     if (nResult) {
       return nResult;
@@ -2317,6 +2408,11 @@ int32_t __fastcall SeverLoadFromOldSavegame(::SGAMEDATA * pGame, D2ClientStrc * 
 
     pSection += nRead;
     nSavefileSize -= nRead;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nSavefileSize < 5 || nSavefileSize < 5 + 4 * (uint32_t)(__builtin_popcount(pSection[2]) + __builtin_popcount(pSection[3]))) {
+      return 4;
+    }
+#endif
     nResult = OldSaveGameLoadingPart5(pGame, pUnit, pSection, 0x10, nVersion, (int*)&nRead);
     if (nResult) {
       return nResult;
@@ -2346,6 +2442,11 @@ int32_t __fastcall SeverLoadFromOldSavegame(::SGAMEDATA * pGame, D2ClientStrc * 
 
     pSection += nRead;
     nSavefileSize -= nRead;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nSavefileSize < 2 + (uint32_t)D2Common::Skills::AmountOfSkillsByClassId(GAME::Clients::GetPlayerClassId(pClient))) {
+      return 5;
+    }
+#endif
     nResult = OldSaveGameLoadingPart6(pGame, pClient, pUnit, pSection, nSkillCount, nVersion, &nRead);
     if (nResult) {
       return nResult;
@@ -2375,7 +2476,14 @@ int32_t __fastcall SeverLoadFromOldSavegame(::SGAMEDATA * pGame, D2ClientStrc * 
         nResult = sOldSaveGameLoadingPart8(pUnit, pSection, nVersion, nSavefileSize, &nRead, pGame);
         if (!nResult) {
           pSection += nRead;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          nSavefileSize -= nRead;
+#endif
           nRead = 0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          // The keys are the last part, and a character without them loads.
+          if (nSavefileSize >= (nVersion <= 0x48 ? 0u : nVersion <= 0x51 ? 0x30u : 0x38u))
+#endif
           OldSaveGameLoadingPart9(pUnit, pSection, nVersion, (int*)&nRead);
         }
       }
@@ -2457,11 +2565,17 @@ static void sFinishSaves(const StashFile::Lock & tLock, const char * (&aszWhyNot
 
     for (StashFile::Kind eKind : { StashFile::Kind::Softcore, StashFile::Kind::Hardcore }) {
       const StashFile::Recovered t = StashFile::Recover(tLock, eKind);
-      if (!t.sFile.empty()) {
-        Fog::Src::LogManager::LogFileWriteStringToFile("The unfinished save of %s was kept as %s", t.sName.c_str(), t.sFile.c_str());
+      const auto Tell = [](const std::string & sName, const std::string & sWhere) {
+        Fog::Src::LogManager::LogFileWriteStringToFile("The unfinished save of %s was kept as %s", sName.c_str(), sWhere.c_str());
         char szText[128];
-        snprintf(szText, sizeof(szText), "The save%s%s was kept but not used: its files were changed or can't be read.", t.sName.empty() ? "" : " of ", t.sName.c_str());
+        snprintf(szText, sizeof(szText), "The save%s%s was kept but not used: its files were changed or can't be read.", sName.empty() ? "" : " of ", sName.c_str());
         Phone::NoteWords(szText);
+      };
+      if (!t.sFile.empty()) {
+        Tell(t.sName, t.sFile);
+      }
+      if (t.tHook.eAnswer == StashFile::Recovery::SetAside) {  // of a Wi-Fi game that was hosted here
+        Tell(t.tHook.sName, "a file of the Wi-Fi games");
       }
       if (!t.MayLoad()) {
         aszWhyNot[eKind == StashFile::Kind::Hardcore] = t.eAnswer == StashFile::Recovery::TooNew ? "Please update D2Pocket." : sWhyNotFinished(t.nError);
@@ -2590,6 +2704,12 @@ static int32_t __stdcall LoadPlayerFromNetworkSave(::SGAMEDATA * pGame, D2Client
         GAME::Clients::DeleteCurrentSave(pClient);
       }
 
+#if D2_WIFI_PLAY
+      if (D2Net::Game::Server::QServerIsWifi() && !GAME::Server::WifiBeginStash(pGame, *ppUnit, pClient)) {
+        *ppUnit = 0;
+        return 0xe;
+      }
+#endif
       Quests::QUESTS::OnPlayerJoinGame(pGame, *ppUnit, 0);
     }
 

@@ -155,6 +155,11 @@ uint32_t __stdcall WaitForQServerConnection(uint32_t dwUnused) {
       D2GS_Connected = 0;
     } else {
       uint32_t nSize;
+#if D2_WIFI_PLAY
+      if (D2Net::Game::Server::QServerIsWifi()) {
+        D2Game::GAME::Server::WifiTakeArrivals();
+      }
+#endif
       nState = D2Net::SRC::Client::IsConnected();
       if (nState) {
         process_server_packets:

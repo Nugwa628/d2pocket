@@ -51,6 +51,15 @@ void __stdcall AssignClientToToken(int32_t nClientId, uint32_t nToken);
 uint32_t __stdcall QServerGetClientGameToken(uint32_t nClientId);
 // Wrapper that creates and stores the global QServer instance. Calls QSInit with port 4000, three packet modes (setup/in-game/system), and registers four callbacks: packet size classifier, client accepted (0xAF01), client freed (0x70), and single-player packet handler. Stores result in global pQServer variable.
 void __stdcall QServerCreateAndInit(eD2GSConnectionType neD2GSConnectionType, eD2GSGameType eD2GameType);
+#if D2_WIFI_PLAY
+// This server's game is hosted over Wi-Fi: no listener, the gate brings the connections. Until the server is freed, also when the gate has closed.
+bool QServerIsWifi();
+// The rest as Fog's functions of nearly the same names say.
+int32_t QServerTakeSocket(int nSocket);
+BOOL QServerIsOpen(int32_t nClientId);
+BOOL QServerHasReadAll();
+void QServerSendKept();
+#endif
 int __stdcall WSAGetLastError();
 // Determines the expected wire size of an inbound D2GS client packet. Reads opcode = pBytes[0]; if 0 bytes or opcode > 0xB4 returns 0 (invalid). Looks up NET_D2GS_CLIENT_INCOMING_SIZE[opcode] into *pExpectedSize: 0 = unknown (return 0), positive = fixed size (return 1). A negative (sentinel) table entry means variable-length: switches on opcode to compute the true size from header fields (e.g. 0x16/0x5b ushort@+1, 0x3e byte@+1, 0xae clamped ushort+3, 0xaf name-length, 0x94 (count+2)*3, 0x26 three SSTR string lengths). Returns 1 if the size was resolved (and the full packet is present in pBytesSize), 0 if truncated/invalid.
 size_t __fastcall GetIncomingPacketSizeFromTableAndVariableSize(char * pBytes, size_t pBytesSize, int * pExpectedSize);

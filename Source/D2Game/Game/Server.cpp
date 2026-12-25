@@ -21,6 +21,7 @@
 #include "Source/D2Game/Objects/Objects.h"
 #include "Source/D2Game/Objects/ObjectsRgn.h"
 #include "Source/D2Game/Player/PlayerMsg.h"
+#include "Source/D2Game/Player/PlayerTrade.h"
 #include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Quests/QUESTS.h"
 #include "Source/D2Game/Unit/Party.h"
@@ -41,6 +42,15 @@
 #include "Source/D2Headers/D2UnitAccess.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Game/Player/SharedStash.h"
+#endif
+#if D2_WIFI_PLAY
+#include <chrono>
+#include <cstddef>
+
+#include "Source/D2Net/Src/Server.h"
+#include "Source/StormMac/Win32Posix/WifiKill.h"
+#include "Source/StormMac/Win32Posix/WifiLimits.h"
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
 #endif
 
 using ::D2Common::Units::GetTypeInline;
@@ -126,6 +136,17 @@ static BOOL gbServerYoungGameRule = TRUE;
 #endif
 
 namespace D2Game::GAME::Server {
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static void sCloseRefused(int32_t nClientId, int nSeat, const char * szRule);
+static void sRefuseJoin(int32_t nClientId, int nReason, const char * szRule);
+#endif
+#if D2_WIFI_PLAY
+static const uint8_t kLeftByChoice = 3;  // 0x5A's message, as LeaveServer2 has it
+static void sWifiReset();
+static bool sWifiGiveCharacter(int32_t nClientId);
+static void sWifiLeaves(D2ClientStrc * pClient, uint8_t nMessage);
+#endif
 
 #if !defined(_MSC_VER) || _MSC_VER >= 1900
 // Host builds only: the replay sets the game-token allocator before each frame and packet
@@ -568,7 +589,24 @@ static BOOL sReleasedStaleSeat(char * szCharName, char * szCharNameOut) {
 #endif
 
 // 1.14d mac: 001ac116
+#if D2_WIFI_PLAY
+static BOOL sInitGameChecks(int32_t nClientID2, D2GSMsg67GameLogonSPStrc * pMsg);
+
+// The client waits for ever for the answer to a 0x67 that these checks refuse.
 BOOL __fastcall InitGameChecks(int32_t nClientID2, D2GSMsg67GameLogonSPStrc * pMsg) {
+    if (sInitGameChecks(nClientID2, pMsg)) {
+      return 1;
+    }
+    if (D2Net::Game::Server::QServerIsWifi()) {
+      sRefuseJoin(nClientID2, 6, "asks for a game that can not be made");
+    }
+    return 0;
+}
+
+static BOOL sInitGameChecks(int32_t nClientID2, D2GSMsg67GameLogonSPStrc * pMsg) {
+#else
+BOOL __fastcall InitGameChecks(int32_t nClientID2, D2GSMsg67GameLogonSPStrc * pMsg) {
+#endif
     char* szGameName = pMsg->szGameName;
     const eD2PlayerClassID ePlayerClass = pMsg->ePlayerClass;
     char* szCharName = pMsg->szCharName;
@@ -1019,6 +1057,12 @@ BOOL IsSinglePlayerInGame() {
 // Gracefully disconnects a single client from a game. Broadcasts a 0x5A leave-game event message with char name and account name, calls CleanUpClient to remove the client from game state, sends 0xB0 ConnectionTerminated packet, then calls QServerKillConnection to close the network connection. nDisconnectReason byte is embedded in the event packet.
 // 1.14d mac: 001ad34e
 void __fastcall DisconnectClient(::SGAMEDATA * pGame, D2ClientStrc * pClient, uint8_t nDisconnectReason) {
+#if D2_WIFI_PLAY
+    if (pClient && D2Net::Game::Server::QServerIsWifi()) {
+      sWifiLeaves(pClient, nDisconnectReason);
+      return;
+    }
+#endif
     D2SCmdSystemMsgStrc packet0x5a;
     int32_t nCleanupFlag;
     if (pClient) {
@@ -1949,19 +1993,25 @@ void * __fastcall QServerGetTaskQueuePointer5(uint8_t * pObject) {
 // GAME_SendSaveFileChunk - Sends save file to client in 255-byte chunks via 0xB3 packet. Iterates save buffer with offset tracking.
 // @sourcefile .\GAME\Game.cpp
 // 1.14d mac: 001aee28
-static void __stdcall SendSendSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pClient) {
+// False: the client could not be reached and is gone, it must not be used any more.
+static BOOL __stdcall SendSendSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pClient) {
+#if D2_WIFI_PLAY
+    if (D2Net::Game::Server::QServerIsWifi()) {
+      return 1;
+    }
+#endif
     BOOL nChunkSize = Clients::HasSaveData(pClient);
     if (!nChunkSize) {
-      return;
+      return 1;
     }
     if (pClient->nSaveCurrentSize) {
       pClient->nSaveCurrentSize--;
-      return;
+      return 1;
     }
 
     pClient->nSaveCurrentSize = 5;
     if (!pClient->pSaveGame) {
-      return;
+      return 1;
     }
 
     char* pReadCursor = pClient->pSaveGame->szCharacterName + (pClient->nFileSize - 0x14);
@@ -2000,20 +2050,30 @@ static void __stdcall SendSendSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pClie
 
     D2_FREE_POOL_AT(pClient->pGame->pMemoryPool, pBytes, ".\\GAME\\Game.cpp", 0x92a);
     if (pClient->dwPacketsInList < 3) {
-      return;
+      return 1;
     }
 
     Clients::DeleteCurrentSave(pClient);
     DisconnectClient(pGame, pClient, '\0');
+    return 0;
 }
 
 // Sends the client's pending save file chunk by chunk, on the host game types that keep one.
-static inline void SendPendingSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pClient) {
+// False as SendSendSaveFile.
+static inline BOOL SendPendingSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pClient) {
+#if D2_WIFI_PLAY
+    if (D2Net::Game::Server::QServerIsWifi()) {
+      return 1;
+    }
+#endif
     if (pGame->nGameType == SGAMETYPE_OBNET_HOST || pGame->nGameType == SGAMETYPE_LAN_HOST) {
       while (Clients::HasSaveData(pClient)) {
-        SendSendSaveFile(pGame, pClient);
+        if (!SendSendSaveFile(pGame, pClient)) {
+          return 0;
+        }
       }
     }
+    return 1;
 }
 
 // 1.14d mac: 001ad484
@@ -2037,7 +2097,8 @@ void __fastcall SendSaveFileToClient(::SGAMEDATA * pGame) {
 
 // Flushes the server-side outbound packet queue for one client. If nParam != 0 and the client is connected (state 4), optionally sends nearby unit positions and player vital stats first. For OBNet/LAN games also sends the save-file packet (0xB3). Then drains the client's dispatch list by calling SendPacketToClient in a loop; on send failure increments a retry counter and requeues the list, disconnecting the client after 3 consecutive failures. Halts with an internal error if pGame or pClient is NULL.
 // 1.14d mac: 001ad6d3
-static void __stdcall sFlushClientPackets(::SGAMEDATA * pGame, int32_t bSendStatusUpdates, D2ClientStrc * pClient) {
+// False as SendSendSaveFile.
+static BOOL __stdcall sFlushClientPackets(::SGAMEDATA * pGame, int32_t bSendStatusUpdates, D2ClientStrc * pClient) {
     BOOL bSendFailed;
     int32_t nErrorLine;
     if (!pGame) {
@@ -2057,7 +2118,9 @@ static void __stdcall sFlushClientPackets(::SGAMEDATA * pGame, int32_t bSendStat
         SendPlayerVitalStats(pClient);
       }
       if (pGame->nGameType == SGAMETYPE_OBNET_HOST || pGame->nGameType == SGAMETYPE_LAN_HOST) {
-        SendSendSaveFile(pGame, pClient);
+        if (!SendSendSaveFile(pGame, pClient)) {
+          return 0;
+        }
       }
 
       bSendFailed = 0;
@@ -2065,7 +2128,7 @@ static void __stdcall sFlushClientPackets(::SGAMEDATA * pGame, int32_t bSendStat
       do {
         pPacketList = Clients::ClearDispatchList(pClient);
         if (!pPacketList || !pPacketList->nSize) {
-          return;
+          return 1;
         }
 
         nErrorLine = D2Net::Game::Server::SendPacketToClient('\x01', pClient->nClientNo, pPacketList->pBytes, pPacketList->nSize);
@@ -2082,15 +2145,15 @@ static void __stdcall sFlushClientPackets(::SGAMEDATA * pGame, int32_t bSendStat
           Clients::SetPacketList(pClient, pPacketList);
           if (pClient->dwPacketsInList >= 3) {
             DisconnectClient(pGame, pClient, '\0');
-            return;
+            return 0;
           }
         }
         if ((pGame->nGameType == SGAMETYPE_OBNET_HOST || pGame->nGameType == SGAMETYPE_LAN_HOST) && bSendStatusUpdates >= 3) {
-          return;
+          return 1;
         }
       } while (!bSendFailed);
 
-      return;
+      return 1;
     }
 }
 
@@ -2222,7 +2285,10 @@ void __stdcall QServerShutdownAllGames() {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
           sSaveLastAgain(pGame, pUnit, pClient);
 #endif
-          SendPendingSaveFile(pGame, pClient);
+          if (!SendPendingSaveFile(pGame, pClient)) {
+            pClient = pNextClient;
+            continue;
+          }
 
           ServerCmd::SendSingleBytePacket(pClient->nClientNo);
           Clients::CleanUpClient(pGame, pClient->nClientNo, 0);
@@ -2878,12 +2944,18 @@ void __fastcall SrvJoinGame(int32_t nClientId, uint16_t nGameToken, uint8_t byCh
 
     /* LPCRITICAL_SECTION lpCriticalSection for LeaveCriticalSection */ LeaveCriticalSection(&gQServerGameListCs);
     if (!nToken) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      sRefuseJoin(nClientId, 6, "joins a game that is not there");
+#endif
       return;
     }
 
     ::SGAMEDATA* pGame = QServerFindAndLockGame(nToken);
     if (!pGame) {
       SrvLog(6, "[JOIN]  SrvJoinGame: ERROR cannot loc game - Game(%d), ClientID(%d), Player(%s)", nGameTokenLocal, nClientId, szPlayerName);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      sRefuseJoin(nClientId, 6, "joins a game that is not there");
+#endif
       return;
     }
 
@@ -2901,6 +2973,12 @@ void __fastcall SrvJoinGame(int32_t nClientId, uint16_t nGameToken, uint8_t byCh
       }
 
       Server::Unlock(pGame);
+#if D2_WIFI_PLAY
+      if (D2Net::Game::Server::QServerIsWifi()) {
+        sRefuseJoin(nClientId, 6, "can not be added to the game");
+        return;
+      }
+#endif
       ServerCmd::SendConnectionTerminated(nClientId);
       D2Net::Game::Server::QServerKillConnection(nClientId);
       SrvLog(6, "[JOIN]  SrvJoinGame: ERROR adding Client to game - Game(%d), ClientID(%d), Player(%s)", nGameTokenLocal, nClientId, szPlayerName);
@@ -2923,6 +3001,11 @@ void __fastcall SrvJoinGame(int32_t nClientId, uint16_t nGameToken, uint8_t byCh
       return;
     }
 
+#if D2_WIFI_PLAY
+    if (!sWifiGiveCharacter(nClientId)) {
+      return;
+    }
+#endif
     SCmd::SendStateCommand(pClient, 2);
 }
 
@@ -3113,10 +3196,23 @@ void __fastcall SrvJoinAct(int32_t nClientId) {
         pClient = Clients::GetClientFromGmeByClientId(pGame, nClientId);
         pDrlgActNull = Clients::LoadCharacterAndSendGameData(pClient, pGame, 1, nullptr, 0, 0);
         if (pDrlgActNull) {
+#if D2_WIFI_PLAY
+          const int nSeat = Clients::SeatOf(nClientId);
+          if (D2Net::Game::Server::QServerIsWifi()) {
+            ServerCmd::SendConnectionRefused(nClientId, pDrlgActNull);
+            Clients::CleanUpClient(pGame, nClientId, 0);
+            Server::Unlock(pGame);
+            sCloseRefused(nClientId, nSeat, "the character can not be loaded");
+            return;
+          }
+#endif
           ServerCmd::SendConnectionRefused(nClientId, pDrlgActNull);
           Clients::CleanUpClient(pGame, nClientId, 1);
           D2Net::Game::Server::AddClientToHackList(nClientId, ".\\GAME\\Game.cpp", 0x672);
           Server::Unlock(pGame);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          sCloseRefused(nClientId, -1, "");
+#endif
           return;
         }
 
@@ -3130,6 +3226,9 @@ void __fastcall SrvJoinAct(int32_t nClientId) {
     }
 
     SrvLog(6, "[JOIN]  SrvJoinAct: No game found for client(%d)", nClientId);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    sRefuseJoin(nClientId, 6, "enters a game that is not there");
+#endif
 }
 
 // 1.14d mac: 001ad435
@@ -3183,6 +3282,13 @@ void __stdcall QServerDisconnectClientFromGame(uint32_t nClientId) {
           return;
         }
         pClient = Clients::GetClientFromGmeByClientId(pGame, nClientId);
+#if D2_WIFI_PLAY
+        if (D2Net::Game::Server::QServerIsWifi()) {
+          sWifiLeaves(pClient, 0);
+          Server::Unlock(pGame);
+          return;
+        }
+#endif
         memset(&byPacketType, 0, sizeof(byPacketType));
         nCopyLen = 0x10;
         byPacketType.nPacketId = 'Z';
@@ -3206,6 +3312,13 @@ void __fastcall LeaveServer2(uint32_t nClientId, int32_t bBroadcastLeave) {
     D2SCmdSystemMsgStrc sEvent;
     int32_t nAddress;
     ::SGAMEDATA* pGame = FindGameByClientId(nClientId);
+#if D2_WIFI_PLAY
+    if (pGame && D2Net::Game::Server::QServerIsWifi()) {
+      sWifiLeaves(Clients::GetClientFromGmeByClientId(pGame, nClientId), kLeftByChoice);
+      UnlockInline(pGame);
+      return;
+    }
+#endif
     if (pGame) {
       pClient = Clients::GetClientFromGmeByClientId(pGame, nClientId);
       uint32_t bSaveComplete = Clients::GetSaveCompleteFlag(pClient);
@@ -3215,11 +3328,21 @@ void __fastcall LeaveServer2(uint32_t nClientId, int32_t bBroadcastLeave) {
       if (pClient) {
         while (true) {
           SCmd::SendStateCommand(pClient, 5);
-          SendPendingSaveFile(pGame, pClient);
-
-          SCmd::SendStateCommand(pClient, 6);
-          ServerCmd::SendConnectionTerminated(nClientId);
-          sFlushClientPackets(pGame, 0, pClient);
+          // 1.14d goes on with a client whose sends have failed and which DisconnectClient has freed.
+          BOOL bThere = SendPendingSaveFile(pGame, pClient);
+          if (bThere) {
+            SCmd::SendStateCommand(pClient, 6);
+            ServerCmd::SendConnectionTerminated(nClientId);
+            bThere = sFlushClientPackets(pGame, 0, pClient);
+          }
+          if (!bThere) {
+            pClient = bSaveComplete ? Clients::GetFirstClientOfGame(pGame) : nullptr;
+            if (!pClient) {
+              break;
+            }
+            nClientId = Clients::GetClientNo(pClient);
+            continue;
+          }
           memset(&sEvent, 0, sizeof(sEvent));
           sEvent.nPacketId = 'Z';
           sEvent.nMessageType = '\x03';
@@ -3284,6 +3407,9 @@ int __stdcall QServerInitServerState() {
 
     InitializeCriticalSection(&gQServerGameListCs);
     Clients::QServerClearAll();
+#if D2_WIFI_PLAY
+    sWifiReset();
+#endif
     D2Net::Game::Server::SetQServerCallbackFunc((void*)QServerClientDisconnectCallback);
     UNIT::sunitproxy::InitAllNpcItemTables();
     return 1;
@@ -3432,6 +3558,13 @@ void __fastcall CreateSingleplayerGame(int32_t nClientId, char * szGameName, eD2
     if (!gpQServerGameState) {
       return;
     }
+#if D2_WIFI_PLAY
+    // sMayCreateGame lets anybody pass while the connection type is single player.
+    if (D2Net::Game::Server::QServerIsWifi() && D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer()) {
+      Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), __LINE__);
+      exit(-1);
+    }
+#endif
 
     TSExportTableSync<::SGAMEDATA, HSGAMEDATA__*, HSGAMEDATALOCK__*, CCritSect, 0>* pGameState = gpQServerGameState;
     EnterCriticalSection(&pGameState->tSync.m_critsect);
@@ -3503,8 +3636,378 @@ void __fastcall CreateSingleplayerGame(int32_t nClientId, char * szGameName, eD2
       exit(-1);
     }
 
+#if D2_WIFI_PLAY
+    if (!sWifiGiveCharacter(nClientId)) {
+      return;
+    }
+#endif
     SCmd::SendStateCommand(pClient, 2);
 }
+
+#if D2_WIFI_PLAY
+namespace Wifi = Win32Posix::Wifi;
+
+// One player's place at the gate. Only the server's thread.
+struct WifiSeat {
+    int32_t nClientId = 0;  // 0: nobody
+    Wifi::Bundle tBundle;   // what they came with, until the character is loaded
+    bool bAlong = false;    // their stash too
+    uint32_t nSeed = 0;     // their own map's
+    __time32_t nMade = 0;   // when the character was made
+    bool bLeaves = false;   // they go once a frame with them has been taken
+    uint8_t nMessage = 0;   // 0x5A's, for the others
+};
+static WifiSeat gaWifiSeats[Wifi::kMostPlayers];
+static bool gbWifiAskFrame = false;
+static bool gbWifiStands = false;  // no steps; the last frame before the rest was taken
+static bool gbWifiOver = false;
+static std::chrono::steady_clock::time_point gtWifiEnd;
+#endif
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// After the client has been told and, if it was in the game, taken out of it. nSeat: read before that, -1 without one.
+static void sCloseRefused(int32_t nClientId, int nSeat, const char * szRule) {
+    if (BattleNetServerService) {
+      return;
+    }
+#if D2_WIFI_PLAY
+    if (nSeat >= 0) {
+      Clients::ForgetSeat(nClientId);
+      gaWifiSeats[nSeat] = {};
+    }
+#endif
+    D2Net::Game::Server::QServerKillConnection(nClientId);
+#if D2_WIFI_PLAY
+    if (nSeat >= 0) {
+      Win32Posix::Wifi::TheHost().Fault(nSeat, szRule);
+    }
+#endif
+}
+
+static void sRefuseJoin(int32_t nClientId, int nReason, const char * szRule) {
+    if (BattleNetServerService) {
+      return;
+    }
+    if (::SGAMEDATA* pGame = FindGameByClientId(nClientId)) {
+      Server::Unlock(pGame);
+      Clients::Fault(nClientId, szRule);
+      return;
+    }
+#if D2_WIFI_PLAY
+    const int nSeat = Clients::SeatOf(nClientId);
+#else
+    const int nSeat = -1;
+#endif
+    ServerCmd::SendConnectionRefused(nClientId, nReason);
+    sCloseRefused(nClientId, nSeat, szRule);
+}
+#endif
+
+#if D2_WIFI_PLAY
+static void sWifiReset() {
+    for (WifiSeat& tSeat : gaWifiSeats) {
+      tSeat = {};
+    }
+    gbWifiAskFrame = false;
+    gbWifiStands = false;
+    gbWifiOver = false;
+    gtWifiEnd = {};
+}
+
+void WifiAskFrame() {
+    gbWifiAskFrame = true;
+}
+
+void WifiTakeArrivals() {
+    for (Wifi::Arrival t = Wifi::TheHost().TakeArrival(); t.nSocket >= 0; t = Wifi::TheHost().TakeArrival()) {
+      const int32_t nClientId = D2Net::Game::Server::QServerTakeSocket(t.nSocket);
+      if (t.nSeat < 0 || t.nSeat >= (int)_countof(gaWifiSeats) || !Clients::SetSeat(nClientId, t.nSeat)) {
+        SrvLog(1, "[WIFI] Seat %d is not free", t.nSeat);
+        D2Net::Game::Server::QServerKillConnection(nClientId);
+        continue;
+      }
+      gaWifiSeats[t.nSeat] = {};
+      gaWifiSeats[t.nSeat].nClientId = nClientId;
+      gaWifiSeats[t.nSeat].tBundle = std::move(t.tBundle);
+    }
+}
+
+// Before the client is told to send its 0x6B. False: it is removed.
+static bool sWifiGiveCharacter(int32_t nClientId) {
+    if (!D2Net::Game::Server::QServerIsWifi()) {
+      return true;
+    }
+    const int nSeat = Clients::SeatOf(nClientId);
+    if (nSeat < 0) {
+      Clients::Fault(nClientId, "has no seat");
+      return false;
+    }
+    WifiSeat& tSeat = gaWifiSeats[nSeat];
+    std::vector<uint8_t> aCharacter;
+    aCharacter.swap(tSeat.tBundle.aCharacter);
+    if (!Clients::SetSaveData(nClientId, aCharacter.data(), (uint32_t)aCharacter.size())) {
+      Clients::Fault(nClientId, "came without a character");
+      return false;
+    }
+    memcpy(&tSeat.nSeed, aCharacter.data() + offsetof(D2SaveFileHeaderStrc, nInitSeed), sizeof(tSeat.nSeed));
+    memcpy(&tSeat.nMade, aCharacter.data() + offsetof(D2SaveFileHeaderStrc, nCreateTime), sizeof(tSeat.nMade));
+    tSeat.bAlong = tSeat.tBundle.eStash != Wifi::StashKind::None;
+    return true;
+}
+
+bool WifiBeginStash(::SGAMEDATA * pGame, D2UnitStrc * pPlayer, D2ClientStrc * pClient) {
+    using PLAYER::SharedStash::Whose;
+    const int nSeat = Clients::SeatOf(Clients::GetClientNo(pClient));
+    if (nSeat < 0) {
+      return false;
+    }
+    WifiSeat& tSeat = gaWifiSeats[nSeat];
+    std::vector<uint8_t> aStash;
+    aStash.swap(tSeat.tBundle.aStash);
+    const StashWire::Text eClosed = tSeat.bAlong || !pGame->bExpansion ? StashWire::kTextNone : StashWire::kTextLeftAtHome;
+    return PLAYER::SharedStash::Begin(pGame, pPlayer, tSeat.bAlong ? StashFile::State::Whole : StashFile::State::Missing, aStash, {}, eClosed, nSeat == 0 ? Whose::ThisPhone : Whose::Guest);
+}
+
+static void sWifiLeaves(D2ClientStrc * pClient, uint8_t nMessage) {
+    const int nSeat = pClient ? Clients::SeatOf(Clients::GetClientNo(pClient)) : -1;
+    if (nSeat >= 0 && !gaWifiSeats[nSeat].bLeaves) {
+      gaWifiSeats[nSeat].bLeaves = true;
+      gaWifiSeats[nSeat].nMessage = nMessage;
+    }
+}
+
+static ::SGAMEDATA * sLockWifiGame() {
+    for (const uint32_t nToken : gaQServerGameTokens) {
+      if (nToken && nToken != 0xffffffff) {
+        if (::SGAMEDATA* pGame = QServerFindAndLockGame(nToken)) {
+          return pGame;
+        }
+      }
+    }
+    return nullptr;
+}
+
+// The save carries the game's seed, which would give the player another map at home, and no date for a character that was never played.
+static void sWifiOwnHeader(std::vector<uint8_t> * paCharacter, const WifiSeat & tSeat) {
+    D2SaveFileHeaderStrc* pHeader = (D2SaveFileHeaderStrc*)paCharacter->data();
+    pHeader->nInitSeed = tSeat.nSeed;
+    pHeader->nCreateTime = tSeat.nMade;
+    pHeader->dwChecksum = 0;
+    pHeader->dwChecksum = Fog::Save::CalcChecksum(paCharacter->data(), (int32_t)paCharacter->size());
+}
+
+// Everybody who is in the game, once each; paSaved: those whose stash is in it. False: somebody can't be in it, so there is no frame.
+static bool sWifiTakeEverybody(::SGAMEDATA * pGame, std::vector<Wifi::Taken> * paEverybody, std::vector<D2UnitStrc*> * paSaved) {
+    for (D2ClientStrc* pClient = pGame->pClient; pClient; pClient = pClient->pNext) {
+      D2UnitStrc* pPlayer = Clients::ClientGetControlUnit(pClient, 0);
+      if (!pPlayer) {
+        continue;
+      }
+      const int nSeat = Clients::SeatOf(Clients::GetClientNo(pClient));
+      if (nSeat < 0) {
+        SrvLog(1, "[WIFI] A player without a seat: no frame without them");
+        return false;
+      }
+      const WifiSeat& tSeat = gaWifiSeats[nSeat];
+      Wifi::Taken t;
+      t.nSeat = nSeat;
+      t.eStash = tSeat.bAlong ? Wifi::Taken::Unchanged : Wifi::Taken::None;
+      PLAYER::SharedStash::Pair tPair;
+      StashWire::Text eText;
+      if (!PLAYER::SharedStash::TakePair(pGame, pPlayer, &tPair, &eText)) {
+        t.bTooLarge = true;
+      } else {
+        sWifiOwnHeader(&tPair.aCharacter, tSeat);
+        t.aCharacter = std::move(tPair.aCharacter);
+        if (tSeat.bAlong && tPair.bStash) {
+          t.eStash = Wifi::Taken::Whole;
+          t.aStash = std::move(tPair.aStash);
+        }
+        paSaved->push_back(pPlayer);
+      }
+      paEverybody->push_back(std::move(t));
+    }
+    return true;
+}
+
+// One frame, between two steps. False: nothing of it was taken.
+static bool sWifiCommit(::SGAMEDATA * pGame) {
+    std::vector<Wifi::Taken> aEverybody;
+    std::vector<D2UnitStrc*> aSaved;
+    if (!sWifiTakeEverybody(pGame, &aEverybody, &aSaved)) {
+      return false;
+    }
+    if (aEverybody.empty()) {
+      return true;
+    }
+    if (!Wifi::KillPoint::Moment(Wifi::KillPoint::Kind::Message, "server-frame", [&] { return Wifi::TheHost().Commit(std::move(aEverybody)); })) {
+      return false;
+    }
+    for (D2UnitStrc* pPlayer : aSaved) {
+      PLAYER::SharedStash::NoteTaken(pPlayer);
+    }
+    return true;
+}
+
+// Only straight after a frame that has them, or without a character in the game.
+static void sWifiRemove(::SGAMEDATA * pGame, D2ClientStrc * pClient) {
+    const int32_t nClientId = Clients::GetClientNo(pClient);
+    const int nSeat = Clients::SeatOf(nClientId);
+    if (D2UnitStrc* pPlayer = Clients::ClientGetControlUnit(pClient, 0)) {
+      Wifi::KillPoint::Moment(Wifi::KillPoint::Kind::Message, "server-leaver", [&] {
+        PLAYER::SharedStash::Empty(pGame, pPlayer);
+        return true;
+      });
+    }
+    SCmd::SendStateCommand(pClient, 5);
+    SCmd::SendStateCommand(pClient, 6);
+    ServerCmd::SendConnectionTerminated(nClientId);
+    sFlushClientPackets(pGame, 0, pClient);
+
+    D2SCmdSystemMsgStrc tEvent;
+    memset(&tEvent, 0, sizeof(tEvent));
+    tEvent.nPacketId = 0x5a;
+    tEvent.nMessageType = gaWifiSeats[nSeat].nMessage;
+    tEvent.nColor = 4;
+    Storm::Source::SSTR::SStrCopy(tEvent.szName1, Clients::GetCharName(pClient), sizeof(tEvent.szName1));
+    Clients::CleanUpClient(pGame, nClientId, 0);
+    PLAYER::PlayerMsg::BroadcastEventMessage(pGame, &tEvent);
+    D2Net::Game::Server::QServerKillConnection(nClientId);
+    gaWifiSeats[nSeat] = {};
+}
+
+// bAll: also who doesn't leave. bSaved: this turn's frame was taken.
+static void sWifiRemoveLeavers(::SGAMEDATA * pGame, bool bSaved, bool bAll) {
+    D2ClientStrc* pNext;
+    for (D2ClientStrc* pClient = pGame->pClient; pClient; pClient = pNext) {
+      pNext = pClient->pNext;
+      const int nSeat = Clients::SeatOf(Clients::GetClientNo(pClient));
+      if (nSeat >= 0 && (bAll || gaWifiSeats[nSeat].bLeaves) && (bSaved || !Clients::ClientGetControlUnit(pClient, 0))) {
+        sWifiRemove(pGame, pClient);
+      }
+    }
+}
+
+// Which connections have ended goes first: what they had sent is then in the queues, and is handled before they leave.
+static bool sWifiMessages() {
+    bool abEnded[_countof(gaWifiSeats)] = {};
+    for (int i = 0; i < (int)_countof(gaWifiSeats); i++) {
+      abEnded[i] = gaWifiSeats[i].nClientId && !D2Net::Game::Server::QServerIsOpen(gaWifiSeats[i].nClientId);
+    }
+    const bool bReadAll = D2Net::Game::Server::QServerHasReadAll();
+    HandleAnyIncomingPacket();
+    for (int i = 0; i < (int)_countof(gaWifiSeats); i++) {
+      const int32_t nClientId = gaWifiSeats[i].nClientId;
+      if (!abEnded[i] || !nClientId) {
+        continue;
+      }
+      // Not by FindGameByClientId: the connection may be forgotten already, with its player still in the game.
+      ::SGAMEDATA* pGame = sLockWifiGame();
+      D2ClientStrc* pClient = pGame ? Clients::GetClientFromGmeByClientId(pGame, nClientId) : nullptr;
+      if (pClient) {
+        sWifiLeaves(pClient, 0);
+      } else {
+        D2Net::Game::Server::QServerKillConnection(nClientId);
+        Clients::ForgetSeat(nClientId);
+        gaWifiSeats[i] = {};
+      }
+      if (pGame) {
+        Server::Unlock(pGame);
+      }
+    }
+    return bReadAll;
+}
+
+static bool sWifiAnyLeaver() {
+    for (const WifiSeat& tSeat : gaWifiSeats) {
+      if (tSeat.bLeaves) {
+        return true;
+      }
+    }
+    return false;
+}
+
+bool WifiTurn(bool bEnd) {
+    using Clock = std::chrono::steady_clock;
+    if (gbWifiOver) {
+      return true;
+    }
+    Wifi::Host& tHost = Wifi::TheHost();
+    const Clock::time_point tStart = Clock::now();
+    const Wifi::World eWanted = bEnd ? Wifi::World::End : tHost.Wanted();
+    if (eWanted != Wifi::World::End) {
+      WifiTakeArrivals();
+    }
+    PLAYER::PlayerTrade::SetWifiSaves(tHost.IsFull() ? PLAYER::PlayerTrade::WifiSaves::HostIsFull : PLAYER::PlayerTrade::WifiSaves::Possible);
+    const bool bReadAll = sWifiMessages();
+    bool bStepped = false;
+    if (eWanted == Wifi::World::Runs) {
+      gbWifiStands = false;
+      bStepped = SrvProcessAllGames(1) != 0;
+    }
+    if (PLAYER::PlayerTrade::TakeTradeCompleted()) {
+      gbWifiAskFrame = true;
+    }
+    if (gbWifiAskFrame) {
+      gbWifiAskFrame = false;
+      tHost.AskSave();
+    }
+
+    // What stands can still change through the last messages, so the end takes one more.
+    const bool bLast = eWanted != Wifi::World::Runs && bReadAll && (!gbWifiStands || eWanted == Wifi::World::End);
+    const bool bWanted = tHost.SaveWanted();
+    ::SGAMEDATA* pGame = sLockWifiGame();
+    bool bSaved = false;
+    if (pGame) {
+      if (eWanted == Wifi::World::Runs) {
+        PLAYER::PlayerTrade::EndBrokenTrades(pGame);  // also when nobody moves or says anything
+      }
+      const bool bLeaver = sWifiAnyLeaver();
+      if (bWanted || bLeaver || bLast) {
+        bSaved = sWifiCommit(pGame);
+        bStepped = true;
+      }
+      if (bLeaver) {
+        sWifiRemoveLeavers(pGame, bSaved, false);
+      }
+    }
+    if (eWanted == Wifi::World::End) {
+      if (gtWifiEnd == Clock::time_point()) {
+        gtWifiEnd = tStart;
+      }
+      // Half: the client's thread waits 10 s for this one. The last frame that was taken then holds for everybody.
+      if ((bLast && (!pGame || bSaved)) || tStart - gtWifiEnd >= Wifi::kEndWaitsForSaves / 2) {
+        if (pGame) {
+          sWifiRemoveLeavers(pGame, true, true);
+        }
+        for (WifiSeat& tSeat : gaWifiSeats) {
+          if (tSeat.nClientId) {
+            D2Net::Game::Server::QServerKillConnection(tSeat.nClientId);
+          }
+          tSeat = {};
+        }
+        gbWifiOver = true;
+      }
+    }
+    if (pGame) {
+      Server::Unlock(pGame);
+    }
+    if (gbWifiOver) {
+      Clients::ClearSeats();
+      PLAYER::PlayerTrade::SetWifiSaves(PLAYER::PlayerTrade::WifiSaves::NoWifi);
+      tHost.HasStopped();
+    } else if (eWanted == Wifi::World::Stop && ((bLast && (!pGame || bSaved)) || (gbWifiStands && bSaved))) {
+      gbWifiStands = true;
+      tHost.HasStopped();
+    }
+    if (bStepped) {
+      Wifi::NoteStep((uint32_t)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - tStart).count());
+    }
+    QServerDispatchAndCleanup(nullptr, 0);
+    D2Net::Game::Server::QServerSendKept();
+    return gbWifiOver;
+}
+#endif
 
 void __fastcall SetStat(D2UnitStrc * pUnit, eD2UnitStat eUnitStat, int32_t nValue) {
     if (!pUnit) {

@@ -147,6 +147,10 @@ void __fastcall EndBrokenTrades(::SGAMEDATA * pGame);
 #if D2_WIFI_PLAY
 // Whether a trade was completed since the last call: both sides have their items and gold by then, and everybody is saved. Server thread.
 bool TakeTradeCompleted();
+// The server says so each turn. HostIsFull: nobody can be saved, and what was traded now could be gone for both later, so nobody trades.
+// In both Wi-Fi states nobody trades who is too large to be saved, or would be with what they get.
+enum class WifiSaves { NoWifi, Possible, HostIsFull };
+void SetWifiSaves(WifiSaves eSaves);
 #endif
 // Finalises a mutual player-to-player trade. Verifies pUnit is interacting with a player partner who is also interacting back with pUnit (mutual lock). If valid: sets dwTradeState=9 on pUnit, fires update event, calls RemoveTradeItemMaybe for both sides, frees both trade-copy inventories, sends trade-action 0xC (accept/complete) to the partner's client, and clears both interact infos.
 // @sourcefile .\PLAYER\PlrTrade.cpp

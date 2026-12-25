@@ -7,6 +7,16 @@
 #include "Source/Fog/Src/QServer/QServerNT.h"
 #include "Source/Fog/Src/Safesock.h"
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include <map>
+#include <mutex>
+#include <set>
+#include <string>
+#include <vector>
+#endif
+#if D2_WIFI_PLAY
+#include "Source/StormMac/Win32Posix/WifiLimits.h"
+#endif
 
 // Forward declarations (used only by pointer here)
 struct QServer;
@@ -15,6 +25,145 @@ struct QServer;
 
 
 namespace Fog::Src::QServer::QServer98 {
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// A closed connection whose last bytes still go out: closing at once, with something unread, would throw them away.
+struct EndingConnection {
+    SOCKET hSocket;
+    std::string sRest;
+    DWORD dwStart;
+    bool bShut;
+};
+static const DWORD kEndingMs = 1000;
+static std::mutex gEndingLock;
+static std::vector<EndingConnection> gaEnding;
+#if D2_WIFI_PLAY
+static std::map<uint32_t, std::string> gaKept;  // by client: what its socket had no room for
+static std::set<uint32_t> gaEnded;              // clients to be closed by the game, after a last save
+#endif
+
+static bool sWouldBlock() {
+    return WSAGetLastError() == WSAEWOULDBLOCK;
+}
+
+// Drops from *psRest what was sent. False: the connection is broken.
+static bool sSendRest(SOCKET hSocket, std::string* psRest) {
+    while (!psRest->empty()) {
+      const int nSent = send(hSocket, psRest->data(), (int)psRest->size(), 0);
+      if (nSent < 0) {
+        return sWouldBlock();
+      }
+      psRest->erase(0, nSent);
+    }
+    return true;
+}
+
+// True: it is over, close it.
+static bool sStepEnding(EndingConnection& tEnding) {
+    if (GetTickCount() - tEnding.dwStart >= kEndingMs || !sSendRest(tEnding.hSocket, &tEnding.sRest)) {
+      return true;
+    }
+    if (tEnding.sRest.empty() && !tEnding.bShut) {
+      shutdown(tEnding.hSocket, 1);
+      tEnding.bShut = true;
+    }
+    char aDiscard[1460];
+    int nReceived = 1;
+    for (int i = 0; i < 64 && nReceived > 0; ++i) {
+      nReceived = recv(tEnding.hSocket, aDiscard, sizeof(aDiscard), 0);
+    }
+    if (nReceived > 0) {
+      return false;
+    }
+    return nReceived == 0 || !sWouldBlock();
+}
+
+// Only sServerThread. The sockets that stay join the read set, so that their end wakes the select.
+static void sStepAllEnding(fd_set * pReadSet) {
+    std::lock_guard<std::mutex> tLock(gEndingLock);
+    for (size_t i = 0; i < gaEnding.size();) {
+      if (sStepEnding(gaEnding[i])) {
+        Safesock::CloseSocket(gaEnding[i].hSocket);
+        gaEnding.erase(gaEnding.begin() + i);
+        continue;
+      }
+      if (pReadSet->fd_count < 64) {
+        pReadSet->fd_array[pReadSet->fd_count++] = gaEnding[i].hSocket;
+      }
+      ++i;
+    }
+}
+
+static void sCloseAllEnding() {
+    std::lock_guard<std::mutex> tLock(gEndingLock);
+    for (EndingConnection& tEnding : gaEnding) {
+      sSendRest(tEnding.hSocket, &tEnding.sRest);
+      Safesock::CloseSocket(tEnding.hSocket);
+    }
+    gaEnding.clear();
+#if D2_WIFI_PLAY
+    gaKept.clear();
+    gaEnded.clear();
+#endif
+}
+
+int EndConnection(uint32_t nClientToken, SOCKET hSocket) {
+    std::lock_guard<std::mutex> tLock(gEndingLock);
+    EndingConnection tEnding = {hSocket, {}, GetTickCount(), false};
+#if D2_WIFI_PLAY
+    gaEnded.erase(nClientToken);
+    if (const auto it = gaKept.find(nClientToken); it != gaKept.end()) {
+      tEnding.sRest.swap(it->second);
+      gaKept.erase(it);
+    }
+#endif
+    u_long ulNonBlocking = 1;
+    if (gaEnding.size() >= 64 || ioctlsocket(hSocket, FIONBIO, &ulNonBlocking) != 0 || sStepEnding(tEnding)) {
+      return Safesock::CloseSocket(hSocket);
+    }
+    gaEnding.push_back(std::move(tEnding));
+    return 0;
+}
+#endif
+
+#if D2_WIFI_PLAY
+bool HasListener(const D2QServerStrc * pQServer) {
+    return pQServer->aListenPorts[0] != 0;
+}
+
+bool HasEnded(uint32_t nClientToken) {
+    std::lock_guard<std::mutex> tLock(gEndingLock);
+    return gaEnded.count(nClientToken) != 0;
+}
+
+// False: broken, or more waits than a player may have.
+static BOOL sSendOrKeep(D2QServerClientConnectionStrc * pQServerClient, const char * pBytes, int nSize) {
+    std::lock_guard<std::mutex> tLock(gEndingLock);
+    std::string& sKept = gaKept[pQServerClient->nClientToken];
+    if (sKept.size() + nSize <= Win32Posix::Wifi::kMostQueued) {
+      sKept.append(pBytes, nSize);
+      if (sSendRest(pQServerClient->socket, &sKept)) {
+        return 1;
+      }
+    }
+    gaEnded.insert(pQServerClient->nClientToken);
+    return 0;
+}
+
+void SendKept(D2QServerStrc * pQServer) {
+    EnterCriticalSection(&pQServer->csClientLifecycle);
+    {
+      std::lock_guard<std::mutex> tLock(gEndingLock);
+      for (auto& [nClientToken, sKept] : gaKept) {
+        D2QServerClientConnectionStrc* pClient = sKept.empty() ? nullptr : FindClientByClientId(pQServer, nClientToken);
+        if (pClient && !pClient->bClosePending && !sSendRest(pClient->socket, &sKept)) {
+          gaEnded.insert(nClientToken);
+        }
+      }
+    }
+    LeaveCriticalSection(&pQServer->csClientLifecycle);
+}
+#endif
 
 // 1.14d mac: 002f5f2b
 void __fastcall CloseAllConnections(D2QServerStrc * pQServer) {
@@ -29,6 +178,11 @@ void __fastcall CloseAllConnections(D2QServerStrc * pQServer) {
 
 // 1.14d mac: 002f5f73
 BOOL __fastcall SendToClientOnline(D2QServerStrc * pQServer, D2QServerClientConnectionStrc * pQServerClient, char * pBytes, int nSize) {
+#if D2_WIFI_PLAY
+    if (!HasListener(pQServer)) {
+      return sSendOrKeep(pQServerClient, pBytes, nSize);
+    }
+#endif
     /* int flags for send */ /* int len for send */ /* char * buf for send */ /* SOCKET s for send */ SOCKET socket = pQServerClient->socket;
     int nBytesSent = send(socket, pBytes, nSize, 0);
     if (nBytesSent == -1) {
@@ -49,9 +203,24 @@ static inline void __fastcall AllocConnectionStruct(int nSocket, in_addr nIpAddr
     }
 }
 
+// The other end is gone.
+static inline void sLoseClient(D2QServerStrc * pQServer, uint32_t nClientToken) {
+#if D2_WIFI_PLAY
+    if (!HasListener(pQServer)) {  // the gate takes a closed socket for a player who has left, and no save with them any more
+      std::lock_guard<std::mutex> tLock(gEndingLock);
+      gaEnded.insert(nClientToken);
+      return;
+    }
+#endif
+    QSrvCloseRemoteConnection(pQServer, nClientToken, ".\\Src\\QServer\\QServer98.cpp", 0x192);
+}
+
 // 1.14d mac: 002f57d3
 DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
     D2QServerClientConnectionStrc* aScannedClients[64];
+    // 1.14d reads the clients again after it has dropped its references, when the game's thread may have freed them.
+    SOCKET aScannedSockets[64];
+    uint32_t aScannedTokens[64];
     fd_set sReadSet;
     fd_set sExceptSet;
     timeval tvTimeout;
@@ -89,8 +258,14 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
         }
         CRITICAL_SECTION* pClientLock = &pClient->clientLock;
         EnterCriticalSection(pClientLock);
+#if D2_WIFI_PLAY
+        if (pClient->socket != INVALID_SOCKET && !HasEnded(pClient->nClientToken)) {
+#else
         if (pClient->socket != INVALID_SOCKET) {
+#endif
           IncrementClientRefCount(pQServer, pClient);
+          aScannedSockets[nCount] = pClient->socket;
+          aScannedTokens[nCount] = pClient->nClientToken;
           aScannedClients[nCount++] = pClient;
           if (sReadSet.fd_count < 64) {
             sReadSet.fd_array[sReadSet.fd_count++] = pClient->socket;
@@ -112,7 +287,7 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
         if (pClient->socket == INVALID_SOCKET) {
           uint32_t k;
           for (k = 0; k < sReadSet.fd_count; ++k) {
-            if (sReadSet.fd_array[k] == pClient->socket) {
+            if (sReadSet.fd_array[k] == aScannedSockets[j]) {
               for (; k < sReadSet.fd_count - 1; ++k) {
                 sReadSet.fd_array[k] = sReadSet.fd_array[k + 1];
               }
@@ -121,7 +296,7 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
             }
           }
           for (k = 0; k < sExceptSet.fd_count; ++k) {
-            if (sExceptSet.fd_array[k] == pClient->socket) {
+            if (sExceptSet.fd_array[k] == aScannedSockets[j]) {
               for (; k < sExceptSet.fd_count - 1; ++k) {
                 sExceptSet.fd_array[k] = sExceptSet.fd_array[k + 1];
               }
@@ -129,6 +304,7 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
               break;
             }
           }
+          aScannedSockets[j] = INVALID_SOCKET;
         }
       }
       if (pQServer->aListenSockets[0] != INVALID_SOCKET) {
@@ -139,6 +315,9 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
           sExceptSet.fd_array[sExceptSet.fd_count++] = pQServer->aListenSockets[0];
         }
       }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      sStepAllEnding(&sReadSet);
+#endif
       int nSelected = select(64, &sReadSet, nullptr, &sExceptSet, &tvTimeout);
       // 1.14d drops each reference right after its lock, so a client whose last reference this
       // is gets removed (csClientLifecycle) while the thread still holds the locks of the clients
@@ -159,6 +338,9 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
       LeaveCriticalSection(&pQServer->csClientLifecycle);
       if (bStop) {
         OutputDebugStringA("Server thread close #1\n");
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        sCloseAllEnding();
+#endif
         ErrorManager::UnregisterThread(0);
         ExitThread(0);
       }
@@ -166,8 +348,8 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
         continue;
       }
       for (int j = -1; j < nCount; ++j) {
-        SOCKET hSocket = j == -1 ? pQServer->aListenSockets[0] : aScannedClients[j]->socket;
-        if (__WSAFDIsSet(hSocket, &sExceptSet) || !__WSAFDIsSet(hSocket, &sReadSet)) {
+        SOCKET hSocket = j == -1 ? pQServer->aListenSockets[0] : aScannedSockets[j];
+        if (hSocket == INVALID_SOCKET || __WSAFDIsSet(hSocket, &sExceptSet) || !__WSAFDIsSet(hSocket, &sReadSet)) {
           continue;
         }
         if (hSocket == pQServer->aListenSockets[0]) {
@@ -211,8 +393,8 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
           }
         } else {
           EnterCriticalSection(&pQServer->csClientLifecycle);
-          pClient = FindClientBySocket(pQServer, hSocket);
-          if (pClient) {
+          pClient = FindClientByClientId(pQServer, aScannedTokens[j]);
+          if (pClient && pClient->socket == hSocket) {
             EnterCriticalSection(&pClient->clientLock);
             int nReceived = 0;
             if (pClient->nBytesRead <= sizeof(pClient->aRecvBuffer)) {
@@ -227,13 +409,14 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
                 QSrvProcessMsg(pQServer, pClient);
                 SetEvent(pQServer->hEmptyEvent);
               } else {
-                QSrvCloseRemoteConnection(pQServer, pClient->nClientToken, ".\\Src\\QServer\\QServer98.cpp", 0x192);
+                sLoseClient(pQServer, pClient->nClientToken);
               }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            } else if (sWouldBlock()) {
+#endif
             } else {
-              QSrvCloseRemoteConnection(pQServer, pClient->nClientToken, ".\\Src\\QServer\\QServer98.cpp", 0x192);
+              sLoseClient(pQServer, pClient->nClientToken);
             }
-          } else {
-            recv(hSocket, sBuffers.aDiscardBuf, sizeof(sBuffers.aDiscardBuf), 0);
           }
           LeaveCriticalSection(&pQServer->csClientLifecycle);
         }
@@ -241,10 +424,29 @@ DWORD __stdcall sServerThread(D2QServerStrc * pQServer) {
     }
 }
 
+// Also for a server without a listener.
+static inline BOOL sStartServerThread(D2QServerStrc * pQServer) {
+    pQServer->hEmptyEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
+#if !defined(_WIN32) && D2_MAC_CARBON
+    HANDLE hThread = CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)sServerThread, pQServer, 0, (LPDWORD)pQServer->aAcceptThreadIds, "sServerThread");
+#else
+    HANDLE hThread = CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)sServerThread, pQServer, 0, (LPDWORD)pQServer->aAcceptThreadIds);
+#endif
+    pQServer->aAcceptThreadHandles[0] = hThread;
+    ErrorManager::RegisterThread(pQServer->aAcceptThreadIds[0], hThread);
+    return 1;
+}
+
 // 1.14d mac: 002f5583
 BOOL __fastcall CreateSocketOnline(D2QServerStrc * pQServer, u_short nPort) {
     sockaddr bindAddr;
     pQServer->nPerIpConnectionLimit = 1;
+#if D2_WIFI_PLAY
+    if (!nPort) {  // the gate brings the connections
+      pQServer->aListenPorts[0] = 0;
+      return sStartServerThread(pQServer);
+    }
+#endif
     SOCKET s = socket(2, 1, 0);
     if (s == -1) {
       return 0;
@@ -272,15 +474,7 @@ BOOL __fastcall CreateSocketOnline(D2QServerStrc * pQServer, u_short nPort) {
       Safesock::CloseSocket(s);
     }
 
-    pQServer->hEmptyEvent = CreateEventA(nullptr, FALSE, FALSE, nullptr);
-#if !defined(_WIN32) && D2_MAC_CARBON
-    HANDLE hThread = CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)sServerThread, pQServer, 0, (LPDWORD)pQServer->aAcceptThreadIds, "sServerThread");
-#else
-    HANDLE hThread = CreateThread(nullptr, 0, (LPTHREAD_START_ROUTINE)sServerThread, pQServer, 0, (LPDWORD)pQServer->aAcceptThreadIds);
-#endif
-    pQServer->aAcceptThreadHandles[0] = hThread;
-    ErrorManager::RegisterThread(pQServer->aAcceptThreadIds[0], hThread);
-    return 1;
+    return sStartServerThread(pQServer);
 }
 
 static void * keep_006c3440 = (0 ? (AllocConnectionStruct(*(int *)0, *(in_addr *)0, *(D2QServerStrc * *)0), (void *)0) : (void *)0);

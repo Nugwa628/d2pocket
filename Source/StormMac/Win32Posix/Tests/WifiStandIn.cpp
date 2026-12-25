@@ -879,6 +879,7 @@ uint32_t Host::Commit(std::vector<Taken> aEverybody) {
     Say("Host::Commit %zu players", aEverybody.size());
     return ++s->nFrames;
 }
+bool Host::IsFull() { return false; }
 World Host::Wanted() {
     Here s;
     return s->eWorld;

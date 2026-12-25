@@ -51,6 +51,15 @@ void __stdcall AssignClientToToken(int32_t nClientId, uint32_t nToken);
 uint32_t __stdcall QServerGetClientGameToken(uint32_t nClientId);
 // Wrapper that creates and stores the global QServer instance. Calls QSInit with port 4000, three packet modes (setup/in-game/system), and registers four callbacks: packet size classifier, client accepted (0xAF01), client freed (0x70), and single-player packet handler. Stores result in global pQServer variable.
 void __stdcall QServerCreateAndInit(eD2GSConnectionType neD2GSConnectionType, eD2GSGameType eD2GameType);
+#if D2_WIFI_PLAY
+// This server's game is hosted over Wi-Fi: no listener, the gate brings the connections. Until the server is freed, also when the gate has closed.
+bool QServerIsWifi();
+// The rest as Fog's functions of nearly the same names say.
+int32_t QServerTakeSocket(int nSocket);
+BOOL QServerIsOpen(int32_t nClientId);
+BOOL QServerHasReadAll();
+void QServerSendKept();
+#endif
 #if D2_TARGET_SERVER
 // Redivivus: QServerCreateAndInit with the listener's port, and with bRawStream the raw stream
 // (the 0xAF00 greeting, every packet uncompressed and unframed). The dedicated server's only.

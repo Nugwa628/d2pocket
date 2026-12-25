@@ -7,6 +7,9 @@
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Net/Src/Server.data.h"
 #include "Source/D2Net/Src/Client.data.h"
+#if D2_WIFI_PLAY
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -211,6 +214,11 @@ static uint32_t gnDefaultClientGameToken = 0; D2_STATIC_GUARD(gnDefaultClientGam
 static int gbServerRawStream = 0;
 #endif
 
+#if D2_WIFI_PLAY
+// Kept until the server is gone: the gate can close before it, and then the old saving must not come back.
+static bool gbWifiServer = false;
+#endif
+
 namespace D2Net::Game::Server {
 
 #if !defined(_MSC_VER) || _MSC_VER >= 1900
@@ -333,6 +341,9 @@ void QServerFreeAndSend0xB0ToEveryone() {
     nShutdownCmd = 0xb0;
     Fog::Src::Shutdown(gpQServer, (char*)&nShutdownCmd, 1);
     gpQServer = 0;
+#if D2_WIFI_PLAY
+    gbWifiServer = false;
+#endif
 }
 
 // 1.14d mac: 002de094
@@ -541,8 +552,36 @@ void __stdcall SendStartLogon() {
 // Wrapper that creates and stores the global QServer instance. Calls QSInit with port 4000, three packet modes (setup/in-game/system), and registers four callbacks: packet size classifier, client accepted (0xAF01), client freed (0x70), and single-player packet handler. Stores result in global pQServer variable.
 // 1.14d mac: 002ddfa7
 void __stdcall QServerCreateAndInit(eD2GSConnectionType neD2GSConnectionType, eD2GSGameType eD2GameType) {
-    gpQServer = Fog::Src::QSInit(neD2GSConnectionType, 3, 4000, eD2GameType, CheckIfPacketSizeIsCorrect, SendStartLogonCompressed, SendRemoveClient, HandleIncomingPacketBuffer);
+#if D2_WIFI_PLAY
+    gbWifiServer = neD2GSConnectionType == CONNECTIONTYPE_SERVER && Win32Posix::Wifi::Now() == Win32Posix::Wifi::Role::Host;
+    const int nPort = gbWifiServer ? 0 : 4000;
+#else
+    const int nPort = 4000;
+#endif
+    gpQServer = Fog::Src::QSInit(neD2GSConnectionType, 3, nPort, eD2GameType, CheckIfPacketSizeIsCorrect, SendStartLogonCompressed, SendRemoveClient, HandleIncomingPacketBuffer);
 }
+
+#if D2_WIFI_PLAY
+bool QServerIsWifi() {
+    return gbWifiServer;
+}
+
+int32_t QServerTakeSocket(int nSocket) {
+    return Fog::Src::QSrvTakeSocket(gpQServer, nSocket);
+}
+
+BOOL QServerIsOpen(int32_t nClientId) {
+    return Fog::Src::QSrvIsOpen(gpQServer, nClientId);
+}
+
+BOOL QServerHasReadAll() {
+    return Fog::Src::QSrvHasReadAll(gpQServer);
+}
+
+void QServerSendKept() {
+    Fog::Src::QSrvSendKept(gpQServer);
+}
+#endif
 
 #if D2_TARGET_SERVER
 // Redivivus, for the dedicated server's host (Redivivus/Server): not in 1.14d, whose game server
