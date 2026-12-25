@@ -2268,6 +2268,9 @@ static void __stdcall sMergeStackableItems(::SGAMEDATA * pGame, D2UnitStrc * pUn
               eItemType = D2Common::ITEMS::Items::GetItemDataType(pUnit1);
               if (eItemType == ITEMTYPE_Book) {
                 nSrcQty = D2Common::ITEMS::Items::GetMaxStack(pUnit1);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+                if (D2Common::ITEMS::Items::GetContainingInventoryPage(pUnit1) != PLAYER::SharedStash::kPage)  // a book there gives no skill
+#endif
                 sUpdateBookSkillQuantity(nSrcQty - nDstQty, pUnit2, pUnit1);
               }
             }
@@ -2292,6 +2295,9 @@ static void __stdcall sMergeStackableItems(::SGAMEDATA * pGame, D2UnitStrc * pUn
             if (eItemType == ITEMTYPE_Book) {
               eItemType = D2Common::ITEMS::Items::GetItemDataType(pUnit1);
               if (eItemType == ITEMTYPE_Book) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+                if (D2Common::ITEMS::Items::GetContainingInventoryPage(pUnit1) != PLAYER::SharedStash::kPage)
+#endif
                 sUpdateBookSkillQuantity(nSrcQty, pUnit2, pUnit1);
               }
             }

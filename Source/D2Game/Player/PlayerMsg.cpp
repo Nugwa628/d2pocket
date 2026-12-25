@@ -3190,6 +3190,11 @@ eD2ServerIncomingStatus __fastcall ReceiveMergeStackables(::SGAMEDATA * pGame, D
       if (pItem && !SharedStash::MayChange(pGame, pUnit, pItem)) {
         return SERVERSTATUS_BAD_DATA;
       }
+      // The merge empties the pointer: another item there would be lost.
+      D2UnitStrc* pHeld = pItem ? D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pUnit->pInventory) : nullptr;
+      if (pHeld && UnitGetId(pHeld) != dwItemGUID1) {
+        return SERVERSTATUS_BAD_DATA;
+      }
     }
 
 #endif
