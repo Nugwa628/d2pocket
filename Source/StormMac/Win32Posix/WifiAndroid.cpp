@@ -39,6 +39,7 @@ struct Java {
     jmethodID nHold = nullptr;
     jmethodID nNeedAsking = nullptr;
     jmethodID nAskNotifications = nullptr;
+    jmethodID nBatteryRestricted = nullptr;
     jmethodID nNetworks = nullptr;
 } g_tJava;
 
@@ -180,6 +181,7 @@ void Hold(Holder eWho, Need eNeed, int nSecondsLeft) {
 
 bool NotificationsNeedAsking() { return IsTrue(g_tJava.nNeedAsking); }
 bool AskNotifications() { return IsTrue(g_tJava.nAskNotifications); }
+bool IsBatteryRestricted() { return IsTrue(g_tJava.nBatteryRestricted); }
 
 // Made by AppSupport.exportStoragePaths, for the game and for the setup's process.
 std::string PrivateFolder() {
@@ -208,7 +210,8 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM* pVm, void*) {
     t.nHold = pEnv->GetStaticMethodID(tService, "hold", "(IIZI)V");
     t.nNeedAsking = t.nHold ? pEnv->GetStaticMethodID(tService, "notificationsNeedAsking", "()Z") : nullptr;
     t.nAskNotifications = t.nNeedAsking ? pEnv->GetStaticMethodID(tService, "askNotifications", "()Z") : nullptr;
-    t.nNetworks = t.nAskNotifications ? pEnv->GetStaticMethodID(tService, "networks", "()Ljava/lang/String;") : nullptr;
+    t.nBatteryRestricted = t.nAskNotifications ? pEnv->GetStaticMethodID(tService, "batteryRestricted", "()Z") : nullptr;
+    t.nNetworks = t.nBatteryRestricted ? pEnv->GetStaticMethodID(tService, "networks", "()Ljava/lang/String;") : nullptr;
     pEnv->DeleteLocalRef(tService);
     t.pVm = pVm;
     return t.nNetworks ? JNI_VERSION_1_6 : JNI_ERR;
@@ -220,7 +223,7 @@ JNIEXPORT void JNICALL Java_com_d2pocket_app_WifiService_nativeNoteNetwork(JNIEn
 }
 
 JNIEXPORT void JNICALL Java_com_d2pocket_app_WifiService_nativeNoteEndGame(JNIEnv*, jclass) {
-    __android_log_print(ANDROID_LOG_INFO, "D2Pocket", "Wi-Fi game: End game was pressed");
+    __android_log_print(ANDROID_LOG_INFO, "D2Pocket", "Wi-Fi game: asked to end");
     NoteEndGame();
 }
 

@@ -176,6 +176,7 @@ int main(int nArgs, char**) {
     TestHoldersThreads();
     CHECK(!Device::NotificationsNeedAsking());
     CHECK(!Device::AskNotifications());
+    CHECK(!Device::IsBatteryRestricted());
     Device::Hold(Device::Holder::Host, Device::Need::Hosting, 0);
     return Result();
 }

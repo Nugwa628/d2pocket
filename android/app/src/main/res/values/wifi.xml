@@ -5,5 +5,6 @@
     <string name="wifi_playing">Your Wi-Fi game is open</string>
     <string name="wifi_waiting">Your Wi-Fi game is waiting</string>
     <string name="wifi_ending">Saving on everybody’s phone</string>
+    <string name="wifi_restricted">Battery use is Restricted: Android ends the game about a minute after you leave it.</string>
     <string name="wifi_end_game">End game</string>
 </resources>

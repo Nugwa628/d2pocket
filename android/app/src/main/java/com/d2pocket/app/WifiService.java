@@ -2,6 +2,7 @@ package com.d2pocket.app;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -74,6 +75,7 @@ public class WifiService extends Service {
     private static boolean sStarting;
     private static WifiService sService;
     private static boolean sEndsProcess;
+    private static boolean sToldEnd;  // the gate, once for each hosted game
     private static int sLooks;  // at SDL's thread, once the hosted game has ended
 
     private static WifiManager.MulticastLock sMulticast;
@@ -147,6 +149,12 @@ public class WifiService extends Service {
             return false;
         }
         return sContext.getSystemService(NotificationManager.class).areNotificationsEnabled();
+    }
+
+    /** The battery setting "Restricted": Android then stops the service about a minute after the player left. */
+    static boolean batteryRestricted() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+                && sContext.getSystemService(ActivityManager.class).isBackgroundRestricted();
     }
 
     /** One line for each network Android names: 1 for Wi-Fi or 0, its handle, its interface. A hotspot is none of them. */
@@ -236,6 +244,7 @@ public class WifiService extends Service {
         holdLocks();
         watchNetworks(need >= HOSTING);
         if (need < HOSTING) {
+            sToldEnd = false;
             if (sService != null) {
                 sService.end();
             }
@@ -367,7 +376,8 @@ public class WifiService extends Service {
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_END.equals(intent.getAction())) {
             if (sNeed >= HOSTING) {
-                nativeNoteEndGame();
+                Log.i(TAG, "Wi-Fi game: End game was pressed");
+                tellEnd();
             } else {
                 stopSelf(startId);
             }
@@ -404,10 +414,23 @@ public class WifiService extends Service {
 
     @Override
     public void onDestroy() {
-        if (sService == this) {
+        if (sService == this) {  // not by end(): Android stopped it
             sService = null;
+            Log.w(TAG, "Wi-Fi game: Android stopped the service");
+            if (sVisible) {
+                startIfNeeded();
+            } else if (sNeed == WAITING) {
+                tellEnd();  // now, while the process still runs and everybody can get the last save
+            }
         }
         super.onDestroy();
+    }
+
+    private static void tellEnd() {
+        if (!sToldEnd) {
+            sToldEnd = true;
+            nativeNoteEndGame();
+        }
     }
 
     private void end() {
@@ -439,15 +462,20 @@ public class WifiService extends Service {
                             .addCategory(Intent.CATEGORY_LAUNCHER).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                     PendingIntent.FLAG_IMMUTABLE));
         }
+        boolean restricted = sNeed != ENDING && batteryRestricted();
+        if (restricted) {
+            String text = getString(R.string.wifi_restricted);
+            builder.setContentText(text).setStyle(new Notification.BigTextStyle().bigText(text));
+        }
         if (sNeed == WAITING) {
             PendingIntent end = PendingIntent.getService(this, 0,
                     new Intent(this, WifiService.class).setAction(ACTION_END), PendingIntent.FLAG_IMMUTABLE);
             long left = sDeadline - SystemClock.elapsedRealtime();
             return builder.setContentTitle(getString(R.string.wifi_waiting))
                     .setWhen(System.currentTimeMillis() + left)
-                    .setShowWhen(true)
-                    .setUsesChronometer(true)
-                    .setChronometerCountDown(true)
+                    .setShowWhen(!restricted)
+                    .setUsesChronometer(!restricted)
+                    .setChronometerCountDown(!restricted)
                     .addAction(new Notification.Action.Builder(null, getString(R.string.wifi_end_game), end).build())
                     .build();
         }

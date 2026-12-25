@@ -26,6 +26,7 @@ enum class Holder { Finder, Host, Guest };
 void Hold(Holder eWho, Need eNeed, int nSecondsLeft);  // locks, service, notification; one need for each holder, and the highest counts
 bool NotificationsNeedAsking();  // true: AskNotifications would have Android show its question now, so say why first
 bool AskNotifications();  // true: a notification may be shown; hosting works without it
+bool IsBatteryRestricted();  // true: Android stops a waiting game about a minute after the player left, not after two
 std::string PrivateFolder();  // never in a backup; "": there is none, so nothing may be kept
 
 }  // namespace Device

@@ -68,6 +68,7 @@ bool Bind(int nSocket, const Interface& tInterface) {
 void Hold(Holder, Need, int) {}
 bool NotificationsNeedAsking() { return false; }
 bool AskNotifications() { return false; }
+bool IsBatteryRestricted() { return false; }
 
 // From D2_WIFI_PRIVATE, for tests: a whole path. The folder is made if only it is missing, and closed to everybody else.
 std::string PrivateFolder() {
