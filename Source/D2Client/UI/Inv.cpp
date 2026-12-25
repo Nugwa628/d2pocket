@@ -41,6 +41,7 @@
 #include "Source/D2Headers/d2_platform.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Client/UI/StashCube.h"
 #include "Source/D2Client/UI/StashTabs.h"
 #endif
 #include "Source/D2Client/UI/Help.data.h"
@@ -278,6 +279,27 @@ static uint8_t sStashPage() {
 static bool sIsStashGridHidden() {
     return StashTabs::IsShown() && (StashWire::IsStackTab(StashTabs::CurrentTab()) ||
                                     (StashTabs::CurrentTab() == StashWire::kTabShared && StashTabs::ClosedReason() != StashWire::kTextNone));
+}
+
+static void sStashCubeGrid(D2GridScreenCoordinates * pt) {
+    const ::Win32Posix::Pad::PadRect rc = StashCube::GridRect();
+    *pt = {};
+    pt->nGridCols = 3;
+    pt->nGridRows = 4;
+    pt->nPixelLeft = rc.nLeft;
+    pt->nRight = rc.nRight;
+    pt->nTop = rc.nTop;
+    pt->nBottom = rc.nBottom;
+    pt->nCellWidth = 29;
+    pt->nCellHeight = 29;
+}
+
+static bool sIsInStashCubeGrid(int32_t nX, int32_t nY) {
+    if (!StashCube::IsShown()) {
+      return false;
+    }
+    const ::Win32Posix::Pad::PadRect rc = StashCube::GridRect();
+    return nX >= rc.nLeft && nX < rc.nRight && nY >= rc.nTop && nY < rc.nBottom;
 }
 #endif
 
@@ -1081,6 +1103,9 @@ void __stdcall DrawInventoryContent(D2UnitStrc * pUnit) {
     InitializeiInventoryPages();
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
     D2GridScreenCoordinates* pCoords;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    D2GridScreenCoordinates tStashCubeCoords;
+#endif
     switch (!pUnit ? UNIT_COUNT : UnitGetType(pUnit)) {
       case UNIT_MONSTER:
         pCoords = &pNpcInventoryGridScreenCoordinates;
@@ -1100,6 +1125,13 @@ void __stdcall DrawInventoryContent(D2UnitStrc * pUnit) {
             pCoords = GAME::Game::CheckExpansion() ? &pBigBankPageGridScreenCoordinates : &pBankPageGridScreenCoordinates;
             break;
           case INVPAGE_CUBE:
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            if (g_nCurrentInventoryPage == 0xc && StashCube::IsShown()) {
+              sStashCubeGrid(&tStashCubeCoords);
+              pCoords = &tStashCubeCoords;
+              break;
+            }
+#endif
             pCoords = &pTransmogrifyBoxGridScreenCoordinates;
             break;
           default:
@@ -1221,7 +1253,11 @@ void __stdcall DrawInventoryContent(D2UnitStrc * pUnit) {
       case 0xc:
       case 0xd:
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-        if (CurrentInventoryPage == sStashPage()) {
+        if (CurrentInventoryPage == INVPAGE_CUBE && StashCube::IsShown()) {
+          if (!sIsInStashCubeGrid(nMouseX, nMouseY)) {
+            return;
+          }
+        } else if (CurrentInventoryPage == sStashPage()) {
 #else
         if (CurrentInventoryPage == INVPAGE_STASH) {
 #endif
@@ -3212,6 +3248,14 @@ void __stdcall HandleMouseMove(D2UIMouseMsgStrc * pMsg) {
         } else {
           sUpdateItemUnderCursor(pPlayer, pInventory, pCursorItem, nX, nY, 4, &pBankPageGridScreenCoordinates);
         }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      } else if (sIsInStashCubeGrid(nX, nY)) {
+        CurrentInventoryPage = INVPAGE_CUBE;
+        D2UnitStrc* pCursorItem = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory);
+        D2GridScreenCoordinates tCube;
+        sStashCubeGrid(&tCube);
+        sUpdateItemUnderCursor(pPlayer, pInventory, pCursorItem, nX, nY, INVPAGE_CUBE, &tCube);
+#endif
       } else {
         pMsg->bHandled = 0;
         gbInvItemUnderCursorExists = 0;
@@ -4610,7 +4654,11 @@ void __stdcall HandleStashMouseMove(D2UIMouseMsgStrc * pMsg) {
     gnInvMouseX = (int)pMsg->uLParam.sMousePos.nMouseX;
     gnInvMouseY = (int)pMsg->uLParam.sMousePos.nMouseY;
     if (gnInvMouseX < pInventoryScreenCoordinates.nLeft || gnInvMouseX >= pInventoryScreenCoordinates.nRight || gnInvMouseY < pInventoryScreenCoordinates.nTop || gnInvMouseY > pInventoryScreenCoordinates.nBottom) {
-      if (!sIsInBankPageScreenRange(gnInvMouseX, gnInvMouseY)) {
+      if (!sIsInBankPageScreenRange(gnInvMouseX, gnInvMouseY)
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          && !sIsInStashCubeGrid(gnInvMouseX, gnInvMouseY)
+#endif
+      ) {
         gbInvItemUnderCursorExists = 0;
         gbInvBodySlotUnderCursorExists = 0;
         pItemToDescribe = nullptr;
@@ -4834,13 +4882,13 @@ void DrawStashPage(uint8_t nPage) {
 // Uses the cube in the bag or in Personal, as a right click on it does.
 bool OpenStashCube() {
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
-    D2InventoryStrc* pInventory = pPlayer->pInventory;
-    if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory)) {
+    D2InventoryStrc* pInventory = pPlayer ? pPlayer->pInventory : nullptr;
+    if (!pInventory || D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory)) {
       return false;
     }
     for (D2UnitStrc* pNode = D2Common::INVENTORY::Inventory::GetFirstItem(pInventory); pNode; pNode = D2Common::INVENTORY::Inventory::GetNextItem(pNode)) {
       D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pNode);
-      const uint8_t nPage = pItem ? D2Common::ITEMS::Items::GetContainingInventoryPage(pItem) : 0xff;
+      const uint8_t nPage = pItem && UnitGetMode(pItem) == eD2ItemAnimMode_ns::Container ? D2Common::ITEMS::Items::GetContainingInventoryPage(pItem) : 0xff;
       if ((nPage != 0 && nPage != 4) || D2Common::ITEMS::Items::GetItemsTxtCode(pItem) != 0x20786f62) {
         continue;
       }
@@ -8472,6 +8520,24 @@ void __stdcall ClickItemHandler(D2UIMouseMsgStrc * pMsg) {
           }
           break;
         case 0xc: {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          if (sIsInStashCubeGrid(nMouseX, nMouseY)) {
+            D2GridScreenCoordinates tCube;
+            sStashCubeGrid(&tCube);
+            if (D2UnitStrc* pHand = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory)) {
+              sUpdateItemUnderCursor(pUnit, pInventory, pHand, nMouseX, nMouseY, INVPAGE_CUBE, &tCube);
+            }
+            sClickItemLeft(pUnit, pInventory, nMouseX, nMouseY, (DWORD)pMsg->nWParam, (D2InventoryLayout*)&tCube, INVPAGE_CUBE);
+            pMsg->dwResult = 0;
+            pMsg->bHandled = 1;
+            gbInvItemUnderCursorExists = 0;
+            gbInvBodySlotUnderCursorExists = 0;
+            pItemToDescribe = 0;
+            gpInvHoveredItem = 0;
+            Storm::SMsgBreakHandlerChain(pMsg);
+            return;
+          }
+#endif
           int nTop;
           int nLeft;
           int nRight;
@@ -9110,10 +9176,18 @@ void __stdcall InputStashLeftClick(D2UIMouseMsgStrc * pMsg) {
     }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-    if (g_nCurrentInventoryPage == 0xc && Panel::CalcBeltSlotIndex(pMsg) != 1 &&
-        StashTabs::Click(pMsg->uLParam.sMousePos.nMouseX, pMsg->uLParam.sMousePos.nMouseY, ::Win32Posix::Pad::kPointerLeft, true)) {
-      ConsumeInputEvent(pMsg);
-      return;
+    if (g_nCurrentInventoryPage == 0xc && Panel::CalcBeltSlotIndex(pMsg) != 1) {
+      if (StashTabs::Click(pMsg->uLParam.sMousePos.nMouseX, pMsg->uLParam.sMousePos.nMouseY, ::Win32Posix::Pad::kPointerLeft, true)) {
+        ConsumeInputEvent(pMsg);
+        return;
+      }
+      if (sIsInStashCubeGrid(pMsg->uLParam.sMousePos.nMouseX, pMsg->uLParam.sMousePos.nMouseY)) {
+        ClickItemHandler(pMsg);
+        ConsumeInputEvent(pMsg);
+        gbInventoryDragInProgress = 0;
+        gbInvStashDepositClicked = 0;
+        return;
+      }
     }
 #endif
     const int32_t nY = pMsg->uLParam.sMousePos.nMouseY;

@@ -2,6 +2,7 @@
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Game/Player/SharedStash.h"  // first: a later header may define min
+#include "Source/D2Client/D2ClientStrc.h"
 #endif
 #include "Source/D2Game/Player/PlayerTrade.h"
 #include "Source/D2Client/Game/Game/SGAMEDATA.h"
@@ -55,6 +56,10 @@ static_assert(sizeof(void*) != 4 || sizeof(::D2TradeItemUidPairStrc) == 0xc, "D2
 #ifndef RECON_FPTD_fpSUnitIterateCallback
 #define RECON_FPTD_fpSUnitIterateCallback
 typedef void (__fastcall *fpSUnitIterateCallback)(::SGAMEDATA * pGame, D2UnitStrc * pUnit, void * pArgs);
+#endif
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+namespace Win32Posix { const std::string& ModId(); }
 #endif
 
 namespace D2Game::PLAYER::PlayerTrade {
@@ -2069,6 +2074,85 @@ static void __stdcall sPlrTradeExecuteTrade(::SGAMEDATA * pGame, D2UnitStrc * pU
     sPlrTradeResetTradeState(pPlayerData1, pPlayerData2, pUnit2, pGame, pUnit);
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static bool sIsUnitInTown(D2UnitStrc * pUnit) {
+    D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(pUnit);
+    return pRoom && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(pRoom);
+}
+
+static bool sIsOwnStashCube(D2UnitStrc * pPlayer, D2UnitStrc * pItem) {
+    if (!pItem || UnitGetType(pItem) != UNIT_ITEM || UnitGetMode(pItem) != eD2ItemAnimMode_ns::Container ||
+        !D2Common::INVENTORY::Inventory::CheckDoItemBelongToInventory(pPlayer->pInventory, pItem) ||
+        D2Common::ITEMS::Items::GetItemsTxtCode(pItem) != 0x20786f62) {
+      return false;
+    }
+
+    const eInventoryPage ePage = D2Common::ITEMS::Items::GetContainingInventoryPage(pItem);
+    return ePage == INVPAGE_INVENTORY || ePage == INVPAGE_STASH;
+}
+
+static D2UnitStrc * sFindOwnStashCube(D2UnitStrc * pPlayer) {
+    for (D2UnitStrc* pNode = D2Common::INVENTORY::Inventory::GetFirstItem(pPlayer->pInventory); pNode;
+         pNode = D2Common::INVENTORY::Inventory::GetNextItem(pNode)) {
+      D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pNode);
+      if (sIsOwnStashCube(pPlayer, pItem)) {
+        return pItem;
+      }
+    }
+
+    return nullptr;
+}
+
+static bool sMayTransmuteAtStash(::SGAMEDATA * pGame, D2UnitStrc * pPlayer, uint32_t dwStashGUID, uint32_t dwParam) {
+    if (!pGame || !pGame->bExpansion || !pPlayer || UnitGetType(pPlayer) != UNIT_PLAYER || !pPlayer->pInventory ||
+        UNIT::SUnit::CheckForModeZeroDeath(pPlayer) || !StashFile::IsOn(::Win32Posix::ModId())) {
+      return false;
+    }
+
+    D2GridScreenCoordinates tShared = {};
+    D2Common::DATATBLS::TokTbls::GetGridDimensions(INVPAGE_Monster, 0, &tShared);
+    D2GridScreenCoordinates tCube = {};
+    D2Common::DATATBLS::TokTbls::GetGridDimensions(D2Common::Units::GetInventoryRecordId(pPlayer, INVPAGE_CUBE, pGame->bExpansion), 0, &tCube);
+    if (tShared.nGridCols != StashFile::kPageSide || tShared.nGridRows != StashFile::kPageSide ||
+        tCube.nGridCols != 3 || tCube.nGridRows != 4) {
+      return false;
+    }
+
+    // ItemToInventory clears the cursor item when placing the cube's output.
+    if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory)) {
+      return false;
+    }
+
+    D2UnitStrc* pStash = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_OBJECT, dwStashGUID);
+    if (!pStash || UnitGetClass(pStash) != 0x10b || pStash->nAct != pPlayer->nAct ||
+        !sIsUnitInTown(pStash) || !sIsUnitInTown(pPlayer)) {
+      return false;
+    }
+
+    if (dwParam != 0) {
+      return sIsOwnStashCube(pPlayer, UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, dwParam));
+    }
+
+    return sFindOwnStashCube(pPlayer) != nullptr;
+}
+
+static void sFlushPendingInventoryUpdates(::SGAMEDATA * pGame, D2UnitStrc * pPlayer) {
+    if (!UNIT::HasPendingInventoryUpdates(pGame, pPlayer)) {
+      return;
+    }
+
+    for (D2ClientStrc* pClient = pGame->pClient; pClient; pClient = pClient->pNext) {
+      if (pClient->ConnectionState == 4) {
+        UNIT::SendUpdatedItemsToClient(pGame, pPlayer, pClient, nullptr);
+        GAME::SCmd::SendItemUpdateModifiers(pClient, pPlayer);
+        GAME::SCmd::SendItemUpdateRequirementsMet(pClient, pPlayer, 0);
+      }
+    }
+
+    UNIT::ProcessInventoryUpdates(pGame, pPlayer);
+}
+#endif
+
 // Several exits go through GuardStack tails with the status (0, 1 or 3) in AL.
 // 1.14d mac: 00210037
 eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint16_t nButtonId, uint32_t nGoldAmount) {
@@ -2095,6 +2179,17 @@ eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, D2UnitStrc *
       }
 
       if (nButtonId >= 0x17 && nButtonId <= 0x18) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (nButtonId == 0x18 && eInteractType == UNIT_OBJECT) {
+          if (!sMayTransmuteAtStash(pGame, pUnit, dwInteractGUID, nGoldAmount)) {
+            return SERVERSTATUS_BAD_PARAMS;
+          }
+
+          sFlushPendingInventoryUpdates(pGame, pUnit);
+          sCubeHandleTransmuteButtonClick(pGame, pUnit, nButtonId);
+          return SERVERSTATUS_OK;
+        }
+#endif
         if (eInteractType != UNIT_ITEM) {
           return SERVERSTATUS_BAD_PARAMS;
         }

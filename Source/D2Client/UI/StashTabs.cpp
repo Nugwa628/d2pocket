@@ -621,11 +621,12 @@ void DrawTip() {
             continue;
         }
         Wide wsz;
-        const char* sz = t.eKind == kTargetStoreAll ? "Store all"
-                         : t.eKind == kTargetClose  ? "Close"
-                         : t.eKind == kTargetToBag  ? "To the bag"
-                         : t.eKind == kTargetToCube ? "To the cube"
-                                                    : nullptr;
+        const char* sz = t.eKind == kTargetStoreAll  ? "Store all"
+                         : t.eKind == kTargetClose     ? "Close"
+                         : t.eKind == kTargetToBag     ? "To the bag"
+                         : t.eKind == kTargetToCube    ? "To the cube"
+                         : t.eKind == kTargetTransmute ? "Transmute"
+                                                       : nullptr;
         if (sz) {
             Widen(sz, wsz);
         } else if (t.eKind == kTargetStack && !HandItem()) {
@@ -699,6 +700,7 @@ void SetTab(Tab eTab, int nPage) {
     s_pVisit->eTab = eTab;
     s_pVisit->nChosen = -1;
     s_pVisit->bPressed = false;
+    StashCube::CancelPress();
     if (eTab == StashWire::kTabShared) {
         s_nLastPage = nPage;
     }
@@ -711,6 +713,7 @@ bool IsRefusal(uint16_t nText) {
 }
 
 void EndVisit() {
+    StashCube::NoteOpen(false);
     if (!s_pVisit) {
         return;
     }
@@ -826,7 +829,7 @@ int ListTargets(Target* pTargets, int nMax) {
         if (eTab < StashWire::kTabMedian) {
             if (StashCube::IsShown()) {
                 n += StashCube::ListTargets(pTargets + n, nMax - n);
-            } else if (IsMedian()) {
+            } else if (IsMedian() && StashCube::HasCube()) {
                 Add(kTargetCube, 0, 50, tAt.nTakeY);
             }
         }
@@ -988,7 +991,7 @@ void Draw() {
         if (eTab < StashWire::kTabMedian) {
             if (StashCube::IsShown()) {
                 StashCube::Draw();
-            } else if (IsMedian()) {
+            } else if (IsMedian() && StashCube::HasCube()) {
                 DrawButton(kTargetCube, kButtonBlank, 50, ChosenAt(PageOf(eTab).nRows).nTakeY, "Cube");
             }
         }
@@ -1008,8 +1011,19 @@ bool Click(int nX, int nY, Pad::PointerButton eButton, bool bDown) {
     const bool bCtrl = IsKeyDown(kKeyCtrl), bPanel = IsIn(ScreenRect(0, 0, kPanelWidth, kPanelHeight), nX, nY);
     Target t;
     const bool bHit = bPanel && TargetAt(nX, nY, &t);
+    if (eButton == Pad::kPointerLeft && !bDown && s_pVisit->bPressed) {
+        const Target tWas = s_pVisit->tPressed;
+        s_pVisit->bPressed = false;
+        if (bHit && t.eKind == tWas.eKind && t.nCode == tWas.nCode) {
+            Press(t);
+        }
+        return true;
+    }
     if (bHit && (t.eKind == kTargetCubeGrid || t.eKind == kTargetTransmute)) {
         return StashCube::Click(nX, nY, eButton, bDown);
+    }
+    if (eButton == Pad::kPointerLeft && !bDown && StashCube::IsShown() && StashCube::Click(nX, nY, eButton, false)) {
+        return true;
     }
     if (eButton == Pad::kPointerRight) {
         if (bDown && bHit && t.eKind == kTargetStack && bCtrl && IsKeyDown(kKeyShift)) {
