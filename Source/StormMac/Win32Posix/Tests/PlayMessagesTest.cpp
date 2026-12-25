@@ -855,6 +855,39 @@ void GoldAfterItem() {
     printf("      after an item is added to an accepted offer the gold is %s\n", bShownNone ? "shown as 0" : "left as it was");
 }
 
+#if D2_WIFI_PLAY
+// An accept on its way was for the gold that an added item takes out of the offer: in a Wi-Fi game it doesn't count.
+void AcceptMeantForGold() {
+    FillBags();
+    g_bWifi = true;
+    for (const bool bGold : {true, false}) {
+        OpenTrade();
+        if (bGold) {
+            Send(Button(8, 300));
+        }
+        D2UnitStrc* pPotion = Find(g_pOther, kPotion);
+        Send(Msg(0x19, {pPotion->nUnitGUID}), g_pOther);
+        Frames();
+        Send(Button(4));
+        Check(TradeState(g_pPlayer) == TRADESTATE_PLAYER_ACCEPTED, "not accepted");
+        Send(Msg(0x18, {pPotion->nUnitGUID, 0, 0, INVPAGE_TRADEGRID2}), g_pOther);
+        D2Game::UNIT::ProcessInventoryUpdates(g_pGame, g_pPlayer);
+        D2Game::UNIT::ProcessInventoryUpdates(g_pGame, g_pOther);
+        Send(Button(4), g_pOther);
+        Send(Button(4));
+        Check(Trading() == bGold, bGold ? "an accept meant for gold gives the item away for none" : "an item added to an offer without gold locks the trade");
+        if (bGold) {
+            Check(Kinds(g_pOther).count(kPotion) == 1 && State(g_pPlayer) == TRADESTATE_LOCK_WAIT && State(g_pOther) == TRADESTATE_LOCK_WAIT, "no lock");
+            Frames();
+            Send(Button(2));
+            Frames();
+        }
+    }
+    Check(Kinds(g_pPlayer).count(kPotion) == 1 && Gold(g_pPlayer) == 5000 && Gold(g_pOther) == 5000, "the open swap without gold");
+    g_bWifi = false;
+}
+#endif
+
 // The link between the two is gone on one side: both get their things back and can trade again.
 void LinkGone() {
     FillBags();
@@ -1241,6 +1274,7 @@ int main(int argc, char** argv) {
     Case("nothing is doubled in the frame of a cancel", SameFrame);
 #if D2_WIFI_PLAY
     Case("less gold locks the other one's Accept in a Wi-Fi game", LessGold);
+    Case("an accept meant for gold doesn't count for none", AcceptMeantForGold);
     Case("40000 mixed up trade messages in a Wi-Fi game", [] { TradeStorm(true); });
 #endif
     Case("40000 mixed up trade messages lose and double nothing", [] { TradeStorm(false); });

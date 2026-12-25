@@ -2649,7 +2649,9 @@ void __fastcall PlrTradeAddItemToTrade(::SGAMEDATA * pGame, D2UnitStrc * pUnit, 
     if (pPlayerData->dwTradeState == 4 || pPartnerData->dwTradeState == 4) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
       // Both see no gold from here on: none may move.
+      [[maybe_unused]] bool bHadGold = false;
       if (pPlayerData->pTradeCopyInventory && pPartnerData->pTradeCopyInventory) {
+        bHadGold = pPlayerData->pTradeCopyInventory->nGoldOffered || pPartnerData->pTradeCopyInventory->nGoldOffered;
         pPlayerData->pTradeCopyInventory->nGoldOffered = pPartnerData->pTradeCopyInventory->nGoldOffered = 0;
       }
 #endif
@@ -2658,6 +2660,11 @@ void __fastcall PlrTradeAddItemToTrade(::SGAMEDATA * pGame, D2UnitStrc * pUnit, 
       GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pTradePartner, ".\\PLAYER\\PlrTrade.cpp", 0xcc9), 0, '\0');
       GAME::SCmd::SendTradeGold(UNIT::SUnit::UnitGetClient(pTradePartner, ".\\PLAYER\\PlrTrade.cpp", 0xcca), 0, '\x01');
       TradeSendTradeCompleteToPlayers(pUnit, pTradePartner, pPlayerData, pPartnerData);
+#if !defined(_WIN32) && D2_BACKEND_POSIX && D2_WIFI_PLAY
+      if (bHadGold) {
+        sLockAcceptInWifi(pGame, pUnit, pTradePartner);
+      }
+#endif
     }
 }
 
