@@ -112,6 +112,8 @@ class BenchConfig:
     data_median: pathlib.Path | None
     saves_dir: pathlib.Path
     out_dir: pathlib.Path
+    record: bool = False
+    relay_args: tuple[str, ...] = ()
 
     def data_dir_for(self, game: str) -> pathlib.Path:
         if game == "d2":
@@ -283,6 +285,25 @@ class Bench:
         for sig in (signal.SIGINT, signal.SIGTERM):
             self._prev_handlers[sig] = signal.getsignal(sig)
             signal.signal(sig, self._on_signal)
+        self.relay: subprocess.Popen | None = None
+        self.recording = config.out_dir / "wire.jsonl"
+        if config.record:
+            self._start_relay()
+
+    def _start_relay(self) -> None:
+        """All connections of this namespace go through relay.py from now on, the host's own client's too."""
+        cmd = [sys.executable, str(pathlib.Path(__file__).with_name("relay.py")), str(self.recording), *self.config.relay_args]
+        self.relay = subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True)
+        if self.relay.stdout.readline() != "ready\n":
+            self.stop_all()
+            raise BenchError("the relay did not start")
+
+    def stop_relay(self) -> pathlib.Path:
+        """Ends the recording once the clients are gone; the file is whole after this."""
+        self.relay.terminate()
+        if self.relay.wait(timeout=20) != 0:
+            raise BenchError(f"the relay ended with {self.relay.returncode}")
+        return self.recording
 
     def _on_signal(self, signum: int, _frame) -> None:
         self.stop_all()
@@ -318,6 +339,7 @@ class Bench:
             SDL_VIDEO_DRIVER="dummy",
             SDL_AUDIO_DRIVER="dummy",
             SDL_RENDER_DRIVER="software",
+            **client.meta.get("env", {}),
         )
         log_fp = client.log_path.open("wb")
         proc = subprocess.Popen(
@@ -465,7 +487,7 @@ class Bench:
             rem = deadline - time.monotonic()
             if rem <= 0:
                 raise TimeoutError(f"Client {client.name} did not reach in-game HUD within {timeout:.1f}s")
-            got = self.shot(client, probe, timeout=min(15.0, rem), as_png=False)
+            got = self.shot(client, probe, timeout=rem, as_png=False)
             if is_ingame_image(got):
                 probe.unlink(missing_ok=True)
                 return got
@@ -504,6 +526,7 @@ class Bench:
         seed: int = 12345,
         wait_ready: bool = True,
         timeout: float = 60.0,
+        env: dict[str, str] | None = None,
     ) -> Client:
         """Prepares an isolated client directory, starts the process, and navigates it into the game."""
         if role not in ("host", "guest"):
@@ -535,7 +558,7 @@ class Bench:
             save_path=save_path,
             script_path=script_path,
             log_path=log_path,
-            meta={"seed": seed, "start_save": save_bytes},
+            meta={"seed": seed, "start_save": save_bytes, "env": env or {}},
         )
         self.clients[name] = client
         self._spawn_process(client, seed)
@@ -783,6 +806,13 @@ class Bench:
                 except Exception:
                     pass
                 c.log_fp = None
+        if self.relay is not None and self.relay.poll() is None:
+            self.relay.terminate()
+            try:
+                self.relay.wait(timeout=10.0)
+            except subprocess.TimeoutExpired:
+                self.relay.kill()
+                self.relay.wait()
 
 
 def _main(argv: list[str]) -> int:

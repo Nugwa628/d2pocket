@@ -64,6 +64,7 @@ def _make_synthetic_tables() -> items.GameTables:
     set_stat(31, savebits0=11, saveadd0=10)  # armorclass
     set_stat(72, savebits0=8, saveadd0=0)  # durability
     set_stat(73, savebits0=8, saveadd0=0)  # maxdurability
+    set_stat(204, savebits0=16, saveparam0=16)  # item_charged_skill
     set_stat(194, savebits0=4, saveadd0=0)  # item_numsockets
     set_stat(356, savebits0=2, saveadd0=0)  # questitemdifficulty
 
@@ -122,10 +123,14 @@ def _encode_extended_item(
     socketed_flag: bool = False,
     str_bonus: int | None = None,
     quantity: int = 15,
+    identified: bool = True,
+    durability: int | None = None,
+    charges: int | None = None,
+    quality: int = items.QUALITY_NORMAL,
 ) -> bytes:
     bw = BitWriter()
     bw.write(0x4D4A, 16)
-    flags = items.ITEMFLAG_IDENTIFIED | (items.ITEMFLAG_SOCKETED if socketed_flag else 0)
+    flags = (items.ITEMFLAG_IDENTIFIED if identified else 0) | (items.ITEMFLAG_SOCKETED if socketed_flag else 0)
     bw.write(flags, 32)
     bw.write(101, 10)
     bw.write(anim_mode, 3)
@@ -141,17 +146,20 @@ def _encode_extended_item(
     bw.write(used_sockets, 3)
     bw.write(fingerprint, 32)
     bw.write(10, 7)  # ilvl
-    bw.write(items.QUALITY_NORMAL, 4)
+    bw.write(quality, 4)
     bw.write(0, 1)  # no variant
     bw.write(0, 1)  # no automagic
+    if quality == items.QUALITY_MAGIC:
+        bw.write(7, 11)
+        bw.write(9, 11)
     bw.write(0, 1)  # no realm data
     if is_armor:
         bw.write(25, 11)  # armorclass
         bw.write(20, 8)  # maxdur
-        bw.write(20, 8)  # curdur
+        bw.write(20 if durability is None else durability, 8)  # curdur
     elif is_weapon:
         bw.write(30, 8)  # maxdur
-        bw.write(30, 8)  # curdur
+        bw.write(30 if durability is None else durability, 8)  # curdur
     if stackable:
         bw.write(quantity, 9)
     if socketed_flag:
@@ -159,6 +167,10 @@ def _encode_extended_item(
     if str_bonus is not None:
         bw.write(0, 9)  # strength
         bw.write(str_bonus + 32, 7)
+    if charges is not None:
+        bw.write(204, 9)
+        bw.write(54 << 6 | 3, 16)
+        bw.write(20 << 8 | charges, 16)
     bw.write(0x1FF, 9)
     return bw.finish()
 
@@ -217,6 +229,66 @@ def _build_d2s(
     struct.pack_into("<I", raw, 8, len(raw))
     struct.pack_into("<I", raw, 12, items.calc_checksum(bytes(raw)))
     return bytes(raw)
+
+
+class TestChanged(unittest.TestCase):
+    """The same number before and after, with other properties."""
+
+    def compare(self, before: list[bytes], after: list[bytes], **other) -> dict:
+        tables = _make_synthetic_tables()
+        sides = [{"A": items.parse_d2s(_build_d2s("A", blobs), tables)} for blobs in (before, after)]
+        for name, (b, a) in other.items():
+            sides[0][name], sides[1][name] = (items.parse_d2s(_build_d2s(name, x), tables) for x in (b, a))
+        return items.compare_players(*sides)
+
+    def sword(self, number=0x11, **how) -> bytes:
+        return _encode_extended_item("swd ", number, items.ANIM_EQUIPMENT, body_loc=4, is_weapon=True, **how)
+
+    def change(self, before: dict, after: dict) -> tuple[dict, bool, bool]:
+        res = self.compare([self.sword(**before)], [self.sword(**after)])
+        self.assertEqual((res["lost"], res["doubled"], len(res["changed"])), ([], [], 1))
+        got = res["changed"][0]
+        self.assertEqual((got["item"], got["player"]), (("swd", 0x11), "A"))
+        return got["what"], got["normal"], res["ok"]
+
+    def test_the_same_item_is_not_changed(self):
+        res = self.compare([self.sword(charges=5)], [self.sword(charges=5)])
+        self.assertEqual((res["changed"], res["ok"]), ([], True))
+
+    def test_what_play_changes_is_named_and_is_no_fault(self):
+        self.assertEqual(self.change({"durability": 30}, {"durability": 12}), ({"durability": [30, 12]}, True, True))
+        self.assertEqual(self.change({"identified": False}, {}), ({"identified": [False, True]}, True, True))
+        self.assertEqual(self.change({"charges": 9}, {"charges": 8}), ({"charges": [(9,), (8,)]}, True, True))
+
+    def test_other_properties_are_a_fault(self):
+        self.assertEqual(self.change({"str_bonus": 5}, {"str_bonus": 6}), ({"stats": [((0, 37),), ((0, 38),)]}, False, False))
+        self.assertEqual(self.change({}, {"identified": False}), ({"identified": [True, False]}, False, False))
+        what, normal, ok = self.change({}, {"quality": items.QUALITY_MAGIC})
+        self.assertEqual((what, normal, ok), ({"quality": [2, 4], "affixes": [(), (7, 9)]}, False, False))
+
+    def test_filled_and_emptied_sockets(self):
+        gem = _encode_compact_item("gem ", items.ANIM_IN_ITEM)
+        empty, filled = self.sword(socketed_flag=True), self.sword(socketed_flag=True, used_sockets=1) + gem
+        loose = _encode_compact_item("gem ", items.ANIM_CONTAINER)
+        res = self.compare([empty, loose], [filled])
+        self.assertEqual((res["ok"], res["lost"]), (True, []))
+        self.assertEqual(res["changed"], [{"item": ("swd", 0x11), "player": "A", "what": {"sockets filled": [(), ("gem",)]}, "normal": True}])
+        self.assertFalse(self.compare([filled], [empty, loose])["ok"])
+
+    def test_changed_on_the_way_to_another_player(self):
+        res = self.compare([self.sword(durability=9)], [], Bb=([], [self.sword(durability=8)]))
+        self.assertEqual([(c["player"], c["what"]) for c in res["changed"]], [("Bb", {"durability": [9, 8]})])
+        self.assertEqual(len(res["moved"]), 1)
+
+    def test_another_code_under_the_same_number(self):
+        helm = _encode_extended_item("hlm ", 0x11, items.ANIM_EQUIPMENT, body_loc=1, is_armor=True)
+        res = self.compare([self.sword()], [helm])
+        self.assertEqual((res["lost"], res["doubled"], res["ok"]), ([], [], False))
+        self.assertEqual(res["changed"][0]["what"]["code"], ["swd", "hlm"])
+
+    def test_one_of_two_with_the_same_number(self):
+        res = self.compare([self.sword(durability=9), self.sword()], [self.sword(), self.sword(durability=7)])
+        self.assertEqual([c["what"] for c in res["changed"]], [{"durability": [9, 7]}])
 
 
 class TestItems(unittest.TestCase):

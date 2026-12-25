@@ -20,12 +20,16 @@ ITEMTYPE_WEAPON = 45
 ITEMTYPE_ANY_ARMOR = 50
 
 ITEMFLAG_IDENTIFIED = 0x00000010
+ITEMFLAG_BROKEN = 0x00000100
 ITEMFLAG_SOCKETED = 0x00000800
 ITEMFLAG_BODYPART = 0x00010000
 ITEMFLAG_COMPACT = 0x00200000
+ITEMFLAG_ETHEREAL = 0x00400000
 ITEMFLAG_PLAYERNAME = 0x01000000
 ITEMFLAG_CRUDE = 0x02000000
 ITEMFLAG_RUNEWORD = 0x04000000
+
+FLAG_TRAITS = {"identified": ITEMFLAG_IDENTIFIED, "broken": ITEMFLAG_BROKEN, "ethereal": ITEMFLAG_ETHEREAL}
 
 QUALITY_LOW = 1
 QUALITY_NORMAL = 2
@@ -597,6 +601,7 @@ class BitReader:
         self._start = offset
         self._bit_pos = 0
         self._total_bits = (len(data) - offset) * 8
+        self.read: list[int] = []  # every value so far, for those whose meaning depends on the place
 
     def read_bits(self, count: int) -> int:
         if count < 0 or self._bit_pos + count > self._total_bits:
@@ -613,6 +618,7 @@ class BitReader:
             self._bit_pos += take
             shift += take
             rem -= take
+        self.read.append(val)
         return val
 
     def next_byte_offset(self) -> int:
@@ -646,6 +652,12 @@ class ParsedItem:
     quantity: int | None = None
     ear_of: str | None = None
     socketed: list["ParsedItem"] = field(default_factory=list)
+    traits: dict[str, object] = field(default_factory=dict)  # its properties by name, only for numbered items
+
+    def properties(self) -> dict[str, object]:
+        """All that can change while the number stays, except the place."""
+        filled = tuple(it.code.strip() for it in self.socketed)
+        return {"code": self.code.strip(), **self.traits, "quantity": self.quantity, "sockets filled": filled}
 
     @property
     def key(self) -> tuple[str, int | None]:
@@ -737,12 +749,15 @@ def _read_single_stat(br: BitReader, tables: GameTables, stat_id: int, file_vers
     br.read_bits(save_bits)
 
 
-def _read_stat_list(br: BitReader, tables: GameTables, file_version: int, stat_idx: int):
+def _read_stat_list(br: BitReader, tables: GameTables, file_version: int, stat_idx: int) -> list[tuple[int, ...]]:
+    """Each property as its number and its raw values."""
     last_stat = -1
+    starts: list[int] = []
     while True:
+        starts.append(len(br.read))
         stat_id = br.read_bits(9)
         if stat_id == 0x1FF:
-            break
+            return [tuple(br.read[a:b]) for a, b in zip(starts, starts[1:])]
         if stat_id == UNITSTAT_STRENGTH and last_stat == UNITSTAT_STRENGTH:
             raise D2SParseError("Duplicate consecutive strength stat")
         last_stat = stat_id
@@ -917,14 +932,16 @@ def _parse_one_item(data: bytes, offset: int, tables: GameTables, file_version: 
 
     used_sockets = br.read_bits(3)
     fingerprint = br.read_bits(32)
-    _item_level = br.read_bits(7)
-    quality = br.read_bits(4)
+    traits: dict[str, object] = {name: bool(flags & bit) for name, bit in FLAG_TRAITS.items()}
+    traits["item level"] = br.read_bits(7)
+    traits["quality"] = quality = br.read_bits(4)
 
     if br.read_bits(1):
         br.read_bits(3)
     if br.read_bits(1):
         br.read_bits(11)
 
+    start = len(br.read)
     if quality in (QUALITY_LOW, QUALITY_SUPERIOR):
         br.read_bits(3)
     elif quality == QUALITY_NORMAL:
@@ -956,13 +973,15 @@ def _parse_one_item(data: bytes, offset: int, tables: GameTables, file_version: 
     else:
         raise D2SParseError(f"Invalid item quality {quality} on {code!r} at offset 0x{offset:x}")
 
+    traits["affixes"] = tuple(br.read[start:])
+
     if is_runeword:
-        br.read_bits(16)
+        traits["runeword"] = br.read_bits(16)
     if is_ear:
         ear_class, ear_level = br.read_bits(3), br.read_bits(7)
         ear_of = f"{_read_7bit_cstr(br)}/{ear_class}/{ear_level}"
     elif is_playername:
-        _read_7bit_cstr(br)
+        traits["name on it"] = _read_7bit_cstr(br)
 
     if file_version > 0x56 and br.read_bits(1):
         br.read_bits(32)
@@ -972,18 +991,18 @@ def _parse_one_item(data: bytes, offset: int, tables: GameTables, file_version: 
 
     stat_idx = 1 if file_version < 0x5D else 0
     if tables.item_is_a(item_rec, ITEMTYPE_ANY_ARMOR):
-        br.read_bits(tables.get_stat(UNITSTAT_ARMORCLASS).save_bits[stat_idx])
+        traits["defense"] = br.read_bits(tables.get_stat(UNITSTAT_ARMORCLASS).save_bits[stat_idx])
         md = tables.get_stat(UNITSTAT_MAXDURABILITY)
-        max_dur = br.read_bits(md.save_bits[stat_idx]) - md.save_add[stat_idx]
+        max_dur = traits["max durability"] = br.read_bits(md.save_bits[stat_idx]) - md.save_add[stat_idx]
         if max_dur != 0:
             dur = tables.get_stat(UNITSTAT_DURABILITY)
-            br.read_bits(8 if file_version <= 0x5F else dur.save_bits[stat_idx])
+            traits["durability"] = br.read_bits(8 if file_version <= 0x5F else dur.save_bits[stat_idx])
     elif tables.item_is_a(item_rec, ITEMTYPE_WEAPON):
         md = tables.get_stat(UNITSTAT_MAXDURABILITY)
-        max_dur = br.read_bits(md.save_bits[stat_idx]) - md.save_add[stat_idx]
+        max_dur = traits["max durability"] = br.read_bits(md.save_bits[stat_idx]) - md.save_add[stat_idx]
         if max_dur != 0:
             dur = tables.get_stat(UNITSTAT_DURABILITY)
-            br.read_bits(8 if file_version <= 0x5F else dur.save_bits[stat_idx])
+            traits["durability"] = br.read_bits(8 if file_version <= 0x5F else dur.save_bits[stat_idx])
     elif tables.item_is_a(item_rec, ITEMTYPE_GOLD):
         quantity = br.read_bits(32 if br.read_bits(1) else 12)
 
@@ -991,7 +1010,7 @@ def _parse_one_item(data: bytes, offset: int, tables: GameTables, file_version: 
         quantity = br.read_bits(8 if file_version <= 0x50 else 9)
 
     if is_socketed:
-        br.read_bits(tables.get_stat(UNITSTAT_ITEM_NUMSOCKETS).save_bits[stat_idx])
+        traits["sockets"] = br.read_bits(tables.get_stat(UNITSTAT_ITEM_NUMSOCKETS).save_bits[stat_idx])
 
     n_stat_lists = 0
     set_mask = 0
@@ -1001,9 +1020,14 @@ def _parse_one_item(data: bytes, offset: int, tables: GameTables, file_version: 
     if is_runeword:
         n_stat_lists += 1
 
+    stats: list[tuple[int, ...]] = []
     for idx in range(-1, n_stat_lists):
         if idx < 0 or (is_runeword and idx == n_stat_lists - 1) or (set_mask & (1 << idx)):
-            _read_stat_list(br, tables, file_version, stat_idx)
+            stats += _read_stat_list(br, tables, file_version, stat_idx)
+    # A charged skill's last value is what is left, with the most there can be above it.
+    charged = [st for st in stats if st[0] == UNITSTAT_ITEM_CHARGED_SKILL and file_version > 0x5C]
+    traits["charges"] = tuple(st[-1] & 0xFF for st in charged)
+    traits["stats"] = tuple((*st[:-1], st[-1] >> 8) if st in charged else st for st in stats)
 
     item = ParsedItem(
         code=code,
@@ -1018,6 +1042,7 @@ def _parse_one_item(data: bytes, offset: int, tables: GameTables, file_version: 
         used_sockets=used_sockets,
         quantity=quantity,
         ear_of=ear_of,
+        traits=traits,
     )
     return item, br.next_byte_offset()
 
@@ -1224,11 +1249,46 @@ def amounts(parsed: ParsedSave) -> Counter[str]:
     return out
 
 
+def _is_normal(what: dict[str, list]) -> bool:
+    """Whether play itself makes this change: wear and repair, use, identifying, filling sockets and so ending a rune word."""
+    usual = {"durability", "broken", "charges", "quantity", "identified", "sockets filled"}
+    before, after = what.get("sockets filled", [(), ()])
+    if len(after) > len(before) and "runeword" in what:
+        usual |= {"runeword", "stats"}
+    return what.keys() <= usual and after[: len(before)] == before and what.get("identified") != [True, False]
+
+
+def _changes(before: dict[str, ParsedSave], after: dict[str, ParsedSave]) -> list[dict]:
+    """Items that kept their number but not all their properties, each with the player who has it afterwards."""
+    sides: list[dict[int, list]] = [{}, {}]
+    for side, saves in zip(sides, (before, after)):
+        for player in sorted(saves):
+            for it in saves[player].all_items():
+                if it.fingerprint is not None:
+                    side.setdefault(it.fingerprint, []).append((it.properties(), player, it.key))
+    out = []
+    for number, olds in sorted(sides[0].items()):
+        news = list(sides[1].get(number, []))
+        left = []
+        for old in olds:
+            same = next((n for n in news if n[0] == old[0]), None)
+            news.remove(same) if same else left.append(old)
+        left.sort(key=lambda old: old[2])
+        news.sort(key=lambda new: new[2])
+        for (old, _, _), (new, player, key) in zip(left, news):
+            what = {k: [old.get(k), new.get(k)] for k in {**old, **new} if old.get(k) != new.get(k)}
+            out.append({"item": key, "player": player, "what": what, "normal": _is_normal(what)})
+    return out
+
+
 def compare_players(
     before: dict[str, ParsedSave | Counter[tuple[str, int | None]]],
     after: dict[str, ParsedSave | Counter[tuple[str, int | None]]],
 ) -> dict:
-    """Compares item multisets across players: reports lost, doubled, and moved items.
+    """Compares item multisets across players: reports lost, doubled, moved and changed items.
+
+    "changed" (only for ParsedSave input) names the properties that differ under the same number. "normal" is what
+    play does to an item; any other change is a fault. An item that got another code is changed, not lost and doubled.
 
     "amounts" lists stacks and gold whose total over all players changed (only for ParsedSave input).
     Items without a number are told apart by code only: one lost and another doubled reads as moved.
@@ -1239,6 +1299,16 @@ def compare_players(
     players = sorted(before)
     b_map = {p: _to_counter(before[p]) for p in players}
     a_map = {p: _to_counter(after[p]) for p in players}
+
+    changes = []
+    if all(isinstance(v, ParsedSave) for side in (before, after) for v in side.values()):
+        changes = _changes(before, after)
+    for change in changes:
+        if "code" in change["what"]:  # counted under the new code on both sides
+            old = (change["what"]["code"][0], change["item"][1])
+            holder = next(p for p in players if b_map[p][old])
+            b_map[holder][old] -= 1
+            b_map[holder][change["item"]] += 1
 
     all_keys = sorted(
         set().union(*(c.keys() for c in b_map.values()), *(c.keys() for c in a_map.values())),
@@ -1282,18 +1352,19 @@ def compare_players(
         sum((amounts(v) for v in side.values() if isinstance(v, ParsedSave)), Counter())
         for side in (before, after)
     ]
-    changed = [
+    sums = [
         {"what": k, "before": totals[0][k], "after": totals[1][k]}
         for k in sorted(totals[0].keys() | totals[1].keys())
         if totals[0][k] != totals[1][k]
     ]
     ambiguous = [k for k in all_keys if k[1] is not None and sum(c[k] for c in b_map.values()) > 1]
     return {
-        "ok": not lost and not doubled and not changed,
+        "ok": not lost and not doubled and not sums and all(c["normal"] for c in changes),
         "lost": lost,
         "doubled": doubled,
         "moved": moved,
-        "amounts": changed,
+        "changed": changes,
+        "amounts": sums,
         "ambiguous": ambiguous,
     }
 
