@@ -23,7 +23,7 @@ bool Bind(int nSocket, const Interface& tInterface);  // a guest's socket, befor
 
 enum class Need { None, Looking, Playing, Hosting, Waiting, Ending };  // Playing: a guest in a game, only the Wi-Fi lock
 void Hold(Need eNeed, int nSecondsLeft);  // locks, service, notification
-bool AskNotifications();
+bool AskNotifications();  // true: a notification may be shown; hosting works without it
 std::string PrivateFolder();  // never in a backup; "": there is none, so nothing may be kept
 
 }  // namespace Device
