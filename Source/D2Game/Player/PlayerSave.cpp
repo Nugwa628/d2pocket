@@ -1762,33 +1762,27 @@ int __fastcall PlrSaveRestoreItemsFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
 }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-// Whether the item just refused lies outside its grid or on another item, in the bag, cube, stash or belt of a player who is being loaded.
-static bool sIsPlaceRefused(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2UnitStrc * pItem, const D2UnitDataItemDetailsStrc & tDetails) {
+// 0xc, and a line in the log, when the loader is about to drop an item from the bag, cube, stash or belt of a player who is being loaded; otherwise 0.
+static int sRefuseLostItem(D2UnitStrc * pUnit, const D2UnitDataItemDetailsStrc & tDetails, uint32_t eItemFormat, BOOL bWorn, const char * szWhy) {
+    // Up to 0x5b the caller takes no error, and would go on without the rest of the items.
+    if (eItemFormat <= 0x5b || bWorn || UnitGetType(pUnit) != UNIT_PLAYER) {
+      return 0;
+    }
     // A trade that is taken back restores the items by this way too: an error there would lose the rest of them.
-    if (UnitGetType(pUnit) != UNIT_PLAYER || D2Common::Units::GetPlayerData(pUnit)->pTradeCopyInventory) {
-      return false;
-    }
-
-    uint8_t nWidth;
-    uint8_t nHeight;
-    D2Common::ITEMS::Items::GetItemsTxtWidthAndHeight(pItem, (char*)&nWidth, (char*)&nHeight, ".\\PLAYER\\PlrSave.cpp", 0);
-    if (!nWidth || !nHeight) {
-      return false;
-    }
-
-    D2InventoryStrc* pInventory = pUnit->pInventory;
-    if (tDetails.nAnimMode == Belt) {
-      return nWidth == 1 && nHeight == 1 && D2Common::ITEMS::Items::GetTxtItemTypesBeltable(pItem) && (tDetails.x > 0xf || D2Common::INVENTORY::Inventory::GetItemInBeltSlot(pInventory, tDetails.x));
+    if (D2Common::Units::GetPlayerData(pUnit)->pTradeCopyInventory) {
+      return 0;
     }
 
     const uint8_t nPage = (uint8_t)tDetails.nInvPage;
-    if (tDetails.nAnimMode != Container || (nPage != INVPAGE_INVENTORY && nPage != INVPAGE_CUBE && nPage != INVPAGE_STASH)) {
-      return false;
+    const bool bInGrid = tDetails.nAnimMode == Container && (nPage == INVPAGE_INVENTORY || nPage == INVPAGE_CUBE || nPage == INVPAGE_STASH);
+    if (!bInGrid && tDetails.nAnimMode != Belt) {
+      return 0;
     }
 
-    D2UnitStrc* pOther = nullptr;
-    int nOthers;
-    return !D2Common::INVENTORY::Inventory::CheckGridCollisions(pInventory, pItem, tDetails.x, tDetails.y, D2Common::Units::GetInventoryRecordId(pUnit, nPage, pGame->bExpansion), &pOther, &nOthers, nPage);
+    const D2ItemsTxt* pItemsTxt = D2Common::DATATBLS::ItemTbls::ItemsGetLine(tDetails.classId);
+    const uint32_t dwCode = pItemsTxt ? pItemsTxt->dwCode : 0;
+    Fog::Src::LogManager::LogFileWriteStringToFile("Character not loaded: %s item %.4s, mode %d, page %d, at %d,%d", szWhy, (const char*)&dwCode, tDetails.nAnimMode, tDetails.nInvPage, tDetails.x, tDetails.y);
+    return 0xc;
 }
 #endif
 
@@ -1817,6 +1811,13 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
         return 0xe;
       }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      const D2UnitDataItemDetailsStrc tPlace = itemDetails;
+      if (!pNewItem && sRefuseLostItem(pUnit, tPlace, eItemFormat, bUsePageHandler, "cannot make")) {
+        return 0xc;
+      }
+#endif
+
       pItem += nBytesConsumed;
       if (pNewItem) {
         GAME::Task::Unknown3(pNewItem);
@@ -1825,10 +1826,7 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
         } else {
           nRestoreResult = PlrSaveRestoreItemToUnit(pGame, pUnit, pNewItem, nullptr);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-          // Up to 0x5b the caller takes no error, and would go on without the rest of the items.
-          if (nRestoreResult && eItemFormat > 0x5b && sIsPlaceRefused(pGame, pUnit, pNewItem, itemDetails)) {
-            const uint32_t dwCode = D2Common::ITEMS::Items::GetItemsTxtCode(pNewItem);
-            Fog::Src::LogManager::LogFileWriteStringToFile("Character not loaded: no place for item %.4s, mode %d, page %d, at %d,%d", (const char*)&dwCode, itemDetails.nAnimMode, itemDetails.nInvPage, itemDetails.x, itemDetails.y);
+          if (nRestoreResult && sRefuseLostItem(pUnit, itemDetails, eItemFormat, bUsePageHandler, "no place for")) {
             UNIT::SUnit::FreeServerUnit(pGame, pNewItem);
             return nRestoreResult;
           }
@@ -1868,6 +1866,11 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
       }
 
       if (pParent && (D2Common::ITEMS::Items::GetItemDataD2ItemFlag(pParent) & ITEMFLAG_RUNEWORD) && !D2Common::ITEMS::Items::CalcRunewordByItem(pParent)) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (sRefuseLostItem(pUnit, tPlace, eItemFormat, bUsePageHandler, "no such runeword in")) {
+          return 0xc;
+        }
+#endif
         ITEMS::ItemMode::RemoveItemFromCurrentLocation(pGame, pUnit, pParent);
       }
     }
