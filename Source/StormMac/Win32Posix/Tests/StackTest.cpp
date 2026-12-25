@@ -851,7 +851,7 @@ void TestCountsTakeAndStoreAll(TestEnv& tEnv) {
 
     // Take to cube: refused without cube, succeeds with cube, refused when cube is full.
     CHECK(Stacks::TakeFrom(tEnv.pGame, tEnv.pPlayer, tStash,
-                           {static_cast<uint16_t>(nGem), 1, StashWire::kToCube}, &nTaken) == StashWire::kTextCubeFull);
+                           {static_cast<uint16_t>(nGem), 1, StashWire::kToCube}, &nTaken) == StashWire::kTextNoCube);
     CHECK(nTaken == 0);
     CHECK(Stacks::CountOf(tStash, MakeCode("gcr")) == 1);
     D2UnitStrc* pCubeUnit = SpawnFoundItem(tEnv.pGame, tEnv.pPlayer, nCube, 1, tEnv.pGame->wItemFormat, QUALITY_NORMAL);

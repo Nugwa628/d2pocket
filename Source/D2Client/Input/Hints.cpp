@@ -11,6 +11,7 @@
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
+#include "Source/D2Client/UI/StashCube.h"
 #include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/ui.h"
@@ -191,6 +192,7 @@ void ListStashHints(HintList* pList) {
     uint16_t nStack = 0;
     const bool bTarget = StashTargetAtPointer(&tTarget), bStack = StashStackAtPointer(&nStack);
     const bool bHolds = Cursor::GetCursorItem() != nullptr;
+    const bool bCube = UI::StashCube::HasCube();
     bool bPages = bSharedPages && bSecond;
     if (bHolds) {
         aRow[nRow++] = {Pad::kCmdMenuSelect, "Place"};
@@ -202,8 +204,10 @@ void ListStashHints(HintList* pList) {
             if (bSecond) {
                 aRow[nRow++] = {Pad::kCmdMenuShift, "3 bag", Pad::kCmdMenuSecond};
             }
-            aRow[nRow++] = {Pad::kCmdMenuUse, "Cube"};
-            if (bSecond) {
+            if (bCube) {
+                aRow[nRow++] = {Pad::kCmdMenuUse, "Cube"};
+            }
+            if (bCube && bSecond) {
                 aRow[nRow++] = {Pad::kCmdMenuUse, "3 cube", Pad::kCmdMenuSecond};
             }
         }

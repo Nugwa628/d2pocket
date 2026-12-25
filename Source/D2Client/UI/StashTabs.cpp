@@ -350,13 +350,17 @@ struct ChosenLayout {
     int nTakeX, nTakeY, nTakeStep;
     int nCubeX, nBagX, nArrowY;
     bool bWords;
+    bool bOneButton;  // one amount button, a press takes the next amount: 1, 3, Max
 };
 ChosenLayout ChosenAt(int nRows) {
     if (nRows == kGridRows) {
-        return {14, 373, 306, 373, 14, kSocketY, 34, 122, 156, kSocketY, false};
+        if (Inv::ScreenSizeY < 600) {  // at 640x480 the life globe covers the left third of this row
+            return {14, 373, 306, 373, 116, kSocketY, 0, 150, 184, kSocketY, false, true};
+        }
+        return {14, 373, 306, 373, 14, kSocketY, 34, 122, 156, kSocketY, false, false};
     }
     const int nDown = nRows == 4 ? 0 : 39;
-    return {130, 222 + nDown, 130, 240 + nDown, 130, 252 + nDown, 40, 130, 210, 298 + nDown, true};
+    return {130, 222 + nDown, 130, 240 + nDown, 130, 252 + nDown, 40, 130, 210, 298 + nDown, true, false};
 }
 
 // ---- pictures ----
@@ -488,7 +492,7 @@ const char* TabName(Tab eTab) {
     return kNames[eTab];
 }
 
-// The item's name, one line, without the game's colour marks.
+// The item's name without the game's colour marks. A text of several lines has the name in its last one: the game draws them from the bottom up.
 void ItemName(uint16_t nItemNumber, Wide& wsz) {
     const D2ItemsTxt* pLine = D2Common::DATATBLS::ItemTbls::ItemsGetLine(nItemNumber);
     const uint16_t* pwsz = D2Lang::StrTable::strtable::GetLocaleString(static_cast<uint16_t>(pLine->wNameStr));
@@ -496,8 +500,10 @@ void ItemName(uint16_t nItemNumber, Wide& wsz) {
     for (; *pwsz && n + 1 < std::size(wsz); pwsz++) {
         if (*pwsz == 0xff && pwsz[1] == 'c' && pwsz[2]) {
             pwsz += 2;
-        } else {
-            wsz[n++] = *pwsz == '\n' ? ' ' : *pwsz;
+        } else if (*pwsz != '\n') {
+            wsz[n++] = *pwsz;
+        } else if (pwsz[1]) {
+            n = 0;
         }
     }
     wsz[n] = 0;
@@ -571,6 +577,8 @@ void DrawStacks() {
     }
 }
 
+TargetKind NextAmount() { return s_pVisit->nAmount == 1 ? kTargetTakeThree : s_pVisit->nAmount == 3 ? kTargetTakeMax : kTargetTakeOne; }
+
 void DrawChosen() {
     if (s_pVisit->nChosen < 0) {
         return;
@@ -581,14 +589,32 @@ void DrawChosen() {
     DrawText(sStored, t.nStoredX, t.nStoredY, kWhite, kFont8, t.bWords ? kLeft : kRight);
     Wide wsz;
     ItemName(nItem, wsz);
-    const int nRoom = 306 - t.nNameX - (t.bWords ? 0 : WidthOf(sStored, kFont8) + 8);
-    DrawText(wsz, t.nNameX, t.nNameY, kOrange, WidthOf(wsz, kFont16) <= nRoom ? kFont16 : WidthOf(wsz, kFont8) <= nRoom ? kFont8 : kFontFormal10);
+    int nNameX = t.nNameX, nRoom = 306 - nNameX - (t.bWords ? 0 : WidthOf(sStored, kFont8) + 8);
+    if (t.bWords && WidthOf(wsz, kFontFormal10) > nRoom) {
+        nNameX = 118;  // right behind the cube, up to the panel's frame
+        nRoom = 192;
+    }
+    const int nFont = WidthOf(wsz, kFont16) <= nRoom ? kFont16 : WidthOf(wsz, kFont8) <= nRoom ? kFont8 : kFontFormal10;
+    size_t n = 0;
+    while (wsz[n]) {
+        n++;
+    }
+    while (n > 0 && WidthOf(wsz, nFont) > nRoom) {
+        wsz[--n] = 0;
+    }
+    DrawText(wsz, nNameX, t.nNameY, kOrange, nFont);
     const struct {
         TargetKind eKind;
         const char* szLabel;
         uint8_t nCount;
     } aTakes[] = {{kTargetTakeOne, "1", 1}, {kTargetTakeThree, "3", 3}, {kTargetTakeMax, "Max", StashWire::kTakeMax}};
     for (int i = 0; i < 3; i++) {
+        if (t.bOneButton) {
+            if (s_pVisit->nAmount == aTakes[i].nCount) {
+                DrawButton(NextAmount(), kButtonBlank, t.nTakeX, t.nTakeY, aTakes[i].szLabel, true);
+            }
+            continue;
+        }
         DrawButton(aTakes[i].eKind, kButtonBlank, t.nTakeX + i * t.nTakeStep, t.nTakeY, aTakes[i].szLabel, s_pVisit->nAmount == aTakes[i].nCount);
     }
     DrawButton(kTargetToCube, kButtonLeft, t.nCubeX, t.nArrowY);
@@ -820,9 +846,13 @@ int ListTargets(Target* pTargets, int nMax) {
         }
         const ChosenLayout tAt = ChosenAt(tPage.nRows);
         if (s_pVisit->nChosen >= 0) {
-            Add(kTargetTakeOne, 0, tAt.nTakeX, tAt.nTakeY);
-            Add(kTargetTakeThree, 0, tAt.nTakeX + tAt.nTakeStep, tAt.nTakeY);
-            Add(kTargetTakeMax, 0, tAt.nTakeX + 2 * tAt.nTakeStep, tAt.nTakeY);
+            if (tAt.bOneButton) {
+                Add(NextAmount(), 0, tAt.nTakeX, tAt.nTakeY);
+            } else {
+                Add(kTargetTakeOne, 0, tAt.nTakeX, tAt.nTakeY);
+                Add(kTargetTakeThree, 0, tAt.nTakeX + tAt.nTakeStep, tAt.nTakeY);
+                Add(kTargetTakeMax, 0, tAt.nTakeX + 2 * tAt.nTakeStep, tAt.nTakeY);
+            }
             Add(kTargetToCube, 0, tAt.nCubeX, tAt.nArrowY);
             Add(kTargetToBag, 0, tAt.nBagX, tAt.nArrowY);
         }
@@ -1061,6 +1091,11 @@ bool Click(int nX, int nY, Pad::PointerButton eButton, bool bDown) {
 void NoteOpen(bool bOpen) {
     EndVisit();
     if (!bOpen || !GAME::Game::CheckExpansion() || !StashFile::IsOn(::Win32Posix::ModId())) {
+        return;
+    }
+    // In a game with others the server has no stash file for anybody: the original stash opens.
+    const eD2GSGameType eGameType = GAME::Game::GetD2GSGameType();
+    if (eGameType != GAMETYPE_SINGLEPLAYER && eGameType != GAMETYPE_SINGLEPLAYER_UNCAPPED) {
         return;
     }
     D2GridScreenCoordinates t;

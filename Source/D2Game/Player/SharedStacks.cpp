@@ -423,7 +423,7 @@ static StashWire::Text sTakeItems(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFi
         return StashWire::kTextBagFull;
     }
     if (tTake.eTarget == StashWire::kToCube && !PlayerHasCube(pPlayer)) {
-        return StashWire::kTextCubeFull;
+        return StashWire::kTextNoCube;
     }
 
     const int nGoal = (tTake.nCount == StashWire::kTakeMax) ? static_cast<int>(it->nCount)

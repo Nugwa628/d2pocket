@@ -137,7 +137,7 @@ enum Command : uint8_t {
     kCmdMenuRight,
     kCmdMenuRemap,  // the Controls screen, from the Esc menu only, and from there the remapping screen
     kCmdMenuSellDrop,  // sells the item under the pointer or in the hand while a vendor trades, else drops it
-    kCmdMenuSecond,    // held: LB, RB, X and Y have their second meaning in the bigger stash (LT). Not bound until package 7
+    kCmdMenuSecond,    // held: LB, RB, X and Y have their second meaning in the bigger stash (LT)
     kCommandCount,
     kFirstMenuCommand = kCmdMenuSelect,
     kNoCommand = 0xFF,
