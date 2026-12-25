@@ -290,6 +290,29 @@ static void TestWords() {
     c.eWhat = Collected::Failed;
     c.sWhy = "The reason.";
     Check(Has(CollectWords(c), "The reason."), "why it failed");
+    c.eWhat = Collected::Delivered;
+    c.bStash = false;
+    Check(!IsSettled(c), "fetched, but the other phone has not confirmed it");
+    Check(Has(CollectWords(c), "The newer Bram from Maira's phone is saved here.") && Has(CollectWords(c), "The reason."), "it says what came and that this isn't all");
+    Check(Has(CollectWords(c), "A still newer Bram may wait there. Don't play Bram before you have joined Maira's game again: items could then exist twice."),
+          "and what must not be done meanwhile", All(CollectWords(c)));
+    Check(!Has(CollectWords(c), "could not be fetched") && !Has(CollectWords(c), "stash"), "no failure, and no stash that isn't in it");
+    c.tNote.bStash = true;
+    Check(Has(CollectWords(c), "A still newer Bram and shared stash may wait there. Don't play Bram, or anybody who uses the shared stash, before you have joined "
+                               "Maira's game again: items could then exist twice."), "the stash belongs to all", All(CollectWords(c)));
+    c.eWhat = Collected::Dropped;
+    Check(!IsSettled(c) && Has(CollectWords(c), "The newer Bram is not dropped on Maira's phone yet.") && Has(CollectWords(c), "The reason.") &&
+              !Has(CollectWords(c), "saved here"), "dropped, but not confirmed", All(CollectWords(c)));
+    c.sWhy.clear();
+    Check(IsSettled(c), "dropped and confirmed");
+    c.eWhat = Collected::Delivered;
+    Check(IsSettled(c), "fetched and confirmed");
+    c.eWhat = Collected::Nothing;
+    Check(IsSettled(c), "nothing there");
+    for (const auto e : {Collected::AskStash, Collected::AskCharacter, Collected::NotNow, Collected::Unknown, Collected::OtherVersion, Collected::Failed}) {
+        c.eWhat = e;
+        Check(!IsSettled(c), "anything else leaves the note open");
+    }
 
     using Wifi::NotesState;
     std::vector<Wifi::NoteInfo> aNotes(1);

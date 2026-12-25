@@ -99,6 +99,7 @@ struct Words {
 Words JoinWords(Wifi::Verdict eVerdict, const Names& tNames);
 Words HostWords(Wifi::Verdict eVerdict, const Names& tNames);
 Words CollectWords(const Wifi::Collected& tCollected);
+bool IsSettled(const Wifi::Collected& tCollected);  // nothing of that note can wait on the other phone any more
 
 // Before a character is played alone. Empty text: nothing to say. A note about the shared stash concerns every character.
 Words AloneWords(Wifi::NotesState eState, const std::vector<Wifi::NoteInfo>& aNotes, const std::string& sCharacter, Wifi::NoteInfo* ptNote);

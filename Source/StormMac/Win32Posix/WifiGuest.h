@@ -89,6 +89,7 @@ private:
     void OnWeighed(const Collected& t);
     void OnDecided(const Collected& t, Choice eChoice);
     void Collects(Collected t);
+    void CollectsUnconfirmed(Collected t);
     void StepAlive();
     void StepPipe();
     void ReadClient();

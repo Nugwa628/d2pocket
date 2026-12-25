@@ -1121,25 +1121,32 @@ void PollCollect() {
     const Wifi::NoteInfo& tNote = gJoining.aNotes[gJoining.nNote];
     t.tNote.sHost = t.tNote.sHost.empty() ? tNote.sHost : t.tNote.sHost;
     t.tNote.sCharacter = t.tNote.sCharacter.empty() ? tNote.sCharacter : t.tNote.sCharacter;
-    if (t.eWhat == Collected::Delivered || t.eWhat == Collected::Dropped || t.eWhat == Collected::Nothing) {
+    t.tNote.bStash |= tNote.bStash;
+    const bool bSettled = WifiWords::IsSettled(t);
+    if (bSettled) {
         gJoining.aSettled.insert(tNote.nId);
     } else {
         gJoining.aSettled.erase(tNote.nId);
     }
+    const auto StaysOpen = [&] {
+        Asking tAsking;
+        tAsking.tWords = WifiWords::CollectWords(t);
+        tAsking.fnBack = CancelJoin;
+        tAsking.tNext = {"CONTINUE", [] { EndNote(true); }};
+        Ask(std::move(tAsking));
+    };
     switch (t.eWhat) {
-        case Collected::Delivered: gJoining.bTaken = true; return EndNote(false);
-        case Collected::Dropped: gJoining.bDropped = true; return EndNote(false);
+        case Collected::Delivered:
+            gJoining.bTaken = true;
+            return bSettled ? EndNote(false) : StaysOpen();
+        case Collected::Dropped:
+            gJoining.bDropped = true;
+            return bSettled ? EndNote(false) : StaysOpen();
         case Collected::Nothing: return EndNote(false);
         case Collected::Unknown: return EndNote(false);
         case Collected::NotNow: return EndNote(true);
         case Collected::OtherVersion:
-        case Collected::Failed: {
-            Asking tAsking;
-            tAsking.tWords = WifiWords::CollectWords(t);
-            tAsking.fnBack = CancelJoin;
-            tAsking.tNext = {"CONTINUE", [] { EndNote(true); }};
-            return Ask(std::move(tAsking));
-        }
+        case Collected::Failed: return StaysOpen();
         case Collected::AskStash:
         case Collected::AskCharacter: break;
     }

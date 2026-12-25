@@ -30,6 +30,7 @@ constexpr seconds kCollectTime{75};
 Loss LossIn(GuestSaves& tSaves) { return tSaves.LastLoss(); }
 
 constexpr size_t kLeastSave = 0x14F;
+constexpr const char* kUnconfirmed = "The other phone has not confirmed it yet, so the note about it stays.";
 constexpr const char* kCut = "The connection to the other phone broke off.";
 
 using Tls::Channel;
@@ -854,14 +855,20 @@ bool GuestHalf::OnCollectFrame() {
             m_tWorker.Do([this, nUpTo = bAgain ? m_nGiven : m_nWritten] { m_tSaves.AllConfirmed(nUpTo); });
             tCollected.eWhat = Collected::Nothing;
         } else if (t.eHas == Wire::CollectAnswer::Later) {
-            tCollected.sWhy = "The other phone can't give it just now. Try again in a moment.";
+            tCollected.sWhy = "The other phone can't give it now. If its storage is full, it needs some space first. Then try again.";
         } else {
             m_nHostingNow = t.nHostingNow;
             m_eAt = At::CollectPieces;
             m_tEnd = Now() + kCollectTime;
             return m_tPieces.Begin(t.nPacked);
         }
-        Collects(bAgain ? m_tCollected : tCollected);
+        if (!bAgain) {
+            Collects(tCollected);
+        } else if (tCollected.eWhat == Collected::Nothing) {
+            Collects(m_tCollected);
+        } else {
+            CollectsUnconfirmed(m_tCollected);
+        }
         return true;
     }
     if (m_eAt != At::CollectPieces || m_pLine->Is() != Kind::Piece || !m_tPieces.Add(a.data(), a.size())) {
@@ -920,12 +927,12 @@ void GuestHalf::Choose(Choice eChoice) {
 }
 
 void GuestHalf::OnDecided(const Collected& t, Choice) {
-    if (!m_pLine) {
-        return Collects(t);
-    }
     Wire::CollectDone tDone;
     tDone.eWhat = t.eWhat == Collected::Delivered ? Wire::CollectDone::Taken : t.eWhat == Collected::Dropped ? Wire::CollectDone::Dropped : Wire::CollectDone::Kept;
     tDone.nUpTo = tDone.eWhat == Wire::CollectDone::Kept ? 0 : m_nGiven;
+    if (!m_pLine) {
+        return tDone.eWhat == Wire::CollectDone::Kept ? Collects(t) : CollectsUnconfirmed(t);
+    }
     m_pLine->Send(tDone);
     if (tDone.eWhat == Wire::CollectDone::Kept) {
         return Collects(t);
@@ -933,6 +940,12 @@ void GuestHalf::OnDecided(const Collected& t, Choice) {
     m_tCollected = t;
     m_eAt = At::CollectNote;
     m_tEnd = Now() + kHandshakeTime;
+}
+
+// It is written, or dropped, here; but the other phone still has it, or even a newer one.
+void GuestHalf::CollectsUnconfirmed(Collected t) {
+    t.sWhy = kUnconfirmed;
+    Collects(std::move(t));
 }
 
 void GuestHalf::Collects(Collected t) {
@@ -973,7 +986,7 @@ void GuestHalf::Failed(const std::string& sWhy) {
         return Refused(Verdict::Failed, sWhy);
     }
     if (m_eAt == At::CollectNote) {
-        return Collects(m_tCollected);  // it is written here; the host hears so the next time
+        return CollectsUnconfirmed(m_tCollected);  // the host hears of it the next time
     }
     Collected t;
     t.sWhy = sWhy;

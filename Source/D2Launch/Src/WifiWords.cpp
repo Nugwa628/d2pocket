@@ -279,6 +279,10 @@ Words HostWords(Verdict eVerdict, const Names& n) {
     }
 }
 
+bool IsSettled(const Collected& c) {
+    return c.eWhat == Collected::Nothing || ((c.eWhat == Collected::Delivered || c.eWhat == Collected::Dropped) && c.sWhy.empty());
+}
+
 Words CollectWords(const Collected& c) {
     const std::string sPhone = c.tNote.sHost + "'s phone", &sWho = c.tNote.sCharacter;
     Words t{"A newer " + sWho, {}};
@@ -294,6 +298,16 @@ Words CollectWords(const Collected& c) {
                            "'s game. It belongs to all your characters. Taking them replaces both; the present ones go to the backup.", kTwice};
             }
             break;
+        case Collected::Delivered:
+        case Collected::Dropped: {
+            const bool bStash = c.tNote.bStash;
+            t = WithWhy("Not finished yet", c.eWhat == Collected::Delivered ? "The newer " + sWho + " from " + sPhone + " is saved here."
+                                                                          : "The newer " + sWho + " is not dropped on " + sPhone + " yet.", c.sWhy);
+            t.aText.push_back("A still newer " + sWho + (bStash ? " and shared stash" : "") + " may wait there. Don't play " + sWho +
+                              (bStash ? ", or anybody who uses the shared stash," : "") + " before you have joined " + c.tNote.sHost +
+                              "'s game again: items could then exist twice.");
+            return t;
+        }
         case Collected::OtherVersion: return {t.sTitle, {sPhone + " keeps a newer " + sWho + ". Update D2Pocket on both phones to get it."}};
         default: return WithWhy(t.sTitle, sPhone + " keeps a newer " + sWho + ", but it could not be fetched.", c.sWhy);
     }

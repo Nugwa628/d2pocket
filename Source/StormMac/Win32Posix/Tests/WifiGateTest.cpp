@@ -1041,6 +1041,67 @@ void TestCollect() {
     CHECK(tNewer.Door(tPlain) && tNewer.tAnswer.eAnswer == Wire::Door::OtherCollect && Soon([] { return g.nKeptLonger == 1; }));
 }
 
+// The guest has written the kept save, but the host doesn't confirm: the player hears that something may still wait there, and the note stays.
+void TestUnconfirmed() {
+    Hosting tHost;
+    tHost.Start();
+    const uint16_t nPort = tHost.Show().nPort;
+    Phone tMaira("Maira");
+    With([] { g.eWeighs = Collected::AskCharacter; });
+    uint32_t nValue = 650;
+    for (const char* const szWhat : {"confirmed", "never", "newer", "cut", "cut before", "not dropped"}) {
+        const std::string sWhat = szWhat;
+        const uint64_t nNote = LeaveSaveBehind(tHost, &tMaira, ++nValue);
+        Relay tWay(nPort);
+        CHECK(tMaira.Collect(tWay.Port(), nNote).eWhat == Collected::AskCharacter);
+        if (sWhat == "newer") {
+            With([&] {
+                Packed& t = g.aKept.begin()->second.tPacked;
+                Bundle b;
+                CHECK(g.aKept.size() == 1 && Unpack(t.pa->data(), t.pa->size(), &b) == Reading::Good);
+                b.nNumber = ++b.nFrame;
+                b.aCharacter = Character("Maira", 700);
+                const auto pa = std::make_shared<Bytes>();
+                CHECK(Pack(&b, pa.get()));
+                t = {b.nNumber, pa};
+            });
+        } else if (sWhat != "confirmed") {
+            With([] { g.nLater = -1; });
+        }
+        if (sWhat == "cut before") {
+            tWay.m_bCutNow = true;
+            usleep(200000);
+        }
+        const bool bDrops = sWhat == "not dropped";
+        tMaira.p->Choose(bDrops ? Choice::Drop : Choice::Take);
+        if (sWhat == "cut") {
+            CHECK(Soon([&] { return FileValue("Maira") == nValue; }));
+            usleep(200000);
+            tWay.m_bCutNow = true;
+        }
+        Collected t;
+        CHECK(Soon([&] { return tMaira.p->CollectResult(&t); }));
+        CHECK(t.eWhat == (bDrops ? Collected::Dropped : Collected::Delivered) && (FileValue("Maira") == nValue) == !bDrops);
+        CHECK(t.sWhy.empty() == (sWhat == "confirmed"));
+        if (sWhat == "confirmed") {
+            CHECK(Soon([] { return Notes() == 0; }));
+            continue;
+        }
+        CHECK(Soon([&] { return tMaira.p->IsOver(); }) && Notes() == 1);
+        With([] { g.nLater = 0, g.eWeighs = Collected::Delivered; });
+        t = tMaira.Collect(nPort, nNote);
+        CHECK(t.sWhy.empty() && t.eWhat != Collected::Failed && Soon([] { return Notes() == 0 && KeptSaves() == 0; }));
+        CHECK(sWhat != "newer" || (t.eWhat == Collected::Delivered && FileValue("Maira") == 700));
+        With([] { g.eWeighs = Collected::AskCharacter; });
+    }
+    // A host that can't give it says nothing about how long that lasts: its disk may be full.
+    const uint64_t nNote = LeaveSaveBehind(tHost, &tMaira, 660);
+    With([] { g.nLater = -1; });
+    const Collected t = tMaira.Collect(nPort, nNote);
+    CHECK(t.eWhat == Collected::Failed && t.sWhy.find("storage is full") != std::string::npos && t.sWhy.find("moment") == std::string::npos);
+    With([] { g.nLater = 0, g.eWeighs = Collected::Delivered; });
+}
+
 // ---- what must not slip through ----
 
 // A seat is waited for, because the same player's last one isn't empty yet; meanwhile the host removes the player or changes the PIN.
@@ -2874,7 +2935,7 @@ int main(int nArgs, char** aszArgs) {
                 {"points", TestPoints},
 #endif
                  {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile}, {"endmeanwhile", TestEndMeanwhile},
-                {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"waits", TestWaits}, {"checks", TestChecks}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
+                {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"unconfirmed", TestUnconfirmed}, {"waits", TestWaits}, {"checks", TestChecks}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
                  {"forged", TestForged}, {"players", TestManyPlayers}, {"doors", TestManyDoors}, {"pause", TestPause}, {"edges", TestPauseEdges}, {"end", TestEnd}, {"after", TestAfter}, {"order", TestOrder},
                 {"silence", TestSilence}, {"saving", TestSaving}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cut", TestCut},
                 {"flood", TestFlood}, {"delay", TestDelay}};

@@ -178,7 +178,7 @@ struct Collected {
     What eWhat = Failed;
     NoteInfo tNote;
     bool bStash = false, bMayDrop = false;
-    std::string sWhy;
+    std::string sWhy;  // with Delivered or Dropped: the host hasn't confirmed it, a still newer save may wait there, the note stays
 };
 
 enum class Choice { Take, NotNow, Drop };
