@@ -24,6 +24,9 @@ public class D2PocketActivity extends SDLActivity {
 
     static native void nativeWaitSaved(int ask, int ms);
 
+    /** Phone::NoteAway. */
+    static native void nativeNoteAway(boolean away);
+
     /** From the title menu's buttons, on SDL's thread, by Phone::Open (Phone.h has the numbers): 0 for the mods, 1 for the files. */
     static void openLibrary(int page) {
         D2PocketActivity activity = (D2PocketActivity) mSingleton;
@@ -124,9 +127,18 @@ public class D2PocketActivity extends SDLActivity {
     protected void onPause() {
         // SDL's thread runs on until onStop, so the save is normally over by then.
         if (isGameRunning()) {
+            nativeNoteAway(true);
             nativeAskSave();
         }
         super.onPause();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (isGameRunning()) {
+            nativeNoteAway(false);
+        }
     }
 
     @Override

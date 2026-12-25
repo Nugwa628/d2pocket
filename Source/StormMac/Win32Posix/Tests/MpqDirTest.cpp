@@ -178,6 +178,26 @@ int NotesChild() {
         return !a.empty() && a[0].bOpened;
     };
     const auto Load = [](const std::string& s) { Phone::NoteLoading("Hero", s.data(), s.size()); };
+    // Away before the menu is not a failed start; a crash after coming back is one.
+    const auto IsStarting = [&] {
+        ModState tState;
+        return ReadModState(tPlace, "median", &tState) && tState.bStarting;
+    };
+    CHECK(IsStarting());  // left by "start"; not this start's to clear
+    Phone::NoteAway(true);
+    Phone::NoteAway(false);
+    CHECK(IsStarting());
+    Phone::NoteStarting();
+    CHECK(IsStarting());
+    Phone::NoteAway(true);
+    CHECK(!IsStarting());
+    Phone::NoteAway(false);
+    CHECK(IsStarting());
+    Phone::NoteMenu();
+    CHECK(!IsStarting());
+    Phone::NoteAway(true);
+    Phone::NoteAway(false);
+    CHECK(!IsStarting());
     Put(false);
     Load(sCopied);
     CHECK(!IsOpened());

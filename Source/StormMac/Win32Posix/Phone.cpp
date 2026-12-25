@@ -52,6 +52,25 @@ const char* g_szFailedSave;
 bool g_bRefused;
 int g_nRefused;
 
+// state.ini's Starting is written on the main thread and on Android's.
+struct Start {
+    std::mutex tLock;
+    bool bBeforeMenu = false;  // a mod has started and its menu has not come up
+    bool bAway = false;
+};
+
+Start& TheStart() {
+    static Start* s_pStart = new Start;
+    return *s_pStart;
+}
+
+// With the lock held.
+void WriteStarting(const Start& tStart) {
+    PhoneSetup::ModState tState = ReadState();
+    tState.bStarting = tStart.bBeforeMenu && !tStart.bAway;
+    WriteState(tState);
+}
+
 // What the game last read as a character, until it is in the world or known not to come.
 struct Loading {
     std::mutex tLock;
@@ -173,9 +192,19 @@ void NoteStarting() {
     if (Win32Posix::ModId().empty()) {
         return;
     }
-    PhoneSetup::ModState tState = ReadState();
-    tState.bStarting = true;
-    WriteState(tState);
+    Start& tStart = TheStart();
+    const std::lock_guard<std::mutex> tGuard(tStart.tLock);
+    tStart.bBeforeMenu = true;
+    WriteStarting(tStart);
+}
+
+void NoteAway(bool bAway) {
+    Start& tStart = TheStart();
+    const std::lock_guard<std::mutex> tGuard(tStart.tLock);
+    tStart.bAway = bAway;
+    if (tStart.bBeforeMenu) {
+        WriteStarting(tStart);
+    }
 }
 
 void NoteMenu() {
@@ -191,9 +220,10 @@ void NoteMenu() {
         return;
     }
     s_bNoted = true;
-    PhoneSetup::ModState tState = ReadState();
-    tState.bStarting = false;
-    WriteState(tState);
+    Start& tStart = TheStart();
+    const std::lock_guard<std::mutex> tGuard(tStart.tLock);
+    tStart.bBeforeMenu = false;
+    WriteStarting(tStart);
 }
 
 void NoteLimits(uint32_t nSkillCount, const uint32_t (&anMapCells)[4], int nMaxLevel, uint32_t nClassSkills) {
@@ -268,5 +298,11 @@ void NoteOpened() {
 }
 
 }  // namespace Phone
+
+#ifdef __ANDROID__
+extern "C" JNIEXPORT void JNICALL Java_com_d2pocket_app_D2PocketActivity_nativeNoteAway(JNIEnv*, jclass, jboolean bAway) {
+    Phone::NoteAway(bAway);
+}
+#endif
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX
