@@ -322,6 +322,11 @@ struct RequestedGame {
 };
 // False: no id, or no mod that is installed. Without Config::sSharedDir there is only Diablo II.
 bool FindGame(const Config& tConfig, const std::string& sId, RequestedGame* ptGame);
+#if D2_WIFI_PLAY
+// What the player has to know before sName is replaced in this game: that another phone may keep a newer one, or that nobody can
+// tell. "" for nothing. The same words as the page has, for the app's own screens. Reads files; takes g_tDataFolder itself.
+std::string NewerElsewhereText(const ModPlace& tPlace, const std::string& sId, const std::string& sName);
+#endif
 // A string in JSON, with its quotes (PhoneSetupServer.cpp).
 std::string Json(const std::string& s);
 // The value of "games" in /api/status. It opens archives, so the server keeps it and asks again when a mod may have come

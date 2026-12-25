@@ -85,7 +85,15 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
 #list button { margin-left: auto; }
 .ask .choice { margin: 12px 0 0; }
 .ask .choice button { margin: 0 0 4px; }
-#game {
+)PAGE"
+#if D2_WIFI_PLAY
+    R"PAGE(#kept h3 { margin: 22px 0 6px; font-size: 17px; }
+#kept li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+#kept li span { display: block; }
+#kept li button { margin: 6px 8px 0 0; }
+)PAGE"
+#endif
+    R"PAGE(#game {
     font: inherit; max-width: 100%; padding: 7px 10px; border: 1.5px solid var(--edge); border-radius: 10px;
     background: var(--drop); color: var(--text);
 }
@@ -203,7 +211,19 @@ ul { list-style: none; margin: 10px 0; padding: 0; }
         <button id="save-choose" type="button">Choose files</button>
         <input id="save-input" type="file" accept=".d2s,.key,.map,.ma0,.ma1,.ma2,.ma3,.zip" multiple hidden>
     </div>
-    <div id="questions"></div>
+)PAGE"
+#if D2_WIFI_PLAY
+    R"PAGE(    <div id="kept" hidden>
+        <h3 id="kept-title">Saves from Wi-Fi games</h3>
+        <p id="kept-problem" class="warn"></p>
+        <p id="kept-about" class="dim">Your phone keeps these for players who haven’t got them yet. They get them when they join
+            the next Wi-Fi game that you host with the same game or mod.</p>
+        <ul id="kept-list" aria-labelledby="kept-title"></ul>
+        <ul id="aside-list" aria-labelledby="kept-title"></ul>
+    </div>
+)PAGE"
+#endif
+    R"PAGE(    <div id="questions"></div>
     <ul id="results" role="status"></ul>
 </section>
 
@@ -1100,13 +1120,78 @@ async function loadCharacters(each = false) {
         $("backup").hidden = Boolean(answer.problem) || !(list.length + others || answer.stash);
         listed = view !== "pin";
         showCharacters();
-    } catch (error) {
+)PAGE"
+#if D2_WIFI_PLAY
+    R"PAGE(        await loadKept();
+)PAGE"
+#endif
+    R"PAGE(    } catch (error) {
         // Without a list the part stays as it is; the game files matter more.
         if (error.kind === "token") fail(error);
     }
 }
 
-$("backup").onclick = () => download($("backup"));
+)PAGE"
+#if D2_WIFI_PLAY
+    R"PAGE(async function loadKept() {
+    const kAside = "/api/aside/delete";
+    const { status, answer } = await request("GET", "/api/kept");
+    if (status !== 200) return;
+    const row = (text, ...actions) => {
+        const li = document.createElement("li");
+        const words = document.createElement("span");
+        words.textContent = text;
+        li.append(words, ...actions.map(([title, go]) => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.textContent = title;
+            button.setAttribute("aria-label", title + ": " + text);
+            button.onclick = async () => {
+                button.disabled = true;
+                try {
+                    await go();
+                } catch (error) {
+                    fail(error);
+                }
+                button.disabled = false;
+            };
+            return button;
+        }));
+        return li;
+    };
+    const askDelete = (path, id, text, ask) => question(text, ask, "Delete", "Keep it", async () => {
+        const done = await request("POST", path + "?k=" + id);
+        result(done.status === 200 ? "The save was deleted." : done.answer.text || kKeptNotTaken);
+        await loadCharacters();
+    }, () => {});
+    const remove = (path, { id, text, ask }) => ["Delete", () => askDelete(path, id, text, ask)];
+    const bringBack = ({ id, text, restore }) => ["Bring back", async () => {
+        const path = "/api/aside?k=" + id + "&r=";
+        const asked = await request("POST", path + 0);
+        if (asked.status !== 200) {
+            result(asked.answer.text || kKeptNotTaken);
+            return await loadCharacters();
+        }
+        question(text, [restore, ...asked.answer.notes], "Bring back", "Leave as is", async () => {
+            const done = await request("POST", path + 1, undefined, "json", kRestoreMs);
+            result(done.answer.text || kKeptNotTaken);
+            await loadCharacters();
+            if (done.answer.delete) askDelete(kAside, id, text, done.answer.delete);
+        }, () => {});
+    }];
+    $("kept-list").replaceChildren(...answer.kept.map((one) => row(one.text, remove("/api/kept/delete", one))));
+    $("aside-list").replaceChildren(...answer.aside.map((one) => row(one.text,
+        ...(one.restore ? [bringBack(one)] : []), remove(kAside, one))));
+    put("kept-problem", answer.problem || "");
+    $("kept-about").hidden = $("kept-list").hidden = !answer.kept.length;
+    $("aside-list").hidden = !answer.aside.length;
+    $("kept").hidden = !(answer.problem || answer.kept.length || answer.aside.length);
+}
+const kKeptNotTaken = "Your phone did not do it. Load the page again.";
+
+)PAGE"
+#endif
+    R"PAGE($("backup").onclick = () => download($("backup"));
 
 // One character, or all with the shared stash.
 async function download(button, character = "") {
@@ -1348,7 +1433,7 @@ async function sendCharacter(name, body, game, replace) {
         result(name + (answer.kept ? " was replaced. The old one is kept on the phone." : " was added."));
         return "taken";
     } else if (status === 409 && answer.error === "exists" && !replace) {
-        ask(name, body, game);
+        ask(name, body, game, answer.text);
         return "taken";
     } else if (status === 409 && (answer.error === "playfirst" || answer.error === "unfinished")) {
         result(answer.text);
@@ -1367,17 +1452,18 @@ async function sendCharacter(name, body, game, replace) {
     }
 }
 
-function ask(name, body, game) {
+// newer: what the phone knows of a newer one elsewhere, if anything.
+function ask(name, body, game, newer) {
     const where = games.length > 1 ? " in " + game.name : "";
-    question(name, name + " is already on your phone" + where +
-        ". Replace it? The old one is kept as a backup on the phone.", "Replace", "Keep the phone’s", async () => {
+    question(name, [name + " is already on your phone" + where +
+        ". Replace it? The old one is kept as a backup on the phone.", ...(newer ? [newer] : [])], "Replace", "Keep the phone’s", async () => {
         await sendCharacter(name, body, game, true);
         await loadCharacters();
     }, () => result(name + " was skipped. The one on your phone stays."));
 }
 
 const question = (about, words, yesText, noText, onYes, onNo) =>
-    choices(about, [words], [{ title: yesText, go: onYes }, { title: noText, go: onNo }]);
+    choices(about, [words].flat(), [{ title: yesText, go: onYes }, { title: noText, go: onNo }]);
 
 // Equal buttons, each with what it does under it when that has to be said. None is the default.
 function choices(about, words, list) {

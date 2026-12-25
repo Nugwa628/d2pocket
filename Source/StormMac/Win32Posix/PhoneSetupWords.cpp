@@ -302,10 +302,20 @@ std::string UnfinishedText(const OpenSaves& tSaves) {
     if (tSaves.IsTooNew()) {
         return "Please update D2Pocket. The last save was made with a newer version. Nothing is lost.";
     }
-    switch (tSaves.Error()) {
+    return UnfinishedText(tSaves.Error());
+}
+
+std::string UnfinishedText(int nError) {
+    switch (nError) {
         case ENOSPC:
         case EDQUOT: return "There is not enough free space to finish the last save. Free some space and try again. Nothing is lost.";
+#if D2_WIFI_PLAY
+        case EWOULDBLOCK:
+            return "The game is still open. Characters and the shared stash can’t be changed until you close it, also while you play over "
+                   "Wi-Fi or while “Join again” is open.";
+#else
         case EWOULDBLOCK: return "The game is still running. Close it and try again.";
+#endif
         case ENOTSUP: return "Please update D2Pocket. A backup was being restored with a newer version. Nothing is lost.";
     }
     return "The last save could not be finished, because this phone could not write or read its files. Restart the phone and try "
@@ -435,6 +445,77 @@ std::string LossText(int nCharacters, const StashCount& tStash) {
     }
     return s;
 }
+
+#if D2_WIFI_PLAY
+// ---- saves of Wi-Fi games ----
+
+static std::string AgeText(int64_t nSince, int64_t nNow) {
+    const int64_t nHours = std::max<int64_t>(nNow - nSince, 0) / 3600, nDays = nHours / 24;
+    if (nHours == 0) {
+        return "Less than an hour old";
+    }
+    const int64_t n = nDays ? nDays : nHours;
+    return Number(n) + (nDays ? " day" : " hour") + (n == 1 ? "" : "s") + " old";
+}
+
+std::string KeptText(const std::string& sName, const std::string& sHost, const std::string& sGame, int64_t nSince, int64_t nNow) {
+    return sName + ", for " + sHost + "’s guest in " + sGame + ". " + AgeText(nSince, nNow) + ".";
+}
+
+std::string AskDeleteKept(const std::string& sName, const std::string& sHost) {
+    return "Delete the save of " + sName + "? It belongs to the player who was " + sHost + "’s guest, and may not have reached their phone yet. "
+           "Without it that player keeps their older " + sName + " and loses what " + sName + " won since then. Items that were traded in that "
+           "time may then exist twice or be gone. This can’t be undone.";
+}
+
+std::string KeptUnknownText(int nError) {
+    return nError == EWOULDBLOCK ? "Your phone may also keep saves from Wi-Fi games. Close the game to see them here."
+                                 : "Your phone may also keep saves from Wi-Fi games, but can’t read them now. Restart the phone and try again. If that "
+                                   "doesn’t help, update D2Pocket.";
+}
+
+const char* const kKeptDamaged =
+    "A file with saves from Wi-Fi games is damaged. Players who were your guests may not get their newest save from it.";
+const char* const kKeptGone = "This save is not on your phone any more.";
+const char* const kKeptStays = "Your phone could not delete this save. It may have no free space left. Free some space or restart the phone, then try again.";
+
+std::string NoteText(const std::string& sHost, const std::string& sName, bool bStash) {
+    return sHost + "’s phone may still keep a newer " + sName + (bStash ? " and a newer shared stash" : "") + ". Join " + sHost +
+           "’s game again first to get " + (bStash ? "them" : "it") + ". Otherwise items may exist twice or be missing.";
+}
+
+const char* const kNotesUnread =
+    "Your phone can’t read all of its notes about Wi-Fi games. Another phone may still keep a newer save of your characters.";
+
+AsideWords SayAside(const std::string& sName, const std::string& sGame, bool bStash, int64_t nSince, int64_t nNow) {
+    const std::string sWhat = sName + (bStash ? " and the shared stash" : "");
+    AsideWords t;
+    t.sText = sWhat + (sGame.empty() ? "" : " of " + sGame) + ", from a Wi-Fi game you hosted. " + AgeText(nSince, nNow) +
+              ". Put aside, because the files on your phone had changed.";
+    t.sRestore = "Bring back " + sWhat + " from this save? " + (bStash ? "They replace the ones" : "It replaces the one") +
+                 " on your phone, and a copy of what is there now is kept on the phone. " +
+                 (bStash ? "Items that other characters moved to or from the shared stash since then may exist twice or be missing."
+                         : "The shared stash stays as it is now, so items that " + sName + " moved to or from it since then may exist twice or be missing.") +
+                 " If you brought it back before, items that you moved or traded since then may exist twice.";
+    t.sDelete = "Delete this save of " + sWhat + "? You lose what is only in this save. The files you play with stay as they are. This can’t be undone.";
+    return t;
+}
+
+AsideWords SayDamagedAside(const std::string& sGame, int64_t nSince, int64_t nNow) {
+    AsideWords t;
+    t.sText = "A damaged file with saves from Wi-Fi games in " + sGame + ". " + AgeText(nSince, nNow) +
+              ". Your phone can’t read it. Your newest save from that game, or a guest’s, may be missing.";
+    t.sDelete = "Delete this damaged file? Then nobody can try to repair it any more. The files you play with stay as they are. This can’t be undone.";
+    return t;
+}
+
+const char* const kAskDeleteUsed =
+    "Delete the save that was put aside? You have brought it back, so you don’t need it any more. If you keep it and bring it back again later, "
+    "items may exist twice. Deleting can’t be undone.";
+const char* const kAsideNoGame = "The mod of this save is not on your phone any more. Add the mod again first.";
+const char* const kAsideUnread = "This D2Pocket can’t use this save, so nothing was changed.";
+const char* const kAsideNotNow = "Your phone can’t read this save now. Nothing was changed. Restart the phone and try again.";
+#endif
 
 }  // namespace PhoneSetup
 

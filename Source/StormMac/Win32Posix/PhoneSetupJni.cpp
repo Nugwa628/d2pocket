@@ -523,6 +523,16 @@ JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_savesProblemBytes(
     return ToBytes(pEnv, UnfinishedText(OpenSaves(ToString(pEnv, sSaveDir), ToString(pEnv, sId))));
 }
 
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_newerElsewhereBytes(JNIEnv* pEnv, jclass, jstring sDataDir,
+                                                                                  jstring sSharedDir, jstring sId, jstring sName) {
+#if D2_WIFI_PLAY
+    return ToBytes(pEnv, NewerElsewhereText(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId), ToString(pEnv, sName)));
+#else
+    (void)sDataDir, (void)sSharedDir, (void)sId, (void)sName;
+    return ToBytes(pEnv, "");
+#endif
+}
+
 JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_gameSaveDir(JNIEnv* pEnv, jclass, jstring sDataDir, jstring sSharedDir,
                                                                        jstring sId) {
     return pEnv->NewStringUTF(GameSaveDir(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId)).c_str());

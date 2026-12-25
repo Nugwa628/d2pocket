@@ -95,6 +95,7 @@ final class FolderJob {
     private int[] mFiles;
     private List<PhoneSetup.FolderSave> mSaves = new ArrayList<>();
     private int mNextSave;
+    private String mNewer = "";       // what is known of a newer one of that name on another phone
     private final List<String> mNames = new ArrayList<>();
     private final List<Outcome> mOutcomes = new ArrayList<>();
 
@@ -237,6 +238,10 @@ final class FolderJob {
     /** The one the phone has too. */
     String asked() {
         return mSaves.get(mNextSave).name;
+    }
+
+    String newerElsewhere() {
+        return mNewer;
     }
 
     List<String> doneNames() {
@@ -597,8 +602,11 @@ final class FolderJob {
             Outcome outcome = bringOne(mSaves.get(i), replaceFirst && i == first);
             int save = i;
             if (outcome == null) {
+                String newer = PhoneSetup.newerElsewhere(AppSupport.dataDir(mContext), AppSupport.sharedDir(mContext), "",
+                        mSaves.get(i).name);
                 tell(() -> {
                     mBusy = false;
+                    mNewer = newer;
                     mNextSave = save;
                     mStep = Step.REPLACE;
                 });

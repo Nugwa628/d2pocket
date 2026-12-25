@@ -317,10 +317,13 @@ final class FolderPages {
 
     private void showReplace(FolderJob job) {
         String title = mScreen.getString(R.string.folder_replace_title, job.asked());
-        if (!mScreen.begin(title)) {
+        if (!mScreen.begin(title, job.newerElsewhere())) {
             return;
         }
         mScreen.addText(mScreen.getString(R.string.folder_replace_text));
+        if (!job.newerElsewhere().isEmpty()) {
+            mScreen.addText(job.newerElsewhere());
+        }
         mScreen.addButton(R.string.folder_replace, false, () -> answer(job, true));
         mScreen.addButton(R.string.folder_keep, true, () -> answer(job, false));
         mScreen.end();

@@ -49,6 +49,8 @@ extern const char* const kNameOnPhone;         // the page, at ModFound
 std::string SaveKeptText(const std::string& sName);
 // Why a Save folder is not whole (OpenSaves). "" for one that is.
 std::string UnfinishedText(const OpenSaves& tSaves);
+// The same for a lock that nobody gave (StashFile::Lock::Error).
+std::string UnfinishedText(int nError);
 // "" up to the 8,192 bytes that the original opens on a PC.
 std::string PcSizeText(int64_t nBytes);
 // Why a backup is not restored as a whole. "" for None and NoStash, which have nothing to say.
@@ -65,5 +67,32 @@ std::string RestoreResultText(RestoreResult eResult, const Backup& tBackup, cons
 std::string TwiceText(const std::vector<std::string>& asTwice);
 // What goes with a mod: "3 characters and a shared stash with 212 items". "" for nothing.
 std::string LossText(int nCharacters, const StashCount& tStash);
+
+#if D2_WIFI_PLAY
+// ---- saves of Wi-Fi games ---- the days are counted up to nNow
+
+// A save that this phone keeps for a guest: their character sName, from a game that sHost hosted here.
+std::string KeptText(const std::string& sName, const std::string& sHost, const std::string& sGame, int64_t nSince, int64_t nNow);
+std::string AskDeleteKept(const std::string& sName, const std::string& sHost);
+// There may be some, and nError keeps them from being looked at.
+std::string KeptUnknownText(int nError);
+extern const char* const kKeptDamaged;  // the file that has them, before it is put aside
+extern const char* const kKeptGone;
+extern const char* const kKeptStays;  // it could not be deleted
+// A newer sName may lie on another phone.
+std::string NoteText(const std::string& sHost, const std::string& sName, bool bStash);
+extern const char* const kNotesUnread;
+// The host's own save that was put aside. sGame: the mod's name, "" for Diablo II.
+struct AsideWords {
+    std::string sText, sRestore, sDelete;
+};
+AsideWords SayAside(const std::string& sName, const std::string& sGame, bool bStash, int64_t nSince, int64_t nNow);
+// A damaged file that was put aside; there is nothing to bring back.
+AsideWords SayDamagedAside(const std::string& sGame, int64_t nSince, int64_t nNow);
+extern const char* const kAskDeleteUsed;  // after it was brought back
+extern const char* const kAsideNoGame;
+extern const char* const kAsideNotNow;
+extern const char* const kAsideUnread;
+#endif
 
 }  // namespace PhoneSetup

@@ -80,8 +80,13 @@ final class CharacterMove {
     final boolean mayGo;
     final List<Done> done = new ArrayList<>();
     private final List<PhoneSetup.MoveCharacter> mLeft = new ArrayList<>();
+    private final String mDataDir;
+    private final String mSharedDir;
+    private String mNewer = "";
 
-    private CharacterMove(String game, PhoneSetup.MoveLook look) {
+    private CharacterMove(String dataDir, String sharedDir, String game, PhoneSetup.MoveLook look) {
+        mDataDir = dataDir;
+        mSharedDir = sharedDir;
         this.game = game;
         characters = look.characters;
         mayGo = look.mayGo;
@@ -201,7 +206,7 @@ final class CharacterMove {
             return PhoneSetup.MOVE_BROKEN;
         }
         if (result.equals(PhoneSetup.MOVE_OK)) {
-            sCurrent = new CharacterMove(game, PhoneSetup.moveLook());
+            sCurrent = new CharacterMove(dataDir, sharedDir, game, PhoneSetup.moveLook());
         }
         return result;
     }
@@ -230,6 +235,7 @@ final class CharacterMove {
             String name = mLeft.get(0).name;
             String how = PhoneSetup.moveBring(name, false);
             if (how.equals(PhoneSetup.MOVE_EXISTS)) {
+                mNewer = PhoneSetup.newerElsewhere(mDataDir, mSharedDir, game, name);
                 return;
             }
             settle(new Done(name, false, how));
@@ -257,6 +263,11 @@ final class CharacterMove {
     /** The one to ask about, or null when all are done. */
     PhoneSetup.MoveCharacter asked() {
         return mLeft.isEmpty() ? null : mLeft.get(0);
+    }
+
+    /** What is known of a newer one of that name on another phone; empty for nothing. */
+    String newerElsewhere() {
+        return mNewer;
     }
 
     boolean hasOffered() {

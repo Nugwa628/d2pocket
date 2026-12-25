@@ -100,6 +100,19 @@
 //                   the texts for the question, or {"nothing":true} when only its characters matter. r=1 restores all of
 //                   it: 200 {"text":""}. 422 {"error":"backup","text":"","characters":true}: not as a whole; characters: its
 //                   characters can still go in one by one. 409 "unfinished" and "playfirst", 507 "space", 500 "write" or "read", with a "text": nothing was changed.
+//
+// ---- The protocol for saves of Wi-Fi games ---- (only with D2_WIFI_PLAY; for all games at once)
+// While a game runs, its characters can't be changed, and nothing of any game be restored or deleted: 409 "unfinished" with
+// its "text". Lists and single downloads work. A folder of another game that can't be opened keeps away only what
+// belongs to that game.
+// GET  /api/kept    200 {"kept":[{"id":n,"text":"","ask":""}],"aside":[{"id":n,"text":"","restore":"","ask":""}],"problem":""}.
+//                   kept: saves for guests; aside: the host's own that were not used, and damaged files, which have no "restore".
+//                   problem: only if something can't be read; the lists have the rest. ask: the question before deleting.
+//                   An id is good until the server ends.
+// POST /api/kept/delete?k=<id>, POST /api/aside/delete?k=<id>  200 {}. 404 {"error":"gone","text":""}. 500 "write".
+// POST /api/aside?k=<id>&r=<0|1>  As /api/restore: r=0 changes nothing, 200 {"notes":[""]}; r=1 restores, 200 {"text":"",
+//                   "delete":""}: delete, if any, is the question whether the pair is to go now.
+// POST /api/character  409 {"error":"exists","text":""}: text, if any, says that another phone may keep a newer one.
 // Every string from the disk goes out as JSON, and no path from a request is ever used on the phone.
 #pragma once
 

@@ -394,6 +394,13 @@ final class PhoneSetup {
 
     private static native byte[] savesProblemBytes(String saveDir, String id);
 
+    /** A worker, before a character is replaced: that another phone may keep a newer one, or that nobody can tell. Empty for nothing. */
+    static String newerElsewhere(String dataDir, String sharedDir, String id, String name) {
+        return text(newerElsewhereBytes(dataDir, sharedDir, id, name));
+    }
+
+    private static native byte[] newerElsewhereBytes(String dataDir, String sharedDir, String id, String name);
+
     static native String gameSaveDir(String dataDir, String sharedDir, String id);
 
     /** Diablo II first, then the mods by name. Opens every archive: when a page opens, not at each drawing. */
