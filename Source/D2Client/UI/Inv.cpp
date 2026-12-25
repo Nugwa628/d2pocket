@@ -9582,6 +9582,7 @@ BOOL PadLiftItem(D2UnitStrc* pItem) {
 }
 
 void PadDropItem(D2UnitStrc* pItem) {
+    Input::NoteDropped(pItem);
     GAME::Msg::D2GSSendInt(0x17, UnitGetId(pItem));
 }
 #endif

@@ -18,6 +18,7 @@
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
 using namespace Win32Posix::Pad;
+namespace Loot = ::D2Client::Input;
 
 namespace {
 
@@ -393,6 +394,202 @@ void TestUpgrade() {
     PAD_CHECK(!UpgradeSettingsFile(tIni.szPath));
     PAD_CHECK(ReadAll(sPath) == "[Pad]\r\nAutoGold=0\r\n");
     rmdir(sBlock.c_str());
+}
+
+// A whole file as 0.2.1 leaves it, with a section and a key it does not know.
+constexpr char kIni021[] =
+    "[Pad]\r\n"
+    "ShowControls=0\r\n"
+    "LabelToggle=0\r\n"
+    "AutoGold=0\r\n"
+    "Version=1\r\n"
+    "LeftDeadZone=0.31\r\n"
+    "RightDeadZone=0.2\r\n"
+    "TriggerPoint=0.5\r\n"
+    "StickPress=0.5\r\n"
+    "RepeatDelayMs=400\r\n"
+    "RepeatIntervalMs=120\r\n"
+    "PointerSpeed=1\r\n"
+    "SwapSticks=0\r\n"
+    "LabelsShown=0\r\n"
+    "Hints=1\r\n"
+    "ControlsSeenPad=1\r\n"
+    "ControlsSeenTouch=1\r\n"
+    "Mine=7\r\n"
+    "[Mac]\r\n"
+    "CmdAsCtrl=1\r\n"
+    "[Touch]\r\n"
+    "Controls=1\r\n"
+    "Scale=1\r\n"
+    "Opacity=0.6\r\n"
+    "[PadGame]\r\n"
+    "Interact=A\r\n"
+    "Skill1=None\r\n"
+    "Skill2=X\r\n"
+    "Skill3=B\r\n"
+    "Skill4=Y\r\n"
+    "Skill5=RB\r\n"
+    "Skill6=RT\r\n"
+    "Skill7=Second+A\r\n"
+    "Skill8=Second+X\r\n"
+    "Skill9=Second+B\r\n"
+    "Skill10=Second+Y\r\n"
+    "Skill11=Second+RB\r\n"
+    "Skill12=Second+RT\r\n"
+    "Skill13=None\r\n"
+    "Skill14=None\r\n"
+    "Skill15=None\r\n"
+    "Skill16=None\r\n"
+    "SecondBar=LT\r\n"
+    "ItemLabels=LB\r\n"
+    "ToggleRun=L3\r\n"
+    "Belt1=Left\r\n"
+    "Belt2=Up\r\n"
+    "Belt3=Right\r\n"
+    "Belt4=Down\r\n"
+    "MercBelt1=Labels+Left\r\n"
+    "MercBelt2=Labels+Up\r\n"
+    "MercBelt3=Labels+Right\r\n"
+    "MercBelt4=Labels+Down\r\n"
+    "SwapWeapons=R3\r\n"
+    "Map=View\r\n"
+    "Escape=Menu\r\n"
+    "Inventory=Second+Up\r\n"
+    "Character=Second+Left\r\n"
+    "SkillTree=Second+Right\r\n"
+    "Quests=Second+Down\r\n"
+    "SkillList=Second+View\r\n"
+    "[PadMenu]\r\n"
+    "MenuSelect=A\r\n"
+    "MenuUse=X\r\n"
+    "MenuBack=B\r\n"
+    "MenuClose=Menu\r\n"
+    "MenuPrevTab=LB\r\n"
+    "MenuNextTab=RB\r\n"
+    "MenuShift=Y\r\n"
+    "MenuUp=Up\r\n"
+    "MenuDown=Down\r\n"
+    "MenuLeft=Left\r\n"
+    "MenuRight=Right\r\n"
+    "MenuRemap=View\r\n"
+    "MenuSellDrop=RT\r\n";
+
+void WriteAll(const std::string& sPath, const std::string& sText) {
+    if (FILE* pFile = fopen(sPath.c_str(), "wb")) {
+        fwrite(sText.data(), 1, sText.size(), pFile);
+        fclose(pFile);
+    }
+}
+
+bool SameLoot(const Loot::LootList& tA, const Loot::LootList& tB) {
+    return memcmp(tA.anLeast, tB.anLeast, sizeof(tA.anLeast)) == 0;
+}
+
+void TestIniOf021() {
+    TempIni tIni;
+    const std::string sPath = Win32Posix::Path_ToPosix(tIni.szPath);
+    WriteAll(sPath, kIni021);
+    PAD_CHECK(UpgradeSettingsFile(tIni.szPath));
+    PAD_CHECK(ReadAll(sPath) == kIni021);
+    Settings tIn;
+    PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn, "") == 0);
+    PAD_CHECK(tIn.eLootFilter == Loot::kFilterOff && !tIn.bRefillScrolls && !tIn.bRefillAmmo && !tIn.bRefillPotions && tIn.nPlayers == 1);
+    PAD_CHECK(SameLoot(tIn.tOwnLoot, Loot::kHideJunkList));
+    PAD_CHECK(!tIn.bAutoGold && !tIn.bLabelToggle && !tIn.bLabelsShown && NearFloat(tIn.fLeftDeadZone, 0.31f));
+    // Saved again: the old text to the byte, then the new sections.
+    PAD_CHECK(WriteSettingsFile(tIni.szPath, tIn, ""));
+    const std::string sText = ReadAll(sPath);
+    PAD_CHECK(sText.compare(0, strlen(kIni021), kIni021) == 0);
+    PAD_CHECK(sText.substr(strlen(kIni021)) ==
+              "[Items]\r\nFilter=Off\r\nRefillScrolls=0\r\nRefillAmmo=0\r\nRefillPotions=0\r\n"
+              "[LootFilter]\r\nLowQuality=Hide\r\nNormal=Hide\r\nSuperior=Show\r\nSockets=Show\r\nMagic=Show\r\nRare=Show\r\n"
+              "MagicJewelry=Show\r\nHealingPotions=All\r\nManaPotions=All\r\nThrowingPotions=Hide\r\nOtherPotions=Hide\r\nScrolls=Show\r\n"
+              "Keys=Show\r\nAmmo=Hide\r\nGems=Normal\r\nGold=100\r\n"
+              "[Players]\r\nDiabloII=1\r\n");
+}
+
+void TestItemSettings() {
+    TempIni tIni;
+    Settings tOut, tIn;
+    DefaultSettings(&tOut);
+    tOut.bRefillScrolls = tOut.bRefillAmmo = tOut.bRefillPotions = true;
+    // Every value of every row comes back, whatever the filter: a preset leaves the player's own list alone.
+    for (int nValue = 0; nValue < Loot::kMaxLootValues; ++nValue) {
+        for (int i = 0; i < Loot::kLootKindCount; ++i) {
+            tOut.tOwnLoot.anLeast[i] = static_cast<uint8_t>((nValue + i) % Loot::kLootKinds[i].nValues);
+        }
+        for (int nFilter = 0; nFilter < Loot::kLootFilterCount; ++nFilter) {
+            tOut.eLootFilter = static_cast<Loot::LootFilter>(nFilter);
+            PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut));
+            PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+            PAD_CHECK(tIn.eLootFilter == tOut.eLootFilter && SameLoot(tIn.tOwnLoot, tOut.tOwnLoot));
+        }
+    }
+    PAD_CHECK(tIn.bRefillScrolls && tIn.bRefillAmmo && tIn.bRefillPotions);
+
+    WritePrivateProfileStringA("Items", "Filter", "Everything", tIni.szPath);
+    WritePrivateProfileStringA("Items", "RefillScrolls", "2", tIni.szPath);
+    WritePrivateProfileStringA("Items", "RefillAmmo", nullptr, tIni.szPath);
+    WritePrivateProfileStringA("LootFilter", "LowQuality", "Super", tIni.szPath);  // another row's word
+    WritePrivateProfileStringA("LootFilter", "Gems", "", tIni.szPath);
+    WritePrivateProfileStringA("LootFilter", "Gold", "250", tIni.szPath);
+    WritePrivateProfileStringA("LootFilter", "Keys", nullptr, tIni.szPath);
+    WritePrivateProfileStringA("LootFilter", "HealingPotions", "super", tIni.szPath);
+    PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 5);
+    PAD_CHECK(tIn.eLootFilter == Loot::kFilterOff && !tIn.bRefillScrolls && !tIn.bRefillAmmo && tIn.bRefillPotions);
+    for (const Loot::LootKind eKind : {Loot::kLootLowQuality, Loot::kLootGems, Loot::kLootGold, Loot::kLootKeys}) {
+        PAD_CHECK(tIn.tOwnLoot.anLeast[eKind] == Loot::kHideJunkList.anLeast[eKind]);
+    }
+    PAD_CHECK(tIn.tOwnLoot.anLeast[Loot::kLootHealing] == 4);
+}
+
+void TestPlayers() {
+    TempIni tIni;
+    const std::string sPath = Win32Posix::Path_ToPosix(tIni.szPath);
+    const auto Players = [&](const char* szModId, int nErrors = 0) {
+        Settings tIn;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn, szModId) == nErrors);
+        return tIn.nPlayers;
+    };
+    const auto Save = [&](const char* szModId, uint32_t nPlayers) {
+        Settings tOut;
+        ReadSettingsFile(tIni.szPath, &tOut, szModId);
+        tOut.nPlayers = nPlayers;
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tOut, szModId));
+    };
+    // Each game its own; a mod may even be called as Diablo II's key is.
+    Save("", 3);
+    Save("median-xl", 8);
+    Save("diabloii", 5);
+    PAD_CHECK(Players("") == 3 && Players("median-xl") == 8 && Players("diabloii") == 5 && Players("other") == 1);
+    PAD_CHECK(Players(nullptr) == 3);  // the tests run no mod
+    Save("median-xl", 2);
+    PAD_CHECK(Players("") == 3 && Players("median-xl") == 2 && Players("diabloii") == 5);
+
+    // What is no id never becomes a key.
+    for (const char* szBad : {"Median", "a=b", "x]\r\n[Pad", "../up", "-a", " ", "a23456789012345678901234567890123"}) {
+        const std::string sBefore = ReadAll(sPath);
+        Save(szBad, 7);
+        PAD_CHECK(ReadAll(sPath) == sBefore);
+        PAD_CHECK(Players(szBad) == 1);
+    }
+    for (const char* szValue : {"0", "9", "-1", "two", "", "3.5"}) {
+        WritePrivateProfileStringA("Players", "DiabloII", szValue, tIni.szPath);
+        PAD_CHECK(Players("", 1) == 1);
+    }
+    WritePrivateProfileStringA("Players", "DiabloII", "8", tIni.szPath);
+    PAD_CHECK(Players("") == 8);
+}
+
+void TestScreenState() {
+    PAD_CHECK(GetLabelsState() == kLabelsFiltered && !AreAllLabelsShown() && !ArePlayersFixed());
+    SetLabelsState(kLabelsAll);
+    SetPlayersFixed(true);
+    PAD_CHECK(GetLabelsState() == kLabelsAll && AreAllLabelsShown() && ArePlayersFixed());
+    SetLabelsState(kLabelsOff);
+    PAD_CHECK(!AreAllLabelsShown());
+    SetLabelsState(kLabelsFiltered);
+    SetPlayersFixed(false);
 }
 
 void TestBadValuesAndDuplicates() {
@@ -818,6 +1015,10 @@ void TestPadSettings() {
     TestOpacityMinimum();
     TestOneWrite();
     TestUpgrade();
+    TestIniOf021();
+    TestItemSettings();
+    TestPlayers();
+    TestScreenState();
     TestBadValuesAndDuplicates();
     TestMissingFileAndPartialIni();
     TestSellDropFromOldIni();

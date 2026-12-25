@@ -1223,8 +1223,9 @@ void Control(const Pad::TouchControl& tControl, int nOutputHeight, float fOpacit
                 Fade(tLook.bPressed ? kBright : kGold, tLook.fRimAlpha));
         if (!DrawCommandIcon(tControl, SDL_min(tControl.fHalfWidth, tControl.fHalfHeight), tLook)) {
             // A square bar's words are as large as a circle's of its size.
+            const bool bAll = tControl.eCommand == Pad::kCmdItemLabels && Pad::AreAllLabelsShown();
             CentredText(tControl.szLabel, fX, fY, SDL_min(tControl.fHalfHeight * 0.72f, tControl.fHalfWidth * 0.5f),
-                        fWidth * 0.82f, Fade(kBone, tLook.fText));
+                        fWidth * 0.82f, Fade(bAll ? kBright : kBone, tLook.fText));
         }
         break;
     }

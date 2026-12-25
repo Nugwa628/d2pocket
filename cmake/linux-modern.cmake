@@ -314,6 +314,8 @@ add_executable(d2_pad_test EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTestMain.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadLogicTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadSettingsTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/LootRulesTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/RefillRulesTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadSnapTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTouchTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/PadTargetTest.cpp"

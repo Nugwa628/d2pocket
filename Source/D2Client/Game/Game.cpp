@@ -2936,6 +2936,9 @@ static uint32_t gdwHostGameThreadId; D2_STATIC_GUARD_BSS(gdwHostGameThreadId, "D
     _Message::RegisterEventHandlerBatch(D2gfx::D2GFX::GetHwnd(), &g_UIFlagInitGameDataPanel1, 1);
     _Message::RegisterEventHandlerBatch(D2gfx::D2GFX::GetHwnd(), g_UIFlagInitGameDataPanel2, 2);
     _Message::RegisterEventHandlerBatch(D2gfx::D2GFX::GetHwnd(), g_UIFlagInitGameDataPanel3, 2);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Input::StartGame();
+#endif
     if (geGameType == GAMETYPE_BNET || geGameType == GAMETYPE_OBNET_JOIN || geGameType == GAMETYPE_LAN_JOIN) {
       Msg::SendGameLogon((int16_t)gnTcpIpJoinId, gnTcpIpComInt);
       if (geGameType == GAMETYPE_BNET_BETA || geGameType == GAMETYPE_BNET) {

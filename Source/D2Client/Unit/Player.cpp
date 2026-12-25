@@ -1666,6 +1666,9 @@ static BOOL sInputHandleLeftClickRepeat(D2UnderMouseStrc * pUnderMouse) {
 
       pCursorItem_lcl = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pUnderMouse->pPlayer->pInventory);
       /* Drop item */ if (pCursorItem_lcl) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        Input::NoteDropped(pCursorItem_lcl);
+#endif
         GAME::Msg::D2GSSendInt(0x17, UnitGetId(pCursorItem_lcl));
         return 0;
       }

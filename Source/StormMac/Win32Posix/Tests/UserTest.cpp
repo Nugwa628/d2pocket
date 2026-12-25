@@ -727,7 +727,7 @@ static void CheckRemapRules() {
 
     Begin("remap: the touch controls cannot be made invisible");
     OpenAt(tDefault, Pad::kCmdInteract);
-    TapPad(tPad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 2);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, 3);
     TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_UP, 3);  // round the end, over the tabs: opacity is the last but one
     const float fBefore = Pad::GetSettings().fTouchOpacity;
     TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_LEFT, 12);
@@ -2186,6 +2186,470 @@ static void CheckRemapFingers() {
     SettleFingers(kMenu);
 }
 
+// ---- the remapping screen's Items and Options tabs ----
+
+namespace Loot = D2Client::Input;
+
+constexpr int kGameTab = 0, kItemsTab = 2, kOptionsTab = 3;
+constexpr int kFirstKindRow = 6;
+
+// Where things are on the screen, in shares of the picture's height: row and page places are counted from the top of the list.
+struct ScreenPlaces {
+    float fTop;
+    float fLeft;
+    float fRight;
+    float u;
+    SDL_FPoint Tab(int i) const { return {fLeft + u * (0.25f * (float)i + 0.12f), fTop + u * 0.095f}; }
+    SDL_FPoint Title(int i) const { return {fLeft + u * 0.1f, fTop + u * (0.265f + 0.1f * (float)i)}; }
+    SDL_FPoint Minus(int i) const { return {fRight - u * 0.39f, Title(i).y}; }
+    SDL_FPoint Value(int i) const { return {fRight - u * 0.22f, Title(i).y}; }
+    SDL_FPoint Plus(int i) const { return {fRight - u * 0.05f, Title(i).y}; }
+    SDL_FPoint Page(bool bDown) const { return {fRight - u * (bDown ? 0.05f : 0.39f), fTop + u * 0.895f}; }
+};
+
+static ScreenPlaces FindPlaces(HWND hWnd) {
+    int nX = 0, nY = 0, nWidth = 0, nHeight = 0;
+    Win32Posix_GetViewport(hWnd, &nX, &nY, &nWidth, &nHeight);
+    const float u = (float)nHeight, fWidth = SDL_min((float)nWidth * 0.96f, u * 1.4f), fLeft = (float)nX + ((float)nWidth - fWidth) * 0.5f;
+    return {(float)nY, fLeft + u * 0.025f, fLeft + fWidth - u * 0.025f, u};
+}
+
+static void Tap(SDL_FPoint t) {
+    Pad::TapRemapScreen(t.x, t.y);
+}
+
+static bool SameList(const Loot::LootList& tA, const Loot::LootList& tB) {
+    return memcmp(&tA, &tB, sizeof(tA)) == 0;
+}
+
+// What the rows below change, as one text; the bindings are left out.
+static const char* ItemSettings() {
+    static char s_szText[256];
+    const Pad::Settings& t = Pad::GetSettings();
+    int n = snprintf(s_szText, sizeof(s_szText), "names %d filter %d gold %d scrolls %d ammo %d potions %d players %u own", t.bLabelToggle, t.eLootFilter,
+                     t.bAutoGold, t.bRefillScrolls, t.bRefillAmmo, t.bRefillPotions, t.nPlayers);
+    for (const uint8_t nLeast : t.tOwnLoot.anLeast) {
+        n += snprintf(s_szText + n, sizeof(s_szText) - n, " %d", nLeast);
+    }
+    return s_szText;
+}
+
+static bool IsItemSettings(const char* szWant) {
+    const bool bSame = !strcmp(ItemSettings(), szWant);
+    if (!bSame) {
+        printf("   %s\n   wanted %s\n", ItemSettings(), szWant);
+    }
+    return bSame;
+}
+
+static void OpenTab(const TestPad& tPad, const Pad::Settings& tSettings, int nTab, int nRow) {
+    Pad::CloseRemapScreen();
+    Pad::SaveSettings(tSettings);
+    Pad::OpenRemapScreen();
+    StepScreen();
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, nTab);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_DPAD_DOWN, nRow);
+}
+
+static void CheckItemsByPad(const TestPad& tPad, const Pad::Settings& tDefault) {
+    const SDL_GamepadButton kA = SDL_GAMEPAD_BUTTON_SOUTH, kLeft = SDL_GAMEPAD_BUTTON_DPAD_LEFT, kRight = SDL_GAMEPAD_BUTTON_DPAD_RIGHT;
+    const SDL_GamepadButton kDown = SDL_GAMEPAD_BUTTON_DPAD_DOWN, kUp = SDL_GAMEPAD_BUTTON_DPAD_UP;
+    const Pad::Settings& t = Pad::GetSettings();
+
+    Begin("items: the tab is the third of four");
+    OpenTab(tPad, tDefault, kItemsTab, 0);
+    TapPad(tPad, kA);
+    Check(!t.bLabelToggle, "its first row is Item names");
+    OpenTab(tPad, tDefault, kOptionsTab, 0);
+    TapPad(tPad, kRight);
+    Check(t.nPlayers == 2 && t.bLabelToggle, "Options comes after it and begins with Players");
+    OpenTab(tPad, tDefault, kGameTab, 0);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER, 2);
+    TapPad(tPad, kA);
+    Check(!t.bLabelToggle, "LB goes there from the other side");
+    OpenTab(tPad, tDefault, 4, 0);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+    Check(t.aaBindings[0][0].eButton == Pad::kPadNone, "and a fourth RB is back at Game");
+    OpenTab(tPad, tDefault, kGameTab, 0);
+    TapPad(tPad, kUp);
+    TapPad(tPad, kRight, 2);
+    TapPad(tPad, kDown);
+    TapPad(tPad, kA);
+    Check(!t.bLabelToggle, "so do left and right on the tabs");
+
+    Begin("items: the first page's rows");
+    OpenTab(tPad, tDefault, kItemsTab, 0);
+    for (int i = 0; i < kFirstKindRow; i++) {
+        TapPad(tPad, kA);
+        TapPad(tPad, kDown);
+    }
+    Check(IsItemSettings("names 0 filter 1 gold 0 scrolls 1 ammo 1 potions 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"), "each changes its own setting");
+    TapPad(tPad, kUp, 3);
+    TapPad(tPad, kLeft);
+    TapPad(tPad, kDown);
+    TapPad(tPad, kRight);
+    Check(!t.bRefillScrolls && t.bRefillAmmo, "left is off and right is on");
+    OpenTab(tPad, tDefault, kItemsTab, 1);
+    TapPad(tPad, kLeft);
+    Check(t.eLootFilter == Loot::kFilterOff, "the filter stops at Off");
+    TapPad(tPad, kRight, 5);
+    Check(t.eLootFilter == Loot::kFilterMyOwn, "and at My own");
+    TapPad(tPad, kA);
+    Check(t.eLootFilter == Loot::kFilterOff && SameList(t.tOwnLoot, Loot::kHideJunkList), "A goes round, and no step changed My own");
+
+    Begin("items: a preset's kinds are only to read, and leave My own alone");
+    Pad::Settings tMine = tDefault;
+    for (int i = 0; i < Loot::kLootKindCount; i++) {
+        tMine.tOwnLoot.anLeast[i] = (uint8_t)(Loot::kLootKinds[i].nValues - 1 - tDefault.tOwnLoot.anLeast[i]);
+    }
+    for (int nFilter = 0; nFilter < Loot::kFilterMyOwn; nFilter++) {
+        tMine.eLootFilter = (Loot::LootFilter)nFilter;
+        OpenTab(tPad, tMine, kItemsTab, kFirstKindRow);
+        for (int i = 0; i < Loot::kLootKindCount; i++) {
+            TapPad(tPad, kA);
+            TapPad(tPad, kLeft);
+            TapPad(tPad, kRight, 2);
+            TapPad(tPad, kDown);
+        }
+        Check(t.eLootFilter == nFilter && SameList(t.tOwnLoot, tMine.tOwnLoot), Loot::kLootFilters[nFilter].szTitle);
+    }
+
+    Begin("items: every kind of My own");
+    Pad::Settings tOwn = tDefault;
+    tOwn.eLootFilter = Loot::kFilterMyOwn;
+    OpenTab(tPad, tOwn, kItemsTab, kFirstKindRow);
+    Loot::LootList tWant = tDefault.tOwnLoot;
+    int nWrong = 0;
+    for (int i = 0; i < Loot::kLootKindCount; i++) {
+        const int nLast = Loot::kLootKinds[i].nValues - 1;
+        TapPad(tPad, kRight, nLast + 1);
+        tWant.anLeast[i] = (uint8_t)nLast;
+        nWrong += !SameList(t.tOwnLoot, tWant);
+        TapPad(tPad, kA);
+        tWant.anLeast[i] = 0;
+        nWrong += !SameList(t.tOwnLoot, tWant);
+        TapPad(tPad, kLeft);
+        nWrong += !SameList(t.tOwnLoot, tWant);
+        TapPad(tPad, kRight);
+        tWant.anLeast[i] = 1;
+        nWrong += !SameList(t.tOwnLoot, tWant);
+        TapPad(tPad, kDown);
+    }
+    Check(nWrong == 0, "goes to its last value, round to the first, and stops there");
+    TapPad(tPad, kDown);
+    TapPad(tPad, kA);
+    Check(!t.bLabelToggle, "after the last row come the tabs, then the first row");
+
+    Begin("options: players");
+    OpenTab(tPad, tDefault, kOptionsTab, 0);
+    TapPad(tPad, kLeft);
+    Check(t.nPlayers == 1, "not below 1");
+    TapPad(tPad, kRight, 9);
+    Check(t.nPlayers == Pad::kMaxPlayersOption, "nor above 8");
+    TapPad(tPad, kA);
+    Check(t.nPlayers == 1, "A goes round");
+    TapPad(tPad, kRight, 2);
+    Pad::SetPlayersFixed(true);
+    TapPad(tPad, kRight);
+    TapPad(tPad, kLeft, 2);
+    TapPad(tPad, kA);
+    Check(t.nPlayers == 3, "nothing changes it where it has no effect");
+    TapPad(tPad, kDown);
+    TapPad(tPad, kRight);
+    Check(t.fLeftDeadZone > tDefault.fLeftDeadZone, "but the rows below it still work");
+    Pad::SetPlayersFixed(false);
+    TapPad(tPad, kUp);
+    TapPad(tPad, kRight);
+    Check(t.nPlayers == 4, "and it does again in a single player game");
+
+    Begin("options: the twelve rows");
+    OpenTab(tPad, tDefault, kOptionsTab, 0);
+    TapPad(tPad, kUp, 2);
+    TapPad(tPad, kA);
+    TapPad(tPad, kRight);
+    Pad::Settings tChanged = tMine;
+    tChanged.eLootFilter = Loot::kFilterMyOwn;
+    tChanged.bLabelToggle = tChanged.bAutoGold = false;
+    tChanged.bRefillScrolls = tChanged.bRefillAmmo = tChanged.bRefillPotions = true;
+    tChanged.nPlayers = 5;
+    Pad::SaveSettings(tChanged);
+    TapPad(tPad, kA);
+    Check(IsItemSettings("names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"),
+          "the last one is Reset, and takes back all of it with My own");
+    OpenTab(tPad, tDefault, kOptionsTab, 0);
+    for (int i = 0; i < 11; i++) {
+        TapPad(tPad, kA);
+        TapPad(tPad, kDown);
+    }
+    Check(t.bLabelToggle && t.bAutoGold && !t.bHints && !t.bShowControls && !t.bTouchControls && t.bSwapSticks, "Item names and Pick up gold are not among them");
+}
+
+static void CheckItemsByTap(HWND hWnd, const Pad::Settings& tDefault) {
+    const Pad::Settings& t = Pad::GetSettings();
+    const ScreenPlaces p = FindPlaces(hWnd);
+    const auto Open = [&](const Pad::Settings& tSettings, int nTab, int nPages) {
+        Pad::CloseRemapScreen();
+        Pad::SaveSettings(tSettings);
+        Pad::OpenRemapScreen();
+        Tap(p.Tab(nTab));
+        for (int i = 0; i < nPages; i++) {
+            Tap(p.Page(true));
+        }
+    };
+
+    Begin("items: taps");
+    Open(tDefault, kItemsTab, 0);
+    for (int i = 0; i < kFirstKindRow; i++) {
+        Tap(p.Title(i));
+    }
+    Check(IsItemSettings("names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"), "a row's title only chooses it");
+    for (int i = 0; i < kFirstKindRow; i++) {
+        Tap(p.Value(i));
+    }
+    Tap(p.Plus(1));
+    Tap(p.Plus(1));
+    Tap(p.Minus(1));
+    Check(IsItemSettings("names 0 filter 1 gold 0 scrolls 1 ammo 1 potions 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"),
+          "its button flips a switch, minus and plus step the filter");
+    Open(tDefault, kOptionsTab, 0);
+    Tap(p.Plus(0));
+    Tap(p.Plus(0));
+    Tap(p.Minus(0));
+    Check(t.nPlayers == 2, "and the players");
+    Pad::SetPlayersFixed(true);
+    Tap(p.Plus(0));
+    Tap(p.Value(0));
+    Tap(p.Minus(0));
+    Pad::SetPlayersFixed(false);
+    Check(t.nPlayers == 2, "but not where they have no effect");
+
+    Begin("items: pages");
+    Pad::Settings tOwn = tDefault;
+    tOwn.eLootFilter = Loot::kFilterMyOwn;
+    int nWrong = 0;
+    for (int i = 0; i < Loot::kLootKindCount; i++) {
+        const bool bSwitch = Loot::kLootKinds[i].nValues == 2;
+        const int nRow = i % 6;
+        Open(tOwn, kItemsTab, 1 + i / 6);
+        Loot::LootList tWant = tOwn.tOwnLoot;
+        Tap(bSwitch ? p.Value(nRow) : p.Plus(nRow));
+        tWant.anLeast[i] = (uint8_t)(bSwitch ? 1 - tWant.anLeast[i] : tWant.anLeast[i] + 1);
+        nWrong += !SameList(t.tOwnLoot, tWant);
+        Tap(bSwitch ? p.Value(nRow) : p.Minus(nRow));
+        nWrong += !SameList(t.tOwnLoot, tOwn.tOwnLoot);
+    }
+    Check(nWrong == 0, "six kinds to a page, the last four on their own");
+    Open(tOwn, kItemsTab, 9);
+    Tap(p.Value(4));
+    Tap(p.Value(5));
+    Check(SameList(t.tOwnLoot, tOwn.tOwnLoot), "nothing is under them");
+    for (int i = 0; i < 9; i++) {
+        Tap(p.Page(false));
+    }
+    Tap(p.Value(0));
+    Check(!t.bLabelToggle, "and back to the first page");
+    nWrong = 0;
+    for (int nFilter = 0; nFilter < Loot::kFilterMyOwn; nFilter++) {
+        Pad::Settings tPreset = tOwn;
+        tPreset.eLootFilter = (Loot::LootFilter)nFilter;
+        for (int nPage = 1; nPage < 4; nPage++) {
+            Open(tPreset, kItemsTab, nPage);
+            for (int i = 0; i < 6; i++) {
+                Tap(p.Minus(i));
+                Tap(p.Value(i));
+                Tap(p.Plus(i));
+            }
+            nWrong += !SameList(t.tOwnLoot, tOwn.tOwnLoot) || t.eLootFilter != nFilter;
+        }
+    }
+    Check(nWrong == 0, "no tap changes a preset or My own under it");
+
+    Begin("items: mouse and keyboard do what they do on the other tabs");
+    Open(tDefault, kItemsTab, 0);
+    const char* szDefaults = "names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1";
+    s_nLog = 0;
+    PushButton(SDL_BUTTON_LEFT, true, p.Value(0).x, p.Value(0).y);
+    PushButton(SDL_BUTTON_LEFT, false, p.Value(0).x, p.Value(0).y);
+    PushKey(SDL_SCANCODE_RIGHT, SDLK_RIGHT, true);
+    PushKey(SDL_SCANCODE_RIGHT, SDLK_RIGHT, false);
+    Drain();
+    Check(IsItemSettings(szDefaults) && CountButtons() == 0 && !Find(0x0100), "a click and a key change nothing, and the game gets neither");
+    PushKey(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true);
+    PushKey(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, false);
+    Drain();
+    Check(!Pad::IsRemapScreenOpen(), "Esc closes it");
+}
+
+static void CheckItemsFinger(HWND hWnd) {
+    const Pad::Context kMenu = Pad::kContextMenu;
+    const Pad::Settings tSaved = Pad::GetSettings();
+    const ScreenPlaces p = FindPlaces(hWnd);
+    Pad::Settings tDefault;
+    Pad::DefaultSettings(&tDefault);
+    Pad::SaveSettings(tDefault);
+
+    Begin("items: a real finger");
+    PlayTurns(2, kMenu, 20, false);
+    s_nAheadMs += 1000;
+    FingerTap(320, 100);
+    PlayTurns(3, kMenu, 20, false);
+    Pad::OpenRemapScreen();
+    PlayTurns(2, kMenu, 21, false);
+    const SDL_FPoint aTaps[] = {p.Tab(kItemsTab), p.Plus(1), p.Plus(1), p.Plus(1), p.Page(true), p.Value(2)};
+    int nButtons = 0;
+    for (const SDL_FPoint& tTap : aTaps) {
+        s_nAheadMs += 1000;
+        FingerTap(tTap.x, tTap.y);
+        nButtons += PlayTurns(3, kMenu, 21, false);
+    }
+    const Pad::Settings& t = Pad::GetSettings();
+    Check(t.eLootFilter == Loot::kFilterMyOwn && t.tOwnLoot.anLeast[Loot::kLootSuperior] == 1, "goes to the tab, the filter and a kind");
+    Check(nButtons == 0, "and the game gets none of it");
+    Pad::CloseRemapScreen();
+    Pad::SaveSettings(tSaved);
+    PlayTurns(2, kMenu, 20, false);
+    s_nAheadMs += 1000;
+    SettleFingers(kMenu);
+}
+
+// Whether nothing is drawn across an upright strip: each line of pixels in it has one colour.
+static bool IsPlain(const SDL_Surface* pPicture, float fX, float fY, float fWidth, float fHeight) {
+    for (int y = (int)fY; y < (int)(fY + fHeight); y++) {
+        const uint32_t* pLine = (const uint32_t*)((const uint8_t*)pPicture->pixels + y * pPicture->pitch);
+        for (int x = (int)fX + 1; x < (int)(fX + fWidth); x++) {
+            if (pLine[x] != pLine[(int)fX]) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Draws every page at a phone's size and in 4:3. D2_REMAP_SHOTS=folder keeps the pictures.
+static void CheckItemsPictures(HWND hWnd, SDL_Window* pWindow, const TestPad& tPad, const Pad::Settings& tDefault) {
+    struct Size {
+        const char* szName;
+        int nClientWidth, nClientHeight, nWidth, nHeight;
+    };
+    static constexpr Size kSizes[] = {{"3120x1440", 1067, 600, 3120, 1440}, {"1920x1440", 640, 480, 1920, 1440}};
+    struct View {
+        const char* szName;
+        int nTab, nPage, nRow;  // nRow on the page
+        Loot::LootFilter eFilter;
+        bool bPad;
+        bool bFixed;
+    };
+    static constexpr View kViews[] = {
+        {"1-options-players-touch", kOptionsTab, 0, 0, Loot::kFilterOff, false, false},
+        {"1b-options-players-fixed", kOptionsTab, 0, 0, Loot::kFilterOff, false, true},
+        {"1c-options-2", kOptionsTab, 1, 0, Loot::kFilterOff, false, false},
+        {"1d-options-players-controller", kOptionsTab, 0, 0, Loot::kFilterOff, true, false},
+        {"2-items-touch", kItemsTab, 0, 1, Loot::kFilterHideJunk, false, false},
+        {"2b-items-controller", kItemsTab, 0, 1, Loot::kFilterOff, true, false},
+        {"2c-items-throwing-touch", kItemsTab, 0, 4, Loot::kFilterHideJunk, false, false},
+        {"2d-items-throwing-controller", kItemsTab, 0, 4, Loot::kFilterHideJunk, true, false},
+        {"3-filter-hide-junk-1", kItemsTab, 1, 0, Loot::kFilterHideJunk, false, false},
+        {"3-filter-hide-junk-2", kItemsTab, 2, 0, Loot::kFilterHideJunk, false, false},
+        {"3b-filter-good-stuff-3", kItemsTab, 3, 0, Loot::kFilterGoodStuff, false, false},
+        {"3c-filter-off-1", kItemsTab, 1, 0, Loot::kFilterOff, false, false},
+        {"3d-filter-hide-junk-controller", kItemsTab, 1, 0, Loot::kFilterHideJunk, true, false},
+        {"4-filter-my-own-1", kItemsTab, 1, 2, Loot::kFilterMyOwn, false, false},
+        {"4-filter-my-own-2", kItemsTab, 2, 1, Loot::kFilterMyOwn, false, false},
+        {"4-filter-my-own-3", kItemsTab, 3, 2, Loot::kFilterMyOwn, false, false},
+        {"5-game", kGameTab, 0, 0, Loot::kFilterOff, false, false},
+    };
+    const char* szFolder = getenv("D2_REMAP_SHOTS");
+    SDL_Renderer* pRenderer = SDL_CreateRenderer(pWindow, "software");
+    Check(pRenderer != nullptr, "a renderer to draw with");
+    for (const Size& tSize : kSizes) {
+        Begin(tSize.szName);
+        SetWindowPos(hWnd, nullptr, 0, 0, tSize.nClientWidth, tSize.nClientHeight, 0x16);
+        SDL_SetWindowSize(pWindow, tSize.nWidth, tSize.nHeight);
+        SDL_SyncWindow(pWindow);
+        Drain();
+        const ScreenPlaces p = FindPlaces(hWnd);
+        const float u = p.u;
+        Check(u == (float)tSize.nHeight, "the picture has the window's height");
+        for (const View& tView : kViews) {
+            Pad::Settings tSettings = tDefault;
+            tSettings.eLootFilter = tView.eFilter;
+            tSettings.tOwnLoot = {{1, 1, 1, 0, 0, 0, 0, 3, 3, 1, 1, 0, 1, 1, 3, 2}};
+            tSettings.bRefillScrolls = tSettings.bRefillAmmo = tSettings.bRefillPotions = tView.eFilter != Loot::kFilterOff;
+            tSettings.nPlayers = tView.bPad ? 1 : 3;
+            Pad::SetPlayersFixed(tView.bFixed);
+            OpenTab(tPad, tSettings, 0, 0);
+            Tap(p.Tab(tView.nTab));
+            for (int i = 0; i < tView.nPage; i++) {
+                Tap(p.Page(true));
+            }
+            Tap(p.Title(tView.nRow));
+            Pad::NoteDeviceUse(tView.bPad ? Pad::kDevicePad : Pad::kDeviceTouch);
+            SDL_SetRenderDrawColor(pRenderer, 40, 60, 40, 255);
+            SDL_RenderClear(pRenderer);
+            Pad::DrawOverlay();
+            SDL_Surface* pRead = SDL_RenderReadPixels(pRenderer, nullptr);
+            SDL_Surface* pPicture = pRead ? SDL_ConvertSurface(pRead, SDL_PIXELFORMAT_XRGB8888) : nullptr;
+            SDL_DestroySurface(pRead);
+            if (!pPicture || pPicture->w != tSize.nWidth || pPicture->h != tSize.nHeight) {
+                Check(false, "the picture can be read");
+                SDL_DestroySurface(pPicture);
+                continue;
+            }
+            char szWhat[128];
+            const auto Plain = [&](const char* szPlace, float fX, float fY, float fWidth, float fHeight) {
+                snprintf(szWhat, sizeof(szWhat), "%s: %s", tView.szName, szPlace);
+                Check(IsPlain(pPicture, fX, p.fTop + u * fY, u * fWidth, u * fHeight), szWhat);
+            };
+            if (tView.nTab != kGameTab) {
+                Plain("the titles end before the values", p.fRight - u * 0.455f, 0.165f, 0.02f, 0.655f);
+                Plain("the values end before the edge", p.fRight - u * 0.008f, 0.165f, 0.006f, 0.655f);
+                Plain("the note ends before the page", p.fRight - u * 0.455f, 0.84f, 0.02f, 0.115f);
+                snprintf(szWhat, sizeof(szWhat), "%s: and a text is seen where one is", tView.szName);
+                Check(!IsPlain(pPicture, p.fLeft + u * 0.024f, p.fTop + u * 0.25f, u * 0.05f, u * 0.03f), szWhat);
+            }
+            const bool bNumbers = tView.nTab == kItemsTab ? tView.eFilter == Loot::kFilterMyOwn && tView.nPage > 0 : tView.nTab == kOptionsTab;
+            for (int i = 0; bNumbers && i < 6; i++) {
+                const int nKind = (tView.nPage - 1) * 6 + i;
+                if (tView.nTab == kItemsTab ? nKind < Loot::kLootKindCount && Loot::kLootKinds[nKind].nValues > 2 : tView.nPage == 0 && i < 5 && !tView.bFixed) {
+                    Plain("a number ends before its plus", p.fRight - u * 0.103f, 0.225f + 0.1f * (float)i, 0.01f, 0.08f);
+                    Plain("and begins after its minus", p.fRight - u * 0.347f, 0.225f + 0.1f * (float)i, 0.01f, 0.08f);
+                }
+            }
+            for (int i = 0; i < 4; i++) {
+                Plain("the tabs do not touch", p.fLeft + u * (0.25f * (float)(i + 1) - 0.012f), 0.05f, 0.012f, 0.09f);
+            }
+            if (szFolder && *szFolder) {
+                char szPath[512];
+                snprintf(szPath, sizeof(szPath), "%s/%s-%s.bmp", szFolder, tView.szName, tSize.szName);
+                Check(SDL_SaveBMP(pPicture, szPath), "the picture is saved");
+            }
+            SDL_DestroySurface(pPicture);
+        }
+    }
+    Pad::SetPlayersFixed(false);
+    Pad::CloseRemapScreen();
+    SDL_DestroyRenderer(pRenderer);
+    SetWindowPos(hWnd, nullptr, 0, 0, kClientWidth, kClientHeight, 0x16);
+    SDL_SetWindowSize(pWindow, kClientWidth, kClientHeight);
+    SDL_SyncWindow(pWindow);
+    Drain();
+}
+
+static void CheckItemsTab(HWND hWnd, SDL_Window* pWindow) {
+    SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
+    const Pad::Settings tSaved = Pad::GetSettings();
+    Pad::Settings tDefault;
+    Pad::DefaultSettings(&tDefault);
+    CheckItemsByTap(hWnd, tDefault);
+    TestPad tPad = AttachPad();
+    CheckItemsByPad(tPad, tDefault);
+    CheckItemsPictures(hWnd, pWindow, tPad, tDefault);
+    Pad::CloseRemapScreen();
+    DetachPad(tPad);
+    Pad::SaveSettings(tSaved);
+    MoveMouse();
+}
+
 static void CheckFingerControls() {
     Pad::Intent t;
     Pad::TouchControl tControl;
@@ -2975,9 +3439,11 @@ static int RunTests() {
 
     CheckDevices();
     CheckFingers();
+    CheckItemsFinger(hWnd);
     CheckRemapHeld();
     CheckRemapRules();
     CheckRemapDevices();
+    CheckItemsTab(hWnd, pWindow);
     CheckPads();
     CheckPadState();
     CheckReset();

@@ -9,6 +9,7 @@
 #include <strings.h>
 #include <unistd.h>
 
+#include "Source/StormMac/Win32Posix/ModId.h"
 #include "Source/StormMac/Win32Posix/Win32PosixHost.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
@@ -16,6 +17,8 @@
 namespace Win32Posix::Pad {
 
 namespace {
+
+namespace Loot = ::D2Client::Input;
 
 struct CommandMeta {
     const char* szKey;
@@ -166,9 +169,12 @@ constexpr char kMissingSentinel[] = "\x01";
 constexpr char kVersionKey[] = "Version";  // in [Pad]; missing in an ini from before the labels were always shown
 constexpr uint32_t kVersion = 1;
 constexpr const char* kUnboundToken = "None";
+constexpr const char* kPlayersDiablo = "DiabloII";
 
 Settings s_tSettings;
 bool s_bLoaded = false;
+LabelsState s_eLabelsState = kLabelsFiltered;
+bool s_bPlayersFixed = false;
 
 std::string Trim(const char* szBegin, const char* szEnd) {
     while (szBegin < szEnd && (*szBegin == ' ' || *szBegin == '\t')) {
@@ -480,6 +486,36 @@ void ReadBoolKey(const char* szIniFile, const char* szSection, const char* szKey
     *pbTarget = bVal;
 }
 
+// Reads one of nValues words into *pnTarget, its index.
+void ReadWordKey(const char* szIniFile, const char* szSection, const char* szKey, const Loot::LootValue* pValues, int nValues,
+                 uint8_t* pnTarget, int* pnErrors) {
+    char szValue[128];
+    if (!ReadIniKey(szIniFile, szSection, szKey, szValue, sizeof(szValue))) {
+        return;
+    }
+    for (int i = 0; i < nValues; ++i) {
+        if (strcasecmp(szValue, pValues[i].szKey) == 0) {
+            *pnTarget = static_cast<uint8_t>(i);
+            return;
+        }
+    }
+    LogInvalid(szSection, szKey, szValue);
+    ++(*pnErrors);
+}
+
+// The key in [Players] of a mod, of Diablo II ("") or of the running game (NULL); empty for what is no mod's id.
+std::string PlayersKey(const char* szModId) {
+    const std::string sId = szModId ? szModId : ModId();
+    if (sId.empty()) {
+        return kPlayersDiablo;
+    }
+    if (!PhoneSetup::IsModId(sId)) {
+        return std::string();
+    }
+    // Keys have no case. No id has a dot, so this is no other mod's.
+    return strcasecmp(sId.c_str(), kPlayersDiablo) == 0 ? sId + ".mod" : sId;
+}
+
 // Sets a key as WritePrivateProfileString does: a new one goes after the section's last, ahead of the blank lines that close it.
 void SetKey(IniFile* pIni, const char* szSection, const char* szKey, const std::string& sValue) {
     IniFile::Section& tSection = pIni->Get(szSection);
@@ -690,7 +726,7 @@ bool UpgradeSettingsFile(const char* szIniFile) {
     return true;
 }
 
-int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
+int ReadSettingsFile(const char* szIniFile, Settings* pSettings, const char* szModId) {
     if (!pSettings) {
         return 0;
     }
@@ -720,13 +756,28 @@ int ReadSettingsFile(const char* szIniFile, Settings* pSettings) {
     ReadFloatKey(szIniFile, "Touch", "Opacity", 0.0f, 1.0f, &pSettings->fTouchOpacity, &nErrors);
     pSettings->fTouchOpacity = fmaxf(pSettings->fTouchOpacity, 0.2f);  // a fainter one could not be found again
 
+    uint8_t nFilter = pSettings->eLootFilter;
+    ReadWordKey(szIniFile, "Items", "Filter", Loot::kLootFilters, Loot::kLootFilterCount, &nFilter, &nErrors);
+    pSettings->eLootFilter = static_cast<Loot::LootFilter>(nFilter);
+    ReadBoolKey(szIniFile, "Items", "RefillScrolls", &pSettings->bRefillScrolls, &nErrors);
+    ReadBoolKey(szIniFile, "Items", "RefillAmmo", &pSettings->bRefillAmmo, &nErrors);
+    ReadBoolKey(szIniFile, "Items", "RefillPotions", &pSettings->bRefillPotions, &nErrors);
+    for (int i = 0; i < Loot::kLootKindCount; ++i) {
+        const Loot::LootKindInfo& tKind = Loot::kLootKinds[i];
+        ReadWordKey(szIniFile, "LootFilter", tKind.szKey, tKind.pValues, tKind.nValues, &pSettings->tOwnLoot.anLeast[i], &nErrors);
+    }
+    const std::string sPlayersKey = PlayersKey(szModId);
+    if (!sPlayersKey.empty()) {
+        ReadUint32Key(szIniFile, "Players", sPlayersKey.c_str(), 1, kMaxPlayersOption, &pSettings->nPlayers, &nErrors);
+    }
+
     ReadContextBindings(szIniFile, SectionOf(kContextGame), kContextGame, pSettings, &nErrors);
     ReadContextBindings(szIniFile, SectionOf(kContextMenu), kContextMenu, pSettings, &nErrors);
     RestoreNeeded(pSettings);
     return nErrors;
 }
 
-bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
+bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings, const char* szModId) {
     if (!szIniFile || !*szIniFile) {
         return false;
     }
@@ -759,7 +810,35 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings) {
         const Context eContext = ContextOf(static_cast<Command>(i));
         SetKey(&tIni, SectionOf(eContext), kCommands[i].szKey, FormatBindingPair(tSettings.aaBindings[i], eContext));
     }
+    SetKey(&tIni, "Items", "Filter", Loot::kLootFilters[tSettings.eLootFilter].szKey);
+    SetBoolKey(&tIni, "Items", "RefillScrolls", tSettings.bRefillScrolls);
+    SetBoolKey(&tIni, "Items", "RefillAmmo", tSettings.bRefillAmmo);
+    SetBoolKey(&tIni, "Items", "RefillPotions", tSettings.bRefillPotions);
+    for (int i = 0; i < Loot::kLootKindCount; ++i) {
+        const Loot::LootKindInfo& tKind = Loot::kLootKinds[i];
+        SetKey(&tIni, "LootFilter", tKind.szKey, tKind.pValues[tSettings.tOwnLoot.anLeast[i]].szKey);
+    }
+    const std::string sPlayersKey = PlayersKey(szModId);
+    if (!sPlayersKey.empty()) {
+        SetUint32Key(&tIni, "Players", sPlayersKey.c_str(), tSettings.nPlayers);
+    }
     return tIni.Save(sPath);
+}
+
+void SetLabelsState(LabelsState eState) {
+    s_eLabelsState = eState;
+}
+
+LabelsState GetLabelsState() {
+    return s_eLabelsState;
+}
+
+void SetPlayersFixed(bool bFixed) {
+    s_bPlayersFixed = bFixed;
+}
+
+bool ArePlayersFixed() {
+    return s_bPlayersFixed;
 }
 
 void SetBinding(Settings* pSettings, Command eCommand, int nSlot, Binding tBinding) {

@@ -1,4 +1,4 @@
-// When a press of the label button or of the game's Alt key flips the item labels: no game header here.
+// When a press of the label button or of the game's Alt key flips the item labels, and what they show then: no game header here.
 #pragma once
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
@@ -48,6 +48,52 @@ struct LabelKey {
         bReleased = false;
         bHeld = bHeld && bFocus;
         return bFlip;
+    }
+};
+
+constexpr uint64_t kAllLabelsMs = 10000;
+constexpr uint64_t kShortPressMs = 300;  // with the names on Hold: a longer one was a hold
+
+// What the names show and for how long: each press goes on from filtered to all, off and filtered. On Hold only a short press counts, and off is the rest.
+struct LabelSteps {
+    struct Input {
+        bool bPress;   // LabelButton or LabelKey flips
+        bool bHeld;    // either is down
+        bool bAlways;  // Settings::bLabelToggle
+        bool bFilter;  // a loot filter is on
+        bool bAlive;   // in a game, and not dead
+        uint64_t nNowMs;
+    };
+    bool bWasHoldMode = false;
+    bool bAll = false;
+    uint64_t nAllEndMs = 0;
+    bool bWasHeld = false;
+    uint64_t nHeldSinceMs = 0;
+
+    // One frame. *pbShown is Settings::bLabelsShown.
+    ::Win32Posix::Pad::LabelsState Step(const Input& tInput, bool* pbShown) {
+        namespace Pad = ::Win32Posix::Pad;
+        bAll = bAll && tInput.nNowMs < nAllEndMs && tInput.bAlways != bWasHoldMode;
+        const bool bWasAll = bAll;
+        if (!tInput.bAlways) {
+            const bool bShort = tInput.bPress && (!bWasHeld || tInput.nNowMs - nHeldSinceMs < kShortPressMs);
+            bAll = bAll != bShort;
+        } else if (!*pbShown) {
+            *pbShown = tInput.bPress || bWasHoldMode;  // chosen in the options again, the names come back
+        } else if (tInput.bPress) {
+            *pbShown = tInput.bFilter && !bAll;
+            bAll = *pbShown;
+        }
+        if (bAll && !bWasAll) {
+            nAllEndMs = tInput.nNowMs + kAllLabelsMs;
+        }
+        bAll = bAll && tInput.bFilter && tInput.bAlive;
+        if (tInput.bHeld && (!bWasHeld || tInput.bPress)) {
+            nHeldSinceMs = tInput.nNowMs;
+        }
+        bWasHeld = tInput.bHeld;
+        bWasHoldMode = !tInput.bAlways;
+        return bAll ? Pad::kLabelsAll : (tInput.bAlways ? *pbShown : tInput.bHeld) ? Pad::kLabelsFiltered : Pad::kLabelsOff;
     }
 };
 

@@ -137,6 +137,9 @@
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Lang/Unicode/UNISYS.inline.h"
 #include "Source/D2Headers/D2UnitAccess.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/Input/PadGame.h"
+#endif
 
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -240,6 +243,11 @@ void __stdcall DrawAltItems() {
         if (!FlagBit_D2UnitStrc_eUnitFlagsEx_7(pItem) || UnitGetType(pItem) != UNIT_ITEM || gItemDrawFlags >= 0x20) {
           continue;
         }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (Input::IsItemHidden(pItem)) {
+          continue;
+        }
+#endif
 
         D2GroundItemLabelStrc* pLabel = &gaGroundItemLabels[gItemDrawFlags];
         pLabel->pItem = pItem;

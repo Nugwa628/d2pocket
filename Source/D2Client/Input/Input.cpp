@@ -100,6 +100,12 @@ void NoteInWorld() {
 
 }  // namespace
 
+void StartGame() {
+    ResetDropped();
+    ResetAutoPickup();
+    StartPlayersOption();
+}
+
 void Frame() {
     StepBackground();
     PadTestCall();
@@ -137,6 +143,10 @@ void Frame() {
     if (bPlaying) {
         ShowFailedSave(nNowMs);
     }
+    if (bPlaying) {
+        StepDropped();
+    }
+    StepPlayersOption(bPlaying);
     StepTextEntry(bPlaying);
     StepHints(bPlaying);
     StepTouch(&tIntent, bPlaying, nNowMs);

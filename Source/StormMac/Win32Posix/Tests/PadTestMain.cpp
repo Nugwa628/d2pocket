@@ -14,6 +14,8 @@ static void Run(const char* szFile, void (*pfnTest)()) {
 int main() {
     Run("PadLogicTest.cpp", TestPadLogic);
     Run("PadSettingsTest.cpp", TestPadSettings);
+    Run("LootRulesTest.cpp", TestLootRules);
+    Run("RefillRulesTest.cpp", TestRefillRules);
     Run("PadSnapTest.cpp", TestPadSnap);
     Run("PadTouchTest.cpp", TestPadTouch);
     Run("PadTargetTest.cpp", TestPadTarget);

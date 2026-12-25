@@ -1151,10 +1151,151 @@ void TestMenuSecondLayer() {
     }
 }
 
+// A LabelSteps with its settings; Press and Hold are one frame, 20 ms after the last.
+struct LabelBench {
+    D2Client::Input::LabelSteps tSteps;
+    D2Client::Input::LabelSteps::Input tInput = {false, false, true, true, true, 1000};
+    bool bShown = true;
+
+    LabelsState Frame(bool bPress = false, uint64_t nLaterMs = 20) {
+        tInput.bPress = bPress;
+        tInput.nNowMs += nLaterMs;
+        return tSteps.Step(tInput, &bShown);
+    }
+    LabelsState Press() { return Frame(true); }
+    // Down for nMs, then let go; what is shown after it.
+    LabelsState Hold(uint64_t nMs) {
+        tInput.bHeld = true;
+        Frame();
+        Frame(false, nMs);
+        tInput.bHeld = false;
+        return Frame(true, 0);
+    }
+};
+
+void TestLabelStepsFiltered() {
+    LabelBench t;
+    PAD_CHECK(t.Frame() == kLabelsFiltered && t.bShown);
+    PAD_CHECK(t.Press() == kLabelsAll && t.bShown);  // never saved
+    PAD_CHECK(t.Frame(false, 9900) == kLabelsAll);
+    PAD_CHECK(t.Frame(false, 99) == kLabelsAll);
+    PAD_CHECK(t.Frame(false, 1) == kLabelsFiltered && t.bShown);
+    PAD_CHECK(t.Frame(false, 60000) == kLabelsFiltered);
+
+    PAD_CHECK(t.Press() == kLabelsAll);
+    PAD_CHECK(t.Press() == kLabelsOff && !t.bShown);
+    PAD_CHECK(t.Frame(false, 60000) == kLabelsOff);
+    PAD_CHECK(t.Press() == kLabelsFiltered && t.bShown);
+    PAD_CHECK(t.Press() == kLabelsAll);
+    // Each All has its own 10 seconds.
+    PAD_CHECK(t.Frame(false, 9999) == kLabelsAll && t.Frame(false, 1) == kLabelsFiltered);
+}
+
+void TestLabelStepsEndOfAll() {
+    // The end of the game and death.
+    LabelBench t;
+    PAD_CHECK(t.Press() == kLabelsAll);
+    t.tInput.bAlive = false;
+    PAD_CHECK(t.Frame() == kLabelsFiltered);
+    PAD_CHECK(t.Press() == kLabelsFiltered && t.bShown);
+    t.tInput.bAlive = true;
+    PAD_CHECK(t.Frame() == kLabelsFiltered);
+
+    // The filter set to Off, and on again.
+    PAD_CHECK(t.Press() == kLabelsAll);
+    t.tInput.bFilter = false;
+    PAD_CHECK(t.Frame() == kLabelsFiltered && t.bShown);
+    t.tInput.bFilter = true;
+    PAD_CHECK(t.Frame() == kLabelsFiltered);
+
+    // Item names set to Hold, and back.
+    PAD_CHECK(t.Press() == kLabelsAll);
+    t.tInput.bAlways = false;
+    PAD_CHECK(t.Frame() == kLabelsOff && t.bShown);
+    PAD_CHECK(t.Hold(100) == kLabelsAll);
+    t.tInput.bAlways = true;
+    PAD_CHECK(t.Frame() == kLabelsFiltered && t.bShown);
+}
+
+void TestLabelStepsHoldMode() {
+    LabelBench t;
+    t.tInput.bAlways = false;
+    PAD_CHECK(t.Frame() == kLabelsOff);
+    // A long hold: the filtered names, and nothing after it.
+    t.tInput.bHeld = true;
+    PAD_CHECK(t.Frame() == kLabelsFiltered && t.Frame(false, 5000) == kLabelsFiltered);
+    t.tInput.bHeld = false;
+    PAD_CHECK(t.Press() == kLabelsOff);
+    PAD_CHECK(t.Hold(D2Client::Input::kShortPressMs) == kLabelsOff);
+
+    // A short press: all for 10 seconds, without a frame in between.
+    PAD_CHECK(t.Hold(D2Client::Input::kShortPressMs - 1) == kLabelsAll);
+    PAD_CHECK(t.Frame(false, 9999) == kLabelsAll && t.Frame(false, 1) == kLabelsOff);
+    // Down and up between two frames.
+    PAD_CHECK(t.Press() == kLabelsAll);
+    // Another one ends it; a long hold does not.
+    PAD_CHECK(t.Hold(1000) == kLabelsAll);
+    PAD_CHECK(t.Hold(100) == kLabelsOff);
+    // Over while held: filtered until it is let go.
+    PAD_CHECK(t.Hold(100) == kLabelsAll);
+    t.tInput.bHeld = true;
+    PAD_CHECK(t.Frame(false, 9000) == kLabelsAll && t.Frame(false, 1000) == kLabelsFiltered);
+    t.tInput.bHeld = false;
+    PAD_CHECK(t.Press() == kLabelsOff);
+    // Let go without a press, as LB used with another button is.
+    t.tInput.bHeld = true;
+    t.Frame();
+    t.tInput.bHeld = false;
+    PAD_CHECK(t.Frame() == kLabelsOff);
+    PAD_CHECK(t.bShown);
+}
+
+void TestLabelStepsFilterOff() {
+    LabelBench t;
+    t.tInput.bFilter = false;
+    PAD_CHECK(t.Frame() == kLabelsFiltered);
+    PAD_CHECK(t.Press() == kLabelsOff && !t.bShown);
+    PAD_CHECK(t.Press() == kLabelsFiltered && t.bShown);
+    t.Press();
+    t.tInput.bAlways = false;
+    PAD_CHECK(t.Hold(100) == kLabelsOff && !t.bShown);
+    t.tInput.bHeld = true;
+    PAD_CHECK(t.Frame() == kLabelsFiltered);
+    t.tInput.bHeld = false;
+    // Chosen in the options again, the names come back.
+    t.tInput.bAlways = true;
+    PAD_CHECK(t.Frame() == kLabelsFiltered && t.bShown);
+}
+
+void TestLabelButtonWithSteps() {
+    constexpr uint64_t kLabels = CommandBit(kCmdItemLabels), kMerc = CommandBit(kCmdMercBelt1);
+    D2Client::Input::LabelButton tButton;
+    LabelBench t;
+    for (const bool bAlways : {true, false}) {
+        t.tInput.bAlways = bAlways;
+        const LabelsState eRest = bAlways ? kLabelsFiltered : kLabelsOff;
+        const auto Step = [&](const Intent& tIntent) {
+            t.tInput.bHeld = IsDown(tIntent, kCmdItemLabels);
+            return t.Frame(tButton.Step(tIntent));
+        };
+        PAD_CHECK(Step(LabelIntent(0, 0, 0)) == eRest);
+        PAD_CHECK(Step(LabelIntent(kLabels, kLabels, 0)) == kLabelsFiltered);
+        PAD_CHECK(Step(LabelIntent(kMerc, kLabels | kMerc, 0)) == kLabelsFiltered);
+        PAD_CHECK(Step(LabelIntent(0, 0, kLabels | kMerc)) == eRest);
+        PAD_CHECK(Step(LabelIntent(kLabels, kLabels, 0)) == kLabelsFiltered);
+        PAD_CHECK(Step(LabelIntent(0, 0, kLabels)) == kLabelsAll);
+    }
+}
+
 }  // namespace
 
 void TestPadLogic() {
     TestMenuSecondLayer();
+    TestLabelStepsFiltered();
+    TestLabelStepsEndOfAll();
+    TestLabelStepsHoldMode();
+    TestLabelStepsFilterOff();
+    TestLabelButtonWithSteps();
     TestLabelButtonFlips();
     TestLabelKeyFlips();
     TestStickPressByLength();

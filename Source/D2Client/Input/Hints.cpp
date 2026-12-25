@@ -88,7 +88,7 @@ bool SkillName(int nSkillId, char* szName, int nSize) {
 void ListWorldHints(HintList* pList) {
     int nY = UI::Inv::ScreenSizeY - kColumnAboveBottom;
     if (Pad::Hint* pHint = AddHint(pList, Pad::kCmdItemLabels, kColumnX, nY)) {
-        SetText(pHint, "Item names");
+        SetText(pHint, Pad::AreAllLabelsShown() ? "All items" : "Item names");
         nY -= kRowHeight;
     }
     if (IsDropOffered()) {  // with an item in the hand no button uses a skill
