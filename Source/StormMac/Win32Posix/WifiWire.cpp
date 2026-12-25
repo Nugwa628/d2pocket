@@ -346,7 +346,8 @@ Frames::Got Frames::Add(const uint8_t** pp, size_t* pn) {
         }
         m_nContent = ByteReader(m_aHead + 1, 4).U32();
         const int nMost = Most(Is(), m_eFrom, m_eStage);
-        if (nMost < 0 || m_nContent > (size_t)nMost) {
+        const bool bEmpty = m_nContent == 0 && (Is() == Kind::Engine || Is() == Kind::Piece);
+        if (nMost < 0 || m_nContent > (size_t)nMost || bEmpty) {
             m_bBroken = true;
             return Got::Broken;
         }

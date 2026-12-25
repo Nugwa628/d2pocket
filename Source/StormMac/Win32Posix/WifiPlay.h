@@ -112,6 +112,7 @@ struct Seat {
     std::string sName;
     uint8_t nClass = 0, nLevel = 0;
     int nSecondsLeft = 0;  // of an ask
+    uint32_t nAsk = 0;     // its number, for Admit
     SaveInfo tSave;
 };
 
@@ -144,7 +145,7 @@ public:
     Shown Show();
     std::vector<Seat> Seats();
     bool Next(Event* peEvent, int* pnSeat);  // false: nothing new
-    void Admit(int nSeat, bool bYes);
+    void Admit(int nSeat, bool bYes, uint32_t nAsk = 0);  // nAsk: nothing happens if the seat has another ask by now; 0: whichever
     void NewPin();
     void Remove(int nSeat);
     void SetClosed(bool bClosed);

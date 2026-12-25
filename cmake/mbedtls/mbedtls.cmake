@@ -155,6 +155,16 @@ endforeach()
 set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/WifiTls.cpp" PROPERTIES
     COMPILE_DEFINITIONS "${D2_MBEDTLS_DEFINES}" COMPILE_OPTIONS "${_isystem}")
 
+# The app's version, for what the phones tell each other about themselves; build.gradle is the only place that has it.
+set(_gradle "${D2_MBEDTLS_OURS}/../../android/app/build.gradle")
+file(STRINGS "${_gradle}" _version_names REGEX "^ *versionName *=")
+if(NOT _version_names MATCHES "^ *versionName *= *\"([0-9A-Za-z.-]+)\" *$")
+    message(FATAL_ERROR "android/app/build.gradle: not exactly one line versionName = \"...\": ${_version_names}")
+endif()
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${_gradle}")
+set_source_files_properties("${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/WifiGate.cpp" PROPERTIES
+    COMPILE_DEFINITIONS "D2_APP_VERSION=\"${CMAKE_MATCH_1}\"")
+
 # For the whole build, so that every unit sees the same value.
 set(D2_WIFI_PLAY ON)
 add_compile_definitions(D2_WIFI_PLAY=1)

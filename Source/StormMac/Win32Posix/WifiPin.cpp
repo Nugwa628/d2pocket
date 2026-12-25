@@ -35,53 +35,84 @@ void SetRandomDigits(std::string* psDigits, size_t nDigits) {
 PinBook::Ticket::~Ticket() { Wipe(&sPin); }
 PinBook::~PinBook() { Wipe(&m_sPin); }
 
+void PinBook::Change() {
+    m_nPin++;
+    m_nWrong = m_nOpen = 0;
+    m_aPlaces.Clear();
+    SetRandomDigits(&m_sPin, m_bLong ? kLongPinDigits : kPinDigits);
+    m_nMost = m_sPin.empty() ? 0 : m_bLong ? kLongPinTries : kPinTries;
+}
+
 std::string PinBook::NewPin() {
     std::lock_guard<std::mutex> tGuard(m_tLock);
-    m_bWasLocked |= m_nMost > 0 && m_nTries >= m_nMost;
-    m_nPin++;
-    m_nTries = 0;
-    m_aPlaces.clear();
-    SetRandomDigits(&m_sPin, m_bWasLocked ? kLongPinDigits : kPinDigits);
-    m_nMost = m_sPin.empty() ? 0 : m_bWasLocked ? kLongPinTries : kPinTries;
+    Change();
     return m_sPin;
 }
 
 PinBook::Answer PinBook::Ask(uint32_t nAddress, Time tNow, Ticket* ptTicket) {
     std::lock_guard<std::mutex> tGuard(m_tLock);
-    if (m_nTries >= m_nMost)
+    if (m_nWrong >= m_nMost)
         return Answer::TooMany;
-    const auto tPlace = m_aPlaces.find(nAddress);
-    if (tPlace != m_aPlaces.end() && tNow < tPlace->second.tUntil)
+    if (m_nWrong + m_nOpen >= m_nMost)
+        return Answer::Wait;
+    const auto fnWorth = [tNow](const Place& t) { return WorthOf(t, tNow); };
+    const Place* const ptPlace = m_aPlaces.Find(nAddress);
+    if (ptPlace ? tNow < ptPlace->tUntil : !m_aPlaces.HasRoom(fnWorth))
         return Answer::Wait;
     Wipe(&ptTicket->sPin);
     ptTicket->sPin = m_sPin;
     ptTicket->nPin = m_nPin;
-    ptTicket->bCounted = false;
+    ptTicket->bCounted = ptTicket->bEnded = false;
     return Answer::Yes;
 }
 
 bool PinBook::Count(uint32_t nAddress, Time tNow, Ticket* ptTicket) {
     std::lock_guard<std::mutex> tGuard(m_tLock);
-    if (ptTicket->bCounted || ptTicket->nPin != m_nPin || m_nTries >= m_nMost)
+    if (ptTicket->bCounted || ptTicket->nPin != m_nPin || m_nWrong + m_nOpen >= m_nMost)
         return false;
-    Place& tPlace = m_aPlaces[nAddress];
-    if (tNow < tPlace.tUntil)
+    Place* const ptPlace = m_aPlaces.Get(nAddress, [tNow](const Place& t) { return WorthOf(t, tNow); });
+    if (!ptPlace || tNow < ptPlace->tUntil)
         return false;
     ptTicket->bCounted = true;
-    m_nTries++;
-    if (++tPlace.nTries >= kPinTriesPerAddress)
-        tPlace = {0, tNow + kPinWait};
+    m_nOpen++;
+    if (++ptPlace->nTries >= kPinTriesPerAddress)
+        *ptPlace = {0, tNow + kPinWait};
     return true;
 }
 
 bool PinBook::Right(uint32_t nAddress, Ticket* ptTicket) {
     std::lock_guard<std::mutex> tGuard(m_tLock);
-    if (!ptTicket->bCounted || ptTicket->nPin != m_nPin)
+    if (!ptTicket->bCounted || ptTicket->bEnded || ptTicket->nPin != m_nPin)
         return false;
-    ptTicket->nPin = 0;
-    m_nTries--;
-    m_aPlaces.erase(nAddress);
+    ptTicket->bEnded = true;
+    m_nOpen--;
+    m_aPlaces.Erase(nAddress);
     return true;
+}
+
+PinBook::Lock PinBook::Wrong(Ticket* ptTicket) {
+    std::lock_guard<std::mutex> tGuard(m_tLock);
+    if (!ptTicket->bCounted || ptTicket->bEnded || ptTicket->nPin != m_nPin)
+        return Lock::No;
+    ptTicket->bEnded = true;
+    m_nOpen--;
+    if (++m_nWrong < m_nMost)
+        return Lock::No;
+    if (m_bLong)
+        return Lock::UsedUp;
+    m_bLong = true;
+    Change();
+    return Lock::Longer;
+}
+
+bool PinBook::IsCurrent(const Ticket& tTicket) const {
+    std::lock_guard<std::mutex> tGuard(m_tLock);
+    return tTicket.nPin == m_nPin;
+}
+
+bool PinBook::IsLong() const {
+    std::lock_guard<std::mutex> tGuard(m_tLock);
+    return m_bLong;
 }
 
 std::string PinBook::Pin() const {
@@ -91,12 +122,17 @@ std::string PinBook::Pin() const {
 
 int PinBook::Tries() const {
     std::lock_guard<std::mutex> tGuard(m_tLock);
-    return m_nTries;
+    return m_nWrong + m_nOpen;
+}
+
+size_t PinBook::Places() const {
+    std::lock_guard<std::mutex> tGuard(m_tLock);
+    return m_aPlaces.Size();
 }
 
 bool PinBook::Locked() const {
     std::lock_guard<std::mutex> tGuard(m_tLock);
-    return m_nTries >= m_nMost;
+    return m_nWrong >= m_nMost;
 }
 
 }  // namespace Win32Posix::Wifi::Tls

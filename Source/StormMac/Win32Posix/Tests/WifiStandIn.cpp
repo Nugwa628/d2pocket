@@ -276,7 +276,7 @@ struct State {
     int64_t nAwayUntilMs = 0, nHostAwayUntilMs = 0, nSavedAtMs = 0;
     bool bEverybody = false, bClosing = false, bSaveWanted = false;
     int nClosingSaved = 0, nClosingAll = 0, nAsks = 0;
-    uint32_t nFrames = 0;
+    uint32_t nFrames = 0, nSeatAsks = 0;
     std::map<int, SeatHere> tSeats;
     SaveInfo tSave;
     std::deque<Event1> aEvents;
@@ -563,6 +563,7 @@ void DoStep(State& s, Line& t) {
         std::string sState;
         if (t.Take("state", &sState)) {
             tHere.tSeat.eState = t.Named(kSeatStates, sState);
+            tHere.tSeat.nAsk = tHere.tSeat.eState == Seat::Asks ? ++s.nSeatAsks : 0;
         }
         t.Take("name", &tHere.tSeat.sName);
         t.Number("class", &tHere.tSeat.nClass);
@@ -795,10 +796,14 @@ bool Host::Next(Event* peEvent, int* pnSeat) {
     s->aEvents.pop_front();
     return true;
 }
-void Host::Admit(int nSeat, bool bYes) {
+void Host::Admit(int nSeat, bool bYes, uint32_t nAsk) {
     Here s;
-    Say("Host::Admit seat=%d yes=%d", nSeat, bYes);
+    Say("Host::Admit seat=%d yes=%d ask=%u", nSeat, bYes, nAsk);
     SeatHere& tHere = s->tSeats[nSeat];
+    if (nAsk != 0 && nAsk != tHere.tSeat.nAsk) {
+        return;
+    }
+    tHere.tSeat.nAsk = 0;
     tHere.tSeat.nSeat = nSeat;
     tHere.tSeat.eState = bYes ? Seat::Playing : Seat::Free;
     tHere.nLeftUntilMs = 0;
