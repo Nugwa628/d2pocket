@@ -15,6 +15,7 @@ constexpr const char* kNotYet = "Wi-Fi play isn't built in yet.";
 Role Now() { return Role::None; }
 void Prepare() {}
 bool IsReady(std::string* psWhy) { *psWhy = kNotYet; return false; }
+bool Ours(Game*) { return false; }
 int TakeClientSocket() { return -1; }
 void ClientFault(const char*) {}
 void NoteNetwork() {}

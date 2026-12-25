@@ -45,6 +45,7 @@ enum class Role { None, Host, Guest };
 Role Now();                         // any thread: is this a game of ours, and which side
 void Prepare();                     // tables, data checksum, crypto; from the first tap on Multiplayer
 bool IsReady(std::string* psWhy);   // false with an empty *psWhy: still at it; with a text: failed
+bool Ours(Game* ptGame);             // what this phone plays: sGame, sPatchSha, sAppVersion, nProtocol, nRules, tData; false until IsReady
 int TakeClientSocket();             // the 1.14d client's end, host's own client and guest alike; -1: none
 void ClientFault(const char* szRule);  // the client met something impossible: the connection ends, not the app
 void NoteNetwork();                 // from Android: the network changed
