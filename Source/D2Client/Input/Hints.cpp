@@ -151,7 +151,7 @@ void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
         return nW;
     };
     int nWidth = Measure(nGap);
-    const int nRoom = bUnder ? nScreenX * 2 / 3 : nScreenX - 16;  // under the panels: from globe to globe
+    const int nRoom = bUnder ? nScreenX * 7 / 10 : nScreenX - 16;  // under the panels: from globe to globe
     while (bStash && nWidth > nRoom && nGap > 6) {
         nGap -= 2;
         nWidth = Measure(nGap);

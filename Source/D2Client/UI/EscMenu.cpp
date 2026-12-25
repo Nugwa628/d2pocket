@@ -33,6 +33,7 @@
 #include "Source/D2Client/Input/ControlsGame.h"
 #include "Source/D2Client/Input/PadGame.h"
 #include "Source/D2Common/D2Common.h"
+#include "Source/D2Client/UI/StashTabs.h"
 #include "Source/StormMac/Win32Posix/StashFile.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #endif
@@ -58682,14 +58683,8 @@ static void PadDrawOwnLine(int nLine, int nBottomY) {
 
 static bool s_bStashShowOffNote;
 
-static bool StashRow5Supported() {
-    D2GridScreenCoordinates t = {};
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(5, 0, &t);
-    return t.nGridCols == 10 && t.nGridRows == 10;
-}
-
 static BOOL __stdcall StashOptionEnabled() {
-    return StashRow5Supported() ? TRUE : FALSE;
+    return StashTabs::WhyNotHere() ? FALSE : TRUE;
 }
 
 static void __fastcall StashOptionClick(D2EscMenuItemStrc* pItem, D2UIMouseMsgStrc*) {
@@ -58714,7 +58709,7 @@ static void StashUseOptions() {
     tStash.fpVisibilityCheck = &StashOptionEnabled;
     tStash.fpClickCallback = &StashOptionClick;
     tStash.nSubImageCount = 2;
-    tStash.nImageIndex = (StashRow5Supported() && StashFile::IsOn(::Win32Posix::ModId())) ? 1 : 0;
+    tStash.nImageIndex = (!StashTabs::WhyNotHere() && StashFile::IsOn(::Win32Posix::ModId())) ? 1 : 0;
     gaStashOptionsTable[5] = gaEscMenuOptionsTable[4];
     gpEscMenuItemCount = &gStashOptionsHeader;
     gpEscMenuCurrentTable = gaStashOptionsTable;
@@ -58739,7 +58734,7 @@ static bool StashDrawOptionLine(const D2EscMenuItemStrc* pItem, int nBottomY, DR
     if (!bEnabled || s_bStashShowOffNote) {
         char szSub[96];
         snprintf(szSub, sizeof(szSub), "%s",
-                 !bEnabled ? "Not available with this mod"
+                 !bEnabled ? StashTabs::WhyNotHere()
                            : "Shared items and gold stay saved until turned back on");
         uint16_t wszSub[96];
         D2Lang::toUnicode(wszSub, szSub, 96);

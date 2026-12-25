@@ -88,6 +88,9 @@ bool MoveAt(int nX, int nY);
 // page 5, the shop panel's row. nRow, unchanged, in every other case. Only the client's layout: the grid itself stays.
 int InventoryRow(int nPage, int nRow);
 void Draw();
+void DrawOnTop();  // the message: after the game's tooltips, which would hide it
+// Why this game and character have the original stash whatever the switch says, for the Options row; nullptr when they needn't.
+const char* WhyNotHere();
 // A mouse button in the panel. True when it was used: the original's click code is then left out.
 bool Click(int nX, int nY, ::Win32Posix::Pad::PointerButton eButton, bool bDown);
 // The stash has opened or closed.

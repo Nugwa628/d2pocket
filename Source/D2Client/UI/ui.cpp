@@ -4452,7 +4452,7 @@ void __fastcall ShowGoldTransactionDialog(int32_t nTransactionType) {
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     s_bSharedGoldDialog = (nTransactionType == 3 || nTransactionType == 4) && StashTabs::IsShown() && StashTabs::CurrentTab() == StashWire::kTabShared;
-    if (s_bSharedGoldDialog && StashTabs::ClosedReason() != StashWire::kTextNone) {
+    if (s_bSharedGoldDialog && StashTabs::ClosedReason() != StashWire::kTextNone && StashTabs::ClosedReason() != StashWire::kTextOtherTables) {
       return;
     }
 #endif
@@ -6468,6 +6468,9 @@ void __fastcall DrawUI(D2GameViewStrc * pGameView) {
     ui::DrawStoredTooltip();
     ui::DrawUnitUModsUnderCursor();
     ui::DrawArenaKillCount();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    StashTabs::DrawOnTop();
+#endif
     ui::DrawDeathMessage();
     Source::ClientEngine::DrawOverlaySecondsLeftToGameThunk();
 }

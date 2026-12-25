@@ -84,6 +84,7 @@ constexpr int kWhite = 0, kGold = 4, kGrey = 5, kOrange = 8;
 constexpr uint16_t kSoundCannot = 0x13;
 constexpr int kKeyShift = 0x10, kKeyCtrl = 0x11;  // Windows' numbers
 constexpr uint32_t kMessageMs = 6000;
+constexpr uint16_t kNewLineString = 0xf9e;
 
 // buysellbtn.dc6: each with its pressed picture after it.
 constexpr int kButtonBlank = 0, kButtonClose = 10, kButtonLeft = 12, kButtonRight = 14;
@@ -299,6 +300,8 @@ bool IsBigGrid() {
     return t.nGridCols == kGridColumns && t.nGridRows == kGridRows;
 }
 bool IsSmallPersonal() { return s_pVisit->eTab == StashWire::kTabPersonal && !IsBigGrid(); }
+// Items of other tables close the shared pages, but not the gold there.
+bool IsGoldThere() { return HasItemGrid() || (s_pVisit->eTab == StashWire::kTabShared && s_pVisit->eReason == StashWire::kTextOtherTables); }
 bool AreStacksOpen() { return s_pVisit->eReason == StashWire::kTextNone || s_pVisit->eReason == StashWire::kTextOtherTables; }
 bool IsClosed() {
     return StashWire::IsStackTab(s_pVisit->eTab) ? !AreStacksOpen() : s_pVisit->eTab == StashWire::kTabShared && !HasItemGrid();
@@ -384,16 +387,21 @@ void PasteStoneToBottom(Picture& t, int nTop) {
 
 int TabLeft(int i, int nTabs) { return (i * kPanelWidth * 2 + nTabs) / (nTabs * 2); }
 
+constexpr Rect kGoldBox = {12, 358, 206, 382};
+
 DC6* MakePanel(bool bClosed) {
     const Tab eTab = s_pVisit->eTab;
     const Picture& tShop = s_pVisit->pPieces->tShop;
     Picture t = tShop;
     if (bClosed) {
         PasteStoneToBottom(t, 32);
+        if (IsGoldThere()) {
+            Paste(t, tShop, kGoldBox, kGoldBox.x0, kGoldBox.y0);
+        }
     } else if (IsSmallPersonal()) {
         constexpr int W = 6 * kCell, H = 8 * kCell, X = kSmallGridX, Y = kSmallGridY;
         PasteStoneToBottom(t, 32);
-        Paste(t, tShop, {12, 358, 206, 382}, 12, 358);  // the gold's box
+        Paste(t, tShop, kGoldBox, kGoldBox.x0, kGoldBox.y0);
         Paste(t, tShop, {14, 61, 16 + W, 63 + H}, X - 2, Y - 2);
         Paste(t, tShop, {305, 61, 308, 63 + H}, X + W - 1, Y - 2);
         Paste(t, tShop, {14, 351, 16 + W, 356}, X - 2, Y + H - 2);
@@ -598,7 +606,10 @@ void DrawChosen() {
     }
     const auto nItem = static_cast<uint16_t>(s_pVisit->nChosen);
     const ChosenLayout t = ChosenAt(PageOf(s_pVisit->eTab).nRows);
-    const std::string sStored = Format("%d stored", CountOf(nItem));
+    std::string sStored = Format("%d stored", CountOf(nItem));
+    if (t.bOneButton) {  // the pointer lies on the button's own number
+        sStored += s_pVisit->nAmount == StashWire::kTakeMax ? ", take max" : Format(", take %d", s_pVisit->nAmount);
+    }
     DrawText(sStored, t.nStoredX, t.nStoredY, kWhite, kFont8, t.bWords ? kLeft : kRight);
     Wide wsz;
     ItemName(nItem, wsz);
@@ -669,12 +680,29 @@ void DrawTip() {
         if (sz) {
             Widen(sz, wsz);
         } else if (t.eKind == kTargetStack && !HandItem()) {
-            ItemName(static_cast<uint16_t>(t.nCode), wsz);
+            // What the item does, then its whole name above it, as on the item itself: Median's orbs all have the same name.
+            const D2ItemsTxt* pLine = D2Common::DATATBLS::ItemTbls::ItemsGetLine(static_cast<uint16_t>(t.nCode));
+            size_t n = 0;
+            const auto Add = [&](uint16_t nString) {
+                for (const uint16_t* p = D2Lang::StrTable::strtable::GetLocaleString(nString); *p && n + 1 < std::size(wsz); p++) {
+                    wsz[n++] = *p;
+                }
+            };
+            constexpr uint8_t kPlainText = 1;       // spelldesc: the text alone, without a value of the item
+            constexpr uint16_t kNoText = 0x1506;    // spelldescstr of an item without a text
+            if (pLine->nSpellDesc == kPlainText && static_cast<uint16_t>(pLine->wSpellDescStr) != kNoText) {
+                Add(static_cast<uint16_t>(pLine->wSpellDescStr));
+                Add(kNewLineString);
+            }
+            Add(static_cast<uint16_t>(pLine->wNameStr));
+            wsz[n] = 0;
         } else {
             return;
         }
         const int nOld = Font::SetAndReturnLastFont(kFont16);
-        const int nLeft = (t.rc.nLeft + t.rc.nRight - Font::DrawText0(wsz)) / 2;
+        int nWidth = 0, nHeight = 0;
+        Font::TextCalcTextDimensions(wsz, &nWidth, &nHeight);
+        const int nLeft = (t.rc.nLeft + t.rc.nRight - nWidth) / 2;
         Font::TextTooltipSetAttributes(wsz, std::max(nLeft, PanelX()), t.rc.nTop, 0, 0);
         Font::SetAndReturnLastFont(nOld);
         return;
@@ -682,7 +710,7 @@ void DrawTip() {
 }
 
 void DrawMessage() {
-    if (s_pVisit->sMessage.empty() || GetTickCount() - s_pVisit->nMessageStart > kMessageMs) {
+    if (!s_pVisit || s_pVisit->sMessage.empty() || GetTickCount() - s_pVisit->nMessageStart > kMessageMs) {
         return;
     }
     const std::vector<std::string> aLines = Wrap(s_pVisit->sMessage, 270, kFont8);
@@ -849,6 +877,8 @@ int ListTargets(Target* pTargets, int nMax) {
         const D2GridScreenCoordinates& t = Inv::pBigBankPageGridScreenCoordinates;
         Add(kTargetGrid, eTab == StashWire::kTabShared ? kPageShared : kPagePersonal, t.nPixelLeft - PanelX(), t.nTop - PanelY(), t.nGridCols * kCell,
             t.nGridRows * kCell);
+    }
+    if (IsGoldThere()) {
         Add(kTargetGold, 0, 14, 359, kGoldRight - 14, 20);
     }
     if (eTab == StashWire::kTabShared && !IsClosed()) {
@@ -1024,6 +1054,9 @@ void Draw() {
             DrawText(s, 160, nBase, kWhite, kFont16, kCentre);
             nBase += 20;
         }
+        if (IsGoldThere()) {
+            DrawGoldLine();
+        }
     } else if (HasItemGrid()) {
         if (eTab == StashWire::kTabShared) {
             // Not in the title font: its 5 looks like a 6.
@@ -1049,8 +1082,23 @@ void Draw() {
     DrawFrame(s_pVisit->pSpinner, 1, kSocketX[2] + 9, kSocketY + 6);
     DrawFrame(s_pVisit->pSpinner, 1, kSocketX[2] + 9, kSocketY + 15);
     DrawButton(kTargetClose, kButtonClose, kSocketX[3], kSocketY);
-    DrawMessage();
     DrawTip();
+}
+
+void DrawOnTop() { DrawMessage(); }
+
+const char* WhyNotHere() {
+    D2GridScreenCoordinates t = {};
+    D2Common::DATATBLS::TokTbls::GetGridDimensions(kRowMonster, 0, &t);
+    if (t.nGridCols != kGridColumns || t.nGridRows != kGridRows) {
+        return "Not available with this mod";
+    }
+    if (!GAME::Game::CheckExpansion()) {
+        return "Only for expansion characters";
+    }
+    // In a game with others the server has no stash file for anybody: the original stash opens.
+    const eD2GSGameType eGameType = GAME::Game::GetD2GSGameType();
+    return eGameType == GAMETYPE_SINGLEPLAYER || eGameType == GAMETYPE_SINGLEPLAYER_UNCAPPED ? nullptr : "Not in games with others";
 }
 
 bool Click(int nX, int nY, Pad::PointerButton eButton, bool bDown) {
@@ -1107,17 +1155,7 @@ bool Click(int nX, int nY, Pad::PointerButton eButton, bool bDown) {
 
 void NoteOpen(bool bOpen) {
     EndVisit();
-    if (!bOpen || !GAME::Game::CheckExpansion() || !StashFile::IsOn(::Win32Posix::ModId())) {
-        return;
-    }
-    // In a game with others the server has no stash file for anybody: the original stash opens.
-    const eD2GSGameType eGameType = GAME::Game::GetD2GSGameType();
-    if (eGameType != GAMETYPE_SINGLEPLAYER && eGameType != GAMETYPE_SINGLEPLAYER_UNCAPPED) {
-        return;
-    }
-    D2GridScreenCoordinates t;
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(kRowMonster, 0, &t);
-    if (t.nGridCols != kGridColumns || t.nGridRows != kGridRows) {
+    if (!bOpen || WhyNotHere() || !StashFile::IsOn(::Win32Posix::ModId())) {
         return;
     }
     s_pVisit = new Visit;
