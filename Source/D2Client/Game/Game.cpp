@@ -36,6 +36,7 @@
 #include "Source/D2Client/UI/MiniPanel.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/WifiBoxes.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -814,6 +815,11 @@ void __stdcall ExitFunc(uint32_t dwArg1, uint32_t dwArg2, uint32_t dwArg3) {
 
 // 1.14d mac: 0006e8f2
 void __fastcall SetExitVar2(BOOL bResult) {
+#if D2_WIFI_PLAY
+    if (UI::WifiBoxes::AsksToLeave()) {
+      return;
+    }
+#endif
     D2CLIENT_ExitVar2 = bResult;
 }
 
@@ -953,6 +959,9 @@ void __fastcall InGameDraw(int32_t bSkipCursor) {
     }
 
     UI::Draw::DrawUI(D2GameView);
+#if D2_WIFI_PLAY
+    UI::WifiBoxes::Draw();
+#endif
     D2Win::Src::D2WinMain::RendererDrawOutOfGameScene();
     UI::ui::Unknown4(10, 10);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
@@ -2147,6 +2156,13 @@ void __stdcall SendExitGameRequest(D2UIMouseMsgStrc * pMsg) {
       return;
     }
 
+#if D2_WIFI_PLAY
+    if (UI::WifiBoxes::AskToLeave()) {
+      pMsg->bHandled = 1;
+      pMsg->dwResult = 0;
+      return;
+    }
+#endif
     Msg::SendLeaveGame();
     D2CLIENT_ExitVar2 = 1;
     pMsg->bHandled = 1;
@@ -2208,6 +2224,9 @@ void __stdcall InitClientSide() {
     UI::MiniPanel::InitMiniPanel();
     UI::Draw::LoadingsScreen();
     UI::Draw::LoadGame(1);
+#if D2_WIFI_PLAY
+    if (!UI::WifiBoxes::Begin())  // the gate has the character already
+#endif
     if (geGameType == GAMETYPE_OBNET_JOIN || geGameType == GAMETYPE_LAN_JOIN || geGameType == GAMETYPE_OBNET_HOST || geGameType == GAMETYPE_LAN_HOST) {
       Msg::SendSaveFile(1);
     }
@@ -2238,8 +2257,25 @@ void __stdcall InitClientSide() {
     ServerLoadingComplete = 0;
 }
 
+#if D2_WIFI_PLAY
+// What ConnectionRefused does, without its message: the player reads the gate's reason.
+static void EndWifiGame() {
+    UI::ui::CloseActivePanels(1, 0);
+    D2CLIENT_ExitVar3 = 1;
+    ServerLoadingComplete = 0;
+    D2GS_Connected = 0;
+    ClientModeInGame::SetExitVar1(0);
+}
+#endif
+
 // 1.14d mac: 0006f148
 void __fastcall ConnectionRefused(int32_t nReason) {
+#if D2_WIFI_PLAY
+    if (UI::WifiBoxes::IsOurs()) {
+      EndWifiGame();
+      return;
+    }
+#endif
     uint32_t bLoadTimerActive = TimerIsActiveAndUpdate(&gLoadTimerDurationMs);
     if (!(!bLoadTimerActive && !gShowEndGameCutscene && !gExitCutsceneState.cutscenePlayed)) {
       return;
@@ -2550,11 +2586,43 @@ void __fastcall TSIntrusiveListClear9(StormLinkedListStrc * pListHead) {
     pListHead->head.pNext = ~(uintptr_t)pHeadLink;
 }
 
+#if D2_WIFI_PLAY
+// The gate says why a Wi-Fi game ends, and the player reads it: no "connection refused" after it. The time limits are the ones below.
+static void CheckWifiGame() {
+    if (D2CLIENT_ExitVar3) {
+      return;
+    }
+
+    const DWORD nNow = GetTickCount();
+    const bool bWaitedTooLong = gLevelLoadInProgress ? nNow - gConnectLongTimeoutStartTick > 300000
+                                                     : !ServerLoadingComplete && nNow - gConnectShortTimeoutStartTick > 30000;
+    const bool bConnected = !bWaitedTooLong && (!ServerLoadingComplete || D2Net::SRC::Client::IsConnected());
+    const UI::WifiBoxes::Way eWay = UI::WifiBoxes::WayOut(bConnected, ServerLoadingComplete && UNIT::CUnit::GetCurrentRoom());
+    if (eWay == UI::WifiBoxes::Way::Leave && !D2CLIENT_ExitVar2) {
+      Msg::SendLeaveGame();
+      D2CLIENT_ExitVar2 = 1;
+    }
+    // Who leaves by choice waits for no answer from the server: the gate brings the last save.
+    if (eWay == UI::WifiBoxes::Way::Stay && !D2CLIENT_ExitVar2) {
+      return;
+    }
+
+    EndWifiGame();
+}
+#endif
+
 // Client network timeout checks; triggers ConnectionRefused on long waits or failed connects.
 void __stdcall CheckConnectionTimeouts() {
     if (!(geGameType != GAMETYPE_SINGLEPLAYER && geGameType != GAMETYPE_SINGLEPLAYER_UNCAPPED)) {
       return;
     }
+
+#if D2_WIFI_PLAY
+    if (UI::WifiBoxes::IsOurs()) {
+      CheckWifiGame();
+      return;
+    }
+#endif
 
     DWORD nowTick = GetTickCount();
     int32_t connectOk = D2Net::SRC::Client::IsConnected();
@@ -2584,6 +2652,9 @@ uint32_t __stdcall GameLoopFrame(uint32_t dwUnused) {
     static uint32_t uGlobalTickCountB = 0x28; D2_STATIC_GUARD(uGlobalTickCountB, "D2Client::GAME::Game::GameLoopFrame::uGlobalTickCountB");
     static int gnFrameSkipCounter; D2_STATIC_GUARD_BSS(gnFrameSkipCounter, "D2Client::GAME::Game::GameLoopFrame::gnFrameSkipCounter");
 
+#if D2_WIFI_PLAY
+    UI::WifiBoxes::Frame();
+#endif
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     Input::Frame();
 #endif
@@ -2752,6 +2823,9 @@ uint32_t __stdcall GameLoopFrame(uint32_t dwUnused) {
       D2Game::GAME::Server::QServerShutdownAllGames();
     }
 
+#if D2_WIFI_PLAY
+    UI::WifiBoxes::EndGame(D2CLIENT_ExitVar2 != 0);
+#endif
     if (geGameType == GAMETYPE_OBNET_HOST || geGameType == GAMETYPE_LAN_HOST) {
       EnterCriticalSection(&gHostGameStateCs);
       ExitingGame = 1;
@@ -3000,6 +3074,11 @@ static uint32_t gdwHostGameThreadId; D2_STATIC_GUARD_BSS(gdwHostGameThreadId, "D
     GetTickCount();
     D2Sound::Src::D2SoundSmp::FreeSoundBuffer(0xb4);
     D2Client::Sound::SoundHdr::Shutdown();
+#if D2_WIFI_PLAY
+    if (UI::WifiBoxes::HasEndScreen()) {
+      _Message::MessageGameLoop((::fpGameLoopFunction)UI::WifiBoxes::StepEndScreen);
+    }
+#endif
     uint32_t bLoadTimerActive = TimerIsActiveAndUpdate(&gLoadTimerDurationMs);
     if (bLoadTimerActive && !gShowEndGameCutscene && !gExitCutsceneState.cutscenePlayed) {
       _Message::MessageGameLoop((::fpGameLoopFunction)LoadingScreenUpdateOrCleanup);
