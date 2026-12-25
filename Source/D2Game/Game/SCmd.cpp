@@ -1375,6 +1375,25 @@ void __fastcall SendAllyPartyInfo0x90PartyAutoMapInfo(D2ClientStrc * pClient, D2
     }
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// An item too large for a packet goes as the same item not yet identified: whole, but without its properties. The caller puts the item's flags back.
+static int32_t sSerializeItemForPacket(D2UnitStrc * pItem, uint8_t * pBitStream, int32_t nMaxSize, BOOL bIsCrude) {
+    int32_t nSize = D2Common::ITEMS::Items::SerializeItem(pItem, pBitStream, 0xf4, nullptr, 0, bIsCrude);
+    if (nSize > 0 && nSize <= nMaxSize) {
+      return nSize;
+    }
+
+    static int32_t s_nLogged = 0;  // a stranger's items must not fill the log
+    if (s_nLogged < 20) {
+      s_nLogged++;
+      Fog::Src::LogManager::LogFileWriteStringToFile("Item %u is too large to send with its properties", UnitGetId(pItem));
+    }
+    D2Common::ITEMS::Items::EditItemDataItemFlag(pItem, ITEMFLAG_IDENTIFIED, 0);
+    memset(pBitStream, 0, 0xf4);
+    return D2Common::ITEMS::Items::SerializeItem(pItem, pBitStream, 0xf4, nullptr, 0, bIsCrude);
+}
+#endif
+
 // Sends opcode 0x9D item-owned packet to pClient. Serialises pItem into a 247-byte buffer (header: packet ID, total size, action, container slot, item GUID, owner type, owner GUID), temporarily applying eItemFlag during serialisation then restoring saved flags. Also sends socketed-item sub-packets via Send0x9DItemInSocket. Halts if serialised packet exceeds 0xFC bytes.
 // 1.14d mac: 001b273a
 void __fastcall SendItemUnitEx(D2ClientStrc * pClient, D2UnitStrc * pUnit, D2UnitStrc * pItem, uint8_t byActionArg, eD2ItemFlag eItemFlag, BOOL bSerializeFull) {
@@ -1408,7 +1427,11 @@ void __fastcall SendItemUnitEx(D2ClientStrc * pClient, D2UnitStrc * pUnit, D2Uni
 
     eD2ItemFlag eSavedItemFlag = D2Common::ITEMS::Items::GetItemDataD2ItemFlag(pItem);
     D2Common::ITEMS::Items::EditItemDataItemFlag(pItem, eItemFlag, 1);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    int32_t nSerializedLen = sSerializeItemForPacket(pItem, sPacket.aBitStream, 0xfc - 0xd, bSerializeFull);
+#else
     int32_t nSerializedLen = D2Common::ITEMS::Items::SerializeItem(pItem, sPacket.aBitStream, 0xf4, nullptr, 0, bSerializeFull);
+#endif
     uint32_t nTotalPacketLen = nSerializedLen + 0xd;
     if (nTotalPacketLen > 0xfc) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x7b4);
@@ -2576,7 +2599,11 @@ void __fastcall SendItemEx(D2ClientStrc * pClient, D2UnitStrc * pUnit, uint8_t n
       eSavedItemFlags = D2Common::ITEMS::Items::GetItemDataD2ItemFlag(pUnit);
       D2Common::ITEMS::Items::EditItemDataItemFlag(pUnit, eItemFlag, 1);
       memset(sPacket.aBitStream, 0, sizeof(sPacket.aBitStream));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      nLine = sSerializeItemForPacket(pUnit, (uint8_t*)sPacket.aBitStream, 0xfc - 8, bIsCrude);
+#else
       nLine = D2Common::ITEMS::Items::SerializeItem(pUnit, (uint8_t*)sPacket.aBitStream, 0xf4, nullptr, 0, bIsCrude);
+#endif
       const uint32_t nPacketLength = nLine + 8U;
       if (nPacketLength > 0xfcU) {
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x78c);

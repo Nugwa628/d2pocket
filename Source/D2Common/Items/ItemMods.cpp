@@ -3344,6 +3344,11 @@ static void __stdcall sApplyPropertyToUnitStats(uint32_t nType, D2UnitStrc * pUn
 
     int nPropFuncCode;
     nPropFuncCode = pSetsTxtF->fcode;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nPropFuncCode >= (int)_countof(gaPropertyFuncTable)) {
+      return;
+    }
+#endif
     if (!(nPropFuncCode != -1 && nPropFuncCode >= 0 && nPropFuncCode < Items::sgptDataTable->nTxtPropertiesSize && gaPropertyFuncTable[nPropFuncCode].pfnHandler)) {
       return;
     }

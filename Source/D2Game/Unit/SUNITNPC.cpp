@@ -2361,11 +2361,23 @@ eD2ServerIncomingStatus __fastcall SellItem(::SGAMEDATA * pGame, D2UnitStrc * pP
 
           if (nMode == 0) {
             if (D2Common::ITEMS::Items::ITEMSIsA(pItem, ITEMTYPE_Scroll)) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+              if (D2BooksTxt* pBooksTxt = D2Common::DATATBLS::ItemTbls::BooksGetLine(D2Common::ITEMS::Items::GetMagicSuffix(pItem, 0))) {
+                ApplyScrollSkill(pPlayer, pBooksTxt->scrollskill, 1);
+              }
+#else
               ApplyScrollSkill(pPlayer, D2Common::DATATBLS::ItemTbls::BooksGetLine(D2Common::ITEMS::Items::GetMagicSuffix(pItem, 0))->scrollskill, 1);
+#endif
             } else if (D2Common::ITEMS::Items::ITEMSIsA(pItem, ITEMTYPE_Book)) {
               const int32_t nQuantity = D2Common::Stats::StatsEx::StatsGetCurrentStat(pItem, UNITSTAT_quantity, 0);
               if (nQuantity >= 0) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+                if (D2BooksTxt* pBooksTxt = D2Common::DATATBLS::ItemTbls::BooksGetLine(D2Common::ITEMS::Items::GetMagicSuffix(pItem, 0))) {
+                  ApplyScrollSkill(pPlayer, pBooksTxt->bookskill, nQuantity);
+                }
+#else
                 ApplyScrollSkill(pPlayer, D2Common::DATATBLS::ItemTbls::BooksGetLine(D2Common::ITEMS::Items::GetMagicSuffix(pItem, 0))->bookskill, nQuantity);
+#endif
               }
             }
 

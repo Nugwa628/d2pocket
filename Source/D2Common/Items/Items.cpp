@@ -2365,6 +2365,19 @@ static int32_t sCountContainerItems(D2UnitStrc * pItem) {
     return nCount;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Reads a name to its end and keeps what fits.
+static void sReadItemName(D2BitBufferStrc * pBitBuffer, char * szName) {
+    int nLength = 0;
+    while (char cChar = (char)Fog::BitBuffer::ReadUnsigned(pBitBuffer, 7)) {
+      if (nLength < (int)sizeof(D2UnitDataItemStrc::szPlayerName) - 1) {
+        szName[nLength++] = cChar;
+      }
+    }
+    szName[nLength] = '\0';
+}
+#endif
+
 // Deserializes an item's header from a bit-buffer (save/network item blob) into pItem. Reads the 10-bit item version, a 3-bit location code (3/5 = absolute X/Y world coords for ground/static placement, else body-loc + grid X/Y + inventory page), and the owner/flags. For normal items reads a 4-char item code (resolving nClassId), special-cases gold (12- or 32-bit amount stat) and identified scrolls; for ear/personalized items reads the inscribed player name. For file versions > 0x5c attaches a quest-item-difficulty stat when the item is a quest item with diff-check. Optionally reads ground-placement seeds (ver > 0x56/0x5d). Resets seed/init-seed state. Returns 1 on success, -1 if the item code can't be resolved (uses custom register args: pItem in EAX, pBitBuffer in EDI).
 static int __stdcall sDeserializeItemHeader(int32_t bIsOnGround, uint32_t nFileVersion, D2UnitStrc * pItem, D2BitBufferStrc * pBitBuffer) {
     SetItemDataItemVersion(pItem, (int16_t)BitManipReadInline(pBitBuffer, 10));
@@ -2385,9 +2398,13 @@ static int __stdcall sDeserializeItemHeader(int32_t bIsOnGround, uint32_t nFileV
       char* szName = GetItemDataPlayerName(pItem);
       SetItemDataFileIndex(pItem, BitManipReadInline(pBitBuffer, 3));
       SetItemDataEarLevel(pItem, (uint8_t)BitManipReadInline(pBitBuffer, 7));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      sReadItemName(pBitBuffer, szName);
+#else
       do {
         *szName = (char)BitManipReadInline(pBitBuffer, 7);
       } while (*szName++);
+#endif
     } else {
       uint32_t dwCode = BitManipReadInline(pBitBuffer, 32);
       int32_t nClassId = DATATBLS::ItemTbls::ItemsConvertItemCodeToItemClassId(dwCode);
@@ -3180,6 +3197,11 @@ D2RuneTableStrc * __stdcall CalcRunewordByItem(D2UnitStrc * pItem) {
         return nullptr;
       }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (nSocketedItemCount >= (int)_countof(anSocketedClassIds)) {
+        return nullptr;
+      }
+#endif
       anSocketedClassIds[nSocketedItemCount] = Units::GetClassIdInline(pSocketedItem);
       nSocketedItemCount++;
       pSocketNode = INVENTORY::Inventory::GetNextItem(pSocketNode);
@@ -3208,7 +3230,11 @@ D2RuneTableStrc * __stdcall CalcRunewordByItem(D2UnitStrc * pItem) {
         if (nRune <= 0) {
           break;
         }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (nSocketedItemCount <= nRuneSlot || anSocketedClassIds[nRuneSlot] != nRune) {
+#else
         if (nSocketedItemCount < nRuneSlot || anSocketedClassIds[nRuneSlot] != nRune) {
+#endif
           bMatch = false;
           break;
         }
@@ -3974,16 +4000,24 @@ static int32_t __stdcall DeserializeFromBitBuffer(D2UnitStrc * pUnit, D2BitBuffe
       szPlayerName = GetItemDataPlayerName(pUnit);
       SetItemDataFileIndex(pUnit, BitManipReadInline(pBitBuffer, 3));
       SetItemDataEarLevel(pUnit, BitManipReadInline(pBitBuffer, 7));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      sReadItemName(pBitBuffer, szPlayerName);
+#else
       do {
         cNameChar = BitManipReadInline(pBitBuffer, 7);
         *szPlayerName++ = cNameChar;
       } while (cNameChar);
+#endif
     } else if (ITEM_GetItemData_eD2ItemFlagInline(pUnit) & ITEMFLAG_PLAYERNAME) {
       szPlayerName = GetItemDataPlayerName(pUnit);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      sReadItemName(pBitBuffer, szPlayerName);
+#else
       do {
         cNameChar = BitManipReadInline(pBitBuffer, 7);
         *szPlayerName++ = cNameChar;
       } while (cNameChar);
+#endif
     }
 
     if (nParam1 && nFileVersion > 0x56 && BitManipReadInline(pBitBuffer, 1)) {
@@ -5019,6 +5053,10 @@ int32_t __fastcall CalcTransactionCost(D2UnitStrc * pUnit, D2UnitStrc * pItem, i
       return 0x7fffffff;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // SaveCorpseItems asks with 3, one past the tables.
+    nDifficulty = min(max(nDifficulty, 0), (int)_countof(D2NpcTxt::maxBuy) - 1);
+#endif
     const int nPlayerLevel = Stats::StatsEx::StatsGetCurrentStat(pUnit, UNITSTAT_level, 0);
     if (nTransactionType == 3 && !CanBeRepaired(pItem)) {
       return 0;
@@ -5063,12 +5101,16 @@ int32_t __fastcall CalcTransactionCost(D2UnitStrc * pUnit, D2UnitStrc * pItem, i
       nBuyPrice = nSellPrice;
     } else if (ITEMSIsA(pItem, ITEMTYPE_Book)) {
       D2BooksTxt* pBooksTxt = DATATBLS::ItemTbls::BooksGetLine(GetMagicSuffix(pItem, 0));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      nSellPrice = (pBooksTxt ? pBooksTxt->costpercharge * nQuantity : 0) + pItemsTxt->dwCost;
+#else
       if (!pBooksTxt) {
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0xbba);
         exit(-1);
       }
 
       nSellPrice = pBooksTxt->costpercharge * nQuantity + pItemsTxt->dwCost;
+#endif
       nBuyPrice = nSellPrice;
     } else if (GetTxtItemTypesQuiver(pItem)) {
       nSellPrice = pItemsTxt->dwCost * nQuantity / 1024;
