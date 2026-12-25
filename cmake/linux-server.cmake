@@ -25,6 +25,7 @@ function(d2_linux_server_setup _target)
     target_compile_definitions(${_target} PRIVATE D2_TARGET_SERVER=1)
     target_compile_options(${_target} PRIVATE
         -g -fwrapv ${D2_LINUX_CC_FLAGS}
+        -UD2_WIFI_PLAY  # no phones here, and no Mbed TLS to link
         -Wno-ignored-attributes -Wno-deprecated-declarations
         "SHELL:-include ${CMAKE_SOURCE_DIR}/Source/D2Headers/d2_platform.h"
         -Werror=implicit-function-declaration)
@@ -69,6 +70,7 @@ add_library(d2srv_win32posix STATIC EXCLUDE_FROM_ALL ${_srv_posix})
 d2_win32posix_setup(d2srv_win32posix)
 set_target_properties(d2srv_win32posix PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_compile_definitions(d2srv_win32posix PRIVATE D2_WIN32POSIX_HEADLESS=1)
+target_compile_options(d2srv_win32posix PRIVATE -UD2_WIFI_PLAY)
 
 set(D2_SERVER_LIB_PLATFORM_SOURCES
     "${CMAKE_SOURCE_DIR}/Source/globals/globals.cpp"
