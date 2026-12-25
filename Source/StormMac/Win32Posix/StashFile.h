@@ -155,7 +155,7 @@ enum class Recovery : uint8_t {
 };
 struct Recovered {
     Recovery eAnswer = Recovery::Nothing;
-    std::string sName;  // whose save it was, where P told it
+    std::string sName;  // whose save it was, where P told it; empty for one that should go aside and could not (NoSpace)
     std::string sFile;  // SetAside: the name of the file it is kept in
     int nError = 0;     // NoSpace: the errno
     bool MayLoad() const { return eAnswer != Recovery::NoSpace && eAnswer != Recovery::TooNew; }
