@@ -866,6 +866,8 @@ const char* const kNewKeptSuffix = " set aside.new";
 const char* const kRestoreSuffix = " restore";
 const char* const kRestoreList = "list";
 const char* const kNewRestoreList = "list.new";
+const char* const kRestoreMark = "D2Pocket restore";  // the first file in it: the folder is ours, and not one of the player's
+const char* const kOldStart = "old ";                 // before the name of a file of Save that is put away there
 
 struct KeptList {
     std::vector<std::string> asNames;
@@ -1079,8 +1081,8 @@ bool ForgetKeptSaves(const std::string& sSaveDir) {
     return ForgetKeptSaves(sSaveDir, t);
 }
 
-const char* const kRestoreSetAside = "A restore could not be finished. Characters and shared stash may be from different days. "
-                                     "Restore the backup again.";
+const char* const kRestoreSetAside = "A restore could not be finished and was taken back. Look at your characters and shared stash, "
+                                     "or restore the backup again.";
 
 bool ForgetSetAside(const StashFile::Lock& tLock) {
     const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
@@ -1388,11 +1390,15 @@ bool LookBeside(const std::string& sSaveDir, const Backup& tBackup, Beside* ptBe
 
 // ---- restoring it ----
 //
-// "Save restore", beside Save: the new files, and "list", which makes them count. Without a list the folder is a leftover.
+// "Save restore", beside Save: our mark, the new files, and "list", which makes them count. Without a list the folder is a leftover;
+// without the mark too it is not ours, and nobody touches it. While the list is worked off, what the new files replace is put away
+// in there as "old <file>". So all of it can be taken back by renaming when a new file is gone or damaged, and at any point of that
+// the list can still be gone through in either direction. The old files go last, with the folder.
 //   Version=1
 //   Aside=<file>                    a stash that nobody can read: gets another name in Save, before its Put
 //   Delete=<file> <SHA-256>         goes from Save, if it is still that
 //   Put=<file> <SHA-256>            moves from here into Save, over an old one
+//   New=<file>                      a Put of which there was no old one
 //   Name=<character>                its .d2s is a known one now (StashFile::Seen)
 //   Sum=<CRC-32 of all lines before>
 // No CRC for a file: a stash ends with its own, so all of one size have the same.
@@ -1421,6 +1427,7 @@ struct RestoreList {
     std::vector<std::string> asAside;
     std::vector<File> aDelete;
     std::vector<File> aPut;
+    std::vector<std::string> asNew;
     std::vector<std::string> asNames;
 };
 
@@ -1443,6 +1450,9 @@ std::string RestoreListText(const RestoreList& t) {
     }
     for (const auto& tFile : t.aPut) {
         Add("Put=", tFile);
+    }
+    for (const std::string& sFile : t.asNew) {
+        s += "New=" + sFile + "\n";
     }
     for (const std::string& sName : t.asNames) {
         s += "Name=" + sName + "\n";
@@ -1474,6 +1484,8 @@ int ParseRestoreList(const std::string& sText, RestoreList* pt) {
             }
         } else if (sKey == "Aside" && (sValue == kStashFiles[0] || sValue == kStashFiles[1])) {
             pt->asAside.push_back(sValue);
+        } else if (sKey == "New" && IsSaveFile(sValue)) {
+            pt->asNew.push_back(sValue);
         } else if (sKey == "Name" && IsCharacterName(sValue)) {
             pt->asNames.push_back(sValue);
         } else if (sKey == "Delete" || sKey == "Put") {
@@ -1504,14 +1516,26 @@ bool SyncParentOf(const std::string& sDir) {
     return tParent.Ok() && SyncFolderSafely(tParent.Get());
 }
 
-// Only once no list is in it, on the disk too. What stays, or can't be listed, is a leftover, for the next time.
+// The file of Save that "old <file>" was; "" for another name.
+std::string OldFile(const std::string& s) {
+    const std::string sFile = s.compare(0, strlen(kOldStart), kOldStart) == 0 ? s.substr(strlen(kOldStart)) : "";
+    return IsSaveFile(sFile) ? sFile : "";
+}
+
+// Only of a folder that is ours, and once no list is in it, on the disk too. What stays, or can't be listed, is a leftover, for the
+// next time. A file that we did not put there stays.
 void RemoveStaging(int nStage, const std::string& sStage) {
     std::vector<std::string> as;
-    (void)FileNames(nStage, &as);
-    for (const std::string& s : as) {
-        (void)Remove(nStage, s);
+    if (!FileNames(nStage, &as)) {
+        return;
     }
-    if (MayChange()) {
+    bool bAll = true;
+    for (const std::string& s : as) {
+        if (IsSaveFile(s) || !OldFile(s).empty() || s == kNewRestoreList) {
+            bAll = (Remove(nStage, s) || errno == ENOENT) && bAll;
+        }
+    }
+    if (bAll && Remove(nStage, kRestoreMark) && MayChange()) {
         (void)rmdir(sStage.c_str());
     }
 }
@@ -1519,13 +1543,28 @@ void RemoveStaging(int nStage, const std::string& sStage) {
 enum class Worked { Done, NotNow, Never };  // NotNow: errno says why. Never: what is missing can't come any more
 
 // Whether every file that is to come is here, or was moved before. Nothing is changed until that is certain.
-Worked CanFinish(const RestoreList& tList, int nSave, int nStage) {
+Worked CanFinish(const RestoreList& tList, int nSave, const std::string& sSave, int nStage) {
+    const std::string sStage = sSave + kRestoreSuffix;
     for (const auto& t : tList.aPut) {
         std::string sData;
         struct stat tStat;
         const bool bStaged = ReadRegular(nStage, t.sFile, kMaxBackup, &sData, &tStat);
-        if (!bStaged && (errno != ENOENT || !ReadRegular(nSave, t.sFile, kMaxBackup, &sData, &tStat))) {
-            return errno == ENOENT ? Worked::Never : Worked::NotNow;
+        const bool bGone = !bStaged && errno == ENOENT;
+        if (!bStaged && !bGone) {
+            const int nError = errno;
+            const bool bNever = StashFile::FailsForGood(sStage + "/" + t.sFile, nError);
+            errno = nError;
+            return bNever ? Worked::Never : Worked::NotNow;
+        }
+        (void)StashFile::FailsForGood(sStage + "/" + t.sFile, 0);
+        if (bGone && !ReadRegular(nSave, t.sFile, kMaxBackup, &sData, &tStat)) {
+            const int nError = errno;
+            const bool bNever = nError == ENOENT || StashFile::FailsForGood(sSave + "/" + t.sFile, nError);
+            errno = nError;
+            return bNever ? Worked::Never : Worked::NotNow;
+        }
+        if (bGone) {
+            (void)StashFile::FailsForGood(sSave + "/" + t.sFile, 0);
         }
         if (!t.Is(sData)) {
             return Worked::Never;
@@ -1545,6 +1584,16 @@ Worked CanFinish(const RestoreList& tList, int nSave, int nStage) {
 int IsThere(int nDir, const std::string& sFile) {
     struct stat tStat;
     return fstatat(nDir, sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) == 0 ? 1 : errno == ENOENT ? 0 : -1;
+}
+
+bool Move(int nFrom, const std::string& sFrom, int nTo, const std::string& sTo) {
+    return MayChange() && renameat(nFrom, sFrom.c_str(), nTo, sTo.c_str()) == 0;
+}
+
+// Out of Save, into "Save restore". True also when it is there already, or when there was none.
+bool PutAway(int nSave, int nStage, const std::string& sFile) {
+    const int nAway = IsThere(nStage, kOldStart + sFile), nHere = nAway == 0 ? IsThere(nSave, sFile) : 0;
+    return nAway >= 0 && nHere >= 0 && (nHere == 0 || Move(nSave, sFile, nStage, kOldStart + sFile));
 }
 
 // "<start><date><end>", with a number where that is taken. "" with errno.
@@ -1572,22 +1621,15 @@ Worked WorkOff(const RestoreList& tList, const StashFile::Lock& tLock, int nStag
     if (!tSave.Ok() || !FileNames(tSave.Get(), &asThere)) {
         return Worked::NotNow;
     }
-    const Worked eCan = CanFinish(tList, tSave.Get(), nStage);
+    const Worked eCan = CanFinish(tList, tSave.Get(), tLock.Dir(), nStage);
     if (eCan != Worked::Done) {
         return eCan;
     }
     for (const std::string& sFile : tList.asAside) {
         // Once its Put was moved, the one in Save is the new one.
         const bool bPut = std::any_of(tList.aPut.begin(), tList.aPut.end(), [&](const auto& t) { return t.sFile == sFile; });
-        const int nStaged = bPut ? IsThere(nStage, sFile) : 1, nHere = nStaged > 0 ? IsThere(tSave.Get(), sFile) : 0;
-        if (nStaged < 0 || nHere < 0) {
-            return Worked::NotNow;
-        }
-        if (nHere == 0) {
-            continue;
-        }
-        const std::string sAside = FreeName(tSave.Get(), "SharedStash-Unreadable-", ".d2pstash");
-        if (sAside.empty() || !Rename(tSave.Get(), sFile, sAside) || !SyncFolderSafely(tSave.Get())) {
+        const int nStaged = bPut ? IsThere(nStage, sFile) : 1;
+        if (nStaged < 0 || (nStaged > 0 && !PutAway(tSave.Get(), nStage, sFile))) {
             return Worked::NotNow;
         }
     }
@@ -1607,23 +1649,75 @@ Worked WorkOff(const RestoreList& tList, const StashFile::Lock& tLock, int nStag
         if (!S_ISREG(tStat.st_mode) || tStat.st_size > kMaxBackup) {
             continue;  // another one
         }
-        if (!ReadRegular(tSave.Get(), t.sFile, kMaxBackup, &sData, &tStat) || (t.Is(sData) && !Remove(tSave.Get(), t.sFile))) {
+        if (!ReadRegular(tSave.Get(), t.sFile, kMaxBackup, &sData, &tStat) || (t.Is(sData) && !PutAway(tSave.Get(), nStage, t.sFile))) {
             return Worked::NotNow;
         }
     }
     for (const auto& t : tList.aPut) {
-        if (!MayChange() || (renameat(nStage, t.sFile.c_str(), tSave.Get(), t.sFile.c_str()) != 0 && errno != ENOENT)) {
-            return Worked::NotNow;  // ENOENT: moved before, as CanFinish saw
+        const int nStaged = IsThere(nStage, t.sFile);  // not: moved before, as CanFinish saw
+        if (nStaged < 0 || (nStaged > 0 && (!PutAway(tSave.Get(), nStage, t.sFile) || !Move(nStage, t.sFile, tSave.Get(), t.sFile)))) {
+            return Worked::NotNow;
         }
     }
-    if (!SyncFolderSafely(tSave.Get())) {
-        return Worked::NotNow;
+    // From here on nothing is taken back: all the new files are in Save.
+    for (const std::string& sFile : tList.asAside) {
+        const int nAway = IsThere(nStage, kOldStart + sFile);
+        const std::string sAside = nAway > 0 ? FreeName(tSave.Get(), "SharedStash-Unreadable-", ".d2pstash") : "";
+        if (nAway < 0 || (nAway > 0 && (sAside.empty() || !Move(nStage, kOldStart + sFile, tSave.Get(), sAside)))) {
+            return Worked::NotNow;
+        }
     }
-    StashFile::Seen::MakeNew(tLock, tList.asNames);
-    return Worked::Done;
+    return SyncFolderSafely(tSave.Get()) && StashFile::Seen::MakeNew(tLock, tList.asNames) ? Worked::Done : Worked::NotNow;
 }
 
-// All of "Save restore" gets another name, once it is noted that this has to be told. False with errno: nothing was changed.
+// The other way, for a list that can never be finished: the new files go back into "Save restore", then the old ones into Save. A
+// file that somebody else put into Save since then stays, and the old one of that name with the rest. With an empty list, of one
+// that nobody can read, only what is missing in Save comes back. False with errno: the next call goes on.
+bool TakeBack(const RestoreList& tList, const StashFile::Lock& tLock, int nStage) {
+    Fd tSave(OpenFolder(tLock.Dir()));
+    std::vector<std::string> asStage;
+    if (!tSave.Ok() || !FileNames(nStage, &asStage)) {
+        return false;
+    }
+    for (const auto& t : tList.aPut) {
+        const int nStaged = IsThere(nStage, t.sFile), nAway = IsThere(nStage, kOldStart + t.sFile), nHere = IsThere(tSave.Get(), t.sFile);
+        if (nStaged < 0 || nAway < 0 || nHere < 0) {
+            return false;
+        }
+        const bool bNew = std::find(tList.asNew.begin(), tList.asNew.end(), t.sFile) != tList.asNew.end();
+        if (nStaged > 0 || nHere == 0 || (nAway == 0 && !bNew)) {
+            continue;  // it was not moved
+        }
+        std::string sData;
+        struct stat tStat;
+        if (!ReadRegular(tSave.Get(), t.sFile, kMaxBackup, &sData, &tStat)) {
+            const int nError = errno;
+            if (nError == EINVAL || nError == ELOOP || nError == EFBIG) {
+                continue;  // another one
+            }
+            if (!StashFile::FailsForGood(tLock.Dir() + "/" + t.sFile, nError)) {
+                errno = nError;
+                return false;
+            }
+        } else if (!t.Is(sData)) {
+            continue;
+        }
+        if (!Move(tSave.Get(), t.sFile, nStage, t.sFile)) {
+            return false;
+        }
+    }
+    for (const std::string& s : asStage) {
+        const std::string sFile = OldFile(s);
+        const int nHere = sFile.empty() ? 1 : IsThere(tSave.Get(), sFile);
+        if (nHere < 0 || (nHere == 0 && !Move(nStage, s, tSave.Get(), sFile))) {
+            return false;
+        }
+    }
+    return SyncFolderSafely(tSave.Get()) && SyncFolderSafely(nStage) && StashFile::Seen::MakeNew(tLock, tList.asNames);
+}
+
+// All of "Save restore", with the new files, gets another name, once it is noted that this has to be told. False with errno: nothing
+// was changed.
 bool PutStagingAside(const StashFile::Lock& tLock) {
     const std::string& sDir = tLock.Dir();
     KeptList tKept;
@@ -1667,24 +1761,42 @@ RestoreFinish FinishRestore(const StashFile::Lock& tLock) {
         return NotNow(tLock.Error());
     }
     const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
-    const auto Never = [&] { return PutStagingAside(tLock) ? Answer(RestoreFinish::Is::SetAside) : NotNow(errno); };
     const std::string sStage = tLock.Dir() + kRestoreSuffix;
     Fd tStage(open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
     if (!tStage.Ok()) {
         return errno == ENOENT || errno == ENOTDIR || errno == ELOOP ? RestoreFinish() : NotNow(errno);
     }
-    std::string sText;
-    struct stat tStat;
-    const bool bList = ReadRegular(tStage.Get(), kRestoreList, kMaxBackup, &sText, &tStat);
-    if (!bList && errno != ENOENT) {
+    RestoreList tList;
+    const auto Never = [&] {
+        return TakeBack(tList, tLock, tStage.Get()) && PutStagingAside(tLock) ? Answer(RestoreFinish::Is::SetAside) : NotNow(errno);
+    };
+    const int nMark = IsThere(tStage.Get(), kRestoreMark);
+    if (nMark < 0) {
         return NotNow(errno);
     }
-    RestoreList tList;
+    std::string sText;
+    struct stat tStat;
+    const std::string sListPath = sStage + "/" + kRestoreList;
+    const bool bList = ReadRegular(tStage.Get(), kRestoreList, kMaxBackup, &sText, &tStat);
+    const int nListError = bList || errno == ENOENT ? 0 : errno;
+    if (nListError != 0 && nMark == 0) {
+        return RestoreFinish();
+    }
+    const bool bNeverRead = StashFile::FailsForGood(sListPath, nListError);
+    if (nListError != 0) {
+        return bNeverRead ? Never() : NotNow(nListError);
+    }
     if (bList) {
         const int nError = ParseRestoreList(sText, &tList);
-        if (nError != 0) {
-            return nError == EBADMSG ? Never() : NotNow(nError);
+        if (nError == EBADMSG) {
+            tList = RestoreList();
+            return nMark ? Never() : RestoreFinish();
         }
+        if (nError != 0) {
+            return NotNow(nError);
+        }
+    } else if (nMark == 0) {
+        return RestoreFinish();
     }
     // With a list it counts from here on, without one it never does: a power loss must not change that afterwards.
     if (!SyncFolderSafely(tStage.Get()) || (bList && !SyncParentOf(sStage))) {
@@ -1711,8 +1823,9 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
     const std::string sStage = sSaveDir + kRestoreSuffix;
     std::string sKept;                 // the folder with the present files
     std::vector<std::string> asKept;   // in it
+    bool bStage = false;               // sStage is ours
     const auto Undo = [&](int nError) {
-        Fd tStage(open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+        Fd tStage(bStage ? open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1);
         if (tStage.Ok()) {
             RemoveStaging(tStage.Get(), sStage);
         }
@@ -1733,10 +1846,21 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
     }
     RestoreList tList;
     tList.asNames = tBackup.asNames;
-    if (!MayChange() || mkdir(sStage.c_str(), 0777) != 0) {
+    if (!MayChange() || (mkdir(sStage.c_str(), 0777) != 0 && errno != EEXIST)) {
         return Undo(errno);
     }
     Fd tStage(open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC));
+    std::vector<std::string> asTheirs;
+    if (!tStage.Ok() || !FileNames(tStage.Get(), &asTheirs)) {
+        return Undo(errno);
+    }
+    if (!asTheirs.empty()) {
+        return Undo(EEXIST);  // the player's own folder
+    }
+    bStage = true;
+    if (!WriteNew(tStage.Get(), kRestoreMark, "") || !SyncFolderSafely(tStage.Get())) {
+        return Undo(errno);
+    }
     struct stat tSaveStat, tStageStat;
     if (!tStage.Ok() || fstat(tSave.Get(), &tSaveStat) != 0 || fstat(tStage.Get(), &tStageStat) != 0) {
         return Undo(errno);
@@ -1755,6 +1879,13 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
             return Undo(EIO);
         }
         tList.aPut.push_back({tFile.first, HashOf(tFile.second)});
+        const int nThere = IsThere(tSave.Get(), tFile.first);
+        if (nThere < 0) {
+            return Undo(errno);
+        }
+        if (nThere == 0) {
+            tList.asNew.push_back(tFile.first);
+        }
     }
 
     struct Old {

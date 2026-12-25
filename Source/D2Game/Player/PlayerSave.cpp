@@ -2444,6 +2444,11 @@ static void sFinishSaves(const StashFile::Lock & tLock, const char * (&aszWhyNot
       return;
     }
 
+    // Not forgotten here: these words are gone with the program, and the setup's note is not.
+    if (tRestore.eIs == PhoneSetup::RestoreFinish::Is::SetAside) {
+      Phone::NoteWords(PhoneSetup::kRestoreSetAside);
+    }
+
     for (StashFile::Kind eKind : { StashFile::Kind::Softcore, StashFile::Kind::Hardcore }) {
       const StashFile::Recovered t = StashFile::Recover(tLock, eKind);
       if (!t.sFile.empty()) {

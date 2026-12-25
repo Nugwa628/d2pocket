@@ -84,9 +84,11 @@ int g_nReadAt = 0;
 int g_nReadCalls = 0;
 int g_nReadError = EIO;
 const char* g_szReadOnly = nullptr;  // only calls of this name count
+std::string g_sReadFile;             // and only for a path that ends so, when it is not empty
 
 bool ReadFails(const char* szCall, const std::string& sPath) {
-    if (!g_bReadFails || sPath.compare(0, g_sRoot.size(), g_sRoot) != 0 || (g_szReadOnly && strcmp(g_szReadOnly, szCall) != 0)) {
+    if (!g_bReadFails || sPath.compare(0, g_sRoot.size(), g_sRoot) != 0 || (g_szReadOnly && strcmp(g_szReadOnly, szCall) != 0) ||
+        (sPath.size() < g_sReadFile.size() || sPath.compare(sPath.size() - g_sReadFile.size(), g_sReadFile.size(), g_sReadFile) != 0)) {
         return false;
     }
     const int n = g_nReadCalls++;
@@ -143,6 +145,12 @@ extern "C" int fstat(int fd, struct stat* p) noexcept {
     return g_bReadFails && ReadFails("stat", PathOfFd(fd)) ? -1 : (int)syscall(SYS_fstat, fd, p);
 }
 
+long g_nLater = 0;  // seconds that the clock is ahead
+extern "C" int clock_gettime(clockid_t nClock, struct timespec* p) noexcept {
+    const int n = (int)syscall(SYS_clock_gettime, nClock, p);
+    p->tv_sec += nClock == CLOCK_MONOTONIC ? g_nLater : 0;
+    return n;
+}
 extern "C" ssize_t write(int fd, const void* p, size_t n) {
     if (g_bFull) {
         errno = ENOSPC;
@@ -346,6 +354,7 @@ bool Warns(const std::string& sName, Kind eKind = Kind::Softcore) {
 
 // ---- the state before and after ----
 
+const char* const kMark = "D2Pocket restore";  // makes "Save restore" ours
 const char* const kNewerList = "Version=2\nSum=bcf7f35b\n";
 
 const char* const kKey = "123456789";
@@ -363,6 +372,9 @@ Files Restored() {
     t["Cora.d2s"] = D2s("Cora", 2);
     return t;
 }
+
+// Nothing is left of a restore. A folder that is empty may be anybody's, and stays.
+bool NoStage() { return !Is(g_sStage) || Names(g_sStage).empty(); }
 
 // All that was there is in one new folder of "Save backup".
 bool IsKept(const Files& t) {
@@ -516,8 +528,7 @@ int Run(const std::function<int()>& pfn) {
 }
 
 // The next start, by the setup or by the game: then it is all old or all new, and what was replaced is kept.
-// bSeen: false where a read may have failed in Seen::MakeNew, which can't say so; then there may be a warning too many.
-bool NextStart(bool bGame, bool bSeen = true) {
+bool NextStart(bool bGame) {
     if (bGame) {
         const StashFile::Lock tLock(g_sSave, "");
         CHECK(FinishRestore(tLock).MayLoad() && StashFile::Recover(tLock, Kind::Softcore).MayLoad());
@@ -529,8 +540,8 @@ bool NextStart(bool bGame, bool bSeen = true) {
     const bool bNew = tNow == Restored();
     CHECK(bNew || tNow == Today());
     CHECK(!bNew || IsKept(Today()));
-    CHECK(!Is(g_sStage) && Is(g_sSave + "/" + kLock));
-    CHECK(!bSeen || (!Warns(bNew ? "Bram" : "BRAM") && !Warns("Dora", Kind::Hardcore) && !Warns("Cora")));
+    CHECK(NoStage() && Is(g_sSave + "/" + kLock));
+    CHECK(!Warns(bNew ? "Bram" : "BRAM") && !Warns("Dora", Kind::Hardcore) && !Warns("Cora"));
     return bNew;
 }
 
@@ -687,11 +698,233 @@ void TestNotNow() {
     }
     CHECK(ImportCharacter(g_sSave, g_sBackups, "Ezra", {{"d2s", D2s("Ezra", 1)}}, false) == ImportResult::Failed);
     CHECK(All(g_sSave) == Today() && Get(g_sStage + "/list") == kNewerList && Asides().empty() && Kept().empty());
-    // A leftover without a list is nothing.
+    // A leftover of ours without a list is nothing.
     SetToday();
     mkdir(g_sStage.c_str(), 0755);
+    Put(g_sStage + "/" + kMark, "");
     Put(g_sStage + "/Bram.d2s", D2s("Bram", 1));
+    Put(g_sStage + "/old Bram.d2s", D2s("Bram", 1));
+    Put(g_sStage + "/list.new", "Vers");
     CHECK(OpenSaves(g_sSave, "").IsWhole() && !Is(g_sStage) && All(g_sSave) == Today());
+}
+
+// "Save restore" is the player's own folder, or has a file of theirs in it: nothing of theirs goes, or is moved.
+void TestNotOurs() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const std::vector<Files> aTheirs = {
+        {{"Bram.d2s", D2s("Bram", 8)}, {"notes.txt", "mine"}}, {{"list", "milk, bread"}}, {{"list", ""}, {"Bram.d2s", "x"}},
+        {{"list.new", "milk"}, {"SharedStash-Softcore.d2pstash", Stash(8)}}, {{"old Bram.d2s", "x"}}};
+    for (size_t i = 0; i < aTheirs.size(); i++) {
+        g_sFor = "the player's own folder " + std::to_string(i);
+        SetToday();
+        mkdir(g_sStage.c_str(), 0755);
+        for (const auto& f : aTheirs[i]) {
+            Put(g_sStage + "/" + f.first, f.second);
+        }
+        for (int n = 0; n < 2; n++) {
+            CHECK(OpenSaves(g_sSave, "").IsWhole() && All(g_sStage) == aTheirs[i] && Asides().empty() && Kept().empty());
+            CHECK(Restore(t) == RestoreResult::Failed && All(g_sStage) == aTheirs[i] && All(g_sSave) == Today() && !Is(g_sBackups));
+        }
+    }
+    g_sFor = "a folder in it that is called list";
+    SetToday();
+    mkdir(g_sStage.c_str(), 0755);
+    mkdir((g_sStage + "/list").c_str(), 0755);
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && Is(g_sStage + "/list"));
+    g_sFor = "an empty folder";
+    SetToday();
+    mkdir(g_sStage.c_str(), 0755);
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && Is(g_sStage) && Restore(t) == RestoreResult::Done && All(g_sSave) == Restored());
+    // One that the player put into ours.
+    g_sFor = "a file of the player's in ours";
+    LeaveList(t, ListAt(t));
+    Put(g_sStage + "/notes.txt", "mine");
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && All(g_sSave) == Restored() && (All(g_sStage) == Files{{"notes.txt", "mine"}}));
+    g_sFor.clear();
+}
+
+// Broken off in the middle, and then something is gone or changed for good: all of it is as before the restore.
+void TestTakenBack() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const int nListAt = ListAt(t);
+    const std::string sStaged = g_sStage + "/";
+    const auto Finish = [] {
+        const StashFile::Lock tLock(g_sSave, "");
+        return FinishRestore(tLock);
+    };
+    // Killed at nAt, after the list was made. False when it came to its end.
+    const auto CutAt = [&](int nAt) {
+        SetToday();
+        g_eDo = Do::KillAfter;
+        g_nAt = nAt;
+        const bool bCut = Run([&] { return (int)Restore(t); }) == -1;
+        g_eDo = Do::Nothing;
+        return bCut;
+    };
+    // Each seventh step, in turn from another one; all of them with D2_STASH_TEST_FULL=1.
+    const char* const szFull = getenv("D2_STASH_TEST_FULL");
+    const int nBy = szFull && strcmp(szFull, "1") == 0 ? 1 : 7;
+    int nMoved = 0, nBack = 0, nTurn = 0;
+    for (int nAt = nListAt; CutAt(nAt); nAt++) {
+        if (!Is(sStaged + "list")) {
+            break;
+        }
+        std::vector<std::string> asStaged;
+        for (const auto& f : Monday()) {
+            if (Is(sStaged + f.first)) {
+                asStaged.push_back(f.first);
+            }
+        }
+        nMoved += All(g_sSave) != Today();
+        for (const std::string& sFile : asStaged) {
+            for (const bool bGone : {false, true}) {
+                const auto Break = [&] {
+                    CHECK(CutAt(nAt));
+                    bGone ? (void)unlink((sStaged + sFile).c_str()) : Put(sStaged + sFile, "damaged");
+                };
+                // What was moved before the file broke has to be the same each time, so by kills at each step.
+                for (int n = -1; n < 60; n = n >= 0 ? n + nBy : nTurn++ % nBy) {
+                    g_sFor = "cut at " + std::to_string(nAt) + ", then " + sFile + (bGone ? " gone" : " damaged") +
+                             (n < 0 ? "" : ", the way back killed at " + std::to_string(n));
+                    Break();
+                    bool bKilled = false;
+                    if (n >= 0) {
+                        g_eDo = n % 2 ? Do::KillAfter : Do::KillBefore;
+                        g_nAt = n;
+                        bKilled = Run([&] { return (int)Finish().eIs; }) == -1;
+                        g_eDo = Do::Nothing;
+                    }
+                    if (n < 0 || bKilled) {
+                        CHECK(Finish().MayLoad());
+                    }
+                    CHECK(All(g_sSave) == Today() && !Is(g_sStage) && Asides().size() == 1 && Finish().eIs == RestoreFinish::Is::Nothing);
+                    CHECK(Kept() == std::vector<std::string>{"restore"} && IsKept(Today()));
+                    CHECK(!Warns("BRAM") && !Warns("Dora", Kind::Hardcore) && !Warns("Cora"));
+                    nBack++;
+                    if (n >= 0 && !bKilled) {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    CHECK(nMoved > 3 && nBack > 60);
+    // A call that fails on the way back: not now, and the next start does the rest.
+    for (const Do eDo : {Do::Fail, Do::FailOn}) {
+        for (int n = 0; n < 60; n++) {
+            g_sFor = "a call fails on the way back, " + std::to_string(n);
+            int nAt = nListAt;
+            do {
+                CHECK(CutAt(++nAt));
+            } while (!Is(g_sSave + "/Bram.d2s"));
+            unlink((sStaged + kSoft).c_str());
+            g_eDo = eDo;
+            g_nAt = n;
+            const int nExit = Run([&] {
+                g_nCalls = 0;
+                (void)Finish();
+                return g_nCalls > n;
+            });
+            g_eDo = Do::Nothing;
+            (void)Finish();
+            CHECK(All(g_sSave) == Today() && !Is(g_sStage) && Asides().size() == 1);
+            if (!nExit) {
+                break;
+            }
+        }
+    }
+    // Somebody put a file there in between: it stays, and the one from before is in the folder that is kept.
+    g_sFor = "changed in between";
+    int nAt = nListAt;
+    do {
+        CHECK(CutAt(++nAt));
+    } while (!Is(g_sSave + "/Bram.d2s") || Is(sStaged + "Dora.d2s"));
+    Put(g_sSave + "/Dora.d2s", D2s("Dora", 6, true));
+    CHECK(Finish().eIs == RestoreFinish::Is::SetAside);
+    Files tNow = Today();
+    tNow["Dora.d2s"] = D2s("Dora", 6, true);
+    CHECK(All(g_sSave) == tNow && Asides().size() == 1 && Get(g_sRoot + "/" + Asides()[0] + "/old Dora.d2s") == D2s("Dora", 2, true));
+    // The list itself is damaged then: what was put away comes back where nothing took its place, and nothing is lost.
+    g_sFor = "the list damaged in between";
+    for (int n = nListAt; CutAt(n) && Is(sStaged + "list"); n++) {
+        Put(sStaged + "list", "damaged");
+        CHECK(Finish().eIs == RestoreFinish::Is::SetAside && Asides().size() == 1);
+        tNow = All(g_sSave);
+        for (const auto& f : Today()) {
+            CHECK(tNow.count(f.first) || f.first == "BRAM.d2s");
+        }
+        CHECK(tNow.count("BRAM.d2s") || tNow.count("Bram.d2s"));
+    }
+    // A stash that nobody can read is back too.
+    g_sFor = "the stash that nobody can read";
+    for (int n = nListAt; n < nListAt + 60; n++) {
+        SetToday();
+        chmod((g_sSave + "/" + kSoft).c_str(), 0);
+        g_eDo = Do::KillAfter;
+        g_nAt = n;
+        const bool bCut = Run([&] { return (int)Restore(t); }) == -1;
+        g_eDo = Do::Nothing;
+        if (!bCut) {
+            break;
+        }
+        if (!Is(sStaged + "list") || !Is(sStaged + "Dora.d2s")) {
+            continue;
+        }
+        unlink((sStaged + "Dora.d2s").c_str());
+        CHECK(Finish().eIs == RestoreFinish::Is::SetAside);
+        struct stat tStat = {};
+        CHECK(stat((g_sSave + "/" + kSoft).c_str(), &tStat) == 0 && (tStat.st_mode & 0777) == 0);
+        chmod((g_sSave + "/" + kSoft).c_str(), 0644);
+        CHECK(All(g_sSave) == Today());
+    }
+    // The same file as before: it is not taken for one of the new ones.
+    g_sFor = "the same file";
+    Files tSame = Today();
+    tSame["Dora.d2s"] = Monday()["Dora.d2s"];
+    Fresh(tSame);
+    g_eDo = Do::KillAfter;
+    for (g_nAt = nListAt; !Is(sStaged + "list"); g_nAt++) {
+        Fresh(tSame);
+        Run([&] { return (int)Restore(t); });
+    }
+    g_eDo = Do::Nothing;
+    unlink((sStaged + "Dora.d2s").c_str());
+    unlink((sStaged + kSoft).c_str());
+    CHECK(Finish().eIs == RestoreFinish::Is::SetAside && All(g_sSave) == tSame);
+    g_sFor.clear();
+}
+
+// A file of the restore that fails at every look: not for ever.
+void TestForGood() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const int nListAt = ListAt(t);
+    for (const char* szFile : {" restore/list", " restore/Dora.d2s"}) {
+        g_sFor = std::string("fails for good: ") + szFile;
+        LeaveList(t, nListAt);
+        RestoreFinish tAnswer;
+        g_bReadFails = g_bReadStays = true;
+        g_nReadAt = g_nReadCalls = 0;
+        g_nReadError = EIO;
+        g_szReadOnly = "read";
+        g_sReadFile = szFile;
+        {
+            const StashFile::Lock tLock(g_sSave, "");
+            for (int i = 0; i < 5; i++) {
+                CHECK(FinishRestore(tLock).eIs == RestoreFinish::Is::NotNow);
+            }
+            g_nLater += 60;
+            tAnswer = FinishRestore(tLock);
+        }
+        g_bReadFails = false;
+        g_szReadOnly = nullptr;
+        g_sReadFile.clear();
+        CHECK(tAnswer.eIs == RestoreFinish::Is::SetAside && All(g_sSave) == Today() && Asides().size() == 1);
+        CHECK(Kept() == std::vector<std::string>{"restore"} && Restore(t) == RestoreResult::Done && All(g_sSave) == Restored());
+    }
+    g_sFor.clear();
 }
 
 // A list that can never be finished is put aside with all its files, and told once. The game goes on.
@@ -757,6 +990,7 @@ void TestSetAside() {
     Put(g_sSave + " set aside", "Name=Bram\n");
     // One set aside before does not hold the next one up.
     mkdir(g_sStage.c_str(), 0755);
+    Put(sStaged + kMark, "");
     Put(sStaged + "list", "damaged");
     CHECK(OpenSaves(g_sSave, "").IsWhole() && Asides().size() == 2 && (Kept() == std::vector<std::string>{"Bram", "restore"}));
     // A backup restored since then: nobody is asked to do it again.
@@ -822,7 +1056,7 @@ void TestReads() {
         CHECK(nResult != (int)RestoreResult::NoSpace);
         CHECK(nResult != (int)RestoreResult::Done || All(g_sSave) == Restored());
         CHECK(bCounts || All(g_sSave) == Today());
-        CHECK(Asides().empty() && NextStart(nTurn++ % 2 != 0, false) == bCounts && Kept().empty());
+        CHECK(Asides().empty() && NextStart(nTurn++ % 2 != 0) == bCounts && Kept().empty());
     });
 
     // The next start: it goes on only with all of it in place, and never puts a good list aside.
@@ -838,7 +1072,7 @@ void TestReads() {
                  const auto eIs = static_cast<RestoreFinish::Is>(nResult >> 1);
                  CHECK(!(nResult & 1) && (eIs == RestoreFinish::Is::NotNow || eIs == RestoreFinish::Is::Finished));
                  CHECK(eIs != RestoreFinish::Is::Finished || All(g_sSave) == Restored());
-                 CHECK(Asides().empty() && NextStart(false, false) && Kept().empty());
+                 CHECK(Asides().empty() && NextStart(false) && Kept().empty());
              });
     // The same through the setup, and with a damaged list: that is told, however it goes.
     EachRead("a damaged list", [&] { LeaveList(t, nListAt); Put(g_sStage + "/list", "damaged"); Put(g_sSave + " set aside", "Name=Ezra\n"); },
@@ -1292,6 +1526,9 @@ int main() {
     TestSharedStash();
     TestNotNow();
     TestSetAside();
+    TestNotOurs();
+    TestTakenBack();
+    TestForGood();
     TestCut();
     TestReads();
     TestModReads();

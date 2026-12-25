@@ -2273,8 +2273,10 @@ void TestRestore() {
     CHECK_IS(t.Get("/api/backup?n=Bram").nCode, 200);
     CHECK(ReadFile(sSave + "/Dora.d2s").empty());
 
-    // A damaged list holds nothing up.
+    // A damaged list holds nothing up. In a folder without our mark it is no list of ours.
     WriteFile(sSave + " restore/list", "damaged");
+    CHECK(t.Get("/api/backup").nCode == 200 && ReadFile(sSave + " set aside").empty() && ReadFile(sSave + " restore/list") == "damaged");
+    WriteFile(sSave + " restore/D2Pocket restore", "");
     CHECK(t.Get("/api/backup").nCode == 200 && ReadFile(sSave + " set aside") == "Restore\n");
 
     // Two of a name: no zip that could not be restored.

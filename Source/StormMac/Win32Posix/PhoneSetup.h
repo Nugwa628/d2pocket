@@ -218,8 +218,9 @@ struct RestoreFinish {
         Nothing,   // there was no restore under way
         Finished,  // there was one, and all its files are in place now. Nothing to tell
         NotNow,    // it can't be finished now; nothing is lost, and the next call goes on. nError says why
-        SetAside,  // it can never be finished, so all of it was put aside. Given once, by the call that did it: show
-                   // kRestoreSetAside, then ForgetSetAside. Without that the setup tells it at its next start
+        SetAside,  // it can never be finished, so the files are as before it, but for one that was changed since, and the new ones
+                   // were put aside. Given once, by the call that did it: show kRestoreSetAside, then ForgetSetAside. Without
+                   // that the setup tells it at its next start
     };
     Is eIs = Is::Nothing;
     int nError = 0;
