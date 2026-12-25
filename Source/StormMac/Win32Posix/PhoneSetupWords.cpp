@@ -293,6 +293,10 @@ std::string SaveKeptText(const std::string& sName) {
     if (IsKeptFolder(sName)) {
         return "A file that was put into the save folder while a restore was waiting was in its way. It was kept in the folder " + sName + ".";
     }
+    if (IsKeptInPlay(sName)) {
+        return "The files of " + sName.substr(1) + " or the shared stash were changed outside the game during a Wi-Fi game. What was there was kept. "
+               "The game may have saved over it since.";
+    }
     return "The last save" + (sName.empty() ? "" : " of " + sName) +
            " could not be completed, because its files can't be read or were changed outside the game. The files are as you left them. "
            "The unfinished save was kept.";

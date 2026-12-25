@@ -20,6 +20,9 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <iterator>
+#include <mutex>
+#include <set>
 #include <utility>
 
 namespace PhoneSetup {
@@ -939,6 +942,7 @@ std::recursive_mutex g_tSaves;
 // Beside Save: "Name=<whose>" for each save that was set aside and not told yet. While a last save is being finished also
 // "Watch" and "Had=<aside file>" for each one before: a new one then is of a save that nobody told of. "Restore" for a restore
 // that was put aside (RestoreFinish::Is::SetAside) and not told yet. "Folder=<name>" for one that a file was kept in.
+// "Playing=<whose>" since a Wi-Fi game began, and "Before=<file>" for each kept file of then. "Played=<whose>": there was a new one.
 const char* const kKeptSuffix = " set aside";
 const char* const kNewKeptSuffix = " set aside.new";
 
@@ -956,6 +960,8 @@ struct KeptList {
     bool bWatch = false;
     std::vector<std::string> asHad;
     bool bRestore = false;
+    std::string sPlaying;
+    std::vector<std::string> asBefore;
     std::vector<std::string> asOther;  // OtherAside::sFile of those that are in asNames or were told, as long as they are there
 };
 
@@ -989,6 +995,12 @@ bool ReadKept(const std::string& sSaveDir, KeptList* pt) {
             t.asHad.push_back(sLine.substr(4));
         } else if (sLine.compare(0, 6, "Other=") == 0) {
             t.asOther.push_back(sLine.substr(6));
+        } else if (sLine.compare(0, 7, "Before=") == 0) {
+            t.asBefore.push_back(sLine.substr(7));
+        } else if (sLine.compare(0, 8, "Playing=") == 0 && IsCharacterName(sLine.substr(8))) {
+            t.sPlaying = sLine.substr(8);
+        } else if (sLine.compare(0, 7, "Played=") == 0 && IsCharacterName(sLine.substr(7))) {
+            t.asNames.push_back("+" + sLine.substr(7));
         } else if (sLine.compare(0, 5, "Name=") == 0 && (sLine.size() == 5 || IsCharacterName(sLine.substr(5)))) {
             t.asNames.push_back(sLine.substr(5));
         } else if (sLine.compare(0, 7, "Folder=") == 0 && IsKeptFolder(sLine.substr(7))) {
@@ -1000,7 +1012,7 @@ bool ReadKept(const std::string& sSaveDir, KeptList* pt) {
 
 bool WriteKept(const std::string& sSaveDir, const KeptList& t) {
     const std::string sPath = sSaveDir + kKeptSuffix, sNew = sSaveDir + kNewKeptSuffix;
-    if (t.asNames.empty() && !t.bWatch && !t.bRestore && t.asOther.empty()) {
+    if (t.asNames.empty() && !t.bWatch && !t.bRestore && t.asOther.empty() && t.sPlaying.empty()) {
         return MayChange() && (unlink(sPath.c_str()) == 0 || errno == ENOENT);
     }
     std::string sText = std::string(t.bRestore ? "Restore\n" : "") + (t.bWatch ? "Watch\n" : "");
@@ -1010,14 +1022,22 @@ bool WriteKept(const std::string& sSaveDir, const KeptList& t) {
     for (const std::string& s : t.asOther) {
         sText += "Other=" + s + "\n";
     }
+    if (!t.sPlaying.empty()) {
+        sText += "Playing=" + t.sPlaying + "\n";
+    }
+    for (const std::string& s : t.asBefore) {
+        sText += "Before=" + s + "\n";
+    }
     for (const std::string& s : t.asNames) {
-        sText += (IsKeptFolder(s) ? "Folder=" : "Name=") + s + "\n";
+        sText += (IsKeptInPlay(s) ? "Played=" + s.substr(1) : (IsKeptFolder(s) ? "Folder=" : "Name=") + s) + "\n";
     }
     (void)unlink(sNew.c_str());
     if (WriteNew(AT_FDCWD, sNew, sText) && Rename(AT_FDCWD, sNew, sPath)) {
         return true;
     }
+    const int nError = errno;
     (void)unlink(sNew.c_str());
+    errno = nError;
     return false;
 }
 
@@ -1048,7 +1068,60 @@ bool FileNames(int nDir, std::vector<std::string>* pas) {
 
 bool StartsWith(const std::string& s, const char* szStart) { return s.compare(0, strlen(szStart), szStart) == 0; }
 
+// What StashFile set aside or copied in the Save folder.
+std::vector<std::string> KeptFiles(const std::vector<std::string>& asFiles) {
+    std::vector<std::string> as;
+    std::copy_if(asFiles.begin(), asFiles.end(), std::back_inserter(as),
+                 [](const std::string& s) { return StartsWith(s, "SharedStash-Aside-") || StartsWith(s, "SharedStash-Changed-"); });
+    std::sort(as.begin(), as.end());
+    return as;
+}
+void AddOnce(std::vector<std::string>* pas, const std::string& s) {
+    if (std::find(pas->begin(), pas->end(), s) == pas->end()) {
+        pas->push_back(s);
+    }
+}
+
+std::mutex g_tPlayingLock;  // nothing else is taken while it is held
+std::multiset<std::string> g_asPlaying;  // the folders of the PlayWatches
+bool IsPlaying(const std::string& sDir) {
+    const std::lock_guard<std::mutex> tGuard(g_tPlayingLock);
+    return g_asPlaying.count(sDir) != 0;
+}
+
 }  // namespace
+
+PlayWatch::PlayWatch(const std::string& sSaveDir, const std::string& sName) : m_sDir(RealDir(sSaveDir)), m_sName(sName) {
+    const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
+    std::vector<std::string> asFiles;
+    Fd tDir(OpenFolder(m_sDir));
+    KeptList t;
+    bool bOk = tDir.Ok() && FileNames(tDir.Get(), &asFiles) && ReadKept(m_sDir, &t);
+    if (bOk) {
+        t.sPlaying = sName;
+        t.asBefore = KeptFiles(asFiles);
+        bOk = WriteKept(m_sDir, t);
+    }
+    m_nError = bOk ? 0 : errno ? errno : EIO;
+    const std::lock_guard<std::mutex> tPlaying(g_tPlayingLock);
+    g_asPlaying.insert(m_sDir);
+}
+PlayWatch::~PlayWatch() {
+    const std::lock_guard<std::mutex> tGuard(g_tPlayingLock);
+    const auto it = g_asPlaying.find(m_sDir);
+    if (it != g_asPlaying.end()) {
+        g_asPlaying.erase(it);
+    }
+}
+int PlayWatch::Note() const {
+    const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
+    KeptList t;
+    if (!ReadKept(m_sDir, &t)) {
+        return errno ? errno : EIO;
+    }
+    AddOnce(&t.asNames, "+" + m_sName);
+    return WriteKept(m_sDir, t) ? 0 : errno ? errno : EIO;
+}
 
 OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool bMake) : m_tGuard(g_tSaves) {
     struct stat tStat;
@@ -1088,6 +1161,16 @@ OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool
     const bool bPending = abPending[0] || abPending[1];
     KeptList tKept;
     bool bNote = ReadKept(sDir, &tKept);
+    const bool bPlayed = bNote && !tKept.sPlaying.empty(), bStillPlaying = bPlayed && IsPlaying(sDir);
+    bool bPlayNote = bPlayed && !bStillPlaying;
+    if (bPlayed) {
+        std::vector<std::string> asNow = KeptFiles(asFiles);
+        if (!std::includes(tKept.asBefore.begin(), tKept.asBefore.end(), asNow.begin(), asNow.end())) {
+            AddOnce(&tKept.asNames, "+" + tKept.sPlaying);
+            tKept.asBefore = std::move(asNow);
+            bPlayNote = true;
+        }
+    }
     const bool bWatch = bNote && (tKept.bWatch || bPending);
     if (bWatch) {
         if (tKept.bWatch) {
@@ -1134,13 +1217,20 @@ OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool
         bOther = asNow != tKept.asOther;
         tKept.asOther = std::move(asNow);
     }
-    if (bNote && (bWatch || bOther)) {
+    if (bPlayed && !bStillPlaying) {
+        tKept.sPlaying.clear();
+        tKept.asBefore.clear();
+    } else if (asFiles.clear(); bPlayed && bWatch && FileNames(tDir.Get(), &asFiles)) {
+        tKept.asBefore = KeptFiles(asFiles);  // what Recover set aside just now is told by itself
+    }
+    if (bNote && (bWatch || bOther || bPlayNote)) {
         tKept.bWatch = false;
         tKept.asHad.clear();
         (void)WriteKept(sDir, tKept);  // else the next one finds the aside file, and tells it without the name
     }
 }
 
+bool IsKeptInPlay(const std::string& sName) { return !sName.empty() && sName[0] == '+' && IsCharacterName(sName.substr(1)); }
 bool IsKeptFolder(const std::string& sName) {
     return sName.find(kAsideStart) != std::string::npos && sName.find('/') == std::string::npos;
 }

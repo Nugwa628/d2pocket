@@ -162,6 +162,7 @@ bool IsNoFault(const char* szFault) {
 
 struct Mine {
     std::unique_ptr<StashFile::Lock> pLock;
+    std::unique_ptr<PhoneSetup::PlayWatch> pWatch;  // from OpenMine to the end of the game
     Kind eKind = Kind::Softcore;
     std::string sName;  // the one in the character; its file may differ in upper and lower case
     Check::SaveFacts tFacts{};
@@ -376,6 +377,11 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
     }
     if (const int nCopyError = CopyPair(*pt->pLock, pt->eKind, pt->sName, bStash, &pt->sCopy)) {
         return No(IsSpace(nCopyError) ? Verdict::NoSpaceHere : Verdict::Failed, IsSpace(nCopyError) ? kFull : strerror(nCopyError));
+    }
+    pt->pWatch = std::make_unique<PhoneSetup::PlayWatch>(pt->pLock->Dir(), pt->sName);
+    if (const int nNoteError = pt->pWatch->Error()) {
+        pt->pWatch.reset();
+        return No(IsSpace(nNoteError) ? Verdict::NoSpaceHere : Verdict::Failed, IsSpace(nNoteError) ? kFull : strerror(nNoteError));
     }
     *peVerdict = Verdict::Welcome;
     psWhy->clear();
@@ -836,6 +842,7 @@ public:
         const auto No = [&](const std::string& s) {
             *peVerdict = Verdict::Failed;
             *psWhy = s;
+            m_tMine.pWatch.reset();
             m_tMine.pLock.reset();
             return false;
         };
@@ -1159,6 +1166,7 @@ public:
         if (m_tThread.joinable()) {
             m_tThread.join();
         }
+        m_tMine.pWatch.reset();
         const Guard tFile(FrameMutex());
         if (g_pHosting == this) {
             g_pHosting = nullptr;
@@ -1485,7 +1493,8 @@ private:
         if (bCertain && (!Has(&PairPrint::tCharacter, *tCharacter) || (bAlong && !Has(&PairPrint::tStash, *tStash)))) {
             ptLock->unlock();
             std::string sCopy;
-            nError = CopyPair(*m_tMine.pLock, m_tMine.eKind, m_tMine.sName, bAlong, &sCopy);
+            nError = m_tMine.pWatch->Note();  // the copy is not in the Save folder, where the next OpenSaves looks
+            nError = nError ? nError : CopyPair(*m_tMine.pLock, m_tMine.eKind, m_tMine.sName, bAlong, &sCopy);
             nError = nError == ENOENT && *tCharacter == Print{} ? 0 : nError;
             ptLock->lock();
             bCertain = !nError;

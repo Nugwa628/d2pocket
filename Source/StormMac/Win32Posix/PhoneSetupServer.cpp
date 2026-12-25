@@ -1459,6 +1459,10 @@ struct Server::Impl {
         return {409, "{\"error\":\"unfinished\"" + Field("text", UnfinishedText(tSaves)) + "}"};
     }
 
+    static bool IsGameOpen(const OpenSaves& tSaves) {
+        return tSaves.Lock() && !tSaves.Lock()->IsHeld() && tSaves.Lock()->Error() == EWOULDBLOCK;
+    }
+
     Answer Backup(std::string sQuery) {
         RequestedGame tGame;
         Answer tAnswer;
@@ -1479,8 +1483,13 @@ struct Server::Impl {
             if (!bRead) {
                 return {500, JsonError("backup")};
             }
-            if (std::none_of(aThere.begin(), aThere.end(), [&](const Character& t) { return t.sName == sOnly; })) {
+            const auto it = std::find_if(aThere.begin(), aThere.end(), [&](const Character& t) { return t.sName == sOnly; });
+            if (it == aThere.end()) {
                 return {404, JsonError("character")};
+            }
+            // Else the zip could have an older one, and not say so. A game that is open has its newest one in its memory anyway.
+            if (!tSaves.IsWhole(it->bHardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore) && !IsGameOpen(tSaves)) {
+                return Unfinished(tSaves);
             }
         } else if (!tSaves.IsWhole()) {
             return Unfinished(tSaves);

@@ -25,6 +25,15 @@ bool Has(const std::string& s, const std::string& sPart) { return s.find(sPart) 
 std::string Text(const Bytes& a) { return std::string(a.begin(), a.end()); }
 // As the setup knows Diablo II's: 30 skills for each class, not the 5 of the made tables.
 constexpr size_t kSkillsHere = 30;
+Bytes Summed(Bytes a) {
+    Made::Put(&a, 12, 0, 4);
+    uint32_t n = 0;
+    for (const uint8_t c : a) {
+        n = (n << 1 | n >> 31) + c;
+    }
+    Made::Put(&a, 12, n, 4);
+    return a;
+}
 Bytes Hero(uint32_t nGold, const std::string& sName = "Bram", uint32_t nMade = 0x5F000001) {
     Bytes a = C(nGold, sName, nMade);
     const uint8_t aMark[] = {'i', 'f', 1, 2, 3, 4, 20};
@@ -33,13 +42,7 @@ Bytes Hero(uint32_t nGold, const std::string& sName = "Bram", uint32_t nMade = 0
     a.insert(it + sizeof(aMark), kSkillsHere - Made::kClassSkills, 0);
     a[0x2A] = kSkillsHere;
     Made::Put(&a, 8, a.size(), 4);
-    Made::Put(&a, 12, 0, 4);
-    uint32_t n = 0;
-    for (const uint8_t c : a) {
-        n = (n << 1 | n >> 31) + c;
-    }
-    Made::Put(&a, 12, n, 4);
-    return a;
+    return Summed(std::move(a));
 }
 void MakeTables() {
     static Made::Files s_aFiles = Made::MakeTables();
@@ -541,9 +544,23 @@ void TestFrameFirst() {
             }
         }
         Put(kFrame, aFrame);
+        Bytes aHard = Hero(0, "Cora");
+        aHard[0x24] |= 4;
+        Put("Save/Cora.d2s", Summed(std::move(aHard)));
+        if (!bNewer) {
+            On([&] {
+                Page t;
+                CHECK(Has(t.Get("/api/backup?n=Maira").sBody, Text(Host(1))));
+            });
+            Put("Save/Maira.d2s", Host(0));
+            Put(kStashFile, S(4));
+            Put(kFrame, aFrame);
+        }
         On([&] {
             Page t;
             if (bNewer) {
+                CHECK_REPLY(t.Get("/api/backup?n=Maira"), 409, "\"error\":\"unfinished\",\"text\":\"Please update D2Pocket.");
+                CHECK_REPLY(t.Get("/api/backup?n=Cora"), 200, "Cora.d2s");  // hardcore: nothing of that kind waits
                 const Files tBefore;
                 for (const Reply& r : {t.Send("/api/restore?r=0", sZip), t.Send("/api/restore?r=1", sZip), t.Upload("Maira", Host(9), true)}) {
                     Say(r.nCode == 409 && Has(r.sBody, "Please update D2Pocket."), __LINE__, r);

@@ -2260,17 +2260,16 @@ void TestRestore() {
     const Reply tNo = t.Send("/api/restore?r=0", tDamaged.sBody);
     CHECK(tNo.nCode == 422 && Has(tNo.sBody, "is damaged, so it can’t be restored.") && Has(tNo.sBody, "\"characters\":true"));
 
-    // While something can't be finished: the list still shows all, one at a time can be fetched, nothing is taken.
+    // While something can't be finished: the list still shows all, nothing is given out or taken.
     mkdir((sSave + " restore").c_str(), 0755);
     WriteFile(sSave + " restore/list", "Version=2\nSum=bcf7f35b\n");
     const Reply tList = t.Get("/api/characters");
     CHECK(Has(tList.sBody, "\"problem\":\"Please update D2Pocket") && Has(tList.sBody, "\"Bram\""));
     const std::string sFour = "d2s 384\n\n" + PlayedD2s("Dora", 1);
-    for (const Reply& r : {t.Get("/api/backup"), t.Send("/api/character?n=Dora&r=0", sFour), t.Send("/api/restore?r=0", tBackup.sBody),
+    for (const Reply& r : {t.Get("/api/backup"), t.Get("/api/backup?n=Bram"), t.Send("/api/character?n=Dora&r=0", sFour), t.Send("/api/restore?r=0", tBackup.sBody),
                            t.Send("/api/restore?r=1", tBackup.sBody)}) {
         Check(r.nCode == 409 && Has(r.sBody, "\"error\":\"unfinished\"") && Has(r.sBody, "\"text\":\"Please update"), __LINE__, r.sBody);
     }
-    CHECK_IS(t.Get("/api/backup?n=Bram").nCode, 200);
     CHECK(ReadFile(sSave + "/Dora.d2s").empty());
 
     // A damaged list holds nothing up. In a folder without our mark it is no list of ours.

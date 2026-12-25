@@ -795,7 +795,7 @@ static SaveFaults sFinishSaves() {
     const std::vector<std::string>& asKept = tNote.asNames;
     size_t nSaves = 0;  // of those told now
     const auto Tell = [&nSaves](const std::string& sName) {
-      if (PhoneSetup::IsKeptFolder(sName)) {
+      if (PhoneSetup::IsKeptFolder(sName) || PhoneSetup::IsKeptInPlay(sName)) {
         gaSaveBoxes.push_back(PhoneSetup::SaveKeptText(sName));
         return;
       }

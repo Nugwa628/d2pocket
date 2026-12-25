@@ -15,6 +15,7 @@
 #include <atomic>
 
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 #include "Source/StormMac/Win32Posix/WifiStash.h"
 #define D2_WIFI_TEST_DISK 1
 #include "Source/StormMac/Win32Posix/Tests/WifiSavesMade.h"
@@ -886,10 +887,36 @@ void Foreign(bool bGone) {
             nCopies += Get("Save backup/" + s + "/Maira.d2s") == Host(90);
         }
         CHECK(bGone ? StashCopies("Maira", S(9)) == 1 : nCopies == 1);
+        t.End();
+        CHECK(PhoneSetup::OpenSaves(Path("Save"), "").IsWhole() && PhoneSetup::KeptSaves(Path("Save")) == std::vector<std::string>{"+Maira"});
     });
 }
 void TestForeign() { Foreign(false); }
 void TestForeignGone() { Foreign(true); }
+
+// No save gets as far as the pending file, so nothing is set aside. The copy in "Save backup" is told all the same.
+void TestForeignAlone() {
+    NewPhone();
+    PutHost();
+    On([&] {
+        HostSaves t;
+        CHECK(Begin(&t));
+        Disk::FailPart("SharedStash-Pending", EIO);
+        const auto Copied = [] {
+            const std::vector<std::string> as = List("Save backup", "Maira Wi-Fi");
+            return std::any_of(as.begin(), as.end(), [](const std::string& s) { return Get("Save backup/" + s + "/Maira.d2s") == Host(90); });
+        };
+        for (uint32_t n = 1; n < 60 && !Copied(); n++) {
+            Put("Save/Maira.d2s", Host(90));
+            CHECK(t.Frame({T(0, Host(n), S(5 + (int)n % 3))}) == n && Until([&] { return t.StateOf(0).eState > SaveState::Written; }, 20));
+        }
+        CHECK(Copied());
+        t.End();
+        Disk::Arm(Disk::Do::Nothing, -1);
+        CHECK(List("Save", "SharedStash-Aside").empty() && List("Save", "SharedStash-Changed").empty());
+        CHECK(PhoneSetup::OpenSaves(Path("Save"), "").IsWhole() && PhoneSetup::KeptSaves(Path("Save")) == std::vector<std::string>{"+Maira"});
+    });
+}
 
 // The character was deleted before its save was collected: the stash that goes is copied by itself, and that copy stays. Without room
 // for it, or if the stash can't be read, nothing is replaced.
@@ -2175,6 +2202,90 @@ void TestTold() {
     CHECK(nTwice < 10);
 }
 
+// Somebody changes the files during a Wi-Fi game while a save waits, and it is set aside, or the files are copied: told after the game,
+// also when the program was ended or the disk stays full until then. And nothing is told of a game that was left alone.
+void TestPlayed() {
+    enum What { Alone, Ended, Killed, NoteFull, NothingWaits, Twice, Guests, kWhats };
+    const auto Names = [] { return PhoneSetup::KeptSaves(Path("Save")); };
+    using Names_t = std::vector<std::string>;
+    for (int e = 0; e < kWhats; e++) {
+        const bool bGuest = e == Guests, bKept = e != Alone;
+        const std::string sFile = bGuest ? "Save/Bram.d2s" : "Save/Maira.d2s";
+        NewPhone();
+        bGuest ? PutGuest() : PutHost();
+        Put("Save/SharedStash-Aside-2001-01-01-000000.d2pstash", B("from before"));
+        On([&] {
+            auto* const ptHost = new HostSaves;
+            auto* const ptGuest = new GuestSaves;
+            uint32_t n = 0;
+            const auto Save = [&] {
+                n++;
+                if (bGuest) {
+                    return ptGuest->Arrived(Returned(n, C(n), StashKind::Whole, S(4 + (int)n))) == SaveState::Written;
+                }
+                return ptHost->Frame({T(0, Host(n), S(4 + (int)n))}) == n && Until([&] { return ptHost->StateOf(0).nWritten == n; }, 25);
+            };
+            bGuest ? Joined(ptGuest) : (void)CHECK(Begin(ptHost));
+            CHECK(Save());
+            for (int i = 0; i < (e == Twice ? 2 : bKept ? 1 : 0); i++) {
+                if (e != NothingWaits) {
+                    // From the pending file on: a guest syncs the files before that.
+                    Disk::Arm(Disk::Do::Nothing, -1);
+                    Disk::BeforeStep([&](const std::string& s) { s.find("rename") == 0 && s.find("SharedStash-Pending") != std::string::npos ? Disk::FailPart(sFile.substr(5), ENOSPC) : (void)0; });
+                    CHECK(Save() && !List("Save", "SharedStash-Pending").empty());
+                    Disk::BeforeStep(nullptr);
+                    Disk::Arm(Disk::Do::Nothing, -1);
+                }
+                PhoneSetup::g_pfnSaveFault = e == NoteFull ? [] { return ENOSPC; } : (int (*)())nullptr;
+                Put(sFile, bGuest ? C(90) : Host(90 + (uint32_t)i));
+                Put(kStashFile, S(9));
+                if (bGuest) {  // a guest's save doesn't go over them, so the files are as they were left
+                    CHECK(!Save() && Get(sFile) == C(90) && List("Save", "SharedStash-Aside").size() == 2);
+                    continue;
+                }
+                CHECK(Save() && Get(sFile) == Host(n));
+                CHECK(!List("Save", "SharedStash-Changed").empty() && (e == NothingWaits || List("Save", "SharedStash-Aside").size() == (size_t)i + 2));
+                if (e == Twice) {  // looked at during the game: it goes on watching
+                    CHECK(PhoneSetup::OpenSaves(Path("Save"), "").IsWhole() && Names() == Names_t{"+Maira"} && PhoneSetup::ForgetKeptSaves(Path("Save")));
+                    CHECK(PhoneSetup::OpenSaves(Path("Save"), "").IsWhole() && Names().empty());
+                }
+            }
+            if (e != Killed) {
+                delete ptHost;
+                delete ptGuest;
+            }
+            if (e == Twice) {
+                Put("Save/SharedStash-Aside-2002-02-02-000000.d2pstash", B("the last one"));
+            }
+        });
+        On([&] {
+            CHECK(PhoneSetup::OpenSaves(Path("Save"), "").IsWhole());
+            const Names_t as = Names();
+            const bool b = as == (bKept ? Names_t{bGuest ? "Bram" : "+Maira"} : Names_t());
+            if (!b) {
+                printf("case %d: %zu told, %s\n", e, as.size(), as.empty() ? "" : as[0].c_str());
+            }
+            CHECK(b && (!bKept || PhoneSetup::SaveKeptText(as[0]).find(bGuest ? "The last save of Bram " : "The files of Maira or the shared stash ") == 0));
+            CHECK(PhoneSetup::ForgetKeptSaves(Path("Save")) && List("", "set aside").empty());
+            Put("Save/SharedStash-Aside-2003-03-03-000000.d2pstash", B("of a game alone"));  // that one has its own words
+            CHECK(PhoneSetup::OpenSaves(Path("Save"), "").IsWhole() && Names().empty());
+        });
+    }
+    // No room for the note: no game, as without room for the copy.
+    NewPhone();
+    PutHost();
+    On([&] {
+        HostSaves t;
+        Bundle tOwn;
+        Verdict e;
+        std::string sWhy;
+        PhoneSetup::g_pfnSaveFault = [] { return ENOSPC; };
+        CHECK(!t.Begin(kHosting, "Maira", true, &tOwn, &e, &sWhy) && e == Verdict::NoSpaceHere);
+        PhoneSetup::g_pfnSaveFault = nullptr;
+        CHECK(t.Begin(kHosting, "Maira", true, &tOwn, &e, &sWhy));
+    });
+}
+
 // A restore of the characters that was cut off is finished before anything is read, and nothing is brought while it can't be.
 void TestRestore() {
     const auto Cut = [](const char* szVersion) {
@@ -2453,7 +2564,7 @@ int main(int nArgs, char** aszArgs) {
         {"own", TestOwnRows},           {"strange", TestStrangeFrameFile}, {"host", TestHostSaves},       {"kept", TestBytesAsKept},
         {"held", TestWrittenHeldBack},  {"full", TestHostIsFull},          {"uncertain", TestUncertain},  {"ownfails", TestOwnFails},
         {"named", TestNamedStays},      {"seats", TestSeats},              {"rejoins", TestRejoins},      {"crowd", TestCrowd},
-        {"pending", TestPending},       {"longfull", TestLongFull},        {"ownwaits", TestOwnWhileUncertain}, {"older", TestOlderFails}, {"restored", TestRestored}, {"ownpair", TestOwnPair}, {"hook", TestHook}, {"lists", TestLists}, {"restore", TestRestore}, {"unfinished", [] { Unfinished(Disk::Do::FailOn); }}, {"unfinishedonce", [] { Unfinished(Disk::Do::Fail); }}, {"told", TestTold}, {"laid", TestLaid}, {"loss", TestLoss}, {"foreign", TestForeign}, {"foreigngone", TestForeignGone}, {"deleted", TestDeleted}, {"late", TestLateFailure}, {"heard", TestNotHeard},
+        {"pending", TestPending},       {"longfull", TestLongFull},        {"ownwaits", TestOwnWhileUncertain}, {"older", TestOlderFails}, {"restored", TestRestored}, {"ownpair", TestOwnPair}, {"hook", TestHook}, {"lists", TestLists}, {"restore", TestRestore}, {"unfinished", [] { Unfinished(Disk::Do::FailOn); }}, {"unfinishedonce", [] { Unfinished(Disk::Do::Fail); }}, {"told", TestTold}, {"played", TestPlayed}, {"laid", TestLaid}, {"loss", TestLoss}, {"foreign", TestForeign}, {"foreigngone", TestForeignGone}, {"foreignalone", TestForeignAlone}, {"deleted", TestDeleted}, {"late", TestLateFailure}, {"heard", TestNotHeard},
         {"overlap", TestOverlap},       {"filepage", TestFilePage},        {"filename", TestFileName},    {"checks", TestHostChecks},
         {"collect", TestCollectRows},   {"refused", TestRefused},          {"failure", TestOneFailure},   {"stays", TestNoteStays},
         {"notes", TestNotes},           {"ages", TestAges},                {"changed", TestChangedMeanwhile}, {"numbers", TestNumbers},

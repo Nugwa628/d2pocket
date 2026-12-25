@@ -188,10 +188,27 @@ private:
 // has seen it and somebody says so.
 struct KeptNote {
     std::vector<std::string> asNames;  // whose saves were set aside, once each (SaveKeptText); "" where it is not known. Or the
-                                       // folder with a file that was in a restore's way (IsKeptFolder), for the same text
+                                       // folder with a file that was in a restore's way (IsKeptFolder), or "+" and the name of
+                                       // one whose files were changed during a Wi-Fi game (IsKeptInPlay), for the same text
     bool bRestore = false;             // a restore was put aside (kRestoreSetAside)
 };
 bool IsKeptFolder(const std::string& sName);
+bool IsKeptInPlay(const std::string& sName);
+// For as long as a Wi-Fi game has the Save folder: what is set aside or kept there meanwhile is told by the next OpenSaves, also
+// after the program was ended and on a full disk, since the note is written before the game. Make it inside of the Lock.
+class PlayWatch {
+public:
+    PlayWatch(const std::string& sSaveDir, const std::string& sName);
+    ~PlayWatch();
+    PlayWatch(const PlayWatch&) = delete;
+    PlayWatch& operator=(const PlayWatch&) = delete;
+    int Error() const { return m_nError; }  // 0, or why it can't be noted
+    int Note() const;                       // tell it, for what leaves no file in the Save folder. 0 or the errno
+
+private:
+    std::string m_sDir, m_sName;
+    int m_nError = 0;
+};
 // Saves that are set aside outside the Save folder: the host's of Wi-Fi games. OpenSaves notes each one once, by the files
 // themselves, so it does not matter who set it aside, or whether the program ended right after that.
 struct OtherAside {
