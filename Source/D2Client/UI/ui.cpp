@@ -5579,6 +5579,17 @@ DWORD __fastcall SetUIFlag(eD2UIvars eUI, eD2UIvarsSetType neD2UIvarsSetType, DW
       return 0;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (eUI == UI_MPTRADE && nValue2 && neD2UIvarsSetType != UI_SET && Trade::g_nTradeWindowState == 7) {
+      if (!GAME::Game::GetExitFlag3()) {
+        Trade::CloseTrade();  // the server may be completing the trade: only its answer closes the window
+        return 0;
+      }
+
+      Trade::g_nTradeWindowState = 0;
+    }
+#endif
+
     uint32_t eOverlayMode;
     eOverlayMode = sHandleKeyInputAndDismiss(neD2UIvarsSetType, eUI);
     if (!eOverlayMode) {
