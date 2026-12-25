@@ -225,7 +225,7 @@ public:
     void Resume();  // looks again at once. Neither does anything to a stopped one
     std::vector<Game> List();
     void Ask(const std::string& sAddress);
-    bool Asked(Verdict* peVerdict, Game* ptGame);  // false: no answer yet; Welcome with the game, Silent after 5 s, NotLocal
+    bool Asked(Verdict* peVerdict, Game* ptGame);  // false: no answer yet; Welcome with the game (on the port typed), Silent after 5 s, NotLocal, NoWifi
 
 private:
     struct Impl;

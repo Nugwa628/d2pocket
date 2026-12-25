@@ -17,7 +17,9 @@ public:
     Answerer(const Answerer&) = delete;
     Answerer& operator=(const Answerer&) = delete;
 
-    bool Start(const Interface& tInterface, std::function<Game()> fnNow);  // UDP kPort; false: found by address only
+    // Answers on UDP kPort or, if another app has it, on nOther, the port shown with the address. Returns the port, 0: nobody
+    // is answered. Only on kPort does the search find the game; on nOther (0: there is none) it must be typed with address and port.
+    uint16_t Start(const Interface& tInterface, std::function<Game()> fnNow, uint16_t nOther = 0);
     void Stop();
 
 private:

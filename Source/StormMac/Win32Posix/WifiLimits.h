@@ -33,6 +33,9 @@ constexpr seconds kHandshakeTime{10};
 constexpr size_t kMostHandshakeBytes = 4096;
 constexpr size_t kMostBeforeAdmission = 1024;  // a message
 constexpr milliseconds kReadAfterFailure{300};
+constexpr size_t kMostAddresses = 1024;  // in each of the host's lists by address
+constexpr size_t kMostComeBack = 256;    // characters that may come back without a PIN
+constexpr size_t kMostReported = 32;     // names, and versions, for the report: the newest
 
 // ---- PINs ----
 constexpr int kPinDigits = 4;
@@ -70,6 +73,7 @@ constexpr seconds kAnswerValidFor{10};  // after the question with its number
 constexpr seconds kLookForWifiEvery{2};
 constexpr size_t kSearchBytes = 512;  // the question exactly, the answer at most
 constexpr int kSearchAnswersPerSecond = 20;
+constexpr int kSearchAnswersPerAddress = 5;  // of these; a guest needs 4: broadcast, first address, gateway, Ask
 constexpr int kMostGames = 32;
 constexpr int kMostGamesPerAddress = 2;
 constexpr size_t kMostCharacterName = 15;
