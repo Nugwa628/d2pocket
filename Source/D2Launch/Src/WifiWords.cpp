@@ -209,6 +209,10 @@ Words WithWhy(std::string sTitle, std::string sText, const std::string& sWhy) {
     return t;
 }
 
+std::string StashStays(const std::string& sWhy) {
+    return "Your shared stash can't be read, so it stays at home. " + (sWhy.empty() ? "" : sWhy + " ");
+}
+
 }  // namespace
 
 Words JoinWords(Verdict eVerdict, const Names& n) {
@@ -242,7 +246,7 @@ Words JoinWords(Verdict eVerdict, const Names& n) {
         case Verdict::NameTaken: return {sTitle, {"Somebody in this game is already called " + sWho + "."}};
         case Verdict::BadSave: return WithWhy(sTitle, sWho + " could not be checked, so " + sWho + " stays here, unchanged.", n.sWhy);
         case Verdict::BadStash: return {"Your shared stash", {"Your shared stash could not be checked. Join without it?"}};
-        case Verdict::StashUnreadable: return {"Your shared stash", {"Your shared stash can't be read, so it stays at home. Join with " + sWho + " alone?"}};
+        case Verdict::StashUnreadable: return {"Your shared stash", {StashStays(n.sWhy) + "Join with " + sWho + " alone?"}};
         case Verdict::CollectFirst: return {sTitle, {n.sHost + "'s phone keeps a newer " + sWho + "."}};
         case Verdict::CantCollect:
             return {sTitle, {n.sHost + "'s phone keeps a newer " + sWho + ", but it isn't meant for this phone, so this " + sWho + " can't join.",
@@ -268,7 +272,7 @@ Words HostWords(Verdict eVerdict, const Names& n) {
         case Verdict::BadSave: return WithWhy(szTitle, n.sCharacter + " could not be checked, so " + n.sCharacter + " stays here, unchanged.", n.sWhy);
         case Verdict::BadStash: return {"Your shared stash", {"Your shared stash could not be checked. Host without it?"}};
         case Verdict::StashUnreadable:
-            return {"Your shared stash", {"Your shared stash can't be read, so it stays at home. Host with " + n.sCharacter + " alone?"}};
+            return {"Your shared stash", {StashStays(n.sWhy) + "Host with " + n.sCharacter + " alone?"}};
         case Verdict::HostIsFull:
         case Verdict::NoSpaceHere: return {szTitle, {"Your phone has no free space. Nobody could be saved, so the game was not opened.", "Make some space, then try again."}};
         default: return WithWhy(szTitle, "The game could not be opened on this Wi-Fi.", n.sWhy);

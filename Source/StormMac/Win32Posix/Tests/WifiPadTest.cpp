@@ -258,6 +258,8 @@ static void TestWords() {
         }
     }
     n.sWhy = "The reason.";
+    Check(Has(JoinWords(Verdict::StashUnreadable, n), "so it stays at home. The reason. Join with Bram alone?"), "why the stash stays, as guest");
+    Check(Has(HostWords(Verdict::StashUnreadable, n), "so it stays at home. The reason. Host with Bram alone?"), "and as host");
     for (int i = int(Verdict::WrongPin); i <= int(Verdict::Failed); i++) {
         const Words t = JoinWords(Verdict(i), n), tHost = HostWords(Verdict(i), n);
         Check(!t.sTitle.empty() && !t.aText.empty(), "words for every answer to Join", std::to_string(i));
