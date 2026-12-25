@@ -87,6 +87,7 @@ const char* g_szReadOnly = nullptr;  // only calls of this name count
 std::string g_sReadFile;             // and only for this file, when it is not empty
 std::string g_sReadFailed;           // the first one, as "open Bram.d2s"
 
+int g_nLockError = 0;                 // not 0: flock fails with it
 int g_nSyncError = 0;                 // a sync of a file or folder whose path is in g_aNoSync fails with it
 std::vector<std::string> g_aNoSync;
 bool g_bLog = false;
@@ -192,6 +193,13 @@ extern "C" int lstat(const char* szPath, struct stat* p) noexcept {
 }
 extern "C" int fstat(int fd, struct stat* p) noexcept {
     return g_bReadFails && ReadFails("fstat", PathOfFd(fd)) ? -1 : (int)syscall(SYS_fstat, fd, p);
+}
+extern "C" int flock(int fd, int nHow) noexcept {
+    if (g_nLockError) {
+        errno = g_nLockError;
+        return -1;
+    }
+    return (int)syscall(SYS_flock, fd, nHow);
 }
 extern "C" int fsync(int fd) {
     const std::string sPath = PathOfFd(fd);
@@ -1407,12 +1415,12 @@ void TestSyncs() {
             CHECK(!tSaved.bSafe && tSaved.eWhy == Why::WriteFailed && Get(kP) == sP && tSaved.sKeptCharacter.empty());
             CHECK(Asides("SharedStash-Changed-").empty());
             const bool bFolder = szFile[0] == '/';
-            for (int nError : {EINVAL, ENOTSUP, ENOSYS, EACCES, EPERM, EROFS, EBADF}) {
+            for (int nError : {EINVAL, ENOTSUP, ENOSYS, EACCES, EPERM, EBADF}) {
                 SetAll(tFiles);
                 g_nSyncError = nError;
                 CHECK_AT((DoRecover().eAnswer == Recovery::Finished) == bFolder && IsThere(kP) == !bFolder, nError);
             }
-            for (int nError : {ENOSPC, EDQUOT, EMFILE, ENFILE, ENOMEM}) {
+            for (int nError : {ENOSPC, EDQUOT, EMFILE, ENFILE, ENOMEM, EROFS}) {
                 SetAll(tFiles);
                 g_nSyncError = nError;
                 CHECK_AT(DoRecover().nError == nError && Get(kP) == sP, nError);
@@ -1449,8 +1457,9 @@ void TestSyncs() {
         g_nSyncError = nError;
         const Written t = Save(1);
         g_aNoSync.clear();
-        CHECK_AT(t.bSafe == (nError != EIO) && t.bFinished == t.bSafe, nError);
-        CHECK_AT(nError != EIO || (t.eWhy == Why::WriteFailed && t.nError == EIO && Get("Bram.d2s") == A(0) && Get(kS) == S(0)), nError);
+        const bool bReal = nError == EIO || nError == EROFS;
+        CHECK_AT(t.bSafe == !bReal && t.bFinished == t.bSafe, nError);
+        CHECK_AT(!bReal || (t.eWhy == Why::WriteFailed && t.nError == nError && Get("Bram.d2s") == A(0) && Get(kS) == S(0)), nError);
         const Written tNext = Save(2);
         CHECK_AT(tNext.bFinished && tNext.sKeptStash.empty() && PairNow() == 2, nError);
     }
@@ -2095,6 +2104,42 @@ void TestLock() {
         CHECK(tFirst.IsHeld() && tSecond.IsHeld() && tSecond.Dir() == g_sSave);
     }
     CHECK(!Lock(g_sSave, "../x").IsHeld() && !Lock("", "").IsHeld());
+    // A file system without locks: held, and shared as always. Any other error is one, also when it is the lock file's own.
+    for (int nError : {ENOSYS, EOPNOTSUPP, ENOTSUP, EINVAL, ENOLCK}) {
+        SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+        g_nLockError = nError;
+        {
+            const Lock tFirst(g_sSave, "");
+            CHECK_AT(tFirst.IsHeld() && tFirst.Error() == 0, nError);
+            g_nLockError = EIO;  // the second one does not ask
+            const Lock tSecond(g_sSave, "");
+            CHECK_AT(tSecond.IsHeld(), nError);
+            CHECK_AT(Save(1).bFinished && DoRecover().MayLoad() && PairNow() == 1, nError);
+        }
+        CHECK_AT(!Lock(g_sSave, "").IsHeld(), nError);  // the last holder let go
+        g_nLockError = 0;
+        g_bReadFails = true;
+        g_bReadStays = false;
+        g_szReadOnly = "open";
+        g_sReadFile = "SharedStash.lock";
+        g_nReadAt = g_nReadCalls = 0;
+        g_nReadError = nError;
+        {
+            const Lock tNoFile(g_sSave, "");
+            CHECK_AT(!tNoFile.IsHeld() && tNoFile.Error() == nError, nError);
+        }
+        g_bReadFails = false;
+        g_szReadOnly = nullptr;
+        g_sReadFile.clear();
+        g_sReadFailed.clear();
+        g_nReadError = EIO;
+    }
+    for (int nError : {EWOULDBLOCK, EINTR, EIO, EBADF, EACCES, EPERM, ENOMEM}) {
+        g_nLockError = nError;
+        const Lock tLock(g_sSave, "");
+        CHECK_AT(!tLock.IsHeld() && tLock.Error() == nError, nError);
+    }
+    g_nLockError = 0;
     const Lock tNew(g_sTmp + "/fresh/Save", "median");
     CHECK(tNew.IsHeld() && Recover(tNew, Kind::Softcore).eAnswer == Recovery::Nothing);
 

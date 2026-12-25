@@ -56,6 +56,8 @@ constexpr size_t kMaxName = 15;             // letters of a character's name
 
 // Holds the folder for one program from construction to destruction. A second Lock of the same program on the same folder shares
 // it, so the game, a load and the Wi-Fi gate each make their own. It never waits. The first one makes a missing folder.
+// On a file system that has no locks at all (flock says ENOSYS, EOPNOTSUPP, ENOTSUP, EINVAL or ENOLCK) it counts as held, and is
+// shared within this program as always; only a second program is then not kept out. Any other error: not held.
 class Lock {
 public:
     // sSaveDir: the Save folder, as a POSIX path or as the game spells it, with or without the last slash.
@@ -242,6 +244,8 @@ struct Written {
 // pStash: the bytes of Build, whether they changed or not; when the disk has the same, only the character is written.
 //         null: the player's stash has not changed since it was read or last written safely, or is not open at all (the switch is
 //         off, classic, damaged, too new). Then only the character is written, and S is not touched, whatever it is.
+//         While the player's stash is open, null is not allowed after ChangedOutside, nor after any answer with sAsideFile, until a
+//         save with the bytes was safe, also when the stash has not changed since: the disk may hold another one than the memory.
 //         Both are right while a P is waiting: with null the stash is taken from this character's own P.
 // tBase:  the S that the stash in memory was made from: Read's, then the tBase of the last Written. Not used with null.
 // A P of another character is never replaced: this save fails with OtherPending.

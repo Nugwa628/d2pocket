@@ -306,11 +306,13 @@ Fingerprint PrintOf(const Loaded& t) {
     return tPrint;
 }
 
-// Of a folder. Only a failing or full disk and a passing shortage count: with anything else the file system can't sync a folder,
-// not now and not later, and that must not keep a player from saving or loading for good.
+// Of a folder. Only a failing or full disk, one that went read-only (as ext4 does after an error) and a passing shortage count:
+// with anything else the file system can't sync a folder, not now and not later, and that must not keep a player from saving or
+// loading for good.
 int RealFolderError(int nError) {
     switch (nError) {
     case EIO:
+    case EROFS:
     case ENOSPC:
     case EDQUOT:
     case EMFILE:
@@ -949,6 +951,16 @@ constexpr bool kOnByDefault = false;  // until package 11
 
 // ---- the lock ----
 
+// 0 also on a file system that has no locks at all: without that nobody could play there.
+static int LockFile(int nFd) {
+    if (flock(nFd, LOCK_EX | LOCK_NB) == 0) {
+        return 0;
+    }
+    const int nError = errno;
+    const bool bNoLocks = nError == ENOSYS || nError == EOPNOTSUPP || nError == ENOTSUP || nError == EINVAL || nError == ENOLCK;
+    return bNoLocks ? 0 : nError;
+}
+
 Lock::Lock(const std::string& sSaveDir, const std::string& sGame) : m_sGame(sGame) {
     m_sDir = Win32Posix::Path_ToPosix(sSaveDir.c_str());
     while (m_sDir.size() > 1 && m_sDir.back() == '/') {
@@ -978,8 +990,8 @@ Lock::Lock(const std::string& sSaveDir, const std::string& sGame) : m_sGame(sGam
     if (!t.nHolders) {
         t.sAsked = sAsked;
         t.nFd = open((m_sDir + "/SharedStash.lock").c_str(), O_RDWR | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0644);
-        if (t.nFd < 0 || flock(t.nFd, LOCK_EX | LOCK_NB) != 0) {
-            m_nError = errno;
+        m_nError = t.nFd < 0 ? errno : LockFile(t.nFd);
+        if (m_nError) {
             if (t.nFd >= 0) {
                 close(t.nFd);
             }
