@@ -157,12 +157,16 @@ function(d2_add_layer_tests)
     foreach(_t d2_win32posix_test d2_win32posix_crt_test d2_mpqdir_test d2_smem_test d2_fogmem_test
                d2_scomp_test d2_unicode_format_test d2_sockets_test d2_directsound_test d2_uni_test
                d2_user_test d2_pad_test d2_phone_setup_test
-               d2_phone_setup_folder_test d2_mod_library_test d2_character_move_test d2_stash_file_test
-               d2_restore_test)
+               d2_phone_setup_folder_test d2_mod_library_test d2_character_move_test d2_stash_file_test)
         if(TARGET ${_t})
             d2_add_test(${_t} ${_t})
         endif()
     endforeach()
+    if(TARGET d2_restore_test)
+        foreach(_part RANGE 0 9)  # it is killed at every step: ten parts run side by side
+            d2_add_test(d2_restore_test_${_part} d2_restore_test ARGS part ${_part} 10)
+        endforeach()
+    endif()
     if(TARGET d2_bink_test)
         d2_add_test(d2_bink_test d2_bink_test SKIP_REGULAR_EXPRESSION "SKIP: no \\.bik movies"
             ENV "REDIVIVUS_TEST_BIK_DIR=$ENV{REDIVIVUS_TEST_BIK_DIR}")

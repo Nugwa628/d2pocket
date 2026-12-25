@@ -590,37 +590,44 @@ bool NextStart(bool bGame) {
     return bNew;
 }
 
-void TestCut() {
-    Backup t;
-    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
-    const Backup& tBackup = t;
+// One restore, and the steps it takes.
+int StepsOf(const Backup& tBackup) {
     SetToday();
-    const auto DoIt = [&] {
-        const int n = (int)Restore(tBackup);
-        return n;
-    };
     g_nCalls = 0;
-    CHECK(DoIt() == (int)RestoreResult::Done);
+    CHECK(Restore(tBackup) == RestoreResult::Done);
     const int nSteps = g_nCalls;
     CHECK(nSteps > 40);
+    return nSteps;
+}
+
+void TestKilled(Do eDo) {
+    Backup tBackup;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &tBackup) == BackupFault::None);
+    const auto DoIt = [&] { return (int)Restore(tBackup); };
+    const int nSteps = StepsOf(tBackup);
     int nOld = 0, nNew = 0;
-    for (const Do eDo : {Do::KillBefore, Do::KillHalf, Do::KillAfter}) {
-        for (int n = 0; n < nSteps; n++) {
-            g_sFor = "killed at " + std::to_string(n) + ", way " + std::to_string((int)eDo);
-            SetToday();
-            g_eDo = eDo;
-            g_nAt = n;
-            CHECK(Run(DoIt) == -1);
-            g_eDo = Do::Nothing;
-            // Before the next start nothing is lost either: each file is in Save, beside it or in the copy.
-            const bool bCommitted = Is(g_sStage + "/list");
-            CHECK(!bCommitted || IsKept(Today()));
-            (NextStart(n % 2 != 0) ? nNew : nOld)++;
-        }
+    for (int n = 0; n < nSteps; n++) {
+        g_sFor = "killed at " + std::to_string(n) + ", way " + std::to_string((int)eDo);
+        SetToday();
+        g_eDo = eDo;
+        g_nAt = n;
+        CHECK(Run(DoIt) == -1);
+        g_eDo = Do::Nothing;
+        // Before the next start nothing is lost either: each file is in Save, beside it or in the copy.
+        const bool bCommitted = Is(g_sStage + "/list");
+        CHECK(!bCommitted || IsKept(Today()));
+        (NextStart(n % 2 != 0) ? nNew : nOld)++;
     }
     CHECK(nOld > 0 && nNew > 0);
+    g_sFor.clear();
+}
 
-    // The next start is killed too, at each of its steps.
+// The next start is killed too, at each of its steps.
+void TestNextStartKilled() {
+    Backup tBackup;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &tBackup) == BackupFault::None);
+    const auto DoIt = [&] { return (int)Restore(tBackup); };
+    const int nSteps = StepsOf(tBackup);
     int nListAt = -1;
     for (int n = 0; n < nSteps && nListAt < 0; n++) {
         SetToday();
@@ -646,26 +653,29 @@ void TestCut() {
             break;
         }
     }
+    g_sFor.clear();
+}
 
-    // A call that fails: once, or from there on. The answer is true, and the next start makes it whole.
-    for (const int nError : {ENOSPC, EIO}) {
-        for (const Do eDo : {Do::Fail, Do::FailOn}) {
-            for (int n = 0; n < nSteps; n++) {
-                g_sFor = "errno " + std::to_string(nError) + (eDo == Do::Fail ? " once" : " from") + " at " + std::to_string(n);
-                SetToday();
-                g_eDo = eDo;
-                g_nAt = n;
-                g_nError = nError;
-                const int nResult = Run(DoIt);
-                g_eDo = Do::Nothing;
-                const bool bCounts = nResult == (int)RestoreResult::Done || nResult == (int)RestoreResult::Later;
-                CHECK(bCounts || nResult == (int)RestoreResult::NoSpace || nResult == (int)RestoreResult::Failed);
-                CHECK(nResult != (int)RestoreResult::NoSpace || nError == ENOSPC);
-                CHECK(nResult != (int)RestoreResult::Done || All(g_sSave) == Restored());
-                CHECK(bCounts || All(g_sSave) == Today());
-                CHECK(NextStart(n % 2 != 0) == bCounts);
-            }
-        }
+// A call that fails: once, or from there on. The answer is true, and the next start makes it whole.
+void TestFails(int nError, Do eDo) {
+    Backup tBackup;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &tBackup) == BackupFault::None);
+    const auto DoIt = [&] { return (int)Restore(tBackup); };
+    const int nSteps = StepsOf(tBackup);
+    for (int n = 0; n < nSteps; n++) {
+        g_sFor = "errno " + std::to_string(nError) + (eDo == Do::Fail ? " once" : " from") + " at " + std::to_string(n);
+        SetToday();
+        g_eDo = eDo;
+        g_nAt = n;
+        g_nError = nError;
+        const int nResult = Run(DoIt);
+        g_eDo = Do::Nothing;
+        const bool bCounts = nResult == (int)RestoreResult::Done || nResult == (int)RestoreResult::Later;
+        CHECK(bCounts || nResult == (int)RestoreResult::NoSpace || nResult == (int)RestoreResult::Failed);
+        CHECK(nResult != (int)RestoreResult::NoSpace || nError == ENOSPC);
+        CHECK(nResult != (int)RestoreResult::Done || All(g_sSave) == Restored());
+        CHECK(bCounts || All(g_sSave) == Today());
+        CHECK(NextStart(n % 2 != 0) == bCounts);
     }
     g_sFor.clear();
 }
@@ -1809,7 +1819,46 @@ void TestWords() {
 
 }  // namespace
 
-int main() {
+// "part I N" runs every Nth of them from the Ith on, so that the slow ones can run side by side; without words all of them.
+void (*const kTests[])() = {
+    TestRecoveryFirst,
+    TestWhole,
+    TestKinds,
+    TestHostile,
+    TestSharedStash,
+    TestNotNow,
+    TestSetAside,
+    TestNotOurs,
+    TestTakenBack,
+    TestPutMeanwhile,
+    TestSpellings,
+    TestImportCut,
+    TestSeveral,
+    TestForGood,
+    [] { TestKilled(Do::KillBefore); },
+    [] { TestKilled(Do::KillHalf); },
+    [] { TestKilled(Do::KillAfter); },
+    TestNextStartKilled,
+    [] { TestFails(ENOSPC, Do::Fail); },
+    [] { TestFails(ENOSPC, Do::FailOn); },
+    [] { TestFails(EIO, Do::Fail); },
+    [] { TestFails(EIO, Do::FailOn); },
+    TestReads,
+    TestModReads,
+    TestNoAccess,
+    TestTwice,
+    TestResultWords,
+    TestCount,
+    TestWords,
+};
+
+int main(int argc, char** argv) {
+    const bool bPart = argc == 4 && !strcmp(argv[1], "part");
+    const size_t nPart = bPart ? strtoul(argv[2], nullptr, 10) : 0, nParts = bPart ? strtoul(argv[3], nullptr, 10) : 1;
+    if ((argc != 1 && !bPart) || nPart >= nParts) {
+        fprintf(stderr, "d2_restore_test [part I N]\n");
+        return 2;
+    }
     char szRoot[] = "/tmp/d2_restore_test.XXXXXX";
     if (!mkdtemp(szRoot)) {
         perror("mkdtemp");
@@ -1819,28 +1868,9 @@ int main() {
     g_sSave = g_sRoot + "/Save";
     g_sBackups = g_sRoot + "/Save backup";
     g_sStage = g_sSave + " restore";
-    TestRecoveryFirst();
-    TestWhole();
-    TestKinds();
-    TestHostile();
-    TestSharedStash();
-    TestNotNow();
-    TestSetAside();
-    TestNotOurs();
-    TestTakenBack();
-    TestPutMeanwhile();
-    TestSpellings();
-    TestImportCut();
-    TestSeveral();
-    TestForGood();
-    TestCut();
-    TestReads();
-    TestModReads();
-    TestNoAccess();
-    TestTwice();
-    TestResultWords();
-    TestCount();
-    TestWords();
+    for (size_t n = nPart; n < std::size(kTests); n += nParts) {
+        kTests[n]();
+    }
     RemoveTree(g_sRoot);
     printf("%d checks, %d failures\n", g_nChecks, g_nFailures);
     return g_nFailures != 0;
