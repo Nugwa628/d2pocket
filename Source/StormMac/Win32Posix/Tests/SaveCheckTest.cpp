@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <ctime>
 #include <functional>
 #include <set>
 #include <thread>
@@ -821,9 +822,9 @@ void Tables() {
             }
         }
         Put(&a[szFile], 0, (uint64_t)nRows - 1, 4);
-        const auto tStart = std::chrono::steady_clock::now();
+        const std::clock_t nStart = std::clock();  // the processor's time: other programs may be running
         CHECK(Load(a) != nullptr, "%s with %d rows: %s", szFile, nRows - 1, sWhy.c_str());
-        const double nMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - tStart).count();
+        const double nMs = 1000.0 * (double)(std::clock() - nStart) / CLOCKS_PER_SEC;
         CHECK(nMs < 2000, "%s with %d rows takes %.0f ms", szFile, nRows - 1, nMs);
     }
 
