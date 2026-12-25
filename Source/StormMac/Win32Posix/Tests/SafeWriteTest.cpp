@@ -450,8 +450,8 @@ void KillWhile(void (*pfnWork)(uint32_t), uint32_t nFirst) {
     }
     char c;
     CHECK(nPid > 0 && syscall(SYS_read, aPipe[0], &c, 1) == 1);
-    const double nMs = std::min(std::max(g_nReplaceMs, 0.1), 100.0) * 3 * (rand() % 1000) / 1000;
-    struct timespec tWait = {0, (long)(nMs * 1e6)};
+    const double nMs = std::min(std::max(g_nReplaceMs, 0.1), 1000.0) * 3 * (rand() % 1000) / 1000;
+    struct timespec tWait = {(time_t)(nMs / 1000), (long)(nMs * 1000) % 1000000 * 1000};
     nanosleep(&tWait, nullptr);
     kill(nPid, SIGKILL);
     int nStatus = 0;
@@ -1270,6 +1270,13 @@ void TestMapShortRead() {
 }
 
 void TestMapKill() {
+    WriteRaw(g_sMap, g_sImage);
+    const double tStart = Now();
+    for (int i = 0; i < 10; ++i) {
+        SaveEntry(MakeEntry(5, 60, 40));
+    }
+    // An entry has more steps than a replaced file, and a busy disk makes each of them slow.
+    g_nReplaceMs = (Now() - tStart) / 10;
     int nMoved = 0, nInside = 0;
     for (int nKill = 0; nKill < 100; ++nKill) {
         WriteRaw(g_sMap, g_sImage);
