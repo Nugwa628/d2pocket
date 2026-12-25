@@ -795,7 +795,8 @@ namespace {
 std::recursive_mutex g_tSaves;
 
 // Beside Save: "Name=<whose>" for each save that was set aside and not told yet. While a last save is being finished also
-// "Watch" and "Had=<aside file>" for each one before: a new one then is of a save that nobody told of.
+// "Watch" and "Had=<aside file>" for each one before: a new one then is of a save that nobody told of. "Restore" for a restore
+// that was put aside (RestoreFinish::Is::SetAside) and not told yet.
 const char* const kKeptSuffix = " set aside";
 const char* const kNewKeptSuffix = " set aside.new";
 
@@ -808,6 +809,7 @@ struct KeptList {
     std::vector<std::string> asNames;
     bool bWatch = false;
     std::vector<std::string> asHad;
+    bool bRestore = false;
 };
 
 KeptList ReadKept(const std::string& sSaveDir) {
@@ -821,6 +823,8 @@ KeptList ReadKept(const std::string& sSaveDir) {
         const std::string sLine = sText.substr(nAt, nEnd - nAt);
         if (sLine == "Watch") {
             t.bWatch = true;
+        } else if (sLine == "Restore") {
+            t.bRestore = true;
         } else if (sLine.compare(0, 4, "Had=") == 0) {
             t.asHad.push_back(sLine.substr(4));
         } else if (sLine.compare(0, 5, "Name=") == 0 && (sLine.size() == 5 || IsCharacterName(sLine.substr(5)))) {
@@ -832,10 +836,10 @@ KeptList ReadKept(const std::string& sSaveDir) {
 
 bool WriteKept(const std::string& sSaveDir, const KeptList& t) {
     const std::string sPath = sSaveDir + kKeptSuffix, sNew = sSaveDir + kNewKeptSuffix;
-    if (t.asNames.empty() && !t.bWatch) {
+    if (t.asNames.empty() && !t.bWatch && !t.bRestore) {
         return MayChange() && (unlink(sPath.c_str()) == 0 || errno == ENOENT);
     }
-    std::string sText = t.bWatch ? "Watch\n" : "";
+    std::string sText = std::string(t.bRestore ? "Restore\n" : "") + (t.bWatch ? "Watch\n" : "");
     for (const std::string& s : t.asHad) {
         sText += "Had=" + s + "\n";
     }
@@ -931,6 +935,19 @@ bool ForgetKeptSaves(const std::string& sSaveDir) {
     KeptList t = ReadKept(sSaveDir);
     t.asNames.clear();
     return WriteKept(sSaveDir, t);
+}
+
+const char* const kRestoreSetAside = "A restore could not be finished. Characters and shared stash may be from different days. "
+                                     "Restore the backup again.";
+
+bool ForgetSetAside(const StashFile::Lock& tLock) {
+    const std::lock_guard<std::recursive_mutex> tGuard(g_tSaves);
+    KeptList t = ReadKept(tLock.Dir());
+    if (!t.bRestore) {
+        return true;
+    }
+    t.bRestore = false;
+    return WriteKept(tLock.Dir(), t);
 }
 
 bool HasStash(const std::string& sSaveDir) {

@@ -214,6 +214,8 @@ struct RestoreFinish {
         Nothing,   // there was no restore under way
         Finished,  // there was one, and all its files are in place now. Nothing to tell
         NotNow,    // it can't be finished now; nothing is lost, and the next call goes on. nError says why
+        SetAside,  // it can never be finished, so all of it was put aside. Given once, by the call that did it: show
+                   // kRestoreSetAside, then ForgetSetAside. Without that the setup tells it at its next start
     };
     Is eIs = Is::Nothing;
     int nError = 0;
@@ -224,6 +226,9 @@ struct RestoreFinish {
 // changes nothing and gives NotNow with its Error(). Call it each time before StashFile::Recover, and not Recover after NotNow:
 // the files are of two days until it is done. May be called at any time and as often as wanted.
 RestoreFinish FinishRestore(const StashFile::Lock& tLock);
+extern const char* const kRestoreSetAside;  // the words for SetAside
+// The player has seen them. False when that could not be written: then they are told again.
+bool ForgetSetAside(const StashFile::Lock& tLock);
 
 // ---- the page (PhoneSetupPage.cpp) ----
 
