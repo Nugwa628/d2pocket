@@ -318,8 +318,8 @@ std::string UnfinishedText(int nError) {
         case EDQUOT: return "There is not enough free space to finish the last save. Free some space and try again. Nothing is lost.";
 #if D2_WIFI_PLAY
         case EWOULDBLOCK:
-            return "The game is still open. Characters and the shared stash can’t be changed until you close it, also while you play over "
-                   "Wi-Fi or while “Join again” is open.";
+            return "The game is still open. Go back to it and leave to the title menu, or close it. Until then characters and the shared stash "
+                   "can’t be changed, also while you play over Wi-Fi or while “Join again” is open.";
 #else
         case EWOULDBLOCK: return "The game is still running. Close it and try again.";
 #endif

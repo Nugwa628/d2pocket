@@ -1023,6 +1023,15 @@ struct Last {
 };
 Last gLast;
 
+// From the guest's game through "Join again": the file page may change nothing meanwhile.
+std::unique_ptr<StashFile::Lock> gpFiles;
+
+void HoldFiles() {
+    char szFolder[1024];
+    Fog::Source::SFile::GetAndCreateSavePath(szFolder, sizeof szFolder);
+    gpFiles = std::make_unique<StashFile::Lock>(szFolder, ::Win32Posix::ModId());
+}
+
 void ShowGames();
 void ShowPin();
 void ShowCharacters();
@@ -1063,12 +1072,14 @@ WifiWords::Names JoinNames() {
 
 void ToTitle() {
     gLast.bAgain = false;
+    gpFiles.reset();
     Wifi::TheFinder().Stop();
     Go(MainMenus::UIMenuMainMenu);
 }
 
 void ToGames() {
     gJoining = {};
+    gpFiles.reset();
     if (Wifi::TheFinder().Current() == Wifi::Finder::Off) {
         Wifi::TheFinder().Start();
     }
@@ -1225,6 +1236,7 @@ void ToPin(const std::string& sSays) {
 }
 
 void ToCharacters() {
+    gpFiles.reset();
     ReadThen([](std::vector<Character> aCharacters) {
         gJoining.aCharacters = std::move(aCharacters);
         Go(ShowCharacters);
@@ -1296,6 +1308,7 @@ void OnJoinVerdict(Verdict eVerdict, const std::string& sWhy) {
             }
             if (gJoining.tGame.nPinDigits) {
                 gJoining.bAgain = false;
+                gpFiles.reset();
                 return ToPin(tWords.aText[0]);
             }
             return Tell(tWords, ToGames);
@@ -1351,6 +1364,7 @@ void PollJoin() {
         return OnJoinVerdict(eVerdict, sWhy);
     }
     gLast = {true, true, false, gJoining.tGame, gJoining.sCharacter, gJoining.bStash};
+    HoldFiles();
     StartGame(GAMETYPE_LAN_JOIN, gJoining.aCharacters[gJoining.nChosen], WifiWords::AddressText(gJoining.tGame.nAddress, Wifi::kPort));
 }
 
@@ -2164,6 +2178,9 @@ bool JoinAgain() {
 bool AfterGame() {
     if (!std::exchange(gLast.bOurs, false)) {
         return false;
+    }
+    if (!gLast.bAgain) {
+        gpFiles.reset();
     }
     MainMenus::OogCurrentCharSelectionMode = CHAR_SELECTION_SP;
     gWait = {};

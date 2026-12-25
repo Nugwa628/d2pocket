@@ -461,6 +461,52 @@ void TestGuest() {
     }
 }
 
+// The game's screens hold the files through "Join again", when the guest's saves have ended: the page may change nothing, the game itself may.
+void TestJoinAgain() {
+    NewPhone();
+    PutBram();
+    std::string sZip;
+    {
+        Page t;
+        sZip = t.Get("/api/backup").sBody;
+    }
+    On([&] {
+        OtherProcess tGame([&](auto fnWait) {
+            const StashFile::Lock tLock(Path("Save"), "");
+            CHECK(tLock.IsHeld());
+            {
+                GuestSaves t;
+                Joined(&t);
+                t.End();
+            }
+            CHECK(PhoneSetup::FinishRestore(tLock).nError == 0);
+            CHECK(PhoneSetup::OpenSaves(tLock.Dir(), "").IsWhole());
+            {
+                GuestSaves t;  // Join again
+                Joined(&t);
+                t.End();
+            }
+            {
+                HostSaves t;  // a game of one's own
+                Bundle tOwn;
+                Verdict e;
+                std::string sWhy;
+                CHECK(t.Begin(kHosting + 1, "Bram", true, &tOwn, &e, &sWhy) && e == Verdict::Welcome);
+                t.End();
+            }
+            fnWait();
+        });
+        Page t;
+        const Files tBefore;
+        for (const Reply& r : {t.Upload("Bram", Hero(9), true), t.Send("/api/restore?r=0", sZip), t.Send("/api/restore?r=1", sZip)}) {
+            Say(r.nCode == 409 && Has(r.sBody, "Go back to it and leave to the title menu, or close it."), __LINE__, r);
+        }
+        CHECK(Files() == tBefore);
+        tGame.Close();
+        CHECK_REPLY(t.Send("/api/restore?r=1", sZip), 200, "The characters and the shared stash are back.");
+    });
+}
+
 void TestKept() {
     NewPhone();
     PutMaira();
@@ -940,7 +986,7 @@ int main(int argc, char** argv) {
     const struct {
         const char* szName;
         void (*pfn)();
-    } aTests[] = {{"hosting", TestHosting}, {"guest", TestGuest}, {"kept", TestKept}, {"frame", TestFrameFirst},
+    } aTests[] = {{"hosting", TestHosting}, {"guest", TestGuest}, {"again", TestJoinAgain}, {"kept", TestKept}, {"frame", TestFrameFirst},
                   {"aside", TestAside}, {"notes", TestNotes}, {"other", TestOtherGame}, {"unread", TestUnread}, {"broken", TestBroken}, {"words", TestWords}, {"starts", TestStarts}, {"page", TestPage}};
     MakeWorld("phone_setup_wifi_test");
     MakeTables();
