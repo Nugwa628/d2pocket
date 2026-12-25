@@ -28,7 +28,9 @@ struct TempIni {
     TempIni() {
         char szDir[MAX_PATH] = {};
         if (GetTempPathA(sizeof(szDir), szDir) > 0) {
-            GetTempFileNameA(szDir, "PAD", 0, szPath);
+            // Not GetTempFileNameA: once a test has deleted its file, another run of the tests could get the same name.
+            static int nFiles;
+            snprintf(szPath, sizeof(szPath), "%sPAD%u-%d.ini", szDir, (unsigned)GetCurrentProcessId(), nFiles++);
         }
     }
 
