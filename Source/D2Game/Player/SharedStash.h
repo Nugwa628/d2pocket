@@ -50,7 +50,8 @@ void End(D2UnitStrc* pPlayer);
 // The items of the open page are freed and the stash with them, without saving and without a word to the client: for a player who
 // goes, in the frame of the last TakePair and before body, trade or pointer are touched. After it the player has no stash.
 void Empty(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
-// The table fingerprint of the running game, as StashFile::Stash::nTables has it. Once the tables are loaded, on any thread.
+// The table fingerprint of the running game, as StashFile::Stash::nTables has it. Only while a game runs: in the menus the game's tables
+// are not loaded. There the Wi-Fi side takes the same number from its own (ItemTables::StashSum).
 uint32_t TablesNow();
 // The player's stash in memory, for package 4's counts and the gold. The items of the open page are not in it but on page 5. Null
 // without a stash and while the shared tabs are closed.

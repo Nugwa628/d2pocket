@@ -370,6 +370,11 @@ SaveInfo Guest::LastSave() {
     const auto p = m_p->Join();
     return p ? p->LastSave() : SaveInfo{};
 }
+Loss Guest::LastLoss() {
+    const auto pJoin = m_p->Join();
+    const auto p = pJoin ? pJoin : m_p->Collect();
+    return p ? p->LastLoss() : Loss{};
+}
 bool Guest::Joined(Game* pt) {
     const auto p = m_p->Join();
     return p && p->Joined(pt);

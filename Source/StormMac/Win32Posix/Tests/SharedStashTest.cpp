@@ -44,6 +44,8 @@
 #include "Source/Fog/Memory.h"
 #include "Source/Fog/Src/LogManager.h"
 #include "Source/Storm/H/stpl.h"
+#include "Source/StormMac/Win32Posix/ItemTables.h"
+#include "Source/StormMac/Win32Posix/ItemTablesArchive.h"
 #include "Source/globals/globals.h"
 
 namespace D2Win::Src::D2WinArchive {
@@ -600,6 +602,11 @@ int main() {
         fprintf(stderr, "FAIL: no game\n");
         std::filesystem::remove_all(sTmp);
         return 1;
+    }
+    {  // the saving part of a Wi-Fi game works the number out by itself, also in the menus
+        std::string sWhy;
+        const auto pTables = Win32Posix::Check::ItemTables::Load(Win32Posix::Check::ReadArchiveFile, &sWhy);
+        CHECK(pTables && pTables->StashSum() == Shared::TablesNow());
     }
     D2UnitStrc* pStash = StashInTown(a);
     CHECK(pStash != nullptr);

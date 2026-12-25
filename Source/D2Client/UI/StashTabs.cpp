@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "Source/D2CMP/Src/CelCmp.h"
+#include "Source/D2Client/ClientModeInGame.h"
 #include "Source/D2Client/Core/Archive.h"
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/D2GfxDataStrc.h"
@@ -43,6 +44,8 @@
 #include "Source/D2gfx/D2gfx.public.h"
 #include "Source/Fog/Fog.h"
 #include "Source/StormMac/Win32Posix/StashFile.h"
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
+#include "Source/StormMac/Win32Posix/WifiStash.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 
 #define D2_ALLOC_AT(size, szFile, nLine) Fog::Memory::AllocClientMemory((size), (szFile), (nLine), 0)
@@ -259,6 +262,7 @@ struct Visit {
     Tab eTab = StashWire::kTabPersonal;
     uint32_t nGold = 0;
     StashWire::Text eReason = StashWire::kTextNone;
+    StashWire::Text eAtHome = StashWire::kTextNone;  // why this phone's stash is not in this game; kTextNone: not looked at yet
     std::string sMessage;
     uint32_t nMessageStart = 0;
     bool bRefusal = false;  // sMessage is about what was just tried: it goes with its tab
@@ -800,6 +804,23 @@ void EndVisit() {
     delete p;
 }
 
+// The host only knows that a stash stayed at home; this phone looks at its own file for the reason.
+StashWire::Text WhyClosed(StashWire::Text eText) {
+#if D2_WIFI_PLAY
+    if (eText == StashWire::kTextLeftAtHome) {
+        if (s_pVisit->eAtHome == StashWire::kTextNone) {
+            char szDir[1024];
+            Fog::Source::SFile::GetAndCreateSavePath(szDir, sizeof(szDir));
+            const StashFile::Lock tLock(szDir, ::Win32Posix::ModId());
+            const auto eKind = ClientModeInGame::IsHardcoreCharacter() ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore;
+            s_pVisit->eAtHome = ::Win32Posix::Wifi::WhyAtHome(StashFile::Read(tLock, eKind, nullptr));
+        }
+        return s_pVisit->eAtHome;
+    }
+#endif
+    return eText;
+}
+
 }  // namespace
 
 // ---- what is open ----
@@ -1096,7 +1117,12 @@ const char* WhyNotHere() {
     if (!GAME::Game::CheckExpansion()) {
         return "Only for expansion characters";
     }
-    // In a game with others the server has no stash file for anybody: the original stash opens.
+#if D2_WIFI_PLAY
+    if (::Win32Posix::Wifi::Now() != ::Win32Posix::Wifi::Role::None) {
+        return nullptr;
+    }
+#endif
+    // In any other game with others the server has no stash for anybody: the original stash opens.
     const eD2GSGameType eGameType = GAME::Game::GetD2GSGameType();
     return eGameType == GAMETYPE_SINGLEPLAYER || eGameType == GAMETYPE_SINGLEPLAYER_UNCAPPED ? nullptr : "Not in games with others";
 }
@@ -1185,7 +1211,7 @@ void HandlePacket(const uint8_t* pBytes) {
                 break;
             }
             s_pVisit->nGold = t.nValue;
-            s_pVisit->eReason = static_cast<StashWire::Text>(t.nText);
+            s_pVisit->eReason = WhyClosed(static_cast<StashWire::Text>(t.nText));
             SetTab(t.ePlace, t.ePlace == StashWire::kTabShared ? t.nPage : s_nLastPage);
             s_eLastTab = t.ePlace;
             break;

@@ -13,7 +13,9 @@
 #include <string>
 
 #include "Source/StormMac/Win32Posix/StashFile.h"
+#include "Source/StormMac/Win32Posix/StashWire.h"
 #include "Source/StormMac/Win32Posix/WifiNote.h"
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
 
 namespace Win32Posix::Wifi {
 
@@ -40,14 +42,12 @@ const char* FaultToBring(const StashFile::Bytes& aBytes, const StashRules& tRule
 // aBrought: the stash as it came along; empty: there was no file. tRecord: the whole one of the note.
 const char* FaultBack(const StashFile::Bytes& aBrought, const StashFile::Bytes& aBack, const NoteFile::Record& tRecord, const StashRules& tRules);
 
-// "It came back with 12 items; it had 80": more than kMuchGonePercent of the items, of the stacks, or of what is on them is gone.
-struct Loss {
-    enum What { Nothing, Items, OnStacks, Stacks };
-    What eWhat = Nothing;
-    size_t nBefore = 0, nNow = 0;
-};
+// Loss is in WifiPlay.h.
 Loss LossOf(const StashFile::Bytes& aBrought, const StashFile::Bytes& aBack, const std::string& sGame, StashFile::Kind eKind);
 std::string Words(const Loss& tLoss);  // for the player, after the game; "" for Nothing
+
+// Why this phone's own stash stayed at home, by what StashFile::Read says of it. The host only knows that it did not come along.
+StashWire::Text WhyAtHome(StashFile::State eOwn);
 
 }  // namespace Win32Posix::Wifi
 

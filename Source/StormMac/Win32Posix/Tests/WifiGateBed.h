@@ -87,6 +87,7 @@ struct Disks {
     std::set<std::string> aLocked;
     std::map<std::string, int> aLocks;
     int nBeforeSending = 0, nFailSendingAt = 0, nWriteMs = 0, nNoteMs = 0, nKeptLonger = 0, nAllConfirmed = 0;
+    Loss tLoss;
     bool bCantNote = false;
     SaveState eArrives = SaveState::Written;
     Collected::What eWeighs = Collected::Delivered;
@@ -418,6 +419,10 @@ Collected GuestSaves::Decide(Choice eChoice) {
         g.aNotes[m_p->nNote].nWritten = m_p->tWeighed.nNumber;
     }
     return t;
+}
+Loss GuestSaves::LastLoss() {
+    const Guard tLock(g.t);
+    return g.tLoss;
 }
 void GuestSaves::KeepLonger(uint64_t) {
     const Guard tLock(g.t);

@@ -225,6 +225,17 @@ Loss LossOf(const Bytes& aBrought, const Bytes& aBack, const std::string& sGame,
     return {};
 }
 
+StashWire::Text WhyAtHome(StashFile::State eOwn) {
+    switch (eOwn) {
+        case StashFile::State::Damaged: return StashWire::kTextDamaged;
+        case StashFile::State::TooNew: return StashWire::kTextTooNew;
+        case StashFile::State::Missing:
+        case StashFile::State::Whole:
+        case StashFile::State::NotNow: break;
+    }
+    return StashWire::kTextLeftAtHome;
+}
+
 std::string Words(const Loss& t) {
     if (t.eWhat == Loss::Nothing) {
         return "";

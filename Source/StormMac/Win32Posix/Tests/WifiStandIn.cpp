@@ -37,6 +37,7 @@
 //        [save=<SaveState>] [number=] [ondisk=] [written=] [ago=<seconds>]
 //   save [state=None|Building|OnHost|Sent|Written|HostIsFull|NoSpace|WriteFailed|TooLarge|Refused|KeptForLater]
 //        [number=] [ondisk=] [written=] [ago=<seconds>]        Guest::LastSave
+//   loss Nothing|Items|OnStacks|Stacks [before=] [now=]        Guest::LastLoss
 //   event <Event> [seat=<n>] [who=Bram]        goes to Host::Next and Guest::Next, whichever is asked
 //   hostaway <seconds> [everybody=0|1]         Guest::HostAwayLeft and EverybodySaved
 //   closing <saved> <all> | closing none       Host::IsClosing
@@ -106,6 +107,9 @@ constexpr Name<Event> kEvents[] = {N(Asks), N(Joined), N(Left), N(HostAway), N(H
 #define N(e) {#e, SaveState::e}
 constexpr Name<SaveState> kSaveStates[] = {N(None), N(Building), N(OnHost), N(Sent), N(Written), N(HostIsFull), N(NoSpace), N(WriteFailed),
     N(TooLarge), N(Refused), N(KeptForLater)};
+#undef N
+#define N(e) {#e, Loss::e}
+constexpr Name<Loss::What> kLosses[] = {N(Nothing), N(Items), N(OnStacks), N(Stacks)};
 #undef N
 #define N(e) {#e, Seat::e}
 constexpr Name<Seat::State> kSeatStates[] = {N(Free), N(You), N(Asks), N(Joining), N(Playing), N(Weak), N(Away)};
@@ -279,6 +283,7 @@ struct State {
     uint32_t nFrames = 0, nSeatAsks = 0;
     std::map<int, SeatHere> tSeats;
     SaveInfo tSave;
+    Loss tLoss;
     std::deque<Event1> aEvents;
     Answer<SaveState> tWaitSave{SaveState::Written, "", 0};
     World eWorld = World::Runs;
@@ -576,6 +581,10 @@ void DoStep(State& s, Line& t) {
         SetSave(t, &tHere.tSeat.tSave, &tHere.nSavedAtMs, "save");
     } else if (t.sVerb == "save") {
         SetSave(t, &s.tSave, &s.nSavedAtMs, "state");
+    } else if (t.sVerb == "loss") {
+        s.tLoss = {t.Named(kLosses, t.Word()), 0, 0};
+        t.Number("before", &s.tLoss.nBefore);
+        t.Number("now", &s.tLoss.nNow);
     } else if (t.sVerb == "event") {
         Event1 tEvent{t.Named(kEvents, t.Word()), 0, ""};
         t.Number("seat", &tEvent.nSeat);
@@ -947,6 +956,10 @@ SaveInfo Guest::LastSave() {
     SaveInfo tSave = s->tSave;
     tSave.nSecondsAgo = s->nSavedAtMs ? (int)((NowMs() - s->nSavedAtMs) / 1000) : 0;
     return tSave;
+}
+Loss Guest::LastLoss() {
+    Here s;
+    return s->tLoss;
 }
 bool Guest::Joined(Game* ptGame) {
     Here s;

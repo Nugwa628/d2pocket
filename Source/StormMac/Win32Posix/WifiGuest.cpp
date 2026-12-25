@@ -26,6 +26,9 @@ constexpr seconds kCloseTime{2};
 constexpr seconds kNoteTime{3};  // after leaving, for the word that nothing is kept any more
 constexpr seconds kSeatTime{75};  // the upload and the host's check
 constexpr seconds kCollectTime{75};
+// On the worker, after a save was written.
+Loss LossIn(GuestSaves& tSaves) { return tSaves.LastLoss(); }
+
 constexpr size_t kLeastSave = 0x14F;
 constexpr const char* kCut = "The connection to the other phone broke off.";
 
@@ -623,7 +626,10 @@ void GuestHalf::OnBundle() {
         Bundle t;
         const bool bGood = Unpack(pPacked->data(), pPacked->size(), &t) == Reading::Good && t.nNumber == nNumber;
         const SaveState eState = bGood ? m_tSaves.Arrived(t) : SaveState::Refused;
-        Post([this, nNumber, eState] { OnArrived(nNumber, eState); });
+        Post([this, nNumber, eState, tLoss = LossIn(m_tSaves)] {
+            m_tLoss = tLoss;
+            OnArrived(nNumber, eState);
+        });
     });
 }
 
@@ -815,6 +821,11 @@ SaveState GuestHalf::WaitSave(int nAsk, int nMs) {
     return StateOfAsk(nAsk);
 }
 
+Loss GuestHalf::LastLoss() {
+    const std::lock_guard<std::mutex> tLock(m_t);
+    return m_tLoss;
+}
+
 SaveInfo GuestHalf::LastSave() {
     const std::lock_guard<std::mutex> tLock(m_t);
     SaveInfo t = m_tSave;
@@ -871,7 +882,8 @@ bool GuestHalf::OnCollectFrame() {
                 break;
             case Reading::Broken: tCollected.sWhy = "The other phone sent a save that is not right."; break;
         }
-        Post([this, tCollected, nNumber = t.nNumber] {
+        Post([this, tCollected, nNumber = t.nNumber, tLoss = LossIn(m_tSaves)] {
+            m_tLoss = tLoss;
             m_nGiven = nNumber;
             OnWeighed(tCollected);
         });
@@ -900,7 +912,10 @@ void GuestHalf::Choose(Choice eChoice) {
     }
     m_tWorker.Do([this, eChoice] {
         const Collected t = m_tSaves.Decide(eChoice);
-        Post([this, t, eChoice] { OnDecided(t, eChoice); });
+        Post([this, t, eChoice, tLoss = LossIn(m_tSaves)] {
+            m_tLoss = tLoss;
+            OnDecided(t, eChoice);
+        });
     });
 }
 

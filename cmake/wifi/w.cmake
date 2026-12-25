@@ -21,6 +21,7 @@ endif()
 if(TARGET d2_save_load_objs)
     add_executable(d2_shared_stash_test EXCLUDE_FROM_ALL
         "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/SharedStashTest.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/ItemTables.cpp"
         "${CMAKE_SOURCE_DIR}/3rdparty/modernstubs/crashy_posix.cpp"
         $<TARGET_OBJECTS:d2_save_load_objs>
         $<TARGET_OBJECTS:d2_win32posix_kernel>

@@ -43,6 +43,7 @@ public:
     SaveState WaitSave(int nAsk, int nMs);
     void Leave();
     SaveInfo LastSave();
+    Loss LastLoss();
     bool Joined(Game* ptGame);
     std::optional<Secret> EntrySecret();
     int HostAwayLeft();
@@ -143,6 +144,7 @@ private:
 
     // saves
     SaveInfo m_tSave;
+    Loss m_tLoss;
     Time m_tWritten{}, m_tLeaveEnd{};
     std::vector<Ask> m_aAsks;
     int m_nAsks = 0, m_nTroubles = 0;

@@ -962,7 +962,10 @@ void TestCollect() {
     uint64_t nNote = LeaveSaveBehind(tHost, &tMaira, 600);
     // Not ready yet, then it is.
     With([] { g.nLater = 5; });
+    With([] { g.tLoss = {Loss::Stacks, 9, 1}; });
     CHECK(tMaira.Collect(nPort, nNote).eWhat == Collected::Delivered && FileValue("Maira") == 600);
+    CHECK(tMaira.p->LastLoss().eWhat == Loss::Stacks && tMaira.p->LastLoss().nBefore == 9);
+    With([] { g.tLoss = {}; });
     CHECK(Soon([] { return Notes() == 0 && KeptSaves() == 0; }));
     // Never ready: about three seconds, then "later", and everything stays.
     nNote = LeaveSaveBehind(tHost, &tMaira, 601);
@@ -989,9 +992,11 @@ void TestCollect() {
     tMaira.p->Choose(Choice::NotNow);
     CHECK(Soon([&] { return tMaira.p->CollectResult(&t); }) && t.eWhat == Collected::NotNow && KeptSaves() == 1 && Notes() == 1);
     CHECK(tMaira.Collect(nPort, nNote).eWhat == Collected::AskCharacter);
+    With([] { g.tLoss = {Loss::OnStacks, 7, 2}; });
     tMaira.p->Choose(Choice::Drop);
     CHECK(Soon([&] { return tMaira.p->CollectResult(&t); }) && t.eWhat == Collected::Dropped && KeptSaves() == 0 && Soon([] { return Notes() == 0; }));
-    CHECK(FileValue("Maira") != 601);
+    CHECK(FileValue("Maira") != 601 && tMaira.p->LastLoss().eWhat == Loss::OnStacks);
+    With([] { g.tLoss = {}; });
     // Later, then nothing: the note may go.
     With([] { g.eWeighs = Collected::Delivered; });
     nNote = LeaveSaveBehind(tHost, &tMaira, 602);
@@ -2176,6 +2181,14 @@ void TestSaving() {
     tHost.Start();
     Phone tMaira("Maira");
     CHECK(tMaira.Join(tHost) && tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
+    // What became of the stash is told with the save it came in, not before.
+    CHECK(tMaira.p->LastLoss().eWhat == Loss::Nothing);
+    With([] { g.tLoss = {Loss::Items, 80, 12}; });
+    CHECK(tMaira.p->LastLoss().eWhat == Loss::Nothing);
+    CHECK(tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
+    CHECK(tMaira.p->LastLoss().eWhat == Loss::Items && tMaira.p->LastLoss().nBefore == 80 && tMaira.p->LastLoss().nNow == 12);
+    With([] { g.tLoss = {}; });
+    CHECK(tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written && tMaira.p->LastLoss().eWhat == Loss::Nothing);
     With([] { g.bFull = true; });
     CHECK(Soon([&] { return tHost.Got(Event::HostIsFull) && tMaira.Got(Event::HostIsFull); }));
     CHECK(tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::HostIsFull && tHost.p->WaitSave(tHost.p->AskSave(), 8000) == SaveState::HostIsFull);

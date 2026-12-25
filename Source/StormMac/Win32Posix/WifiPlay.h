@@ -4,6 +4,7 @@
 #if D2_WIFI_PLAY
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -182,6 +183,13 @@ struct Collected {
 
 enum class Choice { Take, NotNow, Drop };
 
+// How the shared stash came back: more than half of its items, of its stacks, or of what is on them is gone. Words: WifiStash.h.
+struct Loss {
+    enum What { Nothing, Items, OnStacks, Stacks };
+    What eWhat = Nothing;
+    size_t nBefore = 0, nNow = 0;
+};
+
 class Guest {
 public:
     Guest();
@@ -200,6 +208,7 @@ public:
     SaveState WaitSave(int nAsk, int nMs);  // waits; never on the server thread
     void Leave();
     SaveInfo LastSave();
+    Loss LastLoss();  // the stash written last, by a game or by Collect, against the one that went out; answers as long as LastSave
     bool Joined(Game* ptGame);  // the game this phone is in; false: in none
     int HostAwayLeft();
     bool EverybodySaved();  // while the host is away: every phone has written the last save

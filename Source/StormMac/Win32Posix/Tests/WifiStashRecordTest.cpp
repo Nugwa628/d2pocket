@@ -353,6 +353,13 @@ Stash With(int nItems, std::vector<int> anStacks) {
 }
 std::string Lost(const Stash& tOld, const Stash& tNew) { return Words(LossOf(File(tOld), File(tNew), "", Kind::Softcore)); }
 
+void TestWhyAtHome() {
+    CHECK(WhyAtHome(StashFile::State::Damaged) == StashWire::kTextDamaged && WhyAtHome(StashFile::State::TooNew) == StashWire::kTextTooNew);
+    for (const auto e : {StashFile::State::Missing, StashFile::State::Whole, StashFile::State::NotNow}) {
+        CHECK(WhyAtHome(e) == StashWire::kTextLeftAtHome);
+    }
+}
+
 void TestLoss() {
     CHECK(Lost(With(80, {}), With(12, {})) == "Your shared stash came back with 12 items; it had 80. The copy from before is in Files and characters.");
     CHECK(Lost(With(80, {}), With(40, {})) == "" && Lost(With(80, {}), With(39, {})) != "");
@@ -374,6 +381,7 @@ int main() {
     TestOverlaps();
     TestRandomGames();
     TestLargest();
+    TestWhyAtHome();
     TestLoss();
     return Result();
 }
