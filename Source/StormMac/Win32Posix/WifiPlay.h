@@ -95,9 +95,10 @@ struct NoteInfo {
     bool bRemind = false;
 };
 
-// For the warning in single player and before joining. The first call has them read on another thread; false: not read yet,
-// so ask again. Then from memory; never waits.
-bool Notes(const std::string& sPatchSha, std::vector<NoteInfo>* paNotes);
+// For the warning in single player and before joining. The first call has them read on another thread; NotYet: ask again.
+// Then from memory; never waits. Unreadable: what could be read is in the list, but a newer save may lie on another phone.
+enum class NotesState { NotYet, Read, Unreadable };
+NotesState Notes(const std::string& sPatchSha, std::vector<NoteInfo>* paNotes);
 void DontRemind(uint64_t nNote);
 
 // ---- host ----

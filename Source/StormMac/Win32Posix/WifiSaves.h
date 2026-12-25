@@ -75,7 +75,8 @@ private:
 // A save this phone keeps for a guest who hasn't confirmed it. Both read or change files, and need no running game.
 struct Undelivered {
     std::array<uint8_t, 16> aId{};
-    std::string sCharacter, sOwner;
+    std::string sCharacter;  // the guest's
+    std::string sOwner;      // the host's, in whose game it was: "Bram, for Maira's guest"
     int64_t nSince = 0;  // seconds since 1970
 };
 std::vector<Undelivered> ListUndelivered();

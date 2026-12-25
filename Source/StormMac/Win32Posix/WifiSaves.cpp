@@ -26,9 +26,9 @@ Collected NotCollected() {
 
 }  // namespace
 
-bool Notes(const std::string&, std::vector<NoteInfo>* paNotes) {  // nothing writes notes yet, so there are none
+NotesState Notes(const std::string&, std::vector<NoteInfo>* paNotes) {  // nothing writes notes yet, so there are none
     paNotes->clear();
-    return true;
+    return NotesState::Read;
 }
 void DontRemind(uint64_t) {}
 

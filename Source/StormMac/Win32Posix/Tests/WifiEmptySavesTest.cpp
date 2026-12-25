@@ -8,7 +8,7 @@ namespace {
 
 void TestSaves() {
     std::vector<NoteInfo> aNotes(1);
-    CHECK(Notes("", &aNotes) && aNotes.empty());
+    CHECK(Notes("", &aNotes) == NotesState::Read && aNotes.empty());
     HostSaves tHost;
     Bundle tBundle;
     Owner tOwner;
