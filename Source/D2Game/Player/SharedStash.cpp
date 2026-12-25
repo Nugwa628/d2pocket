@@ -13,6 +13,7 @@
 #include <mutex>
 #include <utility>
 
+#include "Source/D2Client/D2ClientStrc.h"
 #include "Source/D2Client/Game/Game/SGAMEDATA.h"
 #include "Source/D2Common/D2Common.h"
 #include "Source/D2Common/D2UnitStrc.h"
@@ -30,6 +31,7 @@
 #include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Player/PlayerSave2.h"
 #include "Source/D2Game/Player/SharedStacks.h"
+#include "Source/D2Game/Unit/Item.h"
 #include "Source/D2Game/Unit/Party.h"
 #include "Source/D2Game/Unit/SUnit.h"
 #include "Source/D2Headers/D2SaveSize.h"
@@ -54,6 +56,7 @@ using StashWire::Text;
 constexpr uint32_t kItemFormat = 0x60;
 constexpr uint32_t kCubeCode = 0x20786f62;  // "box "
 constexpr int kStashObject = 0x10b;
+constexpr int kPlaying = 4;  // D2ClientStrc::ConnectionState
 constexpr size_t kReadAhead = 0x100;       // the item readers look a little past the end
 constexpr size_t kMaxItemBytes = 0xffff;
 constexpr size_t kStackSlack = 4096;       // more than all stacks together can grow by
@@ -296,6 +299,21 @@ void SendPointerItem(D2UnitStrc* pPlayer) {
         // The client puts its pointer down with every item that comes to or goes from a page.
         GAME::SCmd::SendItemToCursor(pClient, pPlayer, pHand);
     }
+}
+
+// As at the frame's end. What waits from earlier packets must reach the client before this command's items, and the pointer's item last.
+void SendQueuedItems(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
+    if (!UNIT::HasPendingInventoryUpdates(pGame, pPlayer)) {
+        return;
+    }
+    for (D2ClientStrc* p = pGame->pClient; p; p = p->pNext) {
+        if (p->ConnectionState == kPlaying) {
+            UNIT::SendUpdatedItemsToClient(pGame, pPlayer, p, nullptr);
+            GAME::SCmd::SendItemUpdateModifiers(p, pPlayer);
+            GAME::SCmd::SendItemUpdateRequirementsMet(p, pPlayer, 0);
+        }
+    }
+    UNIT::ProcessInventoryUpdates(pGame, pPlayer);
 }
 
 // The open page as bytes. Its items stay where they are.
@@ -778,6 +796,7 @@ bool HandleCommand(SGAMEDATA* pGame, D2UnitStrc* pPlayer, uint16_t nCommand, uin
     if (!pt || !IsAtStash(pGame, pPlayer) || !StashFile::IsOn(Win32Posix::ModId()) || !HasPageSize()) {
         return false;
     }
+    SendQueuedItems(pGame, pPlayer);
     if (nCommand == StashWire::kCmdOpenTab) {
         StashWire::OpenTab tTo;
         return StashWire::UnpackOpenTab(nBits, &tTo) && OpenTab(pGame, pPlayer, *pt, tTo);
