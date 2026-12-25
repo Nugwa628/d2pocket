@@ -65,6 +65,8 @@
 #include <thread>
 #include <utility>
 
+#include <unistd.h>
+
 #include "Source/StormMac/Win32Posix/WifiLimits.h"
 #include "Source/StormMac/Win32Posix/WifiSaves.h"
 
@@ -740,6 +742,18 @@ void DontRemind(uint64_t nNote) {
     }
 }
 
+// A script's "exit" comes in the middle of a game, whose server thread must not see the destructors.
+static void ExitAtOnce() {
+    static const int s_nFailed = on_exit([](int nStatus, void*) {
+        fflush(nullptr);
+        _exit(nStatus);
+    }, nullptr);
+    if (s_nFailed) {
+        Say("no on_exit");
+        abort();
+    }
+}
+
 struct Host::Impl {};
 Host::Host() = default;
 Host::~Host() = default;
@@ -768,6 +782,7 @@ bool Host::Opened(Verdict* peVerdict, std::string* psWhy) {
     *peVerdict = s->tOpened.tNow.tWhat;
     *psWhy = s->tOpened.tNow.sWhy;
     if (*peVerdict == Verdict::Welcome && s->eRole == Role::None) {
+        ExitAtOnce();
         s->eRole = Role::Host;
         s->tJoined = s->tOpening;
         s->eWorld = World::Runs;
