@@ -4,14 +4,19 @@
 #include "Source/StormMac/Win32Posix/Phone.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
+#include <atomic>
 #include <map>
 #include <mutex>
 #include <string>
-#include <utility>
 
 #ifdef __ANDROID__
 #include <SDL3/SDL_system.h>
@@ -48,7 +53,98 @@ void WriteState(const PhoneSetup::ModState& tState) {
     }
 }
 
-const char* g_szFailedSave;
+enum class SaveFault : uint32_t { None, NoSpace, Writing, TooLarge };
+
+// <shared>/Mods/lastsave.<choice>, all of it: the character saved last or not saved, and why.
+struct SaveNote {
+    char aMark[8];
+    char szName[16];
+    int64_t nSavedAt;  // 0: no good save of this character is known
+    int64_t nFailedAt;
+    SaveFault eFault;
+    uint32_t nCrc;  // of what is before it
+};
+static_assert(sizeof(SaveNote) == 48, "the file has one size");
+
+constexpr char kSaveMark[8] = {'D', '2', 'P', 'S', 'A', 'V', 'E', '1'};
+
+SaveNote g_tSaveNote = {};
+bool g_bTellInGame;  // the failure was not shown in the running game yet
+std::atomic<bool> g_bAtMenu{false};
+
+// A mod's id has no dot, so no mod's folder has this name.
+std::string SaveNotePath() {
+    const std::string& sId = Win32Posix::ModId();
+    return Win32Posix::SharedDir() + "/" + PhoneSetup::kModsFolder + "/lastsave." + (sId.empty() ? PhoneSetup::kDiablo2Choice : sId);
+}
+
+uint32_t CrcOf(const SaveNote& t) { return PhoneSetup::Crc32(0, &t, offsetof(SaveNote, nCrc)); }
+
+// Over the old one in place, which needs no room. Says nothing when it can't: the running game still tells.
+void WriteSaveNote(int nMoreFlags = 0) {
+    memcpy(g_tSaveNote.aMark, kSaveMark, sizeof(kSaveMark));
+    g_tSaveNote.nCrc = CrcOf(g_tSaveNote);
+    const int nFd = open(SaveNotePath().c_str(), O_WRONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC | nMoreFlags, 0644);
+    if (nFd < 0) {
+        return;
+    }
+    if (pwrite(nFd, &g_tSaveNote, sizeof(g_tSaveNote), 0) != static_cast<ssize_t>(sizeof(g_tSaveNote)) || fsync(nFd) != 0) {
+        fprintf(stderr, "phone: could not write %s\n", SaveNotePath().c_str());
+    }
+    close(nFd);
+}
+
+// At the start: what the last game left, or a new file where there is none.
+void ReadSaveNote() {
+    g_tSaveNote = {};
+    const int nFd = open(SaveNotePath().c_str(), O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (nFd < 0) {
+        if (errno == ENOENT) {
+            mkdir((Win32Posix::SharedDir() + "/" + PhoneSetup::kModsFolder).c_str(), 0755);
+            WriteSaveNote(O_CREAT | O_EXCL);
+        }
+        return;
+    }
+    SaveNote t;
+    if (PhoneSetup::ReadAt(nFd, 0, &t, sizeof(t)) && memcmp(t.aMark, kSaveMark, sizeof(kSaveMark)) == 0 && t.nCrc == CrcOf(t) &&
+        memchr(t.szName, 0, sizeof(t.szName)) && t.eFault <= SaveFault::TooLarge) {
+        g_tSaveNote = t;
+    }
+    close(nFd);
+}
+
+void NoteSave(const char* szName, SaveFault eFault) {
+    char szNew[sizeof(g_tSaveNote.szName)] = {};
+    snprintf(szNew, sizeof(szNew), "%s", szName ? szName : "");
+    if (!szNew[0] || strcmp(szNew, g_tSaveNote.szName) != 0) {
+        g_tSaveNote.nSavedAt = 0;
+    }
+    memcpy(g_tSaveNote.szName, szNew, sizeof(szNew));
+    const int64_t nNow = time(nullptr);
+    (eFault == SaveFault::None ? g_tSaveNote.nSavedAt : g_tSaveNote.nFailedAt) = nNow;
+    g_tSaveNote.eFault = eFault;
+    g_bTellInGame = eFault != SaveFault::None;
+    WriteSaveNote();
+}
+
+std::string FailedSaveText(const SaveNote& t) {
+    static const char* const kReasons[] = {"", "no free space", "writing failed", "too many items"};
+    static const char* const kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    const time_t nFailed = static_cast<time_t>(t.nFailedAt), nSaved = static_cast<time_t>(t.nSavedAt);
+    struct tm tFailed = {}, tSaved = {};
+    localtime_r(&nFailed, &tFailed);
+    char szText[128];
+    int n = snprintf(szText, sizeof(szText), "%s was not saved at %02d:%02d: %s.", t.szName[0] ? t.szName : "Your character", tFailed.tm_hour,
+                     tFailed.tm_min, kReasons[static_cast<uint32_t>(t.eFault)]);
+    if (t.nSavedAt != 0 && localtime_r(&nSaved, &tSaved)) {
+        char szDay[16] = "";
+        if (tSaved.tm_yday != tFailed.tm_yday || tSaved.tm_year != tFailed.tm_year) {
+            snprintf(szDay, sizeof(szDay), "%d %s ", tSaved.tm_mday, kMonths[tSaved.tm_mon]);
+        }
+        snprintf(szText + n, sizeof(szText) - static_cast<size_t>(n), " Last save: %s%02d:%02d.", szDay, tSaved.tm_hour, tSaved.tm_min);
+    }
+    return szText;
+}
 
 bool g_bRefused;
 int g_nRefused;
@@ -177,22 +273,31 @@ bool TakeRefused(int* pnReason) {
     return true;
 }
 
-void NoteSaved(bool bSaved) {
-    if (bSaved) {
-        g_szFailedSave = nullptr;
-    } else if (errno == ENOSPC || errno == EDQUOT) {
-        g_szFailedSave = "Not saved: there is no free space. The last save was not changed.";
-    } else {
-        g_szFailedSave = "Not saved: writing failed. The last save was not changed.";
-    }
+void NoteSaved(bool bSaved, const char* szName) {
+    const bool bFull = errno == ENOSPC || errno == EDQUOT;
+    NoteSave(szName, bSaved ? SaveFault::None : bFull ? SaveFault::NoSpace : SaveFault::Writing);
 }
 
-void NoteTooLarge() { g_szFailedSave = "Not saved: too many items. The last save was not changed."; }
+void NoteTooLarge(const char* szName) { NoteSave(szName, SaveFault::TooLarge); }
 
-const char* TakeFailedSave() { return std::exchange(g_szFailedSave, nullptr); }
+const char* TakeFailedSave() {
+    static std::string s_sText;
+    const bool bAtMenu = g_bAtMenu;
+    if (g_tSaveNote.eFault == SaveFault::None || (!bAtMenu && !g_bTellInGame)) {
+        return nullptr;
+    }
+    s_sText = FailedSaveText(g_tSaveNote);
+    g_bTellInGame = false;
+    if (bAtMenu) {
+        g_tSaveNote.eFault = SaveFault::None;
+        WriteSaveNote();
+    }
+    return s_sText.c_str();
+}
 
 void NoteStarting() {
     PhoneSetup::NotePlayed(Place(), Win32Posix::ModId());
+    ReadSaveNote();
     if (Win32Posix::ModId().empty()) {
         return;
     }
@@ -216,6 +321,7 @@ void NoteAway(bool bAway) {
 }
 
 void NoteMenu() {
+    g_bAtMenu = true;
     // A load that ended here never reached the world; a new character of any name may be next.
     ForgetLoading();
     {
@@ -267,6 +373,7 @@ void NoteNew(const char* szName, const void* pData, size_t nSize) {
 }
 
 void NoteLoading(const char* szName, const void* pData, size_t nSize) {
+    g_bAtMenu = false;
     if (Win32Posix::ModId().empty()) {
         return;
     }
@@ -282,6 +389,7 @@ void NoteLoading(const char* szName, const void* pData, size_t nSize) {
 }
 
 void NoteOpened() {
+    g_bAtMenu = false;  // a guest's character never goes through NoteLoading
     if (Win32Posix::ModId().empty()) {
         return;
     }

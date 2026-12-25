@@ -91,6 +91,16 @@ extern "C" ssize_t write(int fd, const void* p, size_t n) {
     return syscall(SYS_write, fd, p, n);
 }
 
+time_t g_nNow = 0;  // what the game's clock says; 0: the real one
+
+extern "C" time_t time(time_t* pn) noexcept {
+    const time_t n = g_nNow ? g_nNow : (time_t)syscall(SYS_time, nullptr);
+    if (pn) {
+        *pn = n;
+    }
+    return n;
+}
+
 extern "C" ssize_t read(int fd, void* p, size_t n) {
     if (g_nReadsLeft >= 0 && g_nReadsLeft-- == 0) {
         return 0;
@@ -475,7 +485,7 @@ void TestSaveToFile() {
 
 bool Told(const char* szPart) {
     const char* szText = Phone::TakeFailedSave();
-    return szText && strstr(szText, szPart) && strstr(szText, "The last save was not changed.") && !Phone::TakeFailedSave();
+    return szText && strstr(szText, szPart) && strstr(szText, " was not saved at ") && !Phone::TakeFailedSave();
 }
 
 void TestSaveSizes() {
@@ -546,6 +556,208 @@ void TestSaveCharacter() {
     D2Client::GAME::SCmd::SaveCharacter();
     CHECK(ReadAll(sFile) == sData && !Phone::TakeFailedSave());
     D2Game::Save::pRawSaveBuffer = nullptr;
+}
+
+// ---- told at the next start ----
+
+// 2026-12-24 14:20:00 UTC.
+constexpr time_t kXmasEve = 1798122000;
+
+bool SaveAs(const char* szName, size_t nSize) {
+    static ::SGAMEDATA tGame;
+    static D2UnitStrc tUnit;
+    tGame.nGameType = SGAMETYPE_SINGLEPLAYER;
+    g_sGameSave = std::string(nSize, 's');
+    char szCopy[32];
+    snprintf(szCopy, sizeof(szCopy), "%s", szName);
+    const uint32_t nCount = PlayerSave::GetReplacedSaveCount();
+    PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szCopy, 0);
+    return PlayerSave::GetReplacedSaveCount() != nCount;
+}
+
+// What a guest of another phone's game does with the save it is sent.
+void SaveAsGuest(const char* szName) {
+    static D2IniConfigStrc tConfig;
+    D2Client::ClientModeInGame::D2IniData_client = &tConfig;
+    std::string sData(5000, 'g');
+    const uint32_t aPrefix[] = {0xaa55aa55, 96};
+    memcpy(&sData[0], aPrefix, sizeof(aPrefix));
+    D2Game::Save::pRawSaveBuffer = (uint8_t*)&sData[0];
+    D2Game::Save::nRawSaveBufferSize = (uint32_t)sData.size();
+    snprintf(D2Game::Save::szSaveCharacterName, sizeof(D2Game::Save::szSaveCharacterName), "%s", szName);
+    D2Client::GAME::SCmd::SaveCharacter();
+    D2Game::Save::pRawSaveBuffer = nullptr;
+}
+
+// One process of the game, as a list of steps; prints what the player is shown, one text to a line.
+int PhoneChild(int nSteps, char** aszSteps) {
+    signal(SIGXFSZ, SIG_IGN);
+    for (int i = 0; i < nSteps; ++i) {
+        const std::string sStep = aszSteps[i], sWhat = sStep.substr(0, sStep.find(':'));
+        const std::string sArg = sStep.size() > sWhat.size() ? sStep.substr(sWhat.size() + 1) : "";
+        if (sWhat == "at") {
+            g_nNow = kXmasEve + atol(sArg.c_str()) * 60;
+        } else if (sWhat == "start") {
+            Phone::NoteStarting();
+        } else if (sWhat == "load") {
+            Phone::NoteLoading(sArg.c_str(), "", 0);
+        } else if (sWhat == "world") {
+            Phone::NoteOpened();
+        } else if (sWhat == "save") {
+            if (!SaveAs(sArg.c_str(), 1000)) {
+                return 4;
+            }
+        } else if (sWhat == "try") {  // on whatever disk there is
+            SaveAs(sArg.c_str(), 1000);
+        } else if (sWhat == "stop") {  // the file can't grow
+            SetFileLimit(500);
+            SaveAs(sArg.c_str(), 1000);
+            SetFileLimit(RLIM_INFINITY);
+        } else if (sWhat == "full" || sWhat == "guest") {  // not even the note can be synced
+            g_bFailSync = true;
+            g_nSyncError = ENOSPC;
+            sWhat == "full" ? (void)SaveAs(sArg.c_str(), 1000) : SaveAsGuest(sArg.c_str());
+            g_bFailSync = false;
+        } else if (sWhat == "large") {
+            SaveAs(sArg.c_str(), D2_SAVE_FILE_MAX + 1);
+        } else if (sWhat == "menu" || sWhat == "game") {
+            if (sWhat == "menu") {
+                Phone::NoteMenu();
+            }
+            const char* szText = Phone::TakeFailedSave();
+            printf("%s\n", szText ? szText : "-");
+        } else if (sWhat == "kill") {
+            fflush(stdout);
+            kill(getpid(), SIGKILL);
+        } else {
+            return 5;
+        }
+    }
+    return 0;
+}
+
+// Runs PhoneChild in a new process and returns what it printed.
+std::string Play(const std::string& sSteps, const char* szMod = "") {
+    const std::string sCommand = std::string("exec env TZ=UTC D2_MOD=") + szMod + " /proc/" + std::to_string(getpid()) + "/exe phone " + sSteps;
+    FILE* pPipe = popen(sCommand.c_str(), "r");
+    std::string s;
+    char aBuf[512];
+    size_t n;
+    while (pPipe && (n = fread(aBuf, 1, sizeof(aBuf), pPipe)) > 0) {
+        s.append(aBuf, n);
+    }
+    const int nStatus = pPipe ? pclose(pPipe) : -1;
+    const bool bKilled = WIFSIGNALED(nStatus) && WTERMSIG(nStatus) == SIGKILL;
+    const bool bWantsKill = sSteps.find("kill") != std::string::npos;
+    CHECK(bWantsKill ? bKilled : nStatus == 0);
+    return s;
+}
+
+void CheckPlay(const std::string& sGot, const std::string& sWant, int nLine) {
+    Check(sGot == sWant, ("got \"" + sGot + "\" wanted \"" + sWant + "\"").c_str(), nLine);
+}
+#define PLAY(want, ...) CheckPlay(Play(__VA_ARGS__), want, __LINE__)
+
+int LinesOf(const std::string& s, size_t nWidth) {
+    int nLines = 1;
+    size_t nLine = 0;
+    for (size_t nAt = 0; nAt < s.size();) {
+        const size_t nEnd = std::min(s.find(' ', nAt), s.size()), nWord = nEnd - nAt;
+        if (nWord > nWidth) {
+            return 99;
+        }
+        if (nLine != 0 && nLine + 1 + nWord > nWidth) {
+            ++nLines;
+            nLine = 0;
+        }
+        nLine += nWord + (nLine != 0);
+        nAt = nEnd + 1;
+    }
+    return nLines;
+}
+
+void TestToldAtNextStart() {
+    const std::string sMods = g_sDir + "/Mods", sNote = sMods + "/lastsave.-", sModNote = sMods + "/lastsave.median";
+    const std::string sBram = "Bram was not saved at 14:32: no free space. Last save: 14:20.\n";
+    const std::string sFail = "start menu load:Bram world at:0 save:Bram at:12 full:Bram ";
+
+    // Made once and beside games.ini; a kill right after the failure; told once.
+    CHECK(!Exists(sNote));
+    PLAY("-\n", "start menu");
+    CHECK(Exists(sNote));
+    const size_t nSize = ReadAll(sNote).size();
+    PLAY("-\n", sFail + "kill");
+    CHECK(nSize > 0 && ReadAll(sNote).size() == nSize);
+    PLAY(sBram, "start menu");
+    PLAY("-\n", "start menu");
+    // A start that ends before its menu tells nobody.
+    PLAY("-\n", sFail + "kill");
+    PLAY("", "start kill");
+    PLAY("", "start");
+    PLAY(sBram + "-\n", "start menu menu");
+    // Shown in the game is not told: the character is still not saved. The same game's title menu tells it too.
+    PLAY("-\n" + sBram + "-\n", sFail + "game game kill");
+    PLAY(sBram, "start menu");
+    PLAY("-\n" + sBram + sBram + "-\n", sFail + "game menu menu");
+    PLAY("-\n", "start menu");
+    // A good save ends it.
+    PLAY("-\n-\n", sFail + "save:Bram game kill");
+    PLAY("-\n", "start menu");
+    // Another day, and no good save that is known, or only another character's.
+    PLAY("-\n", "start menu at:0 save:Bram at:1445 full:Bram kill");
+    PLAY("Bram was not saved at 14:25: no free space. Last save: 24 Dec 14:20.\n", "start menu");
+    PLAY("-\n", "start menu at:0 save:Anna at:12 stop:Bram kill");
+    PLAY("Bram was not saved at 14:32: writing failed.\n", "start menu");
+    // The last good save is known over a start.
+    PLAY("-\n", "start menu at:0 save:Bram kill");
+    PLAY("-\n", "start menu at:12 large:Bram kill");
+    PLAY("Bram was not saved at 14:32: too many items. Last save: 14:20.\n", "start menu");
+
+    // A guest's own character, after a single player game of another; nothing loads it here.
+    PLAY("-\n-\n", "start menu at:0 load:Bram world save:Bram menu world at:12 guest:Cora kill");
+    PLAY("Cora was not saved at 14:32: no free space.\n", "start menu");
+    PLAY("-\n-\nCora was not saved at 14:32: no free space.\n", "start menu load:Bram menu world at:12 guest:Cora game kill");
+    PLAY("Cora was not saved at 14:32: no free space.\n", "start menu");
+
+    // Each reason with the longest name in the title menu's box.
+    for (const char* sz : {"full", "stop", "large"}) {
+        PLAY("-\n", std::string("start menu at:0 save:Mwmwmwmwmwmwmwm at:1452 ") + sz + ":Mwmwmwmwmwmwmwm kill");
+        const std::string sText = Play("start menu");
+        Check(sText.find("Last save: 24 Dec 14:20.") != std::string::npos && LinesOf(sText.substr(0, sText.size() - 1), 22) <= 4,
+              sText.c_str(), __LINE__);
+    }
+
+    // Diablo II and a mod apart.
+    PLAY("-\n", "start menu", "median");
+    PLAY("-\n", sFail + "kill", "median");
+    PLAY("-\n", "start menu");
+    PLAY(sBram, "start menu", "median");
+    PLAY("-\n", "start menu", "median");
+    CHECK(Exists(sModNote));
+
+    // A damaged note is no failure and stops no start, and the next save makes it whole again.
+    PLAY("-\n", sFail + "kill");
+    const std::string sGood = ReadAll(sNote);
+    for (size_t i = 0; i < sGood.size(); ++i) {
+        std::string sBad = sGood;
+        sBad[i] ^= 1;
+        WriteRaw(sNote, sBad);
+        if (i % 7 == 0) {
+            PLAY("-\n", "start menu");
+        }
+    }
+    for (const std::string& sBad : {std::string(), sGood.substr(0, 20), std::string(200, '\xff'), std::string(48, '\0')}) {
+        WriteRaw(sNote, sBad);
+        PLAY("-\n", sFail + "kill");
+        PLAY(sBram, "start menu");
+    }
+    unlink(sNote.c_str());
+    mkdir(sNote.c_str(), 0755);
+    PLAY("-\n" + sBram, sFail + "menu");
+    rmdir(sNote.c_str());
+
+    // Nothing of it is in Save.
+    CHECK(system(("ls -A '" + g_sSave + "' | grep -q lastsave").c_str()) != 0);
 }
 
 void TestKeyFile() {
@@ -828,7 +1040,10 @@ void TestMapKill() {
 
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc > 1 && strcmp(argv[1], "phone") == 0) {
+        return PhoneChild(argc - 2, argv + 2);
+    }
     setvbuf(stdout, nullptr, _IOLBF, 0);
     signal(SIGXFSZ, SIG_IGN);
     char aCwd[PATH_MAX];
@@ -854,6 +1069,7 @@ int main() {
     TestSaveToFile();
     TestSaveSizes();
     TestSaveCharacter();
+    TestToldAtNextStart();
     TestKeyFile();
 
     static D2Game_Line0x546 tMapGame = {1234, 1};

@@ -2,9 +2,9 @@
 // that was refused, and what a mod's state.ini and moved.ini record (ModLibrary.h). For D2Launch, D2Client and D2Game,
 // so with no header of the host's in it.
 //
-// Every call but NoteNew, NoteLoading and NoteAway is for the game's main thread. All of them return at once and none fails: what can't be
-// written is left out. The Note calls that write do so for a mod alone (ModId() is not empty); Diablo II's own start
-// touches no file of a mod, NotePlayed's games.ini excepted.
+// Every call but NoteNew, NoteLoading and NoteAway is for the game's main thread. All of them return quickly and none fails: what can't be
+// written is left out. games.ini and lastsave.<choice> beside it (the last save, and why it failed) are written for Diablo II
+// too; the other files are a mod's alone (ModId() is not empty), and Diablo II's own start touches no file of a mod.
 #pragma once
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
@@ -34,18 +34,20 @@ bool TakeRefused(int* pnReason);
 // ---- a character that could not be saved ----
 
 // From the game's writers of a .d2s, right after each Win32Posix_ReplaceSave: errno tells why it failed.
-void NoteSaved(bool bSaved);
+// szName: the character's, without the ending; null or empty when it is not known. Writes lastsave.<choice> in place.
+void NoteSaved(bool bSaved, const char* szName);
 // From SaveToFile, when the character is more than D2_SAVE_FILE_MAX.
-void NoteTooLarge();
-// For the running game and the title menu: the text to show, once after a failed save, unless a good one followed; else null.
+void NoteTooLarge(const char* szName);
+// For the running game and the title menu: the text to show, once in each after a failed save, unless a good one followed; else null.
+// Only a good save or the title menu ends the failure: until then the next start tells it too. The text lives until the next call.
 // The menu's box takes four lines of about 22 letters.
 const char* TakeFailedSave();
 
 // ---- the start ----
 
-// From POSIX_LocateGameData, once, when the game is going to start: writes games.ini (NotePlayed) and Starting=1.
+// From POSIX_LocateGameData, once, when the game is going to start: reads lastsave.<choice>, or makes it; writes games.ini (NotePlayed) and Starting=1.
 void NoteStarting();
-// From the title menu, each time it comes up: writes Starting=0, the first time only.
+// From the title menu, each time it comes up, before TakeFailedSave: writes Starting=0, the first time only.
 void NoteMenu();
 // From the activity, on any thread, when the player leaves the app and comes back: a mod left before its menu
 // did not fail to start, unless it had stopped drawing or a message box was open.

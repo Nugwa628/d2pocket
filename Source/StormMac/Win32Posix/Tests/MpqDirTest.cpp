@@ -392,11 +392,16 @@ void TestMods() {
 #if defined(D2_MPQDIR_TEST_GAMEDATA)
         const std::string sIni = "Version=1\nName=Median\nArchives=patch_d2:3000\nPatchSha=\n";
         Write(sInMod + "/PATCH_d2.MPQ", sMod);
+        const std::string sNote = sInstall + "/Mods/lastsave.-", sModNote = sInstall + "/Mods/lastsave.median";
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, nullptr)) == 10);
+        const std::string sFirst = ReadAll(sNote);
+        CHECK(!sFirst.empty() && access(sModNote.c_str(), F_OK) != 0);
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 20);  // no mod.ini
         Write(sInMod + "/mod.ini", sIni);
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 10);
+        CHECK(ReadAll(sModNote) == sFirst);  // of one size, and nothing in it yet
         CHECK(Spawn("notes", ModEnv(sInstall, sEnv, "median")) == 0);
+        CHECK(ReadAll(sNote) == sFirst);
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "other")) == 20);
         unlink((sInMod + "/PATCH_d2.MPQ").c_str());
         CHECK(Spawn("start", ModEnv(sInstall, sEnv, "median")) == 20);
