@@ -129,6 +129,10 @@ enum class State : uint8_t {
 // The bytes of a stash, for WritePair and for the bundle. False, and nothing written, when it is more than kMaxStashBytes or
 // breaks a limit above: ask before an item is moved in, and refuse the move.
 bool Build(const Stash& tStash, const std::string& sGame, Kind eKind, Bytes* paBytes);
+// The same without the checksum, for a caller with little time: whoever reads or writes the bytes calls Seal first, which needs no
+// memory and may come twice. Bytes that are no stash stay as they are. ptOpen: page nOpen is this one, not the one in tStash.
+bool BuildUnsealed(const Stash& tStash, const std::string& sGame, Kind eKind, Bytes* paBytes, int nOpen = -1, const std::vector<Item>* ptOpen = nullptr);
+void Seal(Bytes* paBytes);
 // The other way: Whole, Damaged or TooNew. *ptStash is written for Whole only. ptStash may be null.
 State Parse(const Bytes& aBytes, const std::string& sGame, Kind eKind, Stash* ptStash);
 // ---- fingerprints ----

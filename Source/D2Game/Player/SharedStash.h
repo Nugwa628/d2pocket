@@ -102,9 +102,9 @@ struct Pair {
     std::string sName;
     StashFile::Bytes aCharacter;
     bool bStash = false;      // false: "unchanged"; aStash is empty then
-    StashFile::Bytes aStash;  // with the open page's items in it
+    StashFile::Bytes aStash;  // with the open page's items in it, and without its checksum until StashFile::Seal
 };
-// The character and the stash from this frame, as finished bytes, for WritePair or the bundle. Works with a page open, which stays
+// The character and the stash from this frame, as bytes, for WritePair or the bundle. Works with a page open, which stays
 // as it is, and before the player is cleaned up. False when one of them is too large; *peText says which.
 bool TakePair(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Pair* ptPair, StashWire::Text* peText);
 // TakePair and StashFile::WritePair on this program's own disk. The answer goes to Phone::NoteSaved.

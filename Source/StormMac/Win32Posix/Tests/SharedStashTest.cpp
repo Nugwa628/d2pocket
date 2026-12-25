@@ -289,6 +289,7 @@ Shared::Pair Pair(const Player& t) {
     Shared::Pair tPair;
     StashWire::Text eText;
     CHECK(Shared::TakePair(g_pGame, t.pUnit, &tPair, &eText));
+    StashFile::Seal(&tPair.aStash);
     return tPair;
 }
 Stash Now(const Player& t) {
@@ -563,6 +564,37 @@ void TestGuestIsNeverSaved(const Player& t) {
     CHECK(!Shared::HasChanged(t.pUnit) && Files().count("SharedStash-Softcore.d2pstash") == 1);
 }
 
+// What the step takes is that moment's, whatever happens before the saving thread gets to it.
+void TestOneMoment(const Player& t) {
+    for (const bool bChangedPage : {false, true}) {
+        Clear(t);
+        Give(t, Hiding());
+        CHECK(Open(t, 0) == SERVERSTATUS_OK);
+        if (bChangedPage) {
+            CHECK(PickUp(t, At(t, 3, 1)) == SERVERSTATUS_OK);
+        }
+        Shared::NoteChanged(t.pUnit);
+        const Stash tThen = Now(t);
+        Shared::Pair tPair;
+        StashWire::Text eText;
+        CHECK(Shared::TakePair(g_pGame, t.pUnit, &tPair, &eText) && tPair.bStash);
+        Stash tLater;
+        CHECK(StashFile::Parse(tPair.aStash, "", tPair.eKind, &tLater) == StashFile::State::Damaged);  // nobody can take it for a finished one
+        if (bChangedPage) {
+            CHECK(Personal(t) == SERVERSTATUS_OK);
+        } else {
+            CHECK(PickUp(t, At(t, 3, 1)) == SERVERSTATUS_OK);
+        }
+        D2Common::Stats::StatsEx::SetUnitStat(t.pUnit, UNITSTAT_gold, 500, 0);
+        CHECK(Command(t, StashWire::kCmdGoldIn, 7) == SERVERSTATUS_OK);
+        StashFile::Seal(&tPair.aStash);
+        CHECK(StashFile::Parse(tPair.aStash, "", tPair.eKind, &tLater) == StashFile::State::Whole);
+        StashFile::Bytes aThen, aLater, aNow;
+        CHECK(StashFile::Build(tThen, "", tPair.eKind, &aThen) && StashFile::Build(tLater, "", tPair.eKind, &aLater) && StashFile::Build(Now(t), "", tPair.eKind, &aNow));
+        CHECK(aThen == aLater && aThen == tPair.aStash && aThen != aNow);
+    }
+}
+
 void TestSwitch(const Player& a, const Player& b) {
     Clear(a);
     Clear(b);
@@ -623,6 +655,7 @@ int main() {
             {"two players", TestTwoPlayers},
             {"who goes", [](const Player&, const Player& t) { TestWhoGoes(t); }},
             {"switch", TestSwitch},
+            {"one moment", [](const Player& t, const Player&) { TestOneMoment(t); }},
             {"guest is never saved", [](const Player& t, const Player&) { TestGuestIsNeverSaved(t); }},
         };
         for (const auto& t : kTests) {

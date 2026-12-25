@@ -45,6 +45,13 @@ constexpr char kNewSuffix[] = ".d2pnew";  // Win32Posix_ReplaceSave's
 
 // ---- bytes ----
 
+void SealFrame(Bytes* pa) {
+    const uint32_t nCrc = PhoneSetup::Crc32(0, pa->data(), pa->size() - 4);
+    for (size_t i = 0; i < 4; i++) {
+        (*pa)[pa->size() - 4 + i] = static_cast<uint8_t>(nCrc >> 8 * i);
+    }
+}
+
 class Writer {
 public:
     explicit Writer(const char* szMark) {
@@ -70,13 +77,19 @@ public:
         Raw(t.aHash.data(), t.aHash.size());
     }
     size_t Size() const { return m_a.size(); }
-    Bytes End() {
+    void Reserve(size_t n) { m_a.reserve(n); }
+    Bytes EndUnsealed() {
         const uint32_t nSize = static_cast<uint32_t>(m_a.size() + 4);
         for (int i = 0; i < 4; i++) {
             m_a[kMark + 4 + i] = static_cast<uint8_t>(nSize >> 8 * i);
         }
-        U32(PhoneSetup::Crc32(0, m_a.data(), m_a.size()));
+        U32(0);
         return std::move(m_a);
+    }
+    Bytes End() {
+        Bytes a = EndUnsealed();
+        SealFrame(&a);
+        return a;
     }
 
 private:
@@ -1143,15 +1156,39 @@ bool AllFit(const std::vector<Item>& aPage) {
 }
 
 bool Build(const Stash& t, const std::string& sGame, Kind eKind, Bytes* paBytes) {
+    if (!BuildUnsealed(t, sGame, eKind, paBytes)) {
+        return false;
+    }
+    SealFrame(paBytes);
+    return true;
+}
+
+void Seal(Bytes* paBytes) {
+    if (paBytes->size() >= kFrame && memcmp(paBytes->data(), kStashMark, kMark) == 0) {
+        SealFrame(paBytes);
+    }
+}
+
+bool BuildUnsealed(const Stash& t, const std::string& sGame, Kind eKind, Bytes* paBytes, int nOpen, const std::vector<Item>* ptOpen) {
     if (!IsGame(sGame) || t.nGold > kMaxGold) {
         return false;
     }
+    const auto PageAt = [&](size_t n) -> const std::vector<Item>& { return ptOpen && static_cast<int>(n) == nOpen ? *ptOpen : t.aPages[n]; };
+    constexpr size_t kItemHead = 10;
+    size_t nSize = 1024 + t.aStacks.size() * 5;
+    for (size_t n = 0; n < t.aPages.size(); n++) {
+        for (const Item& tItem : PageAt(n)) {
+            nSize += kItemHead + tItem.aBytes.size();
+        }
+    }
     Writer w(kStashMark);
+    w.Reserve(std::min(nSize, 2 * kMaxStashBytes));
     w.Text(sGame, kGameBytes);
     w.U32(static_cast<uint32_t>(eKind));
     w.U32(t.nTables);
     w.U32(t.nGold);
-    for (const auto& aPage : t.aPages) {
+    for (size_t n = 0; n < t.aPages.size(); n++) {
+        const std::vector<Item>& aPage = PageAt(n);
         if (aPage.size() > UINT16_MAX) {
             return false;
         }
@@ -1161,13 +1198,12 @@ bool Build(const Stash& t, const std::string& sGame, Kind eKind, Bytes* paBytes)
                 w.Size() > kMaxStashBytes) {
                 return false;
             }
-            w.U16(static_cast<uint32_t>(tItem.aBytes.size()));
-            w.Raw(tItem.tCode.data(), tItem.tCode.size());
-            w.U8(tItem.nWidth);
-            w.U8(tItem.nHeight);
-            w.U8(tItem.nX);
-            w.U8(tItem.nY);
-            w.Raw(tItem.aBytes.data(), tItem.aBytes.size());
+            const size_t nBytes = tItem.aBytes.size();
+            const Code& c = tItem.tCode;
+            const uint8_t aHead[kItemHead] = {static_cast<uint8_t>(nBytes), static_cast<uint8_t>(nBytes >> 8), static_cast<uint8_t>(c[0]), static_cast<uint8_t>(c[1]),
+                                              static_cast<uint8_t>(c[2]), static_cast<uint8_t>(c[3]), tItem.nWidth, tItem.nHeight, tItem.nX, tItem.nY};
+            w.Raw(aHead, kItemHead);
+            w.Raw(tItem.aBytes.data(), nBytes);
         }
     }
     std::set<Code> tCodes;
@@ -1185,7 +1221,7 @@ bool Build(const Stash& t, const std::string& sGame, Kind eKind, Bytes* paBytes)
     if (w.Size() + 4 > kMaxStashBytes) {
         return false;
     }
-    *paBytes = w.End();
+    *paBytes = w.EndUnsealed();
     return true;
 }
 

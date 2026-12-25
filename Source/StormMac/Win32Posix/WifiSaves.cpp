@@ -831,7 +831,7 @@ struct Player {
     Owner tOwner;
     Secret tCollect;
     bool bAlong = false;
-    std::shared_ptr<const Bytes> pStash;  // the last full one, until a newer one comes or they leave
+    std::shared_ptr<Bytes> pStash;        // the last full one, until a newer one comes or they leave
     Bytes aNewStash;                      // of a frame that wasn't taken, while bNewStash: the next one may say Unchanged
     bool bNewStash = false;
     Bytes aRefusedStash;  // of a frame that wasn't whole, while bRefusedStash. Apart, for aMissed belongs to aNewStash
@@ -850,14 +850,15 @@ struct Player {
     };
     std::vector<Sent> aSent;       // the first one is what the owner confirmed last
     std::vector<PairPrint> aBase;  // own only: every pair the next start may find. As the next one, the stash of what is in the file
-    std::shared_ptr<const Bytes> pStashInFile;
+    std::shared_ptr<Bytes> pStashInFile;
 };
 using PlayerPtr = std::shared_ptr<Player>;
 
 struct Part {
     PlayerPtr pPlayer;
     uint32_t nNumber = 0;
-    std::shared_ptr<const Bytes> pCharacter, pStash;
+    std::shared_ptr<const Bytes> pCharacter;
+    std::shared_ptr<Bytes> pStash;
     StashKind eStash = StashKind::None;
 };
 struct Job {
@@ -1295,7 +1296,7 @@ private:
     }
     static void Fill(Player* p, const Bundle& tZero) {  // without m_t: it hashes and copies
         p->bAlong = tZero.eStash == StashKind::Whole;
-        p->pStash = std::make_shared<const Bytes>(tZero.aStash);
+        p->pStash = std::make_shared<Bytes>(tZero.aStash);
         p->bFile = p->bAlong && tZero.tBaseStash != Print{};
         p->aSent = {{0, {PrintOf(tZero.aCharacter.data(), tZero.aCharacter.size()), p->bFile ? tZero.tStash : Print{}}, p->bFile}};
         p->tWritten = Clock::now();
@@ -1606,6 +1607,9 @@ private:
         std::vector<PairPrint> aPrints(aNew.size());
         for (size_t i = 0; i < aNew.size(); i++) {
             const Part& tPart = aNew[i].first;
+            if (tPart.pStash) {
+                StashFile::Seal(tPart.pStash.get());  // the game's step left this out
+            }
             Bundle t;
             t.nHosting = m_nHosting;
             t.nSeat = aNew[i].second.nSeat;
@@ -1699,7 +1703,7 @@ private:
     bool WriteOwn(std::unique_lock<std::mutex>* ptLock) {
         const Kept tOwn = *OwnInFile();
         const PlayerPtr p = m_aPlayers.front();  // the host is always the first
-        const std::shared_ptr<const Bytes> pStash = p->pStashInFile;
+        const std::shared_ptr<Bytes> pStash = p->pStashInFile;
         ptLock->unlock();
         const Bundle& tBundle = *tOwn.pBundle;
         const bool bWhole = tBundle.eStash == StashKind::Whole, bAlong = tBundle.eStash != StashKind::None;

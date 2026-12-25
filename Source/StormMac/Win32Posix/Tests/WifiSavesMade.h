@@ -218,12 +218,19 @@ inline void PutHost() {
     Put("Save/Maira.d2s", C(0, "Maira", 0x5F000000));
     Put(kStashFile, S(4));
 }
+// As the game's step hands it over: without its checksum.
+inline Bytes Unsealed(Bytes a) {
+    if (a.size() > 20 && memcmp(a.data(), "D2PSTASH", 8) == 0) {
+        std::fill(a.end() - 4, a.end(), (uint8_t)0);
+    }
+    return a;
+}
 inline Taken T(int nSeat, const Bytes& aCharacter, const Bytes& aStash, bool bChanged = true) {
     Taken t;
     t.nSeat = nSeat;
     t.aCharacter = aCharacter;
     t.eStash = aStash.empty() ? Taken::None : bChanged ? Taken::Whole : Taken::Unchanged;
-    t.aStash = bChanged ? aStash : Bytes();
+    t.aStash = bChanged ? Unsealed(aStash) : Bytes();
     return t;
 }
 inline Taken HostTaken(uint32_t nGold) { return T(0, C(nGold, "Maira", 0x5F000000), S(4), false); }

@@ -8,6 +8,7 @@
 
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 
+#include <array>
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -473,13 +474,22 @@ PatchChoice ChoosePatch(int64_t nSize, bool bYes, const PatchHere& tHere) {
 // ---- part files ----
 
 uint32_t Crc32(uint32_t nCrc, const void* pData, size_t nSize) {
+    static constexpr auto s_aTable = [] {
+        std::array<uint32_t, 256> a{};
+        for (uint32_t n = 0; n < a.size(); n++) {
+            uint32_t nValue = n;
+            for (int i = 0; i < 8; i++) {
+                nValue = nValue >> 1 ^ (nValue & 1 ? 0xEDB88320u : 0);
+            }
+            a[n] = nValue;
+        }
+        return a;
+    }();
+    const uint32_t* const pTable = s_aTable.data();
     const unsigned char* p = static_cast<const unsigned char*>(pData);
     nCrc = ~nCrc;
     while (nSize--) {
-        nCrc ^= *p++;
-        for (int i = 0; i < 8; i++) {
-            nCrc = nCrc >> 1 ^ (nCrc & 1 ? 0xEDB88320u : 0);
-        }
+        nCrc = nCrc >> 8 ^ pTable[(nCrc ^ *p++) & 0xFF];
     }
     return ~nCrc;
 }

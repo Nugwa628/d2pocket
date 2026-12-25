@@ -325,6 +325,15 @@ bool BuildAll(D2UnitStrc* pPlayer, const Held& t, StashFile::Kind eKind, const I
     return StashFile::Build(tAll, Win32Posix::ModId(), eKind, pa);
 }
 
+// The same for the game's step: no copy of the stash, and without its checksum.
+bool BuildNow(D2UnitStrc* pPlayer, const Held& t, StashFile::Kind eKind, Bytes* pa) {
+    std::vector<Item> aOpen;
+    if (t.nPage >= 0 && t.bPageChanged && !PageNow(pPlayer, t, &aOpen)) {
+        return false;
+    }
+    return StashFile::BuildUnsealed(t.tStash, Win32Posix::ModId(), eKind, pa, t.nPage, t.bPageChanged ? &aOpen : &t.aOpened);
+}
+
 void OpenPage(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, int nPage) {
     D2ClientStrc* pClient = ClientOf(pPlayer);
     std::vector<Item>& aPage = t.tStash.aPages[static_cast<size_t>(nPage)];
@@ -919,7 +928,7 @@ bool TakePair(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Pair* ptPair, Text* peText)
     ptPair->eKind = KindOf(pPlayer);
     const Held* pt = Of(pPlayer);
     ptPair->bStash = pt && pt->bChanged && pt->eClosed == StashWire::kTextNone;
-    if (ptPair->bStash && !BuildAll(pPlayer, *pt, ptPair->eKind, nullptr, &ptPair->aStash)) {
+    if (ptPair->bStash && !BuildNow(pPlayer, *pt, ptPair->eKind, &ptPair->aStash)) {
         *peText = StashWire::kTextStashTooLarge;
         return false;
     }
@@ -949,6 +958,7 @@ StashFile::Written Save(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
         Fog::Src::LogManager::LogFileWriteStringToFile((char*)"Player save file %s: %s", szName, StashWire::Words(eText));
         return tWritten;
     }
+    StashFile::Seal(&tPair.aStash);
     char szDir[1024];
     Fog::Source::SFile::GetAndCreateSavePath(szDir, sizeof(szDir));
     const StashFile::Lock tLock(szDir, Win32Posix::ModId());

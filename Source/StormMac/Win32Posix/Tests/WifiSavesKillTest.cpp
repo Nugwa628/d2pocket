@@ -346,7 +346,9 @@ private:
                 Bytes aStash = StashOf(m_tWorld, p);
                 t.eStash = aStash == m_aLast[p] ? Taken::Unchanged : Taken::Whole;
                 if (t.eStash == Taken::Whole) {
-                    t.aStash = m_aLast[p] = std::move(aStash);
+                    m_aLast[p] = std::move(aStash);
+                    t.aStash = m_aLast[p];
+                    std::fill(t.aStash.end() - 4, t.aStash.end(), (uint8_t)0);  // as the game's step hands it over
                 }
                 a.push_back(std::move(t));
             }

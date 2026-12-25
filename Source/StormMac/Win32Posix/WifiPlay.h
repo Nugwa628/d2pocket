@@ -75,7 +75,7 @@ struct Taken {
     int nSeat = 0;
     std::vector<uint8_t> aCharacter;
     Stash eStash = None;
-    std::vector<uint8_t> aStash;
+    std::vector<uint8_t> aStash;  // may still lack its checksum (StashFile::Seal)
     bool bTooLarge = false;  // no character: it did not fit; the others are saved, and this player is told
 };
 
