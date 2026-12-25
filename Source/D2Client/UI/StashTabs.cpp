@@ -5,12 +5,10 @@
 
 #include <stdarg.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 #include <algorithm>
 #include <map>
-#include <random>
 #include <string>
 #include <vector>
 
@@ -59,6 +57,7 @@ namespace D2Client::UI::StashTabs {
 
 namespace Pad = ::Win32Posix::Pad;
 namespace Font = D2Win::Src::D2WinFont;
+using D2Game::PLAYER::SharedStacks::ListOf;
 using D2Game::PLAYER::SharedStacks::Place;
 using StashWire::Tab;
 
@@ -273,133 +272,9 @@ Visit* s_pVisit;  // null: closed, or the original panel is open
 Tab s_eLastTab = StashWire::kTabPersonal;
 int s_nLastPage;
 
-// ---- test data ----
-
-bool IsTest() {
-    static const bool s_bTest = getenv("D2_STASH_TEST") != nullptr;
-    return s_bTest;
-}
-
-const std::vector<Place>& TestList(Tab eTab) {
-    static std::map<Tab, std::vector<Place>> s_tLists;
-    auto [it, bNew] = s_tLists.try_emplace(eTab);
-    if (!bNew) {
-        return it->second;
-    }
-    const auto Add = [&](const std::string& s) {
-        uint32_t nCode;
-        memcpy(&nCode, (s + "    ").data(), 4);
-        const int nItem = D2Common::DATATBLS::ItemTbls::ItemsConvertItemCodeToItemClassId(nCode);
-        if (nItem >= 0 && D2Common::DATATBLS::ItemTbls::ItemsGetLine(nItem)) {
-            it->second.push_back({{}, static_cast<uint16_t>(nItem), 99});
-        }
-    };
-    const auto Words = [&](const char* sz) {
-        for (std::string s; *sz; sz += *sz != 0) {
-            s.clear();
-            while (*sz && *sz != ' ') {
-                s += *sz++;
-            }
-            Add(s);
-        }
-    };
-    char sz[8];
-    const bool bMedian = !Win32Posix::ModId().empty();
-    if (eTab == StashWire::kTabGems) {
-        Words("gcv gfv gsv gzv gpv gcy gfy gsy gly gpy gcb gfb gsb glb gpb gcg gfg gsg glg gpg gcr gfr gsr glr gpr gcw gfw gsw glw gpw skc skf sku skl skz");
-    } else if (eTab == StashWire::kTabMaterials) {
-        Words("pk1 pk2 pk3 dhn bey mbr tes ceh bet fed toa rvs rvl");
-    } else if (eTab == StashWire::kTabRunes) {
-        for (int i = 1; i <= (bMedian ? 56 : 33); i++) {
-            snprintf(sz, sizeof sz, "r%02d", i);
-            Add(sz);
-        }
-    } else if (eTab == StashWire::kTabMedian && bMedian) {
-        Words("eo7 eo8 eo9 ey1 ey2 ey3 ey4 ey5 ey6 ey7 ey8 ey9 et1 0g7 0g8 0g0 0g1 0g2 0g3 0g4 0g5 0g6 b@b zkw zku zkq zkx zky zkr zka zkb zkc "
-              "zkd zke zkf quz zog zoh c@c !@B dog");
-        for (int i = 1; i < 15; i++) {
-            snprintf(sz, sizeof sz, "\xb5%02d", i);
-            Add(sz);
-        }
-        for (int i = 0; i < 20; i++) {
-            snprintf(sz, sizeof sz, "%c0+", 'A' + i);
-            Add(sz);
-        }
-    } else if (eTab == StashWire::kTabOrbs && bMedian) {
-        it->second = TestList(StashWire::kTabMedian);
-    }
-    return it->second;
-}
-
-void TestAnswer(StashWire::Command eCommand, uint32_t nBits) {
-    static bool s_bFilled;
-    static uint32_t s_nGold = 3415900;
-    static std::map<uint16_t, uint8_t> s_tCounts;
-    const auto Send = [](const StashWire::Packet& t) {
-        uint8_t a[StashWire::kPacketSize];
-        StashWire::Encode(t, a);
-        HandlePacket(a);
-    };
-    const auto SendStack = [&](uint16_t nItem) { Send({StashWire::kStack, StashWire::kTabPersonal, 0, s_tCounts[nItem], nItem}); };
-    const char* const szTest = getenv("D2_STASH_TEST");
-    fprintf(stderr, "StashTest: command %x bits %08x\n", eCommand, nBits);
-    if (!s_bFilled) {
-        s_bFilled = true;
-        constexpr uint8_t kRunes[] = {31, 24, 40, 17, 22, 12, 35, 28, 19, 14, 16, 11, 9, 7, 13, 5, 6, 4, 3, 5, 2, 2, 1, 1, 0, 1};
-        for (int e = StashWire::kTabGems; e < StashWire::kTabCount; e++) {
-            const auto& a = TestList(static_cast<Tab>(e));
-            for (size_t i = 0; i < a.size() && e != StashWire::kTabOrbs; i++) {
-                s_tCounts[a[i].nItemNumber] = e == StashWire::kTabRunes ? (i < sizeof kRunes ? kRunes[i] : 0) : i % 3 ? (i * 7 + 3) % 12 : 0;
-            }
-        }
-    }
-    StashWire::OpenTab tOpen;
-    StashWire::Take tTake;
-    if (eCommand == StashWire::kCmdOpenTab && StashWire::UnpackOpenTab(nBits, &tOpen)) {
-        for (const auto& [nItem, nCount] : s_tCounts) {
-            SendStack(nItem);
-        }
-        const auto eReason = static_cast<StashWire::Text>(atoi(szTest));
-        Send({StashWire::kState, tOpen.eTab, tOpen.nPage, 0, 0, eReason, s_nGold});
-        if (strstr(szTest, "message")) {
-            Send({StashWire::kMessage, StashWire::kTabPersonal, 0, 0, 0, StashWire::kTextChanged, 0});
-        }
-        if (strstr(szTest, "fuzz")) {
-            std::mt19937 tRandom(7);
-            for (int i = 0; i < 2000000; i++) {
-                uint8_t a[StashWire::kPacketSize];
-                for (uint8_t& n : a) {
-                    n = static_cast<uint8_t>(tRandom() >> (tRandom() % 6 + 2));
-                }
-                a[0] = StashWire::kPacketId;
-                HandlePacket(a);
-            }
-            fprintf(stderr, "StashTest: fuzz done, tab %d page %d\n", CurrentTab(), CurrentPage());
-        }
-    } else if (eCommand == StashWire::kCmdTakeStack && StashWire::UnpackTake(nBits, &tTake)) {
-        uint8_t& n = s_tCounts[tTake.nItemNumber];
-        n -= std::min(n, tTake.nCount);
-        SendStack(tTake.nItemNumber);
-    } else if (eCommand == StashWire::kCmdGoldIn || eCommand == StashWire::kCmdGoldOut) {
-        s_nGold += eCommand == StashWire::kCmdGoldIn ? nBits : 0u - nBits;
-        Send({StashWire::kGold, StashWire::kTabPersonal, 0, 0, 0, 0, s_nGold});
-    } else if (eCommand == StashWire::kCmdPutOnStack) {
-        Send({StashWire::kMessage, StashWire::kTabPersonal, 0, 0, 0, StashWire::kTextNoStack, 0});
-    }
-}
-
-const std::vector<Place>& ListOf(Tab eTab) {
-    const auto& a = D2Game::PLAYER::SharedStacks::ListOf(eTab);
-    return IsTest() && a.empty() ? TestList(eTab) : a;
-}
-
 // ---- small helpers ----
 
 void Send(StashWire::Command eCommand, uint32_t nBits) {
-    if (IsTest()) {
-        TestAnswer(eCommand, nBits);
-        return;
-    }
     GAME::Msg::D2GSSendShortShortShort(0x4f, eCommand, static_cast<int16_t>(StashWire::HighHalf(nBits)), static_cast<int16_t>(StashWire::LowHalf(nBits)));
 }
 
