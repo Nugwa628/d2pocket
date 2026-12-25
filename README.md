@@ -150,8 +150,8 @@ choose for each of 16 kinds.
 
 - A hidden item has no name and can't be picked up by accident. The **Item** button, LB or Alt shows everything for 10
   seconds, and then you can pick it up.
-- Uniques, sets, runes, charms, jewels, quest items, Median's sacred items and whatever you dropped yourself always
-  keep their names. So does anything the filter does not know.
+- Uniques, sets, runes, charms, jewels, quest items, Median's sacred items and whatever you dropped yourself, except
+  gold, always keep their names. So does anything the filter does not know.
 
 **Pick up** scrolls, arrows and throwing weapons, or belt potions, under **Items**. They are taken as you walk by, and only
 when they fit into your book, an equal stack or a belt column of the same kind; never into free space in the bag. What you
