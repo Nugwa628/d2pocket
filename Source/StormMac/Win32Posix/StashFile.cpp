@@ -187,6 +187,8 @@ struct Place {
     std::string sPath;
     bool bThere = false;
     int nError = 0;  // not known: neither there nor missing
+    dev_t nDevice = 0;  // these two only when it is there in just this spelling
+    ino_t nFile = 0;
 };
 
 Place FindIn(const std::string& sDir, const std::string& sFile) {
@@ -200,6 +202,10 @@ Place FindIn(const std::string& sDir, const std::string& sFile) {
     struct stat tStat;
     t.bThere = fstatat(dirfd(pDir), sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) == 0;
     t.nError = t.bThere || errno == ENOENT ? 0 : errno;
+    if (t.bThere) {
+        t.nDevice = tStat.st_dev;
+        t.nFile = tStat.st_ino;
+    }
     if (!t.bThere && !t.nError) {
         std::string sFound;  // of several the first in byte order, as Win32Posix::Path_ToPosix
         errno = 0;
@@ -220,6 +226,22 @@ Place FindIn(const std::string& sDir, const std::string& sFile) {
 }
 Place Find(const Lock& tLock, const std::string& sFile) { return FindIn(tLock.Dir(), sFile); }
 Place FindCharacter(const Lock& tLock, const std::string& sName) { return Find(tLock, sName + ".d2s"); }
+
+// Whether two names are one character's: the same file, or two spellings of one that has no file yet. "Aldric" and "aldric" are two
+// characters where the file system lets both be there. 0, or the errno.
+int CompareCharacters(const Lock& tLock, const std::string& sA, const std::string& sB, bool* pbSame) {
+    *pbSame = false;
+    if (strcasecmp(sA.c_str(), sB.c_str()) != 0) {
+        return 0;
+    }
+    const Place tA = FindCharacter(tLock, sA), tB = FindCharacter(tLock, sB);
+    if (tA.nError || tB.nError) {
+        return tA.nError ? tA.nError : tB.nError;
+    }
+    *pbSame = tA.sPath == tB.sPath || (!tA.bThere && !tB.bThere) ||
+              (tA.nFile && tA.nFile == tB.nFile && tA.nDevice == tB.nDevice);  // a file system that takes any spelling
+    return 0;
+}
 
 struct Loaded {
     enum class Is : uint8_t {
@@ -296,6 +318,15 @@ Loaded Load(const Place& tPlace) {
 }
 Loaded Load(const Lock& tLock, const std::string& sFile) { return Load(Find(tLock, sFile)); }
 Loaded LoadCharacter(const Lock& tLock, const std::string& sName) { return Load(FindCharacter(tLock, sName)); }
+
+// After a look at a file on which the game's start waits: one that failed again and again is never read, and must not wait for ever.
+void GiveUp(const Place& tPlace, Loaded* pt) {
+    if (pt->eIs != Loaded::Is::Later) {
+        (void)FailsForGood(tPlace.sPath, 0);
+    } else if (!pt->bElsewhere && FailsForGood(tPlace.sPath, pt->nError)) {
+        pt->eIs = Loaded::Is::Unreadable;
+    }
+}
 
 Fingerprint PrintOf(const Loaded& t) {
     if (t.eIs == Loaded::Is::Read) {
@@ -471,10 +502,27 @@ bool ReadSeen(const Lock& tLock, SeenList* paList) {
     return true;
 }
 
+// Whether there may be anything for which the list is kept.
+bool IsStashUsed(const Lock& tLock) {
+    for (const Kind eKind : {Kind::Softcore, Kind::Hardcore}) {
+        for (const std::string& sFile : {StashName(eKind), PendingName(eKind)}) {
+            const Place t = Find(tLock, sFile);
+            if (t.bThere || t.nError) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// True also when there is no list and none is needed: a character without an entry has nothing to tell.
 bool WriteSeen(const Lock& tLock, const SeenList& aList) {
     const Place tPlace = Find(tLock, kSeenName);
     if (tPlace.nError) {
         return false;
+    }
+    if (!tPlace.bThere && !IsStashUsed(tLock)) {
+        return true;
     }
     Writer w(kSeenMark);
     w.U32(static_cast<uint32_t>(aList.size()));
@@ -487,14 +535,21 @@ bool WriteSeen(const Lock& tLock, const SeenList& aList) {
     (void)Replace(tPlace.sPath, w.End(), &bPlaced);
     return bPlaced;
 }
-void DeleteSeen(const Lock& tLock) { (void)Delete(tLock, Find(tLock, kSeenName).sPath); }
+bool DeleteSeen(const Lock& tLock) { return Delete(tLock, Find(tLock, kSeenName).sPath) == 0; }
 
-SeenList::iterator FindSeen(SeenList& aList, const std::string& sName) {
-    return std::find_if(aList.begin(), aList.end(), [&](const SeenEntry& t) { return strcasecmp(t.sName.c_str(), sName.c_str()) == 0; });
+SeenList::iterator FindSeen(const Lock& tLock, SeenList& aList, const std::string& sName) {
+    const auto it = std::find_if(aList.begin(), aList.end(), [&](const SeenEntry& t) { return t.sName == sName; });
+    if (it != aList.end()) {
+        return it;
+    }
+    return std::find_if(aList.begin(), aList.end(), [&](const SeenEntry& t) {
+        bool bSame = false;
+        return CompareCharacters(tLock, t.sName, sName, &bSame) == 0 && bSame;
+    });
 }
 
-void SetSeen(SeenList* paList, const std::string& sName, const Fingerprint& tDisk, const Fingerprint& tNext) {
-    const auto it = FindSeen(*paList, sName);
+void SetSeen(const Lock& tLock, SeenList* paList, const std::string& sName, const Fingerprint& tDisk, const Fingerprint& tNext) {
+    const auto it = FindSeen(tLock, *paList, sName);
     if (it == paList->end()) {
         paList->push_back({sName, tDisk, tNext});
     } else {
@@ -515,10 +570,10 @@ Noted NoteBefore(const Lock& tLock, const std::string& sName, const Fingerprint&
     if (!t.bRead) {
         return t;
     }
-    const auto it = FindSeen(t.aList, sName);
+    const auto it = FindSeen(tLock, t.aList, sName);
     const bool bKnown = it != t.aList.end();
     if (tDisk.eIs != Fingerprint::Is::Unreadable) {
-        SetSeen(&t.aList, sName, tDisk, tNext);
+        SetSeen(tLock, &t.aList, sName, tDisk, tNext);
     } else if (bKnown) {
         t.aList.erase(it);  // nothing is known of a file nobody could read
     } else {
@@ -527,7 +582,7 @@ Noted NoteBefore(const Lock& tLock, const std::string& sName, const Fingerprint&
     }
     t.bWritten = WriteSeen(tLock, t.aList);
     if (!t.bWritten && bKnown) {
-        DeleteSeen(tLock);  // the old entry would be a false alarm once the character is there
+        (void)DeleteSeen(tLock);  // the old entry would be a false alarm once the character is there
     }
     return t;
 }
@@ -539,12 +594,13 @@ int WriteCharacter(const Lock& tLock, const std::string& sName, const std::strin
     Noted t = NoteBefore(tLock, sName, tDisk, tNew);
     bool bPlaced = false;
     const int nError = Replace(sPath, aCharacter, &bPlaced);
-    // Again when it did not work before, and when "missing" is no longer what is known of the disk.
-    const bool bAgain = bPlaced ? !t.bWritten || tDisk.eIs != Fingerprint::Is::There
+    // Once the new one is sure to stay it is the only one known, so that the one before it is noticed when somebody puts it back.
+    // Else again when it did not work before, and when "missing" is no longer what is known of the disk.
+    const bool bAgain = bPlaced ? !nError || !t.bWritten || tDisk.eIs != Fingerprint::Is::There
                                 : !t.bWritten && tDisk.eIs != Fingerprint::Is::Unreadable;
-    if (bAgain) {
+    if (bAgain && !(t.bWritten && Same(tDisk, tNew))) {
         if (t.bRead || ReadSeen(tLock, &t.aList)) {
-            SetSeen(&t.aList, sName, bPlaced ? tNew : tDisk, tNew);
+            SetSeen(tLock, &t.aList, sName, bPlaced ? tNew : tDisk, tNew);
             (void)WriteSeen(tLock, t.aList);
         }
     }
@@ -648,20 +704,6 @@ Recovered PutAside(const Lock& tLock, const std::string& sPending, const std::st
     return t;
 }
 
-// Whether two names are one character's: the same file, or two spellings of one that has no file yet. 0, or the errno.
-int CompareCharacters(const Lock& tLock, const std::string& sA, const std::string& sB, bool* pbSame) {
-    *pbSame = false;
-    if (strcasecmp(sA.c_str(), sB.c_str()) != 0) {
-        return 0;
-    }
-    const Place tA = FindCharacter(tLock, sA), tB = FindCharacter(tLock, sB);
-    if (tA.nError || tB.nError) {
-        return tA.nError ? tA.nError : tB.nError;
-    }
-    *pbSame = tA.sPath == tB.sPath || (!tA.bThere && !tB.bThere);
-    return 0;
-}
-
 // The files changed outside that one WritePair is about to replace, copied first. Its functions answer 0 or the errno.
 class Keeper {
 public:
@@ -735,7 +777,11 @@ Recovered FinishPending(const Lock& tLock, Kind eKind, Pending* ptPending, const
     const Pending& t = *ptPending;
     const Place tCharacterPlace = FindCharacter(tLock, t.sName), tStashPlace = Find(tLock, StashName(eKind));
     const std::string &sCharacter = tCharacterPlace.sPath, &sStash = tStashPlace.sPath;
-    const Loaded tCharacter = Load(tCharacterPlace), tStash = Load(tStashPlace);
+    Loaded tCharacter = Load(tCharacterPlace), tStash = Load(tStashPlace);
+    if (!pKeeper && !bFresh) {
+        GiveUp(tCharacterPlace, &tCharacter);
+        GiveUp(tStashPlace, &tStash);
+    }
     for (const Loaded* p : {&tCharacter, &tStash}) {
         if (p->eIs == Loaded::Is::Later) {
             return NotNow(p->nError, "");
@@ -807,10 +853,32 @@ Recovered FinishPending(const Lock& tLock, Kind eKind, Pending* ptPending, const
     return tDone;
 }
 
+// The Keeper's copies that were cut off. Each has another name, so none is written over by the next one.
+void DeleteHalfCopies(const Lock& tLock) {
+    constexpr char kStart[] = "SharedStash-Changed-";
+    constexpr size_t nStart = sizeof(kStart) - 1, nEnd = sizeof(kNewSuffix) - 1;
+    std::vector<std::string> asFiles;
+    if (DIR* const pDir = opendir(tLock.Dir().c_str())) {
+        while (const dirent* p = readdir(pDir)) {
+            const std::string s = p->d_name;
+            if (s.size() > nStart + nEnd && s.compare(0, nStart, kStart) == 0 && s.compare(s.size() - nEnd, nEnd, kNewSuffix) == 0) {
+                asFiles.push_back(s);
+            }
+        }
+        closedir(pDir);
+    }
+    for (const std::string& s : asFiles) {
+        (void)Delete(tLock, tLock.Dir() + "/" + s);
+    }
+}
+
 // The first table of 5.3. ptPending gets the save under way when it was whole. pKeeper: as above.
 Recovered RecoverHeld(const Lock& tLock, Kind eKind, Pending* ptPending, Keeper* pKeeper) {
     const Place tPlace = Find(tLock, PendingName(eKind));
-    const Loaded tFile = Load(tPlace);
+    Loaded tFile = Load(tPlace);
+    if (!pKeeper) {
+        GiveUp(tPlace, &tFile);
+    }
     State eState = State::Missing;
     if (tFile.eIs == Loaded::Is::Later) {
         return NotNow(tFile.nError, "");
@@ -826,6 +894,10 @@ Recovered RecoverHeld(const Lock& tLock, Kind eKind, Pending* ptPending, Keeper*
     // Written on, not finished: nothing in them counts.
     (void)Delete(tLock, tLock.Dir() + "/" + PendingName(eKind) + kNewSuffix);
     (void)Delete(tLock, tLock.Dir() + "/" + StashName(eKind) + kNewSuffix);
+    (void)Delete(tLock, tLock.Dir() + "/" + kSeenName + kNewSuffix);
+    if (!pKeeper) {
+        DeleteHalfCopies(tLock);
+    }
     if (eState == State::Missing) {
         return Recovered();
     }
@@ -1020,6 +1092,30 @@ Lock::~Lock() {
         close(it->second.nFd);
         Folders().erase(it);
     }
+}
+
+// ---- a file that can never be read ----
+
+bool FailsForGood(const std::string& sPath, int nError) {
+    struct Failing {
+        time_t nSince = 0;
+        int nTries = 0;
+    };
+    static std::mutex* const s_pMutex = new std::mutex;
+    static std::map<std::string, Failing>* const s_pFiles = new std::map<std::string, Failing>;
+    const std::lock_guard<std::mutex> tGuard(*s_pMutex);
+    if (!nError) {
+        s_pFiles->erase(sPath);
+        return false;
+    }
+    if (nError == EMFILE || nError == ENFILE || nError == ENOMEM || nError == EAGAIN) {
+        return false;
+    }
+    struct timespec tNow = {};
+    clock_gettime(CLOCK_MONOTONIC, &tNow);
+    Failing& t = (*s_pFiles)[sPath];
+    t.nSince = t.nTries++ ? t.nSince : tNow.tv_sec;
+    return t.nTries >= 3 && tNow.tv_sec - t.nSince >= 10;
 }
 
 // ---- what is in it ----
@@ -1265,10 +1361,14 @@ bool Compare(const Lock& tLock, Kind eKind, const std::string& sName) {
     if (!ReadSeen(tLock, &aList)) {
         return false;
     }
-    const auto it = FindSeen(aList, sName);
+    const auto it = FindSeen(tLock, aList, sName);
     // With "missing" in it the file may be the first one from anywhere.
     const bool bKnown = it != aList.end() && it->tDisk.eIs == Fingerprint::Is::There;
     if (bKnown && (Same(tNow, it->tDisk) || Same(tNow, it->tNext))) {
+        if (!Same(tNow, it->tDisk)) {
+            it->tDisk = tNow;  // the one before it is noticed from now on
+            (void)WriteSeen(tLock, aList);
+        }
         return false;
     }
     Stash tStash;
@@ -1276,7 +1376,7 @@ bool Compare(const Lock& tLock, Kind eKind, const std::string& sName) {
     if (bKnown && tFile.eIs == Loaded::Is::Later) {
         return false;  // the entry stays, and the next load tells it
     }
-    SetSeen(&aList, sName, tNow, tNow);
+    SetSeen(tLock, &aList, sName, tNow, tNow);
     (void)WriteSeen(tLock, aList);
     return bKnown && tFile.eIs == Loaded::Is::Read && Parse(tFile.aBytes, tLock.Game(), eKind, &tStash) == State::Whole && !IsEmpty(tStash);
 }
@@ -1297,39 +1397,38 @@ void Forget(const Lock& tLock, const std::string& sName) {
     if (!ReadSeen(tLock, &aList)) {
         return;
     }
-    const auto it = FindSeen(aList, sName);
+    const auto it = FindSeen(tLock, aList, sName);
     if (it == aList.end()) {
         return;
     }
     aList.erase(it);
     if (!WriteSeen(tLock, aList)) {
-        DeleteSeen(tLock);
+        (void)DeleteSeen(tLock);
     }
 }
 
-void MakeNew(const Lock& tLock, const std::vector<std::string>& aNames) {
+bool MakeNew(const Lock& tLock, const std::vector<std::string>& aNames) {
     Guard tGuard(Mutex());
     if (!tLock.IsHeld()) {
-        return;
+        errno = tLock.Error();
+        return false;
     }
     SeenList aList;
     if (!ReadSeen(tLock, &aList)) {
-        return;
+        return DeleteSeen(tLock);
     }
     for (const std::string& sName : aNames) {
         if (IsName(sName)) {
             const Fingerprint tNow = PrintOf(LoadCharacter(tLock, sName));
-            const auto it = FindSeen(aList, sName);
+            const auto it = FindSeen(tLock, aList, sName);
             if (tNow.eIs == Fingerprint::Is::There) {
-                SetSeen(&aList, sName, tNow, tNow);
+                SetSeen(tLock, &aList, sName, tNow, tNow);
             } else if (it != aList.end()) {
                 aList.erase(it);
             }
         }
     }
-    if (!WriteSeen(tLock, aList)) {
-        DeleteSeen(tLock);
-    }
+    return WriteSeen(tLock, aList) || DeleteSeen(tLock);
 }
 
 }  // namespace Seen

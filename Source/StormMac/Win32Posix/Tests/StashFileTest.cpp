@@ -87,6 +87,7 @@ const char* g_szReadOnly = nullptr;  // only calls of this name count
 std::string g_sReadFile;             // and only for this file, when it is not empty
 std::string g_sReadFailed;           // the first one, as "open Bram.d2s"
 
+long g_nLater = 0;                    // seconds that the clock is ahead
 int g_nLockError = 0;                 // not 0: flock fails with it
 int g_nSyncError = 0;                 // a sync of a file or folder whose path is in g_aNoSync fails with it
 std::vector<std::string> g_aNoSync;
@@ -200,6 +201,11 @@ extern "C" int flock(int fd, int nHow) noexcept {
         return -1;
     }
     return (int)syscall(SYS_flock, fd, nHow);
+}
+extern "C" int clock_gettime(clockid_t nClock, struct timespec* p) noexcept {
+    const int n = (int)syscall(SYS_clock_gettime, nClock, p);
+    p->tv_sec += nClock == CLOCK_MONOTONIC ? g_nLater : 0;
+    return n;
 }
 extern "C" int fsync(int fd) {
     const std::string sPath = PathOfFd(fd);
@@ -2058,8 +2064,7 @@ void TestSeen() {
     if (geteuid() != 0) {
         const std::function<void()> aCalls[] = {[] { Save(1, "Bram", true); }, [] { Warns(); },
                                                 [] { Seen::Forget(Lock(g_sSave, ""), "Bram"); },
-                                                [] { Seen::NoteWrite(Lock(g_sSave, ""), "Bram", B("x")); },
-                                                [] { Seen::MakeNew(Lock(g_sSave, ""), {"Bram"}); }};
+                                                [] { Seen::NoteWrite(Lock(g_sSave, ""), "Bram", B("x")); }};
         for (size_t i = 0; i < sizeof(aCalls) / sizeof(aCalls[0]); i++) {
             SetAll(tTwo);
             Seen::MakeNew(Lock(g_sSave, ""), {"Bram", "Cora"});
@@ -2085,6 +2090,211 @@ void TestSeen() {
 }
 
 // ---- names, kinds, lock, switch, threads ----
+
+// Two characters whose names differ only in case, as Linux can have them.
+void TestTwins() {
+    g_sRow = "twins";
+    const auto Warns = [](const char* sz) { return Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, sz); };
+    SetAll({{"Aldric.d2s", A(0, "Aldric")}, {"aldric.d2s", A(0, "aldric")}, {kS, S(0)}});
+    for (int i = 0; i < 3; i++) {
+        CHECK(!Warns("Aldric") && !Warns("aldric"));
+    }
+    for (int n : {1, 2}) {
+        CHECK(Save(n, "Aldric").bFinished && Save(n, "aldric", true).bFinished);
+        CHECK(!Warns("Aldric") && !Warns("aldric"));
+    }
+    Put("aldric.d2s", "changed");
+    CHECK(!Warns("Aldric") && Warns("aldric") && !Warns("aldric") && !Warns("Aldric"));
+    Seen::Forget(Lock(g_sSave, ""), "aldric");
+    Put("Aldric.d2s", "changed");
+    CHECK(Warns("Aldric"));
+    // One of them restored.
+    Put("aldric.d2s", "restored");
+    Put("Aldric.d2s", "by hand");
+    Seen::MakeNew(Lock(g_sSave, ""), {"aldric"});
+    CHECK(!Warns("aldric") && Warns("Aldric"));
+    // One character in another spelling is still that one.
+    SetAll({{"Aldric.d2s", A(0, "Aldric")}, {kS, S(0)}});
+    CHECK(!Warns("ALDRIC") && !Warns("Aldric"));
+    Put("Aldric.d2s", "changed");
+    CHECK(Warns("aldric") && !Warns("Aldric"));
+    g_sRow.clear();
+}
+
+// The save before the last one, put back by hand.
+void TestPutBack() {
+    const auto Warns = [] { return Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"); };
+    for (bool bNull : {false, true}) {
+        g_sRow = std::string("the save before the last is put back") + (bNull ? ", the character alone" : "");
+        SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+        CHECK(!Warns());
+        CHECK(Save(1, "Bram", bNull).bFinished && Save(2, "Bram", bNull).bFinished);
+        Put("Bram.d2s", A(1));
+        CHECK(Warns() && !Warns());
+    }
+    g_sRow = "written by another part of the app, loaded, then put back";
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+    CHECK(!Warns());
+    Seen::NoteWrite(Lock(g_sSave, ""), "Bram", B(A(1)));
+    Put("Bram.d2s", A(1));
+    CHECK(!Warns());
+    Put("Bram.d2s", A(0));
+    CHECK(Warns());
+
+    g_sRow = "a save that may not last is no reason to warn";
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+    CHECK(!Warns());
+    g_aNoSync = {"/Save"};
+    g_nSyncError = EIO;
+    CHECK(!Save(1, "Bram", true).bSafe && Get("Bram.d2s") == A(1));
+    g_aNoSync.clear();
+    Put("Bram.d2s", A(0));  // after a power loss
+    CHECK(!Warns());
+
+    // Whatever ends or fails in between: never a false one.
+    for (Do eDo : {Do::KillBefore, Do::KillAfter}) {
+        for (int nAt = 0;; nAt++) {
+            SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+            CHECK(!Warns());
+            const bool bKilled = KilledAt(eDo, nAt, [] { Save(1, "Bram", true); });
+            CHECK_AT(!Warns(), nAt);
+            if (!bKilled) {
+                break;
+            }
+        }
+    }
+    g_sRow.clear();
+}
+
+// After a restore no old entry may stay, or it is a false alarm.
+void TestMakeNew() {
+    const auto Warns = [](const char* sz) { return Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, sz); };
+    for (int nError : {EIO, EMFILE}) {
+        for (bool bStays : {false, true}) {
+            for (int nAt = 0;; nAt++) {
+                g_sRow = "made new, look " + std::to_string(nAt) + (bStays ? " and all after it" : "") + " fails";
+                SetAll({{"Bram.d2s", A(0)}, {"Cora.d2s", A(0, "Cora")}, {kS, S(0)}});
+                CHECK(Seen::MakeNew(Lock(g_sSave, ""), {"Bram", "Cora"}));
+                Put("Bram.d2s", "restored");
+                bool bOk;
+                const Lock tLock(g_sSave, "");
+                {
+                    const NoReads tNo(nAt, nError, bStays);
+                    bOk = Seen::MakeNew(tLock, {"Bram"});
+                }
+                CHECK_AT(!bOk || !Warns("Bram"), nAt);
+                if (g_nReadCalls <= nAt) {
+                    CHECK(bOk);
+                    Put("Cora.d2s", "changed");
+                    CHECK(Warns("Cora"));
+                    break;
+                }
+            }
+        }
+    }
+    g_sRow = "made new, neither read nor deleted";
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+    CHECK(Seen::MakeNew(Lock(g_sSave, ""), {"Bram"}));
+    g_aKept = {kSeen};
+    {
+        const NoReads tNo(0, EIO, true, "read", kSeen);
+        CHECK(!Seen::MakeNew(Lock(g_sSave, ""), {"Bram"}));
+    }
+    g_aKept.clear();
+    CHECK(!Seen::MakeNew(Lock("", ""), {"Bram"}));
+    g_sRow.clear();
+}
+
+// A file that fails at every look, for as long as the player tries: the kind must not be locked for good.
+void TestForGood() {
+    const std::string sP = PendingOf(1);
+    for (const char* szFile : {kP, kS, "Bram.d2s"}) {
+        for (const char* szCall : {"open", "read"}) {
+            g_sRow = std::string("fails for good: ") + szCall + " " + szFile;
+            const Files tFiles = {{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}};
+            SetAll(tFiles);
+            CHECK(DoRecover().eAnswer == Recovery::Finished);  // what was before does not count
+            SetAll(tFiles);
+            Recovered t;
+            {
+                const NoReads tNo(0, EIO, true, szCall, szFile);
+                for (int i = 0; i < 20; i++) {
+                    CHECK(DoRecover().eAnswer == Recovery::NoSpace);  // often, but within a moment
+                }
+                g_nLater += 60;
+                CHECK(!Save(2).bSafe);  // a running game does not decide that
+                g_bReadFails = false;
+                CHECK(Without(All(), {kSeen}) == tFiles);
+                g_bReadFails = true;
+                t = DoRecover();
+            }
+            CHECK(t.eAnswer == Recovery::SetAside && t.MayLoad() && Get(t.sFile) == sP && !IsThere(kP));
+            CHECK(t.sName == (szFile == kP ? "" : "Bram") && Get("Bram.d2s") == A(0) && Get(kS) == S(0));
+            CHECK(DoRecover().eAnswer == Recovery::Nothing);
+        }
+    }
+    g_sRow = "one good look in between";
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}});
+    for (int i = 0; i < 3; i++) {
+        g_nLater += 60;
+        g_aRefused = {"Bram.d2s"};
+        CHECK(DoRecover().eAnswer == Recovery::NoSpace);
+        g_aRefused.clear();
+        const NoReads tNo(0, EIO, true, "read", kP);
+        CHECK(DoRecover().eAnswer == Recovery::NoSpace);
+    }
+    CHECK(DoRecover().eAnswer == Recovery::Finished && PairNow() == 1);
+    g_sRow = "not the file's fault";
+    for (int nError : {EMFILE, ENFILE, ENOMEM, EAGAIN}) {
+        SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}});
+        for (int i = 0; i < 6; i++) {
+            const NoReads tNo(0, nError, true, "read", kP);
+            CHECK(DoRecover().eAnswer == Recovery::NoSpace);
+            g_nLater += 60;
+        }
+        CHECK(DoRecover().eAnswer == Recovery::Finished);
+    }
+    g_sRow.clear();
+}
+
+void TestLeftCopies() {
+    g_sRow = "copies that were never finished";
+    const char* const kHalf = "SharedStash-Changed-Softcore-2026-01-01-120000.d2pstash.d2pnew";
+    const char* const kHalfToo = "SharedStash-Changed-Bram-2026-01-01-120000.d2pkept.d2pnew";
+    const Files tStay = {{"Bram.d2s", A(0)}, {kS, S(0)}, {"SharedStash-Changed-Bram-2026-01-01-120000.d2pkept", "whole"},
+                         {"SharedStash-Changed.d2pnew", "no copy of ours"}, {"notes.d2pnew", "the player's"}};
+    Files t = tStay;
+    t[kHalf] = t[kHalfToo] = "half";
+    SetAll(t);
+    CHECK(DoRecover().eAnswer == Recovery::Nothing && All() == tStay);
+    g_sRow.clear();
+}
+
+// Nobody has used the bigger stash: no list appears.
+void TestUnused() {
+    g_sRow = "no shared stash";
+    SetAll({{"Bram.d2s", A(0)}});
+    CHECK(Save(1, "Bram", true).bFinished && !IsThere(kSeen));
+    Seen::NoteWrite(Lock(g_sSave, ""), "Bram", B(A(2)));
+    CHECK(Seen::MakeNew(Lock(g_sSave, ""), {"Bram"}) && !IsThere(kSeen));
+    Seen::Forget(Lock(g_sSave, ""), "Bram");
+    CHECK(!IsThere(kSeen));
+    // From the first shared save on there is one, with this save in it.
+    CHECK(Save(2).bFinished && IsThere(kSeen));
+    Put("Bram.d2s", "changed");
+    CHECK(Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"));
+    // One that exists is kept up to date, also when the stash is gone.
+    Remove(kS);
+    CHECK(Save(1, "Bram", true).bFinished);
+    Put(kS, S(0));
+    CHECK(!Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"));
+    for (const char* sz : {kSHard, kP, kPHard}) {
+        SetAll({{"Bram.d2s", A(0)}, {sz, "x"}});
+        Seen::NoteWrite(Lock(g_sSave, ""), "Bram", B(A(1)));
+        CHECK(IsThere(kSeen));
+    }
+    g_sRow.clear();
+}
 
 void TestNamesAndKinds() {
     for (const char* szName : {"SharedStash", "Fifteen-Letters"}) {
@@ -2272,6 +2482,11 @@ void TestCheckAndExcept() {
         return a;
     };
     CHECK(Check(Changed([](Stash* p) { p->aPages[1][0].nX = 9; }), "", Kind::Softcore) == State::Damaged);
+    // One item on another, as after a mod's update made it larger: our own file stays whole and keeps both. From elsewhere it is refused.
+    const Bytes aCovered = Changed([](Stash* p) { p->aPages[1].push_back(p->aPages[1][0]); });
+    Stash tCovered;
+    CHECK(Parse(aCovered, "", Kind::Softcore, &tCovered) == State::Whole && tCovered.aPages[1].size() == 2);
+    CHECK(Check(aCovered, "", Kind::Softcore) == State::Damaged);
 
     Opened tNone, tPage, tStack, tGold;
     tPage.abPages[1] = true;
@@ -2394,6 +2609,12 @@ int main(int nArgs, char** aszArgs) {
     TestDamaged();
     TestKept();
     TestSeen();
+    TestTwins();
+    TestPutBack();
+    TestMakeNew();
+    TestForGood();
+    TestLeftCopies();
+    TestUnused();
     TestNamesAndKinds();
     TestKeptNames();
     TestLock();

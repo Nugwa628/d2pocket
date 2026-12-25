@@ -79,6 +79,13 @@ private:
     int m_nError = 0;
 };
 
+// ---- a file that can never be read ----
+
+// For a start that waits for a file. nError: why the look at it failed, 0 when it worked. True when it has failed at every look for
+// ten seconds or more, three times at least, in this run of the program, and not for want of memory or file handles. The player was
+// then told to try again and did: the file goes aside, unread, instead of keeping all characters locked for ever.
+bool FailsForGood(const std::string& sPath, int nError);
+
 // ---- what is in it ----
 
 // A code as the item table has it, four bytes filled up with spaces: "r01 ". Median has codes with the byte 0xB5.
@@ -158,7 +165,8 @@ enum class Recovery : uint8_t {
     Finished,  // there was one, and both files are whole now. Nothing to tell
     // The files were changed outside the game. They are as they were, and the save is in sFile. Say message 1 once, with sName:
     // "The last save of Bram could not be completed, because the files were changed outside the game. The files are as you left
-    // them. The unfinished save was kept." sName is empty when the file did not tell it.
+    // them. The unfinished save was kept." sName is empty when the file did not tell it. Also for a save, or one of its two files,
+    // that can never be read (FailsForGood).
     SetAside,
     // It can't be finished now; nothing is lost, and the next call tries again. Until then no character of this kind is loaded,
     // made, converted or deleted; the list still shows them. nError says why, nearly always ENOSPC: "There is not enough free
@@ -259,18 +267,21 @@ Written WritePair(const Lock& tLock, Kind eKind, const std::string& sName, const
 // ---- noticing files of different days (5.4) ----
 
 // A list that can't be read just now is left alone, with all its entries. One that can't be written any more is deleted when it
-// would give a false alarm: a lost list counts as empty.
+// would give a false alarm: a lost list counts as empty. There is none before the first shared stash. A name is a file: "Aldric" and
+// "aldric" have an entry each where both files can be there.
 namespace Seen {
 // When a character loads, after Recover and before its first save. True once: the file is neither the last one known nor the one
 // that was being written, and the shared stash of its kind has something in it. Tell kTextChanged and go on. A character without an
 // entry gets one, without a message; so does one whose entry says that there was no file yet.
 bool Compare(const Lock& tLock, Kind eKind, const std::string& sName);
-// Before a .d2s is written by anybody but WritePair: what is on the disk now, and what comes.
+// Before a .d2s is written by anybody but WritePair: what is on the disk now, and what comes. Both stay known until the next
+// Compare; after WritePair only the new one is, so an older save that is put back is noticed.
 void NoteWrite(const Lock& tLock, const std::string& sName, const Bytes& aCharacter);
 // At a delete, and before a new character is written.
 void Forget(const Lock& tLock, const std::string& sName);
-// After characters and stash were restored together: the files as they are now are the known ones.
-void MakeNew(const Lock& tLock, const std::vector<std::string>& aNames);
+// After characters and stash were restored together: the files as they are now are the known ones. A list that can't be read or
+// written is deleted, whatever it says of others: old entries would give a false alarm. False with errno when that failed too.
+bool MakeNew(const Lock& tLock, const std::vector<std::string>& aNames);
 }  // namespace Seen
 
 // ---- for Wi-Fi games (package W) ----
@@ -278,6 +289,7 @@ void MakeNew(const Lock& tLock, const std::vector<std::string>& aNames);
 // Whether one item's bytes are an item of this code: the strict reader of the Wi-Fi work. Without one only the frame is checked.
 using ItemCheck = bool (*)(const Item& tItem, void* pUser);
 // A stash from elsewhere: size, checksum, lengths, codes, places (AllFit), counts, gold, game and kind, then pfnItem for each item.
+// Stricter than Parse on purpose, by which our own stash keeps an item that lies on another one.
 State Check(const Bytes& aBytes, const std::string& sGame, Kind eKind, ItemCheck pfnItem = nullptr, void* pUser = nullptr);
 
 // What the player opened, by the phone's own record.
