@@ -549,7 +549,7 @@ void HostHalf::Shake(const CallerPtr& p) {
 
 void HostHalf::OnShaken(const CallerPtr& p, Channel::Step eStep) {
     if (p->bStale) {
-        return ShakeFailed(p);
+        return eStep == Channel::Step::Done ? Refuse(p, m_bEnding ? Verdict::HostAway : Verdict::WrongPin) : ShakeFailed(p);
     }
     switch (eStep) {
         case Channel::Step::Done: return OnIn(p);

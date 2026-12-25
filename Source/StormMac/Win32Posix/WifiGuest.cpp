@@ -959,6 +959,7 @@ void GuestHalf::Refused(Verdict eVerdict, const std::string& sWhy) {
         t.sWhy = szWhy;
         return Collects(t);
     }
+    Tls::Wipe(&m_tWish.sPin);
     if (!m_bAnswered) {
         m_eVerdict = eVerdict;
         m_sWhy = sWhy;

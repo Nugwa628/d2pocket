@@ -1,5 +1,6 @@
 // Wi-Fi play: gate against gate over the loopback, with stand-ins for the disk, the server and the clients (WifiGateBed.h).
 // d2_wifi_gate_test GROUP [PART/PARTS], inside unshare -rn.
+#include <dirent.h>
 #include <fcntl.h>
 
 #include <cstdio>
@@ -27,6 +28,23 @@ void operator delete[](void* p, size_t) noexcept { free(p); }
 
 using namespace Win32Posix::Wifi;
 using namespace Win32Posix::Wifi::Half;
+
+// Channel::Handshake, wrapped by the linker: g_fnMoment runs on the host's thread before the n-th step from now; the end of a handshake counts as one.
+static std::function<void()> g_fnMoment;
+static std::atomic<int> g_nToMoment{0};
+static const std::thread::id g_tTest = std::this_thread::get_id();
+static void CountToMoment() {
+    if (g_nToMoment > 0 && std::this_thread::get_id() != g_tTest && --g_nToMoment == 0)
+        g_fnMoment();
+}
+extern "C" Tls::Channel::Step __real__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(Tls::Channel*);
+extern "C" Tls::Channel::Step __wrap__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(Tls::Channel* p) {
+    CountToMoment();
+    const Tls::Channel::Step e = __real__ZN10Win32Posix4Wifi3Tls7Channel9HandshakeEv(p);
+    if (e == Tls::Channel::Step::Done)
+        CountToMoment();
+    return e;
+}
 
 namespace {
 
@@ -1053,6 +1071,37 @@ void TestWaits() {
     CHECK(tMaira.Join(tHost) && tSame.Try(tHost.Show().nPort, Entry::Pin, tHost.Show().sPin) == Verdict::NameTaken);
 }
 
+// A new PIN at every step of the host's handshake: the old one never gets a seat, and who had it right hears why.
+void TestNewPinMeanwhile() {
+    Hosting tHost;
+    tHost.Start();
+    const uint16_t nPort = tHost.Show().nPort;
+    int nCut = 0, nTold = 0;
+    for (int n = 1;; n++) {
+        const std::string sOld = tHost.Show().sPin;
+        g_fnMoment = [&] {
+            tHost.p->NewPin();
+            CHECK(Soon([&] { return tHost.Show().sPin != sOld; }));
+        };
+        g_nToMoment = n;
+        Stranger t(nPort);
+        const bool bIn = t.InWithPin(sOld);
+        if (bIn)
+            t.Say(Stranger::Hello("Maira"));
+        const Verdict e = bIn ? t.Answer() : Verdict::Silent;
+        if (g_nToMoment != 0) {
+            CHECK(n > 1 && e == Verdict::Welcome && tHost.Show().sPin == sOld);
+            g_nToMoment = 0;
+            break;
+        }
+        CHECK(!bIn || e == Verdict::WrongPin);
+        CHECK(tHost.Seated() == 1 && tHost.Show().sPin != sOld);
+        (bIn ? nTold : nCut)++;
+    }
+    printf("  a new PIN at %d moments before the proof was looked at, %d after it\n", nCut, nTold);
+    CHECK(nCut > 0 && nTold > 0);
+}
+
 // Each connection that goes away while its character is checked keeps its seat until the check is over.
 void TestChecks() {
     Hosting tHost;
@@ -1422,7 +1471,7 @@ void TestOtherGame() {
         t.p->SetStage(Wire::Stage::Upload);
         t.Say(Wire::Answer{Verdict::Welcome, tGame});
         Wire::Kind e{};
-        const bool bSent = t.Next(&e, 1000) && e == Wire::Kind::Bundle;
+        const bool bSent = t.Next(&e) && e == Wire::Kind::Bundle;
         const Verdict eVerdict = bSent ? Verdict::Welcome : tMaira.Result();
         CHECK(bSent || eVerdict != Verdict::Failed || !tMaira.sWhy.empty());
         t.p.reset();
@@ -1446,6 +1495,13 @@ void TestOtherGame() {
     tMaira.Begin(nPort, Entry::Pin, sPin);
     { Stranger t(tListen); }
     CHECK(tMaira.Result() == Verdict::Failed && !Holds(tMaira.p.get(), sizeof(GuestHalf), sPin.substr(1)));
+    // One that says no and doesn't hang up: the PIN is gone with the answer, not with the connection.
+    tMaira.Begin(nPort, Entry::Pin, sPin);
+    Stranger t(tListen);
+    Wire::Plain tPlain;
+    CHECK(t.Asked(&tPlain));
+    tPlain.eAnswer = Wire::Door::Full;
+    CHECK(t.p->SendPlain(tPlain) && tMaira.Result() == Verdict::Full && !Holds(tMaira.p.get(), sizeof(GuestHalf), sPin.substr(1)));
 }
 
 bool AddAddress(int nAlias, uint32_t nAddress) {
@@ -2605,6 +2661,28 @@ private:
 };
 
 // What the gate adds to a message's way, by turns with the bare way, so that a busy machine slows both.
+// How long this program's threads were ready to run and had no processor: other programs' doing, not the gate's. In us.
+int64_t KeptWaiting() {
+    int64_t nAll = 0;
+    int nThreads = 0;
+    DIR* const p = opendir("/proc/self/task");
+    CHECK(p != nullptr);
+    while (const dirent* const pEntry = p ? readdir(p) : nullptr) {
+        char sz[300];
+        snprintf(sz, sizeof sz, "/proc/self/task/%s/schedstat", pEntry->d_name);
+        unsigned long long nRan = 0, nWaited = 0;
+        if (FILE* const pFile = pEntry->d_name[0] == '.' ? nullptr : fopen(sz, "r")) {
+            nThreads += fscanf(pFile, "%llu %llu", &nRan, &nWaited) == 2;
+            fclose(pFile);
+        }
+        nAll += int64_t(nWaited / 1000);
+    }
+    if (p)
+        closedir(p);
+    CHECK(nThreads > 0);
+    return nAll;
+}
+
 void TestDelay() {
     Hosting tHost;
     tHost.Start();
@@ -2614,30 +2692,38 @@ void TestDelay() {
     tMaira.tClient.Open(tMaira.p->TakeClientSocket());
     CHECK(Soon([&] { return tHost.pServer->m_nPlayers == 2; }));
     tHost.pServer->m_bQuit = true;
-    CHECK(tMaira.tClient.Logon("Maira", false));
-    usleep(100000);
-    std::vector<int> a, aBare;
+    CHECK(Soon([&] { return tHost.pServer->m_bOver.load(); }) && tMaira.tClient.Logon("Maira", false));
+    std::vector<int> a, aBare, aKept;
     BareWay tBare;
     const auto fnSince = [](Time t) { return int(std::chrono::duration_cast<std::chrono::microseconds>(BootNow() - t).count()); };
     CHECK(tMaira.tClient.Enter());
     const int nServer = tHost.pServer->SocketOf("Maira");
     uint8_t aBuffer[4096];
-    usleep(50000);
-    while (recv(nServer, aBuffer, sizeof aBuffer, MSG_DONTWAIT) > 0) {}
+    CHECK(Soon([&] {
+        const ssize_t n = recv(nServer, aBuffer, sizeof aBuffer, MSG_DONTWAIT);
+        return n > 0 && aBuffer[n - 1] == 0x6B;
+    }));
     for (int i = 0; i < 300; i++) {
+        const int64_t nKept = KeptWaiting();
         const Time tStart = BootNow();
         CHECK(tMaira.tClient.Walk(uint32_t(i)));
         pollfd t{nServer, POLLIN, 0};
         CHECK(poll(&t, 1, 5000) == 1 && recv(nServer, aBuffer, sizeof aBuffer, 0) == 5);
-        a.push_back(fnSince(tStart));
+        const int nWay = fnSince(tStart);
+        aKept.push_back(int(KeptWaiting() - nKept));
+        a.push_back(nWay - aKept.back());
         usleep(3000);
+        const int64_t nBareKept = KeptWaiting();
         const Time tBareStart = BootNow();
         CHECK(tBare.Pass());
-        aBare.push_back(fnSince(tBareStart));
+        const int nBareWay = fnSince(tBareStart);
+        aBare.push_back(nBareWay - int(KeptWaiting() - nBareKept));
         usleep(1000);
     }
     std::sort(a.begin(), a.end());
     std::sort(aBare.begin(), aBare.end());
+    std::sort(aKept.begin(), aKept.end());
+    printf("  without the waits for a processor, half of them over %d us, the longest %d us:\n", aKept[aKept.size() / 2], aKept.back());
     printf("  the bare way: half of them under %d us\n", aBare[aBare.size() / 2]);
     printf("  one way: half of them under %d us, 95 of 100 under %d us, the slowest %d us\n", a[a.size() / 2], a[a.size() * 95 / 100], a.back());
     CHECK(a[a.size() / 2] - aBare[aBare.size() / 2] < (kChecked ? 10000 : 1000));
@@ -2741,7 +2827,7 @@ int main(int nArgs, char** aszArgs) {
 #if D2_WIFI_KILL_POINTS
                 {"points", TestPoints},
 #endif
-                 {"many", TestTooManySaves}, {"between", TestBetween},
+                 {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile},
                 {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"waits", TestWaits}, {"checks", TestChecks}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
                  {"forged", TestForged}, {"players", TestManyPlayers}, {"doors", TestManyDoors}, {"pause", TestPause}, {"edges", TestPauseEdges}, {"end", TestEnd}, {"after", TestAfter}, {"order", TestOrder},
                 {"silence", TestSilence}, {"saving", TestSaving}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cut", TestCut},

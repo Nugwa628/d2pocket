@@ -564,12 +564,12 @@ public:
         Bytes aOut;
     };
 
-    explicit Server(HostHalf& tHost) : m_tHost(tHost), m_tThread([this] { Run(); }) {}
+    explicit Server(HostHalf& tHost) : m_tHost(tHost), m_tThread([this] { Run(), m_bOver = true; }) {}
     ~Server() {
         m_bQuit = true;
         m_tThread.join();
     }
-    std::atomic<bool> m_bEcho{false}, m_bQuit{false}, m_bEnded{false}, m_bStuck{false}, m_bDeaf{false};  // deaf: it saves, but reads nothing
+    std::atomic<bool> m_bEcho{false}, m_bQuit{false}, m_bOver{false}, m_bEnded{false}, m_bStuck{false}, m_bDeaf{false};  // deaf: it saves, but reads nothing
     std::atomic<int> m_nPlayers{0}, m_nIn{0}, m_nStops{0}, m_nCommits{0}, m_nLeft{0}, m_nTooLargeSeat{-1}, m_nKickSeat{-1}, m_nNoMemoryAt{0};
     std::atomic<bool> m_bAskedForMemory{false};
     std::atomic<int> m_nFlood{0};  // chat lines for everybody at once
