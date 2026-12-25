@@ -65,6 +65,7 @@ struct Character {
     uint32_t nFlags = 0;  // eD2PlayerStatus, with the progress through the titles from bit 8 on
     bool bHardcore = false, bExpansion = false, bDead = false;
     int nMostDifficulty = 0;
+    std::string sWhyNot;  // a few words, when a save of its kind isn't finished; else empty
 };
 
 int MostDifficulty(int nProgress, bool bExpansion);  // 0 to 2

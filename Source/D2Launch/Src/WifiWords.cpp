@@ -312,7 +312,8 @@ Words AloneWords(Wifi::NotesState eState, const std::vector<Wifi::NoteInfo>& aNo
     }
     *ptNote = {};
     if (eState == Wifi::NotesState::Unreadable) {
-        return {"Before you play", {"D2Pocket can't read its note about your last Wi-Fi game. If a friend's phone keeps a newer " + sCharacter +
+        return {"Before you play", {"D2Pocket can't read its note about your last Wi-Fi game. If a friend's phone keeps a newer " +
+                                    (sCharacter.empty() ? "shared stash" : sCharacter) +
                                     ", playing now can double or lose items."}};
     }
     return {};

@@ -300,6 +300,8 @@ static void TestWords() {
     Check(Has(AloneWords(NotesState::Read, aNotes, "Bram", &tFound), "Maira's phone may keep a newer Bram. Join Maira's game again to get it.") && tFound.nId == 9,
           "the warning before playing alone");
     Check(AloneWords(NotesState::Read, aNotes, "Ylva", &tFound).aText.empty(), "another character is not concerned");
+    Check(AloneWords(NotesState::Read, aNotes, "", &tFound).aText.empty(), "nor is a new one");
+    Check(Has(AloneWords(NotesState::Unreadable, {}, "", &tFound), "If a friend's phone keeps a newer shared stash, playing now"), "a new one is asked for the stash only");
     aNotes[0].bStash = true;
     Check(Has(AloneWords(NotesState::Read, aNotes, "Ylva", &tFound), "Maira's phone may keep a newer shared stash."), "unless the stash is");
     Check(Has(AloneWords(NotesState::Unreadable, {}, "Bram", &tFound), "D2Pocket can't read its note about your last Wi-Fi game. If a friend's phone keeps a "

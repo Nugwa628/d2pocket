@@ -4,6 +4,7 @@
 
 #include "Source/D2Launch/Src/WifiScreens.h"
 
+#include <errno.h>
 #include <algorithm>
 #include <chrono>
 #include <condition_variable>
@@ -40,11 +41,15 @@
 #include "Source/Fog/Save.h"
 #include "Source/Storm/Source/SReg.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
 #include "Source/StormMac/Win32Posix/WifiDevice.h"
 #include "Source/StormMac/Win32Posix/WifiLimits.h"
 #include "Source/StormMac/Win32Posix/WifiPlay.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
+
+namespace Win32Posix { const std::string& ModId(); }  // its header clashes with d2_platform.h
 
 namespace D2Launch::Src::WifiScreens {
 
@@ -391,7 +396,7 @@ BOOL __stdcall OnPart(D2ControlMsg* pMsg) {
 
 // Every press begins here: the mouse's, a finger's, the pad's and Escape's.
 BOOL __stdcall OnPush(D2ControlMsg* pMsg) {
-    return NowMs() < gScreen.nDeafUntilMs || gScreen.bStalePress || D2Win::Src::D2WinButton::Push(pMsg);
+    return MainMenus::IsBoxOpen() || NowMs() < gScreen.nDeafUntilMs || gScreen.bStalePress || D2Win::Src::D2WinButton::Push(pMsg);
 }
 
 void TickDeaf() {
@@ -400,6 +405,15 @@ void TickDeaf() {
 }
 
 void Scroll(int nBy) { gScreen.tWindow.Move(nBy, gScreen.nCount); }
+
+void TickArrows() {
+    if (gScreen.pUp) {
+        Show(gScreen.pUp, gScreen.nCount > gScreen.tWindow.nVisible);
+        Show(gScreen.pDown, gScreen.nCount > gScreen.tWindow.nVisible);
+        gScreen.pUp->bOff = !gScreen.tWindow.IsMoreAbove();
+        gScreen.pDown->bOff = !gScreen.tWindow.IsMoreBelow(gScreen.nCount);
+    }
+}
 
 void PadTo(const Part& t) { Pad::SetPointer(float(t.tBox.nX + t.tBox.nWidth / 2), float(t.tBox.nY + t.tBox.nHeight / 2)); }
 
@@ -500,18 +514,16 @@ BOOL __fastcall Tick(D2ControlStrc*) {
         }
         return 1;
     }
+    if (MainMenus::IsBoxOpen()) {
+        return 1;
+    }
     TickDrag();
     TickPad();
     Scroll(0);
     if (gScreen.pfnTick) {
         gScreen.pfnTick();
     }
-    if (gScreen.pUp) {
-        Show(gScreen.pUp, gScreen.nCount > gScreen.tWindow.nVisible);
-        Show(gScreen.pDown, gScreen.nCount > gScreen.tWindow.nVisible);
-        gScreen.pUp->bOff = !gScreen.tWindow.IsMoreAbove();
-        gScreen.pDown->bOff = !gScreen.tWindow.IsMoreBelow(gScreen.nCount);
-    }
+    TickArrows();
 #if D2_WIFI_STAND_IN
     for (size_t i = 0; gScreen.bNew && i < gScreen.aParts.size(); ++i) {
         for (size_t j = 0; j < i; ++j) {
@@ -530,7 +542,7 @@ BOOL __fastcall Tick(D2ControlStrc*) {
 // Digits and points come as characters, the rest as keys.
 BOOL __stdcall OnChar(D2ControlMsg* pMsg) {
     const char c = char(pMsg->wParam);
-    if (!gScreen.pfnType || gWait.pfnPoll || gfnNext || c < ' ') {
+    if (!gScreen.pfnType || gWait.pfnPoll || gfnNext || MainMenus::IsBoxOpen() || c < ' ') {
         return FALSE;
     }
     gScreen.pfnType(c);
@@ -539,7 +551,7 @@ BOOL __stdcall OnChar(D2ControlMsg* pMsg) {
 
 BOOL __stdcall OnKey(D2ControlMsg* pMsg) {
     const auto nKey = pMsg->wParam;
-    if (!gScreen.pfnType || gWait.pfnPoll || gfnNext || (nKey != kKeyBack && nKey != kKeyDelete && nKey != kKeyReturn)) {
+    if (!gScreen.pfnType || gWait.pfnPoll || gfnNext || MainMenus::IsBoxOpen() || (nKey != kKeyBack && nKey != kKeyDelete && nKey != kKeyReturn)) {
         return FALSE;
     }
     gScreen.pfnType(nKey == kKeyReturn ? '\r' : '\b');
@@ -722,10 +734,34 @@ using WifiWords::Character;
 const char* const kDifficulties[] = {"Normal", "Nightmare", "Hell"};
 const char* const kClasses[] = {"Amazon", "Sorceress", "Necromancer", "Paladin", "Barbarian", "Druid", "Assassin"};
 
+// Why no character of a kind may play now, short enough for its row; "" if it may.
+std::string WhyUnfinished(const PhoneSetup::OpenSaves& tSaves, bool bHardcore) {
+    if (tSaves.IsWhole(bHardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore)) {
+        return "";
+    }
+    const int nError = tSaves.Error();
+    return tSaves.IsTooNew() || nError == ENOTSUP ? "Update D2Pocket first" : nError == ENOSPC || nError == EDQUOT ? "No free space" :
+           nError == EWOULDBLOCK ? "In use elsewhere" : "Last save unfinished";
+}
+
+bool gbStashOn = true;  // "Bigger stash" in Options, as of the last read
+
+bool HasStash(const Character& t) { return t.bExpansion && gbStashOn; }
+
 // The saves as the character screen lists them, the last played first. Not by EnumLocalSaves: that draws into that screen's own controls.
-std::vector<Character> ReadCharacters() {
+// *pbTell: a save or a restore was put aside, and the player has to be told.
+std::vector<Character> ReadCharacters(bool* pbTell) {
     char szFolder[1024];
     Fog::Source::SFile::GetAndCreateSavePath(szFolder, sizeof szFolder);
+    std::string asWhyNot[2];
+    {
+        const StashFile::Lock tLock(szFolder, ::Win32Posix::ModId());
+        const PhoneSetup::OpenSaves tSaves(tLock.Dir(), tLock.Game());  // finishes what was cut off, before anybody looks
+        asWhyNot[0] = WhyUnfinished(tSaves, false);
+        asWhyNot[1] = WhyUnfinished(tSaves, true);
+        PhoneSetup::KeptNote tKept;
+        *pbTell = PhoneSetup::KeptSaves(tLock.Dir(), &tKept) && (tKept.bRestore || !tKept.asNames.empty());
+    }
     std::vector<std::pair<uint64_t, Character>> aFound;
     WIN32_FIND_DATAA tFind;
     const HANDLE hFind = FindFirstFileA((std::string(szFolder) + "*.d2s").c_str(), &tFind);
@@ -751,6 +787,7 @@ std::vector<Character> ReadCharacters() {
         t.bHardcore = (t.nFlags & PLAYERSTATUS_Hardcore) != 0;
         t.bExpansion = (t.nFlags & PLAYERSTATUS_Expansion) != 0;
         t.bDead = t.bHardcore && (t.nFlags & PLAYERSTATUS_Died);
+        t.sWhyNot = asWhyNot[t.bHardcore];
         t.nMostDifficulty = WifiWords::MostDifficulty(t.nFlags >> 8 & 0x1f, t.bExpansion);
         aFound.push_back({uint64_t(tFind.ftLastWriteTime.dwHighDateTime) << 32 | tFind.ftLastWriteTime.dwLowDateTime, t});
     } while (FindNextFileA(hFind, &tFind));
@@ -792,9 +829,10 @@ Readers& TheReaders() {
 // Read on a thread of its own, for a phone's slow storage. A cancelled read ends by itself and nobody takes what it found.
 struct Reading {
     std::mutex tLock;
-    bool bDone = false, bFailed = false;
+    bool bDone = false, bFailed = false, bTell = false;
     std::vector<Character> aCharacters;
 };
+bool gbTellKept = false;
 std::shared_ptr<Reading> gpReading;
 std::function<void(std::vector<Character>)> gfnRead;
 std::function<void()> gfnNotRead;
@@ -808,6 +846,7 @@ void PollReading() {
             return;
         }
         bFailed = gpReading->bFailed;
+        gbTellKept = gpReading->bTell;
         aCharacters = std::move(gpReading->aCharacters);
     }
     Done();
@@ -829,13 +868,23 @@ void FailRead(const char* szWhere) {
 }
 #endif
 
+// Last on a screen with characters: in the boxes of the character screen, one after the other, each once.
+void TellKept() {
+    if (std::exchange(gbTellKept, false)) {
+        TickArrows();  // the screen stands still under a box
+        Launcher::FinishSaves();
+        Launcher::ShowSavesPutAside();
+    }
+}
+
 void ReadThen(std::function<void(std::vector<Character>)> fnRead, std::function<void()> fnCancel) {
+    gbStashOn = StashFile::IsOn(::Win32Posix::ModId());
     gpReading = std::make_shared<Reading>();
     gfnRead = std::move(fnRead);
     gfnNotRead = fnCancel;
     const auto Reads = [pReading = gpReading] {
         std::vector<Character> aCharacters;
-        bool bFailed = false;
+        bool bFailed = false, bTell = false;
         try {
 #if D2_WIFI_STAND_IN
             if (const char* szMs = getenv("D2_WIFI_SLOW_READ")) {
@@ -843,7 +892,7 @@ void ReadThen(std::function<void(std::vector<Character>)> fnRead, std::function<
             }
             FailRead("memory");
 #endif
-            aCharacters = ReadCharacters();
+            aCharacters = ReadCharacters(&bTell);
         } catch (const std::exception&) {
             bFailed = true;
         }
@@ -851,6 +900,7 @@ void ReadThen(std::function<void(std::vector<Character>)> fnRead, std::function<
             const std::lock_guard<std::mutex> tGuard(pReading->tLock);
             pReading->aCharacters = std::move(aCharacters);
             pReading->bFailed = bFailed;
+            pReading->bTell = bTell;
             pReading->bDone = true;
         }
         TheReaders().Add(-1);
@@ -1141,7 +1191,7 @@ void CollectThen(void (*pfnCollected)()) {
 
 std::string WhyNotJoin(const Character& t) {
     const std::string sWhy = WifiWords::WhyNot(t, gJoining.tGame);
-    return !sWhy.empty() ? sWhy : gJoining.aStayOut.count(t.sName) ? "A newer one waits" : "";
+    return !sWhy.empty() ? sWhy : !t.sWhyNot.empty() ? t.sWhyNot : gJoining.aStayOut.count(t.sName) ? "A newer one waits" : "";
 }
 
 void ToPin(const std::string& sSays) {
@@ -1173,6 +1223,7 @@ void ReadJoinerThen(void (*pfnThen)()) {
         gJoining.aCharacters = std::move(aCharacters);
         gJoining.nChosen = FirstThatFits(gJoining.aCharacters, gJoining.sCharacter, WhyNotJoin);
         if (gJoining.nChosen >= 0 && gJoining.aCharacters[gJoining.nChosen].sName == gJoining.sCharacter) {
+            gJoining.bStash = gJoining.bStash && HasStash(gJoining.aCharacters[gJoining.nChosen]);
             return pfnThen();
         }
         Tell({gJoining.tGame.sHost + "'s game", {gJoining.sCharacter + " can't join this game any more."}}, pfnBack);
@@ -1295,21 +1346,30 @@ Alone gAlone;
 
 void AskAboutNotes();
 
-void PollAlone() {
+// False: not read yet. No words: nothing to ask.
+bool LookAtNotes(Words* ptWords, Wifi::NoteInfo* ptNote) {
     std::vector<Wifi::NoteInfo> aNotes;
     const Wifi::NotesState eState = Wifi::Notes(Wifi::Report().sPatchSha, &aNotes);
     if (eState == Wifi::NotesState::NotYet) {
-        return;
+        return false;
     }
-    Done();
     if (gAlone.bJoining) {
         aNotes = WifiWords::OpenNotes(std::move(aNotes), gJoining.aSettled);
     }
     if (!gAlone.bStash) {
         aNotes = WifiWords::WithoutStash(std::move(aNotes));
     }
+    *ptWords = WifiWords::AloneWords(eState, aNotes, gAlone.sCharacter, ptNote);
+    return true;
+}
+
+void PollAlone() {
+    Words tWords;
     Wifi::NoteInfo tNote;
-    const Words tWords = WifiWords::AloneWords(eState, aNotes, gAlone.sCharacter, &tNote);
+    if (!LookAtNotes(&tWords, &tNote)) {
+        return;
+    }
+    Done();
     if (tWords.aText.empty()) {
         return gAlone.bDontRemind ? gAlone.fnBack() : gAlone.fnPlay();
     }
@@ -1339,7 +1399,10 @@ void AskThenJoin() {
 
 constexpr int kStashTop = 366;
 
+const char* const kStashIsOff = "Bigger stash is off in the game's Options, so your shared stash stays on this phone.";
+
 bool ChosenIsClassic() { return gJoining.nChosen >= 0 && !gJoining.aCharacters[gJoining.nChosen].bExpansion; }
+bool StashStays() { return ChosenIsClassic() || !gbStashOn; }
 
 void DrawCharacters() {
     const bool bPin = gJoining.tGame.nPinDigits != 0;
@@ -1352,6 +1415,7 @@ void DrawCharacters() {
     }
     DrawText({kRowX + 18, nY, kRowWidth - 36, 0}, kWhite, kLeft,
              ChosenIsClassic() ? "Classic characters have no shared stash."
+             : !gbStashOn      ? kStashIsOff
              : gJoining.bStash ? "Items in it can be used in this game. A copy of it and of " + sWho + " is kept from before the game."
                                : "It stays on this phone, untouched. In this game only the Personal tab opens.");
 }
@@ -1360,7 +1424,7 @@ void TickCharacters() {
     FillCharacters(gJoining.aCharacters, gJoining.nChosen, "Can join", WhyNotJoin);
     for (const auto& pPart : gScreen.aParts) {
         if (pPart->eKind == Part::kChoice) {
-            pPart->bOff = ChosenIsClassic();
+            pPart->bOff = StashStays();
             pPart->bChosen = !pPart->bOff && (pPart->nWhich != 0) == gJoining.bStash;
         }
     }
@@ -1375,7 +1439,7 @@ void OnJoin() {
         Remember(kStashKey, WifiWords::RememberStash(bPin, gJoining.bStash, Remembered(kStashKey)));
     }
     gJoining.sCharacter = gJoining.aCharacters[gJoining.nChosen].sName;
-    gJoining.bStash = gJoining.bStash && !ChosenIsClassic();
+    gJoining.bStash = gJoining.bStash && !StashStays();
     AskThenJoin();
 }
 
@@ -1402,6 +1466,7 @@ void ShowCharacters() {
     pJoin->bOff = gJoining.nChosen < 0;
     gScreen.pFirst = pJoin->bOff ? gScreen.pFirst : pJoin;
     TickCharacters();
+    TellKept();
 }
 
 // ---- the number pad ----
@@ -1758,11 +1823,21 @@ void ShowGames() {
 
 // ---- hosting ----
 
-std::string WhyNotHost(const Character& t) { return t.bDead ? "Is dead" : ""; }
+std::string WhyNotHost(const Character& t) { return t.bDead ? "Is dead" : t.sWhyNot; }
 
 const Character& HostCharacter() { return gHosting.aCharacters[gHosting.nChosen]; }
 
 constexpr int kLabelX = 42, kValueX = 200;
+bool gbBatteryRestricted = false;
+int64_t gnBatteryAskedMs = 0;
+
+void ReadBatterySetting() {
+    gnBatteryAskedMs = NowMs();
+    gbBatteryRestricted = Wifi::Device::IsBatteryRestricted();
+#if D2_WIFI_STAND_IN
+    gbBatteryRestricted = getenv("D2_WIFI_RESTRICTED") != nullptr;
+#endif
+}
 
 void DrawHost() {
     const Character& t = HostCharacter();
@@ -1778,15 +1853,23 @@ void DrawHost() {
     DrawLine(kLabelX, 310, kTextFont, kGold, kLeft, "Shared stash");
     DrawLine(kLabelX, 370, kTextFont, kGold, kLeft, "PIN");
     DrawText({kValueX, 370, 560, 0}, kWhite, kLeft, gHosting.bPin ? "A new one each time. You see it in the game."
-                                                                 : "None. Your phone asks you about each player who wants to join.");
-    DrawText({kLabelX, 430, 716, 0}, kWhite, kCenter, t.bExpansion ? "A copy of " + t.sName + " and of your shared stash is kept from before the game."
-                                                                  : "A copy of " + t.sName + " is kept from before the game.");
-    DrawText({kLabelX, 480, 716, 0}, kWhite, kCenter, "When you leave the app, the game waits 2 minutes for you.");
+                                                                 : "None. Your phone asks you about each player.");
+    int nY = 415;
+    nY += DrawText({kLabelX, nY, 716, 0}, kWhite, kCenter,
+                   HasStash(t)    ? "A copy of " + t.sName + " and of your shared stash is kept from before the game."
+                   : t.bExpansion ? "Bigger stash is off in Options, so it stays at home. A copy of " + t.sName + " is kept."
+                                  : "A copy of " + t.sName + " is kept from before the game.") + 6;
+    DrawText({kLabelX, nY, 716, 0}, kWhite, kCenter, gbBatteryRestricted
+             ? "Battery use of D2Pocket is Restricted: when you leave, Android ends the game after about a minute. You can change it in Android's settings."
+             : "When you leave the app, the game waits 2 minutes for you.");
 }
 
 enum HostChoice { kDifficulty = 0, kPinOn = 10, kPinOff, kStashAlong, kStashHome };
 
 void TickHost() {
+    if (NowMs() - gnBatteryAskedMs >= 1000) {  // the player may come back from Android's settings
+        ReadBatterySetting();
+    }
     const Character& t = HostCharacter();
     for (const auto& pPart : gScreen.aParts) {
         if (pPart->eKind != Part::kChoice) {
@@ -1797,8 +1880,8 @@ void TickHost() {
             case kPinOff: pPart->bChosen = !gHosting.bPin; break;
             case kStashAlong:
             case kStashHome:
-                pPart->bOff = !t.bExpansion;
-                pPart->bChosen = t.bExpansion && gHosting.bStash == (pPart->nWhich == kStashAlong);
+                pPart->bOff = !HasStash(t);
+                pPart->bChosen = HasStash(t) && gHosting.bStash == (pPart->nWhich == kStashAlong);
                 break;
             default:
                 pPart->bOff = pPart->nWhich > t.nMostDifficulty;
@@ -1847,7 +1930,7 @@ void OpenHost() {
     tGame.bExpansion = t.bExpansion;
     tGame.bHardcore = t.bHardcore;
     tGame.nMaxPlayers = Wifi::kMostPlayers;
-    Wifi::TheHost().Open(tGame, gHosting.bPin, t.sName, gHosting.bStash && t.bExpansion);
+    Wifi::TheHost().Open(tGame, gHosting.bPin, t.sName, gHosting.bStash && HasStash(t));
     StartWait(PollOpened, [] {
         Wifi::TheHost().Close(Wifi::Event::Ended);
         Go(ShowHost);
@@ -1855,7 +1938,7 @@ void OpenHost() {
 }
 
 void AskThenHost() {
-    gAlone = {HostCharacter().sName, OpenHost, [] { Go(ShowHost); }, ToGames, false, gHosting.bStash && HostCharacter().bExpansion};
+    gAlone = {HostCharacter().sName, OpenHost, [] { Go(ShowHost); }, ToGames, false, gHosting.bStash && HasStash(HostCharacter())};
     AskAboutNotes();
 }
 
@@ -1900,6 +1983,12 @@ void ToHost() {
         gHosting.aCharacters = std::move(aCharacters);
         const int nFirst = FirstThatFits(gHosting.aCharacters, "", WhyNotHost);
         if (nFirst < 0) {
+            for (const Character& t : gHosting.aCharacters) {
+                if (!t.sWhyNot.empty()) {
+                    return Tell({"Your characters", {"The last save or restore is not finished yet: " + t.sWhyNot + ". Nothing is lost.",
+                                                     "Try again, or start a character in Single Player to read more."}}, ToGames);
+                }
+            }
             return Tell(kNoCharacter, ToGames);
         }
         ChooseHostCharacter(nFirst);
@@ -1908,6 +1997,7 @@ void ToHost() {
 }
 
 void ShowHost() {
+    ReadBatterySetting();
     Begin("Host a game", DrawHost, TickHost);
     Add(Part::kKey, {622, 90, 140, 47}, "Change", [] { Go(ShowHostCharacters); });
     for (int i = 0; i < 3; ++i) {
@@ -1920,6 +2010,7 @@ void ShowHost() {
     AddBack("BACK", ToGames);
     gScreen.pFirst = AddNext("START THE GAME", OnStartGame);
     TickHost();
+    TellKept();
 }
 
 // ---- Join again ----
@@ -1978,7 +2069,7 @@ void ShowAgain() {
 }
 
 #if D2_WIFI_STAND_IN
-bool gbAloneSeen = false, gbAgainSeen = false;
+bool gbAgainSeen = false;
 #endif
 
 }  // namespace
@@ -1990,12 +2081,6 @@ void NoteTitleMenu() {
 
 void OpenGames() {
     gWait = {};
-#if D2_WIFI_STAND_IN
-    // To see the question before single player, which the character screen doesn't ask yet.
-    if (const char* szAlone = std::exchange(gbAloneSeen, true) ? nullptr : getenv("D2_WIFI_ALONE")) {
-        return BeforePlayingAlone(szAlone, [] { fprintf(stderr, "plays alone\n"); MainMenus::UIMenuMainMenu(); }, MainMenus::UIMenuMainMenu);
-    }
-#endif
     Wifi::Prepare();
 #if D2_WIFI_STAND_IN
     // To see Join again without a game: the script's "role Guest game=<id>" is the one that was left.
@@ -2024,11 +2109,21 @@ void OpenGames() {
     ShowGames();
 }
 
-void BeforePlayingAlone(const char* szCharacter, void (*pfnPlay)(), void (*pfnBack)()) {
-    gAlone = {szCharacter, [pfnPlay] { Go(pfnPlay); }, [pfnBack] { Go(pfnBack); }, [] { Go(OpenGames); }};
+bool MayPlayAlone(const char* szCharacter, bool bExpansion, void (*pfnPlay)(), void (*pfnBack)()) {
+    const bool bStash = bExpansion && StashFile::IsOn(::Win32Posix::ModId());
+    if (!*szCharacter && !bStash) {
+        return true;
+    }
+    gAlone = {szCharacter, [pfnPlay] { Go(pfnPlay); }, [pfnBack] { Go(pfnBack); }, [] { Go(OpenGames); }, false, bStash};
+    Words tWords;
+    Wifi::NoteInfo tNote;
+    if (LookAtNotes(&tWords, &tNote) && tWords.aText.empty()) {
+        return true;
+    }
     gWait = {};
     Begin("Single Player", nullptr, nullptr);
     AskAboutNotes();
+    return false;
 }
 
 bool JoinAgain() {

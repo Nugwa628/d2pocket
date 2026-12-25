@@ -34,6 +34,7 @@
 #if D2_WIFI_PLAY
 #include "Source/D2Launch/Src/WifiScreens.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
+#include <vector>
 #endif
 #endif
 
@@ -7188,6 +7189,66 @@ D2ControlStrc* AddScreenForm(FORMS_PredefinedFormStrc* ptForm) {
     FORMS_pListExEx[FORMS_nListExExCount++] = pForm;
     return pForm;
 }
+
+bool IsBoxOpen() { return FORMS_nListCount > 0; }
+
+// The controls of the screen and of a box on it that are deaf, and what they had.
+struct DeafControl {
+    D2ControlStrc* pControl;
+    ::Push pfnPush;
+    ::Mouse pfnMouse;
+};
+static std::vector<DeafControl> gaDeaf;
+static ::Draw gpfnFirstDraw;
+static uint32_t gnDeafSince;
+
+static BOOL __stdcall sIgnorePress(D2ControlMsg * /*pControlMsg*/) { return 1; }
+
+static std::vector<D2ControlStrc*> sScreenAndBox() {
+    std::vector<D2ControlStrc*> apForms(FORMS_pListExEx, FORMS_pListExEx + FORMS_nListExExCount);
+    apForms.insert(apForms.end(), FORMS_pList, FORMS_pList + FORMS_nListCount);
+    return apForms;
+}
+
+static BOOL __fastcall sDrawDeaf(D2ControlStrc * pControl) {
+    if (GetTickCount() - gnDeafSince >= 400 && GetKeyState(0x1b) >= 0 && !Win32Posix::Pad::IsTouchPointerDown()) {
+      for (D2ControlStrc* pForm : sScreenAndBox()) {
+        for (const DeafControl& t : gaDeaf) {
+          if (pForm != t.pControl || pForm->fpPush != sIgnorePress) {
+            continue;
+          }
+          pForm->fpPush = t.pfnPush;
+          pForm->fpMouse = t.pfnMouse;
+          if (pForm->neD2FormType == FORM_Button) {  // Escape's animation left it half pressed
+            ((::D2WinButton*)pForm)->nClickAnimState = 0;
+            ((::D2WinButton*)pForm)->bPressedInside = 0;
+          }
+        }
+      }
+      gaDeaf.clear();
+      pControl->fpDraw = gpfnFirstDraw;
+    }
+    return gpfnFirstDraw(pControl);
+}
+
+void IgnorePressesFirst() {
+    if (!FORMS_nListExExCount || !FORMS_pListExEx[0]->fpDraw) {
+      return;
+    }
+    if (FORMS_pListExEx[0]->fpDraw != sDrawDeaf) {
+      gaDeaf.clear();
+      gpfnFirstDraw = FORMS_pListExEx[0]->fpDraw;
+      FORMS_pListExEx[0]->fpDraw = sDrawDeaf;
+    }
+    gnDeafSince = GetTickCount();
+    for (D2ControlStrc* pForm : sScreenAndBox()) {
+      if (pForm->fpPush && pForm->fpPush != sIgnorePress) {
+        gaDeaf.push_back({ pForm, pForm->fpPush, pForm->fpMouse });
+        pForm->fpPush = sIgnorePress;
+        pForm->fpMouse = pForm->fpMouse ? sIgnorePress : nullptr;
+      }
+    }
+}
 #endif
 
 static void sCreatePhoneMenu(BOOL bIsExpansion) {
@@ -7202,13 +7263,7 @@ static void sCreatePhoneMenu(BOOL bIsExpansion) {
     sCreatePhoneButton(nFirstY + 0x30, "FILES AND CHARACTERS", sOnPressFiles);
 }
 
-// Redivivus: the original draws the reason for a refused character where nobody sees it, and gives none for a failed save.
-static void sShowCharacterTrouble() {
-    const char* szText = Phone::TakeMenuText();
-    if (!szText) {
-      return;
-    }
-
+void ShowTextBox(const char * szText) {
     uint16_t awText[256];
     D2Lang::toUnicode(awText, (char*)szText, _countof(awText));
     ShowPopupNoCancel(awText, FormsFreeList);
@@ -7221,6 +7276,13 @@ static void sShowCharacterTrouble() {
       pTextBox = (::D2WinTextBox*)FormsCreateAnyFormFromList(0xd0);
       D2Win::Src::D2WinMain::SetUnsetFlag0x08((D2ControlStrc*)pTextBox, 1);
       sSetMultilineText(awText, pTextBox, 0, false);
+    }
+}
+
+// Redivivus: the original draws the reason for a refused character where nobody sees it, and gives none for a failed save.
+static void sShowCharacterTrouble() {
+    if (const char* szText = Phone::TakeMenuText()) {
+      ShowTextBox(szText);
     }
 }
 #endif
@@ -8962,7 +9024,12 @@ BOOL __stdcall OnPressCommitNewCharacterAndStartGame(D2ControlMsg * pControlMsg)
     }
     if (OogCurrentCharSelectionMode == CHAR_SELECTION_SP) {
       Launcher::InitNewCharacterSaveFile(D2IniData_launcher->szNAME, D2IniData_launcher->eCTEMP_eD2PlayerClassID, (uint8_t*)&D2IniData_launcher->CharSelSaveDataStrc, D2IniData_launcher->eCTEMP_eD2PlayerStatus);
-      Launcher::WriteSaveFileToD2s(D2IniData_launcher->szNAME);
+      [[maybe_unused]] const bool bWritten = Launcher::WriteSaveFileToD2s(D2IniData_launcher->szNAME) != 0;
+#if D2_WIFI_PLAY
+      if (bWritten && !CharSel::MayPlayAlone(D2IniData_launcher->szNAME, (D2IniData_launcher->eCTEMP_eD2PlayerStatus & PLAYERSTATUS_Expansion) != 0, true)) {
+        return 1;
+      }
+#endif
       D2IniData_launcher->nScreenToShow = 1;
       D2IniData_launcher->nGAMETYPE = GAMETYPE_SINGLEPLAYER;
       D2IniData_launcher->eArenaFlags = ARENAFLAG_ClientUpdate;
@@ -9040,7 +9107,12 @@ void __stdcall UIMenuConfirmCreateCharacter() {
     if (OogCurrentCharSelectionMode == CHAR_SELECTION_SP) {
       FormsFreeLists();
       Launcher::InitNewCharacterSaveFile(D2IniData_launcher->szNAME, D2IniData_launcher->eCTEMP_eD2PlayerClassID, (uint8_t*)&D2IniData_launcher->CharSelSaveDataStrc, D2IniData_launcher->eCTEMP_eD2PlayerStatus);
-      Launcher::WriteSaveFileToD2s(D2IniData_launcher->szNAME);
+      [[maybe_unused]] const bool bWritten = Launcher::WriteSaveFileToD2s(D2IniData_launcher->szNAME) != 0;
+#if D2_WIFI_PLAY
+      if (bWritten && !CharSel::MayPlayAlone(D2IniData_launcher->szNAME, (D2IniData_launcher->eCTEMP_eD2PlayerStatus & PLAYERSTATUS_Expansion) != 0, true)) {
+        return;
+      }
+#endif
       D2IniData_launcher->nScreenToShow = 1;
       D2IniData_launcher->nGAMETYPE = GAMETYPE_SINGLEPLAYER;
       gnSelectedCharGameState = 1;

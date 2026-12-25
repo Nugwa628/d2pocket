@@ -17,6 +17,9 @@
 #include "Source/D2Launch/Src/CharSel.data.h"
 #include "Source/D2Launch/Launcher.data.h"
 #include "Source/D2Launch/Src/MainMenus.data.h"
+#if D2_WIFI_PLAY
+#include "Source/D2Launch/Src/WifiScreens.h"
+#endif
 #include "Source/D2Win/D2WinImageEx.h"
 #include "Source/D2Win/D2WinScrollbar.h"
 #include "Source/D2Win/D2WinTimer.h"
@@ -1099,6 +1102,71 @@ void __fastcall UIMenuSelectDifficultySinglePlayerOrTcpip(int32_t nCharLevel, in
     MainMenus::FormsCreateAnyFormFromList(0xad);
 }
 
+#if D2_WIFI_PLAY
+// Redivivus: the character that WifiScreens asks about, and whether that is done.
+static char gszAskedFor[16];
+static bool gbNotesAsked = false;
+
+static void sTellNotFound() {
+    if (!MainMenus::IsBoxOpen()) {
+      char szText[80];
+      snprintf(szText, sizeof(szText), "%s was not found. Please choose again.", gszAskedFor);
+      MainMenus::ShowTextBox(szText);
+    }
+    MainMenus::IgnorePressesFirst();
+}
+
+// The question had a screen of its own, so this one is made anew.
+static void sChooseAgain() {
+    UIMenuCharacterSelectAllGameTypes();
+    int nIndex = 0;
+    const D2CharSelStrc* pChar = D2CharSelStrcFirst;
+    for (; pChar && strcmp(pChar->szCharname, gszAskedFor) != 0; pChar = pChar->pNext) {
+      nIndex++;
+    }
+    if (!pChar) {
+      sTellNotFound();
+      return;
+    }
+
+    MainMenus::IgnorePressesFirst();  // the second press of two on Back would be on Exit
+    const bool bTwoColumns = Fog::D2CheckExpansionGame();
+    D2ControlMsg tKey = {};
+    tKey.wParam = 0x28;  // down, as the player would: it scrolls the list too
+    for (int i = bTwoColumns ? nIndex / 2 : nIndex; i > 0; i--) {
+      HandleKeyNavClassic(&tKey);
+    }
+    if (bTwoColumns && nIndex % 2) {
+      tKey.wParam = 0x27;
+      HandleKeyNavClassic(&tKey);
+    }
+}
+
+static void sPlayAskedFor() {
+    sChooseAgain();
+    const D2CharSelStrc* pChar = D2CharSelStrcFirst;
+    for (int i = 0; pChar && i < nSelectedCharIndex; i++) {
+      pChar = pChar->pNext;
+    }
+    // Not over a box that tells something about the saves: then the player chooses again.
+    if (!pChar || strcmp(pChar->szCharname, gszAskedFor) != 0 || MainMenus::IsBoxOpen()) {
+      sTellNotFound();
+      return;
+    }
+    gbNotesAsked = true;
+    SelectCharHandler(nullptr);
+    gbNotesAsked = false;
+}
+
+bool MayPlayAlone(const char * szName, bool bExpansion, bool bNew) {
+    if (gbNotesAsked) {
+      return true;
+    }
+    snprintf(gszAskedFor, sizeof(gszAskedFor), "%s", szName);
+    return Src::WifiScreens::MayPlayAlone(bNew ? "" : gszAskedFor, bExpansion, sPlayAskedFor, sChooseAgain);
+}
+#endif
+
 // 1.14d mac: 002bda5d
 BOOL __stdcall SelectCharHandler(D2ControlMsg * pControlMsg) {
     char szRealmName[256];
@@ -1154,6 +1222,11 @@ BOOL __stdcall SelectCharHandler(D2ControlMsg * pControlMsg) {
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
       if (MainMenus::OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && !Launcher::MayChangeCharacter((pSelectedChar->nCharacterFlags & PLAYERSTATUS_Hardcore) != 0)) {
+        return 1;
+      }
+#endif
+#if D2_WIFI_PLAY
+      if (MainMenus::OogCurrentCharSelectionMode == CHAR_SELECTION_SP && !MayPlayAlone(pSelectedChar->szCharname, (pSelectedChar->nCharacterFlags & PLAYERSTATUS_Expansion) != 0, false)) {
         return 1;
       }
 #endif

@@ -717,7 +717,7 @@ void __fastcall MarkCharacterHardcore(int32_t bHardcore) {
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 static std::vector<std::string> gaSaveBoxes;       // to be told, one after the other
-static bool gbRestoreTold = false;                 // that it was put aside, in gaSaveBoxes
+static bool gbRestoreTold = false;                 // that it was put aside, in gaSaveBoxes; stays while the note can't be changed
 static size_t gnKeptSavesTold = 0;                 // of KeptSaves, those that were in gaSaveBoxes
 static bool gbSaveBoxOverNewCharacter = false;
 static bool gabListUnfinished[2] = {};             // by StashFile::Kind: the list is of before something was finished
@@ -778,11 +778,6 @@ static SaveFaults sFinishSaves() {
       return {{szWhyNot, szWhyNot}};
     }
 
-    if (tRestore.eIs == PhoneSetup::RestoreFinish::Is::SetAside) {
-      gaSaveBoxes.push_back(PhoneSetup::kRestoreSetAside);
-      gbRestoreTold = true;
-    }
-
     const size_t nAsideBefore = sCountAside(tLock.Dir()), nKeptBefore = gnKeptSavesTold;
     const PhoneSetup::OpenSaves tSaves(tLock.Dir(), tLock.Game());  // notes what it puts aside, so that a kill can't hide it
     for (StashFile::Kind e : { StashFile::Kind::Softcore, StashFile::Kind::Hardcore }) {
@@ -790,7 +785,13 @@ static SaveFaults sFinishSaves() {
         tFaults.aszWhyNot[(int)e] = tSaves.IsTooNew() ? kUpdate : WordsFor(tSaves.Error());
       }
     }
-    const std::vector<std::string> asKept = PhoneSetup::KeptSaves(tLock.Dir());
+    PhoneSetup::KeptNote tNote;
+    // By the note, since whoever opened the saves before this may have put the restore aside.
+    if (PhoneSetup::KeptSaves(tLock.Dir(), &tNote) && tNote.bRestore && !gbRestoreTold) {
+      gaSaveBoxes.push_back(PhoneSetup::kRestoreSetAside);
+      gbRestoreTold = true;
+    }
+    const std::vector<std::string>& asKept = tNote.asNames;
     const auto Tell = [](const std::string& sName) {
       gaSaveBoxes.push_back("The last save " + (sName.empty() ? std::string() : "of " + sName + " ")
           + "could not be completed, because its files can't be read or were changed outside the game. The files are as you left them. "
@@ -836,9 +837,8 @@ static void __stdcall sCloseSaveBox() {
     if (gaSaveBoxes.empty() && gnKeptSavesTold && PhoneSetup::ForgetKeptSaves(sSaveLock().Dir())) {
       gnKeptSavesTold = 0;
     }
-    if (gaSaveBoxes.empty() && gbRestoreTold) {
+    if (gaSaveBoxes.empty() && gbRestoreTold && PhoneSetup::ForgetSetAside(sSaveLock())) {
       gbRestoreTold = false;
-      PhoneSetup::ForgetSetAside(sSaveLock());
     }
     ShowSavesPutAside();
 }

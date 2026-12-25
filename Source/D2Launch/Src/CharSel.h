@@ -141,6 +141,10 @@ int __stdcall UpdateSelectionExpansion();
 BOOL __stdcall UpdateSelectedCharDisplay();
 void __fastcall UIMenuSelectDifficultySinglePlayerOrTcpip(int32_t nCharLevel, int32_t bExpansion);
 BOOL __stdcall SelectCharHandler(struct D2ControlMsg * pControlMsg);
+#if D2_WIFI_PLAY
+// Redivivus: before a character, or one just made, plays alone. False: WifiScreens asks first, then starts it or opens this screen.
+bool MayPlayAlone(const char * szName, bool bExpansion, bool bNew);
+#endif
 void __fastcall UIMenuCallbackSetDificultySingleplayerTcpIp(struct D2ControlMsg * pControlMsg, int byDifficulty);
 BOOL __stdcall UIMenuCallbackNormalButtonSingleplayerTcpIp(struct D2ControlMsg * pControlMsg);
 BOOL __stdcall UIMenuCallbackNightmareButtonSingleplayerTcpIp(struct D2ControlMsg * pControlMsg);
