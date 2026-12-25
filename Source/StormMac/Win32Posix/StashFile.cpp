@@ -507,7 +507,7 @@ struct Noted {
     bool bWritten = false;
     SeenList aList;
 };
-Noted NoteBefore(const Lock& tLock, const std::string& sName, Fingerprint tDisk, const Fingerprint& tNext) {
+Noted NoteBefore(const Lock& tLock, const std::string& sName, const Fingerprint& tDisk, const Fingerprint& tNext) {
     Noted t;
     t.bRead = ReadSeen(tLock, &t.aList);
     if (!t.bRead) {
@@ -515,14 +515,14 @@ Noted NoteBefore(const Lock& tLock, const std::string& sName, Fingerprint tDisk,
     }
     const auto it = FindSeen(t.aList, sName);
     const bool bKnown = it != t.aList.end();
-    if (tDisk.eIs == Fingerprint::Is::Unreadable) {
-        // Nothing is said of a file nobody could read: what was known of it stays, and without that there is no entry.
-        if (!bKnown) {
-            return t;
-        }
-        tDisk = it->tDisk;
+    if (tDisk.eIs != Fingerprint::Is::Unreadable) {
+        SetSeen(&t.aList, sName, tDisk, tNext);
+    } else if (bKnown) {
+        t.aList.erase(it);  // nothing is known of a file nobody could read
+    } else {
+        t.bWritten = true;  // and nothing has to be written for that
+        return t;
     }
-    SetSeen(&t.aList, sName, tDisk, tNext);
     t.bWritten = WriteSeen(tLock, t.aList);
     if (!t.bWritten && bKnown) {
         DeleteSeen(tLock);  // the old entry would be a false alarm once the character is there
@@ -538,7 +538,9 @@ int WriteCharacter(const Lock& tLock, const std::string& sName, const std::strin
     bool bPlaced = false;
     const int nError = Replace(sPath, aCharacter, &bPlaced);
     // Again when it did not work before, and when "missing" is no longer what is known of the disk.
-    if (!t.bWritten || (bPlaced && tDisk.eIs != Fingerprint::Is::There)) {
+    const bool bAgain = bPlaced ? !t.bWritten || tDisk.eIs != Fingerprint::Is::There
+                                : !t.bWritten && tDisk.eIs != Fingerprint::Is::Unreadable;
+    if (bAgain) {
         if (t.bRead || ReadSeen(tLock, &t.aList)) {
             SetSeen(&t.aList, sName, bPlaced ? tNew : tDisk, tNew);
             (void)WriteSeen(tLock, t.aList);
@@ -864,8 +866,8 @@ Written WritePairHeld(const Lock& tLock, Kind eKind, const std::string& sName, c
 
     const Place tCharacterPlace = FindCharacter(tLock, sName);
     const Loaded tCharacter = Load(tCharacterPlace);
-    if (tCharacter.eIs == Loaded::Is::Later || tCharacter.eIs == Loaded::Is::Unreadable) {
-        return Refused(Why::WriteFailed, tCharacter.nError);
+    if (tCharacterPlace.nError) {
+        return Refused(Why::WriteFailed, tCharacterPlace.nError);
     }
     const Fingerprint tCharacterNow = PrintOf(tCharacter);
     bool bAlone = !pStash;
@@ -900,6 +902,7 @@ Written WritePairHeld(const Lock& tLock, Kind eKind, const std::string& sName, c
         }
     }
 
+    // Without a P the old character is only read for Seen: nothing can be mixed, and the new one heals what can't be read.
     if (bAlone) {
         if (const int nError = WriteCharacter(tLock, sName, tCharacterPlace.sPath, tCharacterNow, aCharacter)) {
             return Refused(WhyOf(nError), nError);
@@ -909,6 +912,9 @@ Written WritePairHeld(const Lock& tLock, Kind eKind, const std::string& sName, c
         return t;
     }
 
+    if (tCharacterNow.eIs == Fingerprint::Is::Unreadable) {
+        return Refused(Why::WriteFailed, tCharacter.nError);
+    }
     Pending tNext;
     tNext.sName = sName;
     tNext.tOldCharacter = tCharacterNow;
