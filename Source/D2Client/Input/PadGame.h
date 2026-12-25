@@ -123,6 +123,8 @@ void SelectForClick(bool bRightHand);
 
 // ---- Input.cpp (W7, then W10, W13) ----
 
+// Once for each game, of any type, before the server hears of it: no monster exists yet.
+void StartGame();
 // The one call from GameLoopFrame, before everything else in it: every frame, also paused and while loading.
 void Frame();
 // Game or menu, from the panels, dialogs and flags open now (section 6 of the spec).
@@ -175,8 +177,31 @@ void StepLabels(const Pad::Intent& tIntent, bool bPlaying);
 bool AreLabelsAlways();
 // Whether the labels are on: the game's own flag (UI_HOLDALT), never a copy.
 bool AreLabelsShown();
+
+// ---- AutoPickup.cpp ----
+
 // Picks up gold near the player under bAutoGold: once a tick in the game context, never while a skill or interaction is held.
-void StepAutoGold(uint32_t nTick, bool bBusy);
+void StepAutoPickup(uint32_t nTick, bool bBusy);
+// Forgets what belongs to one game; from StartGame.
+void ResetAutoPickup();
+
+// ---- LootFilter.cpp ----
+
+// Whether the loot filter hides pItem, an item on the ground, now: it then has no name and cannot be chosen by A, a tap or a click. Never
+// while all labels are shown (Pad::AreAllLabelsShown).
+bool IsItemHidden(D2UnitStrc* pItem);
+// The player puts an item on the ground: it is never hidden nor picked up by itself until the game ends.
+void NoteDropped(int nItemGUID);
+bool WasDropped(int nItemGUID);
+// From StartGame.
+void ResetDropped();
+
+// ---- PlayersOption.cpp ----
+
+// From StartGame, whatever the game's type: Settings::nPlayers for single player, none for any other.
+void StartPlayersOption();
+// Every frame, also while loading and once after the game: applies a changed Settings::nPlayers, and says whether it can be (Pad::SetPlayersFixed).
+void StepPlayersOption(bool bPlaying);
 
 // ---- TouchGame.cpp (W12, W13) ----
 

@@ -5,6 +5,8 @@
 
 #include <stdint.h>
 
+#include "Source/D2Client/Input/LootRules.h"
+
 namespace Win32Posix::Pad {
 
 // Every function runs on the main thread; strings returned are static, and arrays passed in stay the caller's.
@@ -175,7 +177,9 @@ constexpr int kBindingsPerCommand = 2;
 
 // ---- settings (PadSettings.cpp; no SDL there, the server build compiles it) ----
 
-// Win32Posix.ini: [Pad], [PadGame] and [PadMenu] (the bindings by context) and [Touch].
+constexpr uint32_t kMaxPlayersOption = 8;
+
+// Win32Posix.ini: [Pad], [PadGame] and [PadMenu] (the bindings by context), [Touch], [Items], [LootFilter] and [Players].
 struct Settings {
     float fLeftDeadZone = 0.2f;  // of the stick's travel, 0 to 0.9
     float fRightDeadZone = 0.2f;
@@ -195,6 +199,12 @@ struct Settings {
     bool bTouchControls = true;  // false: no touch controls, the first finger is the mouse
     float fTouchScale = 1.0f;    // a factor on the controls' size
     float fTouchOpacity = 0.6f;  // 0.2 to 1: never out of sight
+    D2Client::Input::LootFilter eLootFilter = D2Client::Input::kFilterOff;
+    D2Client::Input::LootList tOwnLoot = D2Client::Input::kHideJunkList;  // "My own": only its rows change it, never another filter
+    bool bRefillScrolls = false;
+    bool bRefillAmmo = false;  // arrows, bolts and throwing weapons
+    bool bRefillPotions = false;
+    uint32_t nPlayers = 1;  // 1 to kMaxPlayersOption, of the running game: Diablo II and each mod have their own
     Binding aaBindings[kCommandCount][kBindingsPerCommand];
 };
 
@@ -207,9 +217,10 @@ void DefaultSettings(Settings* pSettings);
 // Gives an ini from before the Version key the new LabelToggle and AutoGold, once; every other key stays. False when it could not be written.
 bool UpgradeSettingsFile(const char* szIniFile);
 // Reads szIniFile over the defaults; the count of unknown values, each logged with its key and left at its default.
-int ReadSettingsFile(const char* szIniFile, Settings* pSettings);
-// Writes szIniFile (a Windows path, as POSIX_SettingsFile gives); false on failure. Other sections are kept.
-bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings);
+// szModId: whose nPlayers, "" for Diablo II, NULL for the running game's; of what is no mod's id none is read or written.
+int ReadSettingsFile(const char* szIniFile, Settings* pSettings, const char* szModId = nullptr);
+// Writes szIniFile (a Windows path, as POSIX_SettingsFile gives); false on failure. Other sections, and the other games' nPlayers, are kept.
+bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings, const char* szModId = nullptr);
 // Binds nSlot (0 or 1) of eCommand, and takes tBinding from any other command of the same context.
 void SetBinding(Settings* pSettings, Command eCommand, int nSlot, Binding tBinding);
 // The command tBinding is bound to in eContext, exact layer only, or kNoCommand.
@@ -222,6 +233,23 @@ const char* CommandKey(Command eCommand);
 const char* CommandTitle(Command eCommand);
 // A button's ini name ("A", "LeftStickUp"); the letter to draw comes from GetButtonLabel.
 const char* ButtonName(PadButton eButton);
+
+// ---- what the game tells the screens (PadSettings.cpp) ----
+
+enum LabelsState : uint8_t {
+    kLabelsFiltered,  // the state at the start: the names the loot filter shows; all of them with the filter off
+    kLabelsAll,       // everything for a moment: hidden items are shown and can be picked up
+    kLabelsOff,
+};
+// StepLabels sets it; the loot filter, the touch button and the hints read it.
+void SetLabelsState(LabelsState eState);
+LabelsState GetLabelsState();
+inline bool AreAllLabelsShown() {
+    return GetLabelsState() == kLabelsAll;
+}
+// Whether Settings::nPlayers has no effect now, as in a game that is not single player: its row is grey. StepPlayersOption sets it.
+void SetPlayersFixed(bool bFixed);
+bool ArePlayersFixed();
 
 // ---- what a source asks for ----
 

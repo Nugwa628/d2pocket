@@ -806,7 +806,7 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
     StepWalk(pPlayer, tIntent, bWalking, nTick);
     StepShownTarget(pPlayer, tIntent);
     if (tIntent.eContext == Pad::kContextGame) {
-        StepAutoGold(nTick, s_tPress.eKind != kPressNone || IsActionQueued(pPlayer) || IsMouseActing());
+        StepAutoPickup(nTick, s_tPress.eKind != kPressNone || IsActionQueued(pPlayer) || IsMouseActing());
     }
 }
 
