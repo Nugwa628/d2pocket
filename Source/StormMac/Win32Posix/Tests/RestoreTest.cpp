@@ -759,6 +759,8 @@ void TestSetAside() {
     mkdir(g_sStage.c_str(), 0755);
     Put(sStaged + "list", "damaged");
     CHECK(OpenSaves(g_sSave, "").IsWhole() && Asides().size() == 2 && (Kept() == std::vector<std::string>{"Bram", "restore"}));
+    // A backup restored since then: nobody is asked to do it again.
+    CHECK(Restore(t) == RestoreResult::Done && Kept() == std::vector<std::string>{"Bram"});
 
     // Killed at each step, or a call fails: it is told once, and nothing of it is gone.
     for (const Do eDo : {Do::KillBefore, Do::KillHalf, Do::KillAfter, Do::Fail, Do::FailOn}) {

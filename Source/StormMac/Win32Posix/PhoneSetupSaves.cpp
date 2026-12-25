@@ -1822,7 +1822,9 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
         return Undo(errno);
     }
     switch (FinishRestore(*tSaves.Lock()).eIs) {
-        case RestoreFinish::Is::Finished: return RestoreResult::Done;
+        case RestoreFinish::Is::Finished:
+            (void)ForgetSetAside(*tSaves.Lock());  // "Restore the backup again." is done
+            return RestoreResult::Done;
         case RestoreFinish::Is::SetAside:
             // A staged file changed since it was read back: seen before anything in Save was.
             (void)ForgetSetAside(*tSaves.Lock());
