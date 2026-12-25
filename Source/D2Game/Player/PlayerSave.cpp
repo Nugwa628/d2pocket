@@ -1761,6 +1761,37 @@ int __fastcall PlrSaveRestoreItemsFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
     return 0;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Whether the item just refused lies outside its grid or on another item, in the bag, cube, stash or belt of a player who is being loaded.
+static bool sIsPlaceRefused(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2UnitStrc * pItem, const D2UnitDataItemDetailsStrc & tDetails) {
+    // A trade that is taken back restores the items by this way too: an error there would lose the rest of them.
+    if (UnitGetType(pUnit) != UNIT_PLAYER || D2Common::Units::GetPlayerData(pUnit)->pTradeCopyInventory) {
+      return false;
+    }
+
+    uint8_t nWidth;
+    uint8_t nHeight;
+    D2Common::ITEMS::Items::GetItemsTxtWidthAndHeight(pItem, (char*)&nWidth, (char*)&nHeight, ".\\PLAYER\\PlrSave.cpp", 0);
+    if (!nWidth || !nHeight) {
+      return false;
+    }
+
+    D2InventoryStrc* pInventory = pUnit->pInventory;
+    if (tDetails.nAnimMode == Belt) {
+      return nWidth == 1 && nHeight == 1 && D2Common::ITEMS::Items::GetTxtItemTypesBeltable(pItem) && (tDetails.x > 0xf || D2Common::INVENTORY::Inventory::GetItemInBeltSlot(pInventory, tDetails.x));
+    }
+
+    const uint8_t nPage = (uint8_t)tDetails.nInvPage;
+    if (tDetails.nAnimMode != Container || (nPage != INVPAGE_INVENTORY && nPage != INVPAGE_CUBE && nPage != INVPAGE_STASH)) {
+      return false;
+    }
+
+    D2UnitStrc* pOther = nullptr;
+    int nOthers;
+    return !D2Common::INVENTORY::Inventory::CheckGridCollisions(pInventory, pItem, tDetails.x, tDetails.y, D2Common::Units::GetInventoryRecordId(pUnit, nPage, pGame->bExpansion), &pOther, &nOthers, nPage);
+}
+#endif
+
 // Deserializes a save-file item list from the bit stream and rebuilds the units. pItem must be the 'JM' list header (count follows); iterates nItemCount items, parsing each with ReadInfoFromStreamVersioned + ITEMSCreateEx (format eItemFormat), then attaching it to pUnit via PlrSaveRestoreItemToUnit or, when bUsePageHandler set, SetPageAndQuestHandler. For each item also reads its socketed/contained items (usedSockets) and attaches them to the parent. Frees units that fail to restore, and strips items whose runeword no longer validates. Writes bytes-consumed back through ppnShort. Returns 0 on success, 0xe on a parse/format error.
 // 1.14d mac: 0020937f
 int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint8_t * pItem, uint32_t eItemFormat, int32_t nStreamEnd, int32_t bUsePageHandler, uint32_t * ppnBytesConsumed) {
@@ -1793,6 +1824,15 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
           nRestoreResult = sPlrSaveRestoreItemToBodyLoc(pNewItem, pGame, pUnit, nullptr);
         } else {
           nRestoreResult = PlrSaveRestoreItemToUnit(pGame, pUnit, pNewItem, nullptr);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          // Up to 0x5b the caller takes no error, and would go on without the rest of the items.
+          if (nRestoreResult && eItemFormat > 0x5b && sIsPlaceRefused(pGame, pUnit, pNewItem, itemDetails)) {
+            const uint32_t dwCode = D2Common::ITEMS::Items::GetItemsTxtCode(pNewItem);
+            Fog::Src::LogManager::LogFileWriteStringToFile("Character not loaded: no place for item %.4s, mode %d, page %d, at %d,%d", (const char*)&dwCode, itemDetails.nAnimMode, itemDetails.nInvPage, itemDetails.x, itemDetails.y);
+            UNIT::SUnit::FreeServerUnit(pGame, pNewItem);
+            return nRestoreResult;
+          }
+#endif
         }
       }
 
