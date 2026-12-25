@@ -1028,6 +1028,12 @@ int __fastcall LoadHardSkills(::SGAMEDATA * pGameStrc, D2UnitStrc * pUnit, short
       return 0x13;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if ((uint8_t*)pEndBuf - pData < nSkillCount) {
+      return 0x13;
+    }
+#endif
+
     uint32_t nClassId = GAME::Clients::GetPlayerClassId(pClient);
     for (int iSkill = 0; iSkill < nSkillCount; iSkill++) {
       eD2Skills eSkill = D2Common::Skills::GetClassSkillByIndex(nClassId, iSkill);

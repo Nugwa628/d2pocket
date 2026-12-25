@@ -382,9 +382,19 @@ d2_modern_game_setup(d2_safe_write_test)
 target_compile_options(d2_safe_write_test PRIVATE -ffunction-sections -fdata-sections)
 target_link_libraries(d2_safe_write_test PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
 
+# d2_save_skills_test  the skills of a .d2s that ends too early, read by the real LoadHardSkills; linked as the one above.
+add_executable(d2_save_skills_test EXCLUDE_FROM_ALL
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/SaveSkillsTest.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/D2Game/Player/PlayerSave2.cpp"
+    $<TARGET_OBJECTS:d2_win32posix_kernel>)
+d2_modern_game_setup(d2_save_skills_test)
+target_compile_options(d2_save_skills_test PRIVATE -ffunction-sections -fdata-sections)
+target_link_libraries(d2_save_skills_test PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
+
 include("${CMAKE_SOURCE_DIR}/cmake/tests.cmake")
 d2_add_layer_tests()
 d2_add_test(d2_safe_write_test d2_safe_write_test)
+d2_add_test(d2_save_skills_test d2_save_skills_test)
 
 if(REDIVIVUS_SERVER)
     include("${CMAKE_SOURCE_DIR}/cmake/linux-server.cmake")
