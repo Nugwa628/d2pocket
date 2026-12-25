@@ -1030,12 +1030,12 @@ struct Phone {
             aEvents.push_back(e);
         return std::find(aEvents.begin(), aEvents.end(), eEvent) != aEvents.end();
     }
-    // As the screens do it.
-    SaveState Leave(uint32_t nLastValue = 0) {
+    // As the screens do it, which wait as long as this.
+    SaveState Leave(uint32_t nLastValue = 0, milliseconds tWait = kEndWaitsForSaves) {
         if (nLastValue)
             tClient.Walk(nLastValue);
         tClient.Leave();
-        const SaveState e = p->WaitSave(p->AskSave(), 8000);
+        const SaveState e = p->WaitSave(p->AskSave(), int(tWait.count()));
         p->Leave();
         CHECK(Soon([&] { return p->IsOver(); }));
         return e;

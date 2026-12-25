@@ -85,6 +85,22 @@ std::vector<NoteInfo> NotesNow() {
     return a;
 }
 
+// What the guest's phone has after leaving; says all of it if anything is wrong.
+void CheckLeft(SaveState eState, uint32_t nGold, size_t nNotes, SaveState eNow) {
+    const Bytes a = Get(kOwnFile);
+    const size_t nNotesNow = NotesNow().size();
+    const bool bState = eNow == eState, bFile = a == Made3(nGold), bNotes = nNotesNow == nNotes;
+    CHECK(bState);
+    CHECK(bFile);
+    CHECK(bNotes);
+    if (bState && bFile && bNotes)
+        return;
+    uint32_t nHas = 0;
+    while (nHas < 100 && a != Made3(nHas))
+        nHas++;
+    printf("  left with %u: state %d, the file has %u (100: something else, %zu bytes), %zu notes\n", nGold, int(eNow), nHas, a.size(), nNotesNow);
+}
+
 void GuestsPhone() {
     setenv("D2_INSTALL_DIR", g_sRoot.c_str(), 1);
     Put(kOwnFile, Made3(0));
@@ -105,7 +121,7 @@ void GuestsPhone() {
     LimitFiles(RLIM_INFINITY);
     CHECK(Soon([&] { return Get(kOwnFile) == Made3(13) && tBram.p->LastSave().eState == SaveState::Written; }, 20000) && !tBram.Got(Event::Lost));
     // Leaving.
-    CHECK(tBram.Leave(14) == SaveState::Written && Get(kOwnFile) == Made3(14) && NotesNow().empty());
+    CheckLeft(SaveState::Written, 14, 0, tBram.Leave(14));
     // The connection breaks before the last save has come; it is fetched. The second time the host's disk is slow, and somebody else gets the seat.
     for (const int nRound : {0, 1}) {
         const int nStep = 3 + 5 * nRound;
@@ -144,9 +160,48 @@ void GuestsPhone() {
     Next(15);
     if (!Reached(16))
         return;
-    CHECK(fnJoin(nPort) && fnSave(31) == SaveState::Written && tBram.Leave(32) == SaveState::Written);
-    CHECK(Get(kOwnFile) == Made3(32) && NotesNow().empty());
+    CHECK(fnJoin(nPort) && fnSave(31) == SaveState::Written);
+    CheckLeft(SaveState::Written, 32, 0, tBram.Leave(32));
+    const auto fnCollect = [&](uint32_t nGold) {
+        const std::vector<NoteInfo> a = NotesNow();
+        const Collected t = a.size() == 1 ? tBram.Collect(nPort, a[0].nId) : Collected{};
+        CHECK(t.eWhat == Collected::Delivered || t.eWhat == Collected::Nothing);
+        CHECK(Soon([&] { return tBram.p->IsOver(); }) && Get(kOwnFile) == Made3(nGold) && NotesNow().empty());
+    };
+    // The guest's disk is so slow that the player no longer waits for the last save: it still gets there, and the host is told later.
+    CHECK(fnJoin(nPort) && fnSave(41) == SaveState::Written);
     Next(17);
+    if (!Reached(18))
+        return;
+    {
+        const uint32_t nBefore = tBram.p->LastSave().nNumber;
+        tBram.tClient.Walk(42);
+        tBram.tClient.Leave();
+        const int nAsk = tBram.p->AskSave();
+        CHECK(Soon([&] { return g_p->nValue == 42; }));
+        std::unique_lock<std::recursive_mutex> tHeld(OnDisk::OneAtATime());
+        Next(19);
+        CHECK(Soon([&] { return tBram.p->LastSave().nNumber > nBefore; }));
+        CHECK(tBram.p->WaitSave(nAsk, 300) == SaveState::Building && Get(kOwnFile) == Made3(41));
+        tBram.p->Leave();
+        usleep(300000);
+        CHECK(!tBram.p->IsOver());
+        tHeld.unlock();
+        CHECK(Soon([&] { return tBram.p->IsOver(); }));
+        CheckLeft(SaveState::Written, 42, 1, tBram.p->WaitSave(nAsk, 0));
+    }
+    fnCollect(42);
+    // The same with the host's disk: the save never came, and is fetched.
+    CHECK(fnJoin(nPort) && fnSave(51) == SaveState::Written);
+    Next(21);
+    if (!Reached(22))
+        return;
+    CheckLeft(SaveState::Building, 51, 1, tBram.Leave(52, milliseconds(300)));
+    Next(23);
+    if (!Reached(24))
+        return;
+    fnCollect(52);
+    Next(25);
 }
 
 void HostsPhone() {
@@ -214,7 +269,21 @@ void HostsPhone() {
     const SaveState eOwn = tHost.p->WaitSave(tHost.p->AskSave(), 15000);  // the frames of the others are taken all the same
     CHECK(eOwn == SaveState::OnHost || eOwn == SaveState::Written);
     Next(16);
-    CHECK(Reached(17));
+    for (const int nStep : {17, 21}) {
+        if (!Reached(nStep))
+            return;
+        {
+            std::unique_lock<std::recursive_mutex> tHeld(OnDisk::OneAtATime());
+            Next(nStep + 1);
+            if (!Reached(nStep + 2))
+                return;
+        }
+        if (nStep == 21) {
+            CHECK(Soon([&] { return tHost.Seated() == 1; }));
+            Next(nStep + 3);
+        }
+    }
+    CHECK(Reached(25));
 }
 
 }  // namespace
@@ -227,6 +296,8 @@ int main() {
         printf("FAIL: needs unshare -rn\n");
         return 2;
     }
+    // In memory: a real disk that stops for seconds, because of other programs, goes over the time limits of the game itself.
+    CHECK(chdir("/dev/shm") == 0);
     MakeWorld("wifi-joint-test");
     void* const p = mmap(nullptr, sizeof(Talk), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     CHECK(p != MAP_FAILED);
