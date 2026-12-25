@@ -43,6 +43,13 @@ void NoteTooLarge(const char* szName);
 // The menu's box takes four lines of about 22 letters.
 const char* TakeFailedSave();
 
+// ---- other words for the player ----
+
+// From the server: words that TakeFailedSave gives out as well, in the running game and at the title menu, one text at a time.
+void NoteWords(const char* szText);
+// From the server, before it refuses a load: why. The title menu then shows this in place of its own words for a refused character.
+void NoteNotLoaded(const char* szWhy);
+
 // ---- the start ----
 
 // From POSIX_LocateGameData, once, when the game is going to start: reads lastsave.<choice>, or makes it; writes games.ini (NotePlayed) and Starting=1.

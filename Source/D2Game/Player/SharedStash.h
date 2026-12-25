@@ -49,6 +49,8 @@ StashFile::Stash* StashOf(D2UnitStrc* pPlayer);
 void NoteChanged(D2UnitStrc* pPlayer);
 // Whether something changed since the last save that was safe.
 bool HasChanged(D2UnitStrc* pPlayer);
+// One message for the next time the player opens the stash (kTextChanged).
+void TellAtStash(D2UnitStrc* pPlayer, StashWire::Text eText);
 
 // ---- page 5 ----
 

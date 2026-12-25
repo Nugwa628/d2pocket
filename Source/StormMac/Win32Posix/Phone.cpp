@@ -13,7 +13,9 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
+#include <deque>
 #include <map>
 #include <mutex>
 #include <string>
@@ -71,6 +73,13 @@ constexpr char kSaveMark[8] = {'D', '2', 'P', 'S', 'A', 'V', 'E', '1'};
 SaveNote g_tSaveNote = {};
 bool g_bTellInGame;  // the failure was not shown in the running game yet
 std::atomic<bool> g_bAtMenu{false};
+
+struct Words {
+    std::string sText;
+    bool bTellInGame;
+};
+std::deque<Words> g_aWords;
+bool g_bNotLoadedTold;  // the reason for the next refused character is in g_aWords
 
 // A mod's id has no dot, so no mod's folder has this name.
 std::string SaveNotePath() {
@@ -257,6 +266,10 @@ void Open(Page ePage) {
 
 void NoteRefused(int nReason) {
     ForgetLoading();
+    if (g_bNotLoadedTold) {
+        g_bNotLoadedTold = false;
+        return;
+    }
     if (!HasLibrary() && Win32Posix::ModId().empty()) {
         return;
     }
@@ -284,7 +297,16 @@ const char* TakeFailedSave() {
     static std::string s_sText;
     const bool bAtMenu = g_bAtMenu;
     if (g_tSaveNote.eFault == SaveFault::None || (!bAtMenu && !g_bTellInGame)) {
-        return nullptr;
+        const auto it = bAtMenu ? g_aWords.begin() : std::find_if(g_aWords.begin(), g_aWords.end(), [](const Words& t) { return t.bTellInGame; });
+        if (it == g_aWords.end()) {
+            return nullptr;
+        }
+        s_sText = it->sText;
+        it->bTellInGame = false;
+        if (bAtMenu) {
+            g_aWords.erase(it);
+        }
+        return s_sText.c_str();
     }
     s_sText = FailedSaveText(g_tSaveNote);
     g_bTellInGame = false;
@@ -293,6 +315,18 @@ const char* TakeFailedSave() {
         WriteSaveNote();
     }
     return s_sText.c_str();
+}
+
+void NoteWords(const char* szText) {
+    if (std::none_of(g_aWords.begin(), g_aWords.end(), [&](const Words& t) { return t.sText == szText; })) {
+        g_aWords.push_back({szText, true});
+    }
+}
+
+void NoteNotLoaded(const char* szWhy) {
+    g_aWords.erase(std::remove_if(g_aWords.begin(), g_aWords.end(), [&](const Words& t) { return t.sText == szWhy; }), g_aWords.end());
+    g_aWords.push_front({szWhy, false});
+    g_bNotLoadedTold = true;
 }
 
 void NoteStarting() {
