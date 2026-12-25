@@ -842,21 +842,29 @@ StashFile::Written Save(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
     Fog::Source::SFile::GetAndCreateSavePath(szDir, sizeof(szDir));
     const StashFile::Lock tLock(szDir, Win32Posix::ModId());
     Held* pt = Of(pPlayer);
-    StashFile::Fingerprint tNone;
-    StashFile::Fingerprint& tBase = pt ? pt->tBase : tNone;
     const char* szName = tPair.sName.c_str();
-
-    tWritten = StashFile::WritePair(tLock, tPair.eKind, tPair.sName, tPair.aCharacter, tPair.bStash ? &tPair.aStash : nullptr, tBase);
-    tBase = tWritten.tBase;
-    NoteKept(tWritten, szName);
-    if (tWritten.eWhy == StashFile::Why::ChangedOutside) {
-        tPair.bStash = pt && pt->eClosed == StashWire::kTextNone && BuildAll(pPlayer, *pt, tPair.eKind, nullptr, &tPair.aStash);
+    const auto Write = [&] {
+        StashFile::Fingerprint tNone;
+        StashFile::Fingerprint& tBase = pt ? pt->tBase : tNone;
         tWritten = StashFile::WritePair(tLock, tPair.eKind, tPair.sName, tPair.aCharacter, tPair.bStash ? &tPair.aStash : nullptr, tBase);
         tBase = tWritten.tBase;
         NoteKept(tWritten, szName);
+        if (!pt) {
+            return;
+        }
+        if (tWritten.bSafe && tPair.bStash) {
+            pt->bChanged = false;
+        } else if (tWritten.eWhy == StashFile::Why::ChangedOutside || !tWritten.sAsideFile.empty()) {
+            pt->bChanged = true;  // the save that had the stash is gone
+        }
+    };
+
+    Write();
+    if (tWritten.eWhy == StashFile::Why::ChangedOutside) {
+        tPair.bStash = pt && pt->eClosed == StashWire::kTextNone && BuildAll(pPlayer, *pt, tPair.eKind, nullptr, &tPair.aStash);
+        Write();
     }
     if (pt && tWritten.bSafe) {
-        pt->bChanged = pt->bChanged && !tPair.bStash;
         if (!tWritten.bFinished && !pt->bToldFull) {
             Phone::NoteWords("Phone is full. The last save is kept and finished when there is space.");
         }

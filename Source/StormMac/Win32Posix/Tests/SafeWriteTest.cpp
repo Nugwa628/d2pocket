@@ -79,6 +79,7 @@ int g_nRenamesLeft = -1;         // renames until the disk is full
 int g_nRenameError = EIO;
 bool g_bChoppyWrite = false;    // every other write is interrupted, the rest take 1000 bytes at most
 int g_nReadsLeft = -1;          // reads until one finds the end of the file
+int g_nReadFailsIn = -1;        // reads until one fails
 void (*g_pfnAtSync)() = nullptr;
 
 }  // namespace
@@ -109,6 +110,10 @@ extern "C" time_t time(time_t* pn) noexcept {
 }
 
 extern "C" ssize_t read(int fd, void* p, size_t n) {
+    if (g_nReadFailsIn >= 0 && g_nReadFailsIn-- == 0) {
+        errno = EIO;
+        return -1;
+    }
     if (g_nReadsLeft >= 0 && g_nReadsLeft-- == 0) {
         return 0;
     }
@@ -695,6 +700,70 @@ void TestSavePair() {
     Phone::NoteOpened();
 }
 
+// A save waits, not finished, and one of its two files is changed outside. The next save fails somewhere. The one after it has to
+// write both again, or what moved between them since is lost or there twice.
+void TestSavePairPutAside() {
+    static ::SGAMEDATA tGame;
+    static D2UnitStrc tUnit;
+    memset((void*)&tGame, 0, sizeof(tGame));
+    memset((void*)&tUnit, 0, sizeof(tUnit));
+    tGame.nGameType = SGAMETYPE_SINGLEPLAYER;
+    tGame.bExpansion = 1;
+    char szName[] = "Aside";
+    strcpy(g_szCharName, szName);
+    const std::string sFile = g_sSave + "/Aside.d2s", sStash = g_sSave + "/SharedStash-Softcore.d2pstash";
+    const auto Save = [&](uint32_t i) {
+        g_sGameSave = NumberedSave(i);
+        const uint32_t nCount = PlayerSave::GetReplacedSaveCount();
+        PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szName, 0);
+        return PlayerSave::GetReplacedSaveCount() == nCount + 1;
+    };
+    const auto SetGold = [&](uint32_t n) {
+        SharedStash::StashOf(&tUnit)->nGold = n;
+        SharedStash::NoteChanged(&tUnit);
+    };
+    g_bFastSync = true;
+    int aRefused[3] = {};
+    for (const std::string& sChanged : {sStash, sFile}) {
+        for (int nKind = 0; nKind < 3; ++nKind) {
+            for (int nAt = 0; nAt < (nKind == 1 ? 1 : 16); ++nAt) {
+                const long nCase = (sChanged == sFile ? 1000 : 0) + nKind * 100 + nAt;
+                CHECK(system(("rm -rf '" + g_sSave + "'/SharedStash*").c_str()) == 0);
+                SharedStash::Begin(&tGame, &tUnit, StashFile::State::Missing, {}, {});
+                SetGold(10);
+                CHECK_AT(Save(1), nCase);
+                SetGold(20);
+                g_nRenameError = ENOSPC;
+                bool bSafe = false;
+                for (int nLeft = 1; nLeft < 20 && !bSafe; ++nLeft) {
+                    g_nRenamesLeft = nLeft;
+                    bSafe = Save(2);
+                }
+                g_nRenamesLeft = -1;
+                CHECK_AT(bSafe && !SharedStash::HasChanged(&tUnit), nCase);
+                WriteRaw(sChanged, sChanged == sFile ? "somebody else's" : StashWithGold(7));
+
+                (nKind == 0 ? g_nReadFailsIn : g_nRenamesLeft) = nKind == 1 ? -1 : nAt;
+                g_bFailFolderSync = nKind == 1;
+                aRefused[nKind] += !Save(3);
+                g_nReadFailsIn = g_nRenamesLeft = -1;
+                g_bFailFolderSync = false;
+                g_nRenameError = EIO;
+
+                CHECK_AT(Save(4) && ReadAll(sFile) == NumberedSave(4) && StashOn(sStash).nGold == 20 && !SharedStash::HasChanged(&tUnit), nCase);
+                SharedStash::End(&tUnit);
+            }
+        }
+    }
+    CHECK(aRefused[0] > 0 && aRefused[1] > 0 && aRefused[2] > 0);
+    g_bFastSync = false;
+    CHECK(system(("rm -rf '" + g_sSave + "'/SharedStash* '" + sFile + "'").c_str()) == 0);
+    Phone::NoteMenu();
+    while (Phone::TakeFailedSave()) {
+    }
+    Phone::NoteOpened();
+}
+
 void TestSaveCharacter() {
     static D2IniConfigStrc tConfig;
     D2Client::ClientModeInGame::D2IniData_client = &tConfig;
@@ -1232,6 +1301,7 @@ int main(int argc, char** argv) {
     TestSaveToFile();
     TestSaveSizes();
     TestSavePair();
+    TestSavePairPutAside();
     TestSaveCharacter();
     TestToldAtNextStart();
     TestKeyFile();

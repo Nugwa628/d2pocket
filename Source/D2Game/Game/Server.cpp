@@ -867,6 +867,15 @@ uint32_t __fastcall IsClientAllowedToLeave(uint32_t nClientId) {
     return (uint32_t)(bIsAllowed != 0);
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Once more when the last save of a player was refused and the stash is still not on the disk.
+static void sSaveLastAgain(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2ClientStrc * pClient) {
+    if (PLAYER::SharedStash::HasChanged(pUnit)) {
+      PLAYER::PlayerSave::SaveGameAllGameTypes(pGame, pUnit, Clients::GetCharName(pClient), 1);
+    }
+}
+#endif
+
 // Game-cleanup save: force-saves the disconnecting client's character (SaveGameAllGameTypes with bForceFullSave=1), then iterates all remaining clients in the game and soft-saves each (bForceFullSave=0). For non-singleplayer games, also invokes BattleNetServerService->fpUpdateCharacterLadder with the player's level, experience, char status, guild info, and file-time pointer so the ladder record stays current. No-ops if pClient or its player unit is null.
 // 1.14d mac: 001ad074
 void __fastcall SavePlayerOnCleanUp(D2ClientStrc * pClient, ::SGAMEDATA * pGame) {
@@ -889,6 +898,9 @@ void __fastcall SavePlayerOnCleanUp(D2ClientStrc * pClient, ::SGAMEDATA * pGame)
     PLAYER::SharedStash::Leave(pGame, pPlayer);
 #endif
     BOOL bSaveSuccess = PLAYER::PlayerSave::SaveGameAllGameTypes(pGame, pPlayer, Clients::GetCharName(pClient), 1);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    sSaveLastAgain(pGame, pPlayer, pClient);
+#endif
     if (!bSaveSuccess) {
       return;
     }
@@ -2207,6 +2219,9 @@ void __stdcall QServerShutdownAllGames() {
           PLAYER::SharedStash::Leave(pGame, pUnit);
 #endif
           PLAYER::PlayerSave::SaveGameAllGameTypes(pGame, pUnit, Clients::GetCharName(pClient), 1);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          sSaveLastAgain(pGame, pUnit, pClient);
+#endif
           SendPendingSaveFile(pGame, pClient);
 
           ServerCmd::SendSingleBytePacket(pClient->nClientNo);
