@@ -317,6 +317,7 @@ void TestBring() {
     Phone t;
     WriteFile(GameSaveDir(t.t, "") + "/Zann.d2s", "Diablo II's own");
     Save tSkilled = kZann;
+    tSkilled.nSize = 9766;
     tSkilled.nSkill = 614;
     tSkilled.nLevel = 105;
     t.PutThere(tSkilled);

@@ -41,9 +41,11 @@
 #include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Player/PlayerSave2.h"
 #include "Source/D2Game/Unit/SUnit.h"
+#include "Source/D2Headers/D2SaveSize.h"
 #include "Source/D2Hell/D2Hell.h"
 #include "Source/Storm/Source/SErr.h"
 #include "Source/Storm/Source/SReg.h"
+#include "Source/StormMac/Win32Posix/Phone.h"
 
 namespace {
 
@@ -65,6 +67,7 @@ std::string g_sLog;             // w, s (a file), d (a folder), n (rename) in th
 size_t g_nLastWrite = 0;
 bool g_bFastSync = false;       // the loops over every byte do not wait for the disk
 bool g_bFailSync = false;
+int g_nSyncError = EIO;
 bool g_bFailRename = false;
 bool g_bChoppyWrite = false;    // every other write is interrupted, the rest take 1000 bytes at most
 int g_nReadsLeft = -1;          // reads until one finds the end of the file
@@ -102,7 +105,7 @@ extern "C" int fsync(int fd) {
         g_pfnAtSync();
     }
     if (g_bFailSync) {
-        errno = EIO;
+        errno = g_nSyncError;
         return -1;
     }
     return g_bFastSync ? 0 : (int)syscall(SYS_fsync, fd);
@@ -168,6 +171,7 @@ int __fastcall AccumulateSaveData(uint32_t, void*, uint32_t, uint32_t, uint32_t,
 void __fastcall CopySafeBuffer(D2ClientStrc*, void*, uint32_t) {}
 void __fastcall DeleteCurrentSave(D2ClientStrc*) {}
 void __fastcall GetAccountName(D2ClientStrc*, char* szText) { *szText = 0; }
+char* __fastcall GetCharName(D2ClientStrc*) { return nullptr; }
 void __fastcall GetClientContainer(D2ClientStrc*, uint32_t* p) { *p = 0; }
 int32_t __fastcall GetClientNo(D2ClientStrc*) { return 0; }
 void __fastcall GetRealm(D2ClientStrc*, uint32_t* p) { *p = 0; }
@@ -185,7 +189,11 @@ D2ClientStrc* __fastcall UnitGetClient(D2UnitStrc*, char*, int32_t) { return nul
 BOOL __stdcall GetInteractInfo(D2UnitStrc*, eD2UnitType*, uint32_t*) { return FALSE; }
 }  // namespace D2Game::UNIT::SUnit
 namespace D2Game::PLAYER::PlayerSave2 {
-int __fastcall CreateSaveFile(::SGAMEDATA*, D2UnitStrc*, uint8_t* pBuffer, int* pnSize, int32_t, int32_t, int32_t) {
+int __fastcall CreateSaveFile(::SGAMEDATA*, D2UnitStrc*, uint8_t* pBuffer, int* pnSize, int32_t nBufferSize, int32_t, int32_t) {
+    *pnSize = 0;
+    if (g_sGameSave.size() > (size_t)nBufferSize) {
+        return 1;
+    }
     memcpy(pBuffer, g_sGameSave.data(), g_sGameSave.size());
     *pnSize = (int)g_sGameSave.size();
     return 0;
@@ -442,6 +450,50 @@ void TestSaveToFile() {
     CHECK(ReadAll(sFile) == sSecond && PlayerSave::GetReplacedSaveCount() == nCount + 2 && g_nLogLines == 1);
 }
 
+bool Told(const char* szPart) {
+    const char* szText = Phone::TakeFailedSave();
+    return szText && strstr(szText, szPart) && strstr(szText, "The last save was not changed.") && !Phone::TakeFailedSave();
+}
+
+void TestSaveSizes() {
+    static ::SGAMEDATA tGame;
+    static D2UnitStrc tUnit;
+    memset((void*)&tGame, 0, sizeof(tGame));
+    memset((void*)&tUnit, 0, sizeof(tUnit));
+    tGame.nGameType = SGAMETYPE_SINGLEPLAYER;
+    char szName[] = "Size";
+    auto Save = [&] { PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szName, 0); };
+    const std::string sFile = g_sSave + "/Size.d2s";
+    Phone::TakeFailedSave();
+    for (size_t n : {0x14f, 8191, 8192, 8193, 9766, D2_SAVE_FILE_MAX - 1, D2_SAVE_FILE_MAX}) {
+        g_sGameSave = std::string(n, (char)('a' + n % 7));
+        Save();
+        CHECK_AT(ReadAll(sFile) == g_sGameSave && !Phone::TakeFailedSave(), n);
+    }
+    const std::string sLast = g_sGameSave;
+    g_sGameSave = std::string(D2_SAVE_FILE_MAX + 1, 'x');
+    Save();
+    CHECK(ReadAll(sFile) == sLast && !Exists(sFile + ".d2pnew") && Told("too many items"));
+
+    g_sGameSave = std::string(9000, 'y');
+    SetFileLimit(8192);
+    Save();
+    SetFileLimit(RLIM_INFINITY);
+    CHECK(ReadAll(sFile) == sLast && !Exists(sFile + ".d2pnew") && Told("writing failed"));
+    g_bFailSync = true;
+    g_nSyncError = ENOSPC;
+    Save();
+    g_bFailSync = false;
+    g_nSyncError = EIO;
+    CHECK(ReadAll(sFile) == sLast && !Exists(sFile + ".d2pnew") && Told("no free space"));
+    // A good save takes back what was not told yet.
+    SetFileLimit(8192);
+    Save();
+    SetFileLimit(RLIM_INFINITY);
+    Save();
+    CHECK(ReadAll(sFile) == g_sGameSave && !Phone::TakeFailedSave());
+}
+
 void TestSaveCharacter() {
     static D2IniConfigStrc tConfig;
     D2Client::ClientModeInGame::D2IniData_client = &tConfig;
@@ -455,9 +507,9 @@ void TestSaveCharacter() {
     SetFileLimit(4999);
     D2Client::GAME::SCmd::SaveCharacter();
     SetFileLimit(RLIM_INFINITY);
-    CHECK(!sBefore.empty() && ReadAll(sFile) == sBefore);
+    CHECK(!sBefore.empty() && ReadAll(sFile) == sBefore && Told("writing failed"));
     D2Client::GAME::SCmd::SaveCharacter();
-    CHECK(ReadAll(sFile) == sData);
+    CHECK(ReadAll(sFile) == sData && !Phone::TakeFailedSave());
     D2Game::Save::pRawSaveBuffer = nullptr;
 }
 
@@ -764,6 +816,7 @@ int main() {
     TimeReplace();
     TestKillReplace();
     TestSaveToFile();
+    TestSaveSizes();
     TestSaveCharacter();
     TestKeyFile();
 

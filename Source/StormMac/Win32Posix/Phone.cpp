@@ -3,6 +3,7 @@
 
 #include "Source/StormMac/Win32Posix/Phone.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -10,6 +11,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <utility>
 
 #ifdef __ANDROID__
 #include <SDL3/SDL_system.h>
@@ -44,6 +46,8 @@ void WriteState(const PhoneSetup::ModState& tState) {
         fprintf(stderr, "phone: could not write the state of %s\n", Win32Posix::ModId().c_str());
     }
 }
+
+const char* g_szFailedSave;
 
 bool g_bRefused;
 int g_nRefused;
@@ -149,6 +153,20 @@ bool TakeRefused(int* pnReason) {
     *pnReason = g_nRefused;
     return true;
 }
+
+void NoteSaved(bool bSaved) {
+    if (bSaved) {
+        g_szFailedSave = nullptr;
+    } else if (errno == ENOSPC || errno == EDQUOT) {
+        g_szFailedSave = "Not saved: there is no free space. The last save was not changed.";
+    } else {
+        g_szFailedSave = "Not saved: writing failed. The last save was not changed.";
+    }
+}
+
+void NoteTooLarge() { g_szFailedSave = "Not saved: too many items. The last save was not changed."; }
+
+const char* TakeFailedSave() { return std::exchange(g_szFailedSave, nullptr); }
 
 void NoteStarting() {
     PhoneSetup::NotePlayed(Place(), Win32Posix::ModId());

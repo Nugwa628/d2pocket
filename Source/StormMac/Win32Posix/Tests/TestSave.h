@@ -15,6 +15,7 @@ struct Save {
     int nClass = 1;
     uint32_t nStatus = 0x20;     // 1: never played, 4: hardcore, 8: died, 0x20: expansion
     uint32_t nSkill = 0;         // on the first hotkey
+    size_t nSize = 1000;         // of one that played
 };
 
 inline void Set(std::string* ps, size_t nAt, uint32_t n, int nBytes) {
@@ -34,7 +35,7 @@ inline void Seal(std::string* ps) {
 }
 
 inline std::string Make(const Save& t) {
-    std::string s((t.nStatus & 1) ? 0x14F : 1000, '\0');
+    std::string s((t.nStatus & 1) ? 0x14F : t.nSize, '\0');
     for (size_t i = 0x14F; i < s.size(); i++) {
         s[i] = static_cast<char>(i * 37 + static_cast<size_t>(t.nLevel));
     }

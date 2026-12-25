@@ -6,6 +6,7 @@
 #endif
 #if !defined(_WIN32)
 
+#include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
 
 #include <dirent.h>
@@ -35,8 +36,7 @@ constexpr int kKey = 0;
 constexpr int kMap = 1;
 constexpr int kD2s = 6;
 
-// The buffer the game loads a .d2s into, and what it writes of the other two of a fixed size.
-constexpr size_t kMaxD2s = 0x2000;
+// What the game writes of the two of a fixed size.
 constexpr size_t kKeySize = 0x476;
 constexpr size_t kMapSize = 0x18;
 
@@ -91,7 +91,7 @@ bool OldSkillIsSafe(uint32_t nSkill, const SaveLimits& tLimits) {
 // As ParseHeaderAndCreateUnit does, and OldSaveGameLoadingPart before 0x5C, where no size or checksum is kept.
 bool ReadSaveHeader(const std::string& sData, const std::string& sName, const SaveLimits& tLimits,
                     SaveHeader* ptHeader) {
-    if (sData.size() < 0x82 || sData.size() > kMaxD2s || U32(sData, 0) != 0xAA55AA55) {
+    if (sData.size() < 0x82 || sData.size() > D2_SAVE_FILE_MAX || U32(sData, 0) != 0xAA55AA55) {
         return false;
     }
     uint32_t nVersion = U32(sData, 4);
@@ -529,7 +529,7 @@ std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLim
         std::string sData;
         struct stat tStat;
         SaveHeader tHeader;
-        if (tEntry.nType != kD2s || !ReadRegular(tDir.Get(), tEntry.sFile, kMaxD2s, &sData, &tStat) ||
+        if (tEntry.nType != kD2s || !ReadRegular(tDir.Get(), tEntry.sFile, D2_SAVE_FILE_MAX, &sData, &tStat) ||
             !ReadSaveHeader(sData, tEntry.sName, tLimits, &tHeader)) {
             continue;
         }

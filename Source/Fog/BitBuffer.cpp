@@ -145,6 +145,12 @@ void __stdcall WriteValueToBitBuffer(D2BitBufferStrc * pBitBuffer, int32_t nValu
       pBitBuffer->nBitsAtPos = 0;
       return;
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // Zero bits at the very end would clear the byte after the buffer.
+    if (nSizeInBits <= 0 && pBitBuffer->nCurrentPos * 8 >= nCapacityBits) {
+      return;
+    }
+#endif
     if (!pBitBuffer->nBitsAtPos) {
       *pBitBuffer->pBuffer = 0;
     }

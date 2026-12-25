@@ -21,6 +21,7 @@
 #include "Source/D2Common/DataTbls/DataTbls.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/d2_enums.h"
+#include "Source/D2Lang/D2Lang.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
 
 namespace D2Client::Input {
@@ -65,6 +66,23 @@ bool AssignSlot(const Pad::Intent& tIntent) {
     UI::SpellSel::HandleSkillSelection(nSlot);
     UI::ui::SetUIFlag(UI_SKILLSELECT, UI_RESET, 0);
     return true;
+}
+
+// The leaving game's own failure waits for the title menu.
+void ShowFailedSave(uint64_t nNowMs) {
+    if (GAME::Game::GetExitFlag2()) {
+        return;
+    }
+    // Home saves twice; the first line stays for 10 s.
+    static uint64_t s_nQuietUntilMs;
+    const char* szText = Phone::TakeFailedSave();
+    if (!szText || nNowMs < s_nQuietUntilMs) {
+        return;
+    }
+    s_nQuietUntilMs = nNowMs + 10000;
+    uint16_t awText[128];
+    D2Lang::toUnicode(awText, const_cast<char*>(szText), 128);
+    UI::Text::PrintGameString(awText, 1);
 }
 
 // The character is in the world: what the app's setup wants to know of it and of a mod's tables.
@@ -112,6 +130,9 @@ void Frame() {
         s_bPointerWaits = eContext == Pad::kContextMenu;
     }
     s_tScene = tScene;
+    if (bPlaying) {
+        ShowFailedSave(nNowMs);
+    }
     StepTextEntry(bPlaying);
     StepHints(bPlaying);
     StepTouch(&tIntent, bPlaying, nNowMs);

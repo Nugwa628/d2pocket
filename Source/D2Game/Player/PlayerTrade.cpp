@@ -23,6 +23,7 @@
 #include "Source/D2Game/Unit/SUnit.h"
 #include "Source/Fog/Fog.h"
 #include "Source/globals/globals.h"
+#include "Source/D2Headers/D2SaveSize.h"
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Common/Units/Units.inline.h"
 #include "Source/D2Common/Units/Units.twin.inline.h"
@@ -1305,9 +1306,9 @@ static bool sInitCopyInventoryForTrade(::SGAMEDATA * pGame, D2UnitStrc * pUnitSt
     D2UnitDataPlayerStrc* pPlayerData = D2Common::Units::GetPlayerData(pUnitStrc);
     if (!pPlayerData->pTradeCopyInventory) {
       D2TradeRecordStrc* pCopy = D2_NEW_POOL_AT(pGame->pMemoryPool, D2TradeRecordStrc, ".\\PLAYER\\PlrTrade.cpp", 0x806);
-      void* pSaveBuffer = D2_ALLOC_POOL_AT(pGame->pMemoryPool, 0x2000, ".\\PLAYER\\PlrTrade.cpp", 0x807);
+      void* pSaveBuffer = D2_ALLOC_POOL_AT(pGame->pMemoryPool, D2_SAVE_FILE_MAX, ".\\PLAYER\\PlrTrade.cpp", 0x807);
       pCopy->pSaveBuffer = pSaveBuffer;
-      int32_t pCopyInventory = PlayerSave::GetCopyInventory(pGame, pUnitStrc, (uint16_t*)pSaveBuffer, 0x2000, 0, 0, 0);
+      int32_t pCopyInventory = PlayerSave::GetCopyInventory(pGame, pUnitStrc, (uint16_t*)pSaveBuffer, D2_SAVE_FILE_MAX, 0, 0, 0);
       pCopy->nSaveSize = pCopyInventory;
       if (pCopyInventory <= 0) {
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", (void*)Fog::Src::ErrorManager::GetInstructionPointer(), 0x809);
@@ -1391,7 +1392,7 @@ void __fastcall TradeRestoreInventoryFromBackup(::SGAMEDATA * pGame, D2UnitStrc 
       }
 
       GAME::Event::RemoveUnitTimersByType(pGame, pUnit, UNITEVENTCALLBACK_PERIODICSTATS, 0);
-      PlayerSave::PlrSaveDispatchItemLoadByFormat(pGame, pUnit, pTradeCopy->pSaveBuffer, 0x60, 0x2000, 0, (uint32_t*)&pSavePtr);
+      PlayerSave::PlrSaveDispatchItemLoadByFormat(pGame, pUnit, pTradeCopy->pSaveBuffer, 0x60, D2_SAVE_FILE_MAX, 0, (uint32_t*)&pSavePtr);
       iInvPage = D2Common::Stats::StatsEx::StatsGetCurrentStat(pUnit, UNITSTAT_gold, 0);
       uD2UnitMode t1_c1 = pUnit->eAnimMode;
       if (!(iInvPage > 0 && t1_c1.ePlayerMode != Death && t1_c1.ePlayerMode != eD2PlayerAnimMode_ns::Dead)) {

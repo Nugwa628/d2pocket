@@ -14,6 +14,7 @@
 #include "Source/D2Game/Game/Server.data.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2MaxPlayers.h"
+#include "Source/D2Headers/D2SaveSize.h"
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
 
@@ -129,10 +130,17 @@ void __fastcall ProcessClientMessageGameSetup(D2GSClientMsgEnvelopeStrc * pPacke
         break;
 
       case 'l':
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (((D2GSGameSetupMsgUnion*)pPacket)->sUploadSave.nTotalSize > D2_SAVE_FILE_MAX) {
+          Server::QServerAlternativeDisconnect(nClientId, 0);
+          break;
+        }
+#else
         /* D2GS_UPLOADSAVE: a total size of 0x2000 or more halts the server */ if (((D2GSGameSetupMsgUnion*)pPacket)->sUploadSave.nTotalSize >= 0x2000) {
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x1a8);
           exit(-1);
         }
+#endif
         if (Server::IsUploadedSaveAllowed(nClientId)) {
           Server::ReceiveUploadedSave(nClientId, &((D2GSGameSetupMsgUnion*)pPacket)->sUploadSave);
         }

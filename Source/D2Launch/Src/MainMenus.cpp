@@ -7169,16 +7169,19 @@ static void sCreatePhoneMenu(BOOL bIsExpansion) {
     sCreatePhoneButton(nFirstY + 0x30, "FILES AND CHARACTERS", sOnPressFiles);
 }
 
-// Redivivus: the original draws the reason for a refused character where nobody sees it.
-static void sShowRefusedCharacter() {
+// Redivivus: the original draws the reason for a refused character where nobody sees it, and gives none for a failed save.
+static void sShowCharacterTrouble() {
+    const char* szText = Phone::TakeFailedSave();
     int nReason;
-    if (!Phone::TakeRefused(&nReason)) {
+    if (Phone::TakeRefused(&nReason)) {
+      szText = nReason == 3
+          ? "This character seems to be from another game. The file was not changed."
+          : "This character could not be loaded. The file was not changed.";
+    }
+    if (!szText) {
       return;
     }
 
-    const char* szText = nReason == 3
-        ? "This character seems to be from another game. The file was not changed."
-        : "This character could not be loaded. The file was not changed.";
     uint16_t awText[256];
     D2Lang::toUnicode(awText, (char*)szText, _countof(awText));
     ShowPopupNoCancel(awText, FormsFreeList);
@@ -7240,7 +7243,7 @@ void __stdcall UIMenuMainMenu() {
     D2Win::Src::D2WinTextBox::SetTextFromAnsi(pCtlVersionText, szVersionText, 0);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     Phone::NoteMenu();
-    sShowRefusedCharacter();
+    sShowCharacterTrouble();
 #endif
     int bMusicEnabled = D2Sound::Src::D2SoundFast::GetOptionsMusic();
     if (!bMusicEnabled) {

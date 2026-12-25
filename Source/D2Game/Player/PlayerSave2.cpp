@@ -27,6 +27,10 @@
 #include "Source/D2Game/Quests/QUESTS.inline.h"
 #include "Source/D2Common/Items/Items.inline.h"
 #include "Source/D2Headers/D2UnitAccess.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Headers/D2SaveSize.h"
+#include <memory>
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -488,6 +492,11 @@ int __fastcall SaveCorpseItems(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint8_t 
 int __fastcall SaveMercItems(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint8_t * * ppWritePos, uint8_t * nEndOffset, int32_t bCheckCanSave, int32_t bSizingPass) {
     uint8_t* pWritePtr = *ppWritePos;
     if (pGame->bExpansion) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (nEndOffset - pWritePtr < 2) {
+        return 1;
+      }
+#endif
       *(uint16_t*)pWritePtr = 0x666a;
       pWritePtr += 2;
       D2UnitStrc* pMerc = PlayerPets::GetUnitPetByTypeId(pGame, pUnit, PETTYPE_hireable, 1);
@@ -515,6 +524,11 @@ BOOL __fastcall SaveGolemItems(::SGAMEDATA * pGame, D2UnitStrc * pUnit, char * *
       return 0;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if ((char*)nEndOffset - pWritePtr < 3) {
+      return 1;
+    }
+#endif
     *(uint16_t*)pWritePtr = 0x666b; // "kf"
     pWritePtr += sizeof(uint16_t);
 
@@ -532,6 +546,11 @@ BOOL __fastcall SaveGolemItems(::SGAMEDATA * pGame, D2UnitStrc * pUnit, char * *
     ++pWritePtr;
     if (bHasGolemItem) {
       int32_t nSerializedSize = PlayerSave::SaveSerializeItemIfValid(pGame, pUnit, pGolemItem, pWritePtr, (intptr_t)nEndOffset - (intptr_t)pWritePtr, 0, bPage1, bPage2);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (nSerializedSize < 0) {
+        return 5;
+      }
+#endif
       if (nSerializedSize <= 0) {
         *pFlag = '\0';
       }
@@ -546,7 +565,15 @@ BOOL __fastcall SaveGolemItems(::SGAMEDATA * pGame, D2UnitStrc * pUnit, char * *
 // Explicit GuardStack(0) tail on success, GuardStack(nItemsSpaceAvail) on failure - an int error code propagated from whichever Save* sub-step failed.
 // 1.14d mac: 0020bbf9
 int __fastcall CreateSaveFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, uint8_t * pSaveBuffer, int * nStartOffset, int32_t nBufferSize, int32_t bUseTradeCopy, int32_t bCheckCanSave) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    struct Scratch {
+      uint8_t aBytes[4 * D2_SAVE_FILE_MAX];
+    };
+    const std::unique_ptr<Scratch> pScratch = std::make_unique<Scratch>();
+    auto& aBuffer = pScratch->aBytes;
+#else
     uint8_t aBuffer[0x8000];
+#endif
     uint8_t* pEnd = pSaveBuffer + nBufferSize;
     uint8_t* pSection = pSaveBuffer;
     uint8_t* pBuffer = aBuffer;

@@ -31,6 +31,16 @@ void NoteRefused(int nReason);
 // From the title menu, before its early return: true once after each NoteRefused, with the reason. 3: another game's.
 bool TakeRefused(int* pnReason);
 
+// ---- a character that could not be saved ----
+
+// From the game's writers of a .d2s, right after each Win32Posix_ReplaceFile: errno tells why it failed.
+void NoteSaved(bool bSaved);
+// From SaveToFile, when the character is more than D2_SAVE_FILE_MAX.
+void NoteTooLarge();
+// For the running game and the title menu: the text to show, once after a failed save, unless a good one followed; else null.
+// The menu's box takes four lines of about 22 letters.
+const char* TakeFailedSave();
+
 // ---- the start ----
 
 // From POSIX_LocateGameData, once, when the game is going to start: writes games.ini (NotePlayed) and Starting=1.

@@ -4,6 +4,7 @@
 #endif
 #if !defined(_WIN32)
 
+#include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/PhoneSetup.h"
 
 #include <dirent.h>
@@ -284,7 +285,7 @@ void TestRefusals() {
         {"no name inside", Only(MakeD2s(""))},
         {"class 7", Only(MakeD2s("Hero", 7))},
         {"class 255", Only(MakeD2s("Hero", 255))},
-        {"too long", Only(MakeD2s("Hero", 1, 42, 0x20, 0x2001))},
+        {"too long", Only(MakeD2s("Hero", 1, 42, 0x20, D2_SAVE_FILE_MAX + 1))},
         {"old, cut off", Only(sOld.substr(0, 0x81))},
         {"old, another name inside", Only(MakeOldD2s("Hera"))},
         {"old, header size", Only(Change(sOld, 0x20, 0x83, 2, false))},
@@ -437,7 +438,7 @@ void TestImport() {
     // Everything the game writes, in a folder that is not there yet.
     Fresh();
     RemoveTree(g_sSaves);
-    const std::string sHero = MakeD2s("hERO", 6, 99, 0x24, 0x2000);
+    const std::string sHero = MakeD2s("hERO", 6, 99, 0x24, D2_SAVE_FILE_MAX);
     const std::string sMapRest = std::string(399, 'x');
     time_t nBefore = time(nullptr);
     CHECK(Import("Hero", {{"ma3", MakeMap()}, {"d2s", sHero}, {"ma1", ""}, {"ma2", sMapRest}, {"map", MakeMapList(3)},
@@ -450,6 +451,17 @@ void TestImport() {
     CHECK(a.size() == 1 && a[0].sName == "Hero" && a[0].sClass == "Assassin" && a[0].nLevel == 99 && a[0].bHardcore);
     CHECK(a.size() == 1 && a[0].nModifiedMs >= (int64_t)(nBefore - 2) * 1000 &&
           a[0].nModifiedMs <= (int64_t)(time(nullptr) + 2) * 1000);
+
+    for (const size_t nSize : {8191, 8192, 8193, 9766, D2_SAVE_FILE_MAX - 1}) {
+        const std::string sSized = MakeD2s("Sized", 6, 99, 0x24, nSize);
+        unlink((g_sSaves + "/Sized.d2s").c_str());
+        CHECK_FOR(Import("Sized", Only(sSized)) == ImportResult::Saved && ReadFile(g_sSaves + "/Sized.d2s") == sSized &&
+                  ListCharacters(g_sSaves).size() == 2, std::to_string(nSize));
+    }
+    CHECK(Import("Sized", Only(MakeD2s("Sized", 6, 99, 0x24, D2_SAVE_FILE_MAX + 1)), true) == ImportResult::BadSave);
+    WriteFile(g_sSaves + "/Sized.d2s", MakeD2s("Sized", 6, 99, 0x24, D2_SAVE_FILE_MAX + 1));
+    CHECK(ListCharacters(g_sSaves).size() == 1);
+    unlink((g_sSaves + "/Sized.d2s").c_str());
 
     // The largest body and the edges of the versions.
     CHECK(Import("Max", {{"d2s", MakeD2s("Max")}, {"ma0", std::string((size_t)kMaxCharacterBody - 1000, '\0')}}) ==

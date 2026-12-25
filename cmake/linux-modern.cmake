@@ -373,6 +373,10 @@ add_executable(d2_safe_write_test EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Source/globals/D2Game.cpp"
     "${CMAKE_SOURCE_DIR}/Source/globals/Fog.cpp"
     "${CMAKE_SOURCE_DIR}/Source/globals/Storm.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/ModLibrary.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Phone.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PhoneSetupFiles.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/PhoneSetupSaves.cpp"
     $<TARGET_OBJECTS:d2_win32posix_kernel>)
 d2_modern_game_setup(d2_safe_write_test)
 target_compile_options(d2_safe_write_test PRIVATE -ffunction-sections -fdata-sections)

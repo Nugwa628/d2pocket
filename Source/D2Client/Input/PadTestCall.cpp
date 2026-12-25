@@ -58,12 +58,14 @@
 #include "Source/D2Game/Player/PlayerPets.h"
 #include "Source/D2Game/Player/PlayerMsg.data.h"
 #include "Source/D2Game/Player/PlayerMsg.h"
+#include "Source/D2Game/Player/PlayerSave2.h"
 #include "Source/D2Game/Quests/QUESTS.h"
 #include "Source/D2Game/Skills/SkillsServer.h"
 #include "Source/D2Game/Unit/SUNITNPC.h"
 #include "Source/D2Game/Unit/SUnit.h"
 #include "Source/D2Game/Unit/sunitproxy.h"
 #include "Source/D2Headers/D2PacketIds.h"
+#include "Source/D2Headers/D2SaveSize.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 
 #if !D2_TARGET_SERVER
@@ -2047,6 +2049,28 @@ Result StepAskSave(Run&) {
     return kPassed;
 }
 
+// savelimits: the character's save in a buffer of every size: whole where it fits, refused where not, and never a byte past the end.
+Result StepSaveLimits(Run&) {
+    ServerPlayer tServer;
+    const auto Build = [&](std::vector<uint8_t>* paBytes) {
+        int nSize = 0;
+        D2Game::PLAYER::PlayerSave2::CreateSaveFile(tServer.pGame, tServer.pUnit, paBytes->data(), &nSize, (int)paBytes->size(), 0, 0);
+        return nSize;
+    };
+    std::vector<uint8_t> aWhole(D2_SAVE_FILE_MAX);
+    const int nWhole = Build(&aWhole);
+    int nBad = nWhole <= 0;
+    for (int n = 0; n <= nWhole + 8; n++) {
+        std::vector<uint8_t> aBytes(n);
+        const int nSize = Build(&aBytes);
+        // The time and the checksum may differ.
+        const bool bSame = nSize == nWhole && !memcmp(&aBytes[0x34], &aWhole[0x34], nWhole - 0x34);
+        nBad += n < nWhole ? nSize != 0 : !bSame;
+    }
+    Log("savelimits: %d bytes, %d sizes wrong", nWhole, nBad);
+    return nBad ? kFailed : kPassed;
+}
+
 // background: SDL's event for it, with what Android's thread does there left out: the game goes on.
 Result StepEnterBackground(Run&) {
     g_bWatchStill = true;
@@ -2696,7 +2720,7 @@ struct StepEntry {
 constexpr StepEntry kSteps[] = {
     {"gold", StepGold}, {"points", StepPoints}, {"life", StepLife},     {"give", StepGive},     {"fill", StepGive},
     {"cursor", StepCursor}, {"waypoints", StepWaypoints}, {"near", StepNear}, {"later", StepLater}, {"when", StepWhen}, {"owns", StepOwns},
-    {"quest", StepQuest},
+    {"quest", StepQuest}, {"savelimits", StepSaveLimits},
     {"walk", StepWalk}, {"run", StepRun},       {"replace", StepReplace}, {"wall", StepWall},     {"goto", StepGoto},
     {"left", StepLeft}, {"right", StepRight},   {"swing", StepSwing},     {"drop", StepDrop},     {"pickup", StepPickup},
     {"npc", StepNpc},   {"object", StepObject}, {"cancel", StepCancel},   {"press", StepPress},   {"wait", StepWait},

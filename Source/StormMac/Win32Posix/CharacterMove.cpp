@@ -21,13 +21,13 @@
 #include <map>
 #include <utility>
 
+#include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 
 namespace PhoneSetup {
 
 namespace {
 
-constexpr size_t kMaxD2s = 0x2000;
 const char* const kMapTypes[] = {"map", "ma0", "ma1", "ma2", "ma3"};
 
 bool SameText(const std::string& a, const std::string& b) { return strcasecmp(a.c_str(), b.c_str()) == 0; }
@@ -263,7 +263,7 @@ MovedSummary SummaryOf(const ModPlace& tPlace, const std::string& sId) {
     MovedSummary tSummary;
     for (const MovedCharacter& t : ReadMoved(tPlace, sId)) {
         std::string sData;
-        const bool bAsItCame = ReadFile(GameSaveDir(tPlace, sId) + "/" + t.sName + ".d2s", kMaxD2s, &sData) && CrcOf(sData) == t.nCrc;
+        const bool bAsItCame = ReadFile(GameSaveDir(tPlace, sId) + "/" + t.sName + ".d2s", D2_SAVE_FILE_MAX, &sData) && CrcOf(sData) == t.nCrc;
         const bool bOpened = t.bOpened || (bAsItCame && HeaderOf(sData).IsDead());
         tSummary.nMoved++;
         tSummary.nOpened += bOpened;

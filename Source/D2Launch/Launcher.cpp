@@ -19,7 +19,9 @@
 #endif
 #include "Source/D2Win/D2WinScrollbar.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
+#include <vector>
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -912,12 +914,22 @@ BOOL __fastcall UpdateSaveFileToExpansion(char * szCharname) {
         return 0;
       }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      std::vector<uint8_t> aSave(D2_SAVE_FILE_MAX + 1);
+      Fog::Source::SFile::Win32SetFilePointer(hFile, 0, (PLONG)0x0, 0);
+      Fog::Source::SFile::ReadFileThunk(hFile, aSave.data(), (DWORD)aSave.size(), &__frame0.dwBytesRead, (LPOVERLAPPED)0x0);
+      bWriteSuccess = 0;
+      if (__frame0.dwBytesRead >= sizeof(D2SaveFileHeaderStrc) && __frame0.dwBytesRead <= D2_SAVE_FILE_MAX) {
+        D2SaveFileHeaderStrc* pHeader = (D2SaveFileHeaderStrc*)aSave.data();
+        pHeader->dwCharacterStatus |= 0x20;
+        pHeader->dwChecksum = 0;
+        pHeader->dwChecksum = Fog::Save::CalcChecksum(aSave.data(), __frame0.dwBytesRead);
+        bWriteSuccess = Win32Posix_ReplaceFile(szFilePath, aSave.data(), __frame0.dwBytesRead);
+      }
+#else
       sSaveFile.sHeader.dwCharacterStatus |= 0x20;
       sSaveFile.sHeader.dwChecksum = 0;
       sSaveFile.sHeader.dwChecksum = Fog::Save::CalcChecksum((uint8_t*)&sSaveFile, __frame0.dwBytesRead);
-#if !defined(_WIN32) && D2_BACKEND_POSIX
-      bWriteSuccess = Win32Posix_ReplaceFile(szFilePath, &sSaveFile, __frame0.dwBytesRead);
-#else
       Fog::Source::SFile::Win32SetFilePointer(hFile, 0, (PLONG)0x0, 0);
       bWriteSuccess = Fog::Source::SFile::WriteFileThunk(hFile, &sSaveFile, __frame0.dwBytesRead, &__frame0.dwBytesWritten, nullptr);
 #endif

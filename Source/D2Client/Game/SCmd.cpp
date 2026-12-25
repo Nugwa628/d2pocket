@@ -1234,7 +1234,7 @@ void __stdcall SaveCharacter() {
     Fog::Source::SFile::GetAndCreateSavePath(szFilePath, 0x400);
     sprintf(szFullPath, "%s%s.d2s", szFilePath, D2Game::Save::szSaveCharacterName);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-    Win32Posix_ReplaceFile(szFullPath, D2Game::Save::pRawSaveBuffer, D2Game::Save::nRawSaveBufferSize);
+    Phone::NoteSaved(Win32Posix_ReplaceFile(szFullPath, D2Game::Save::pRawSaveBuffer, D2Game::Save::nRawSaveBufferSize));
 #else
     FILE* pFile = fopen(szFullPath, "wb");
     if (!pFile) {

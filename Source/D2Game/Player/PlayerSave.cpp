@@ -149,8 +149,10 @@
 #if D2_TARGET_SERVER
 #include "Source/D2Game/Game/Server.h"  // gpfnServerGuildHook
 #endif
+#include "Source/D2Headers/D2SaveSize.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/StormMac/Win32Posix/Phone.h"
+#include <vector>
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -512,8 +514,12 @@ int32_t __fastcall SaveSerializeItemIfValid(::SGAMEDATA * pGame, D2UnitStrc * pU
     } else {
       nSerializeResult = D2Common::ITEMS::Items::SerializeItem(pItem, (uint8_t*)szText, nSize, (D2StatListExStrc*)0x1, 1, 0);
       if (!nSerializeResult) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        return -1;
+#else
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x75c);
         exit(-1);
+#endif
       }
     }
 
@@ -547,6 +553,11 @@ static uint16_t sGetCarriedItemsCount(D2InventoryStrc * pInventory) {
 int __fastcall SaveSerializeInventoryItems(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2InventoryStrc * pInventory, uint8_t * pData, int32_t nBufSize, int32_t bUseTradeCopy, int32_t bCheckCanSave, int32_t bSizingPass) {
     uint8_t aSerialBuf[8192];
     uint8_t* pStart = pData;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nBufSize < 4) {
+      return -1;
+    }
+#endif
     if (nBufSize < 2) {
       return 0;
     }
@@ -965,7 +976,12 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
     uint32_t dwCookieXor;
     uint32_t nSaveFileSize;
     uint32_t nSize;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    std::vector<uint8_t> aSave(D2_SAVE_FILE_MAX);
+    uint8_t* saveFileBuffer = aSave.data();
+#else
     uint8_t saveFileBuffer[8192];
+#endif
     char szSaveDir[1024];
     char szFilePath[500];
     uint32_t nSecurityCookie;
@@ -975,7 +991,7 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
       Fog::Source::SFile::GetAndCreateSavePath(szSaveDir, 0x400);
       sprintf(szFilePath, "%s%s.d2s", szSaveDir, pCharName);
       nSize = 0;
-      PlayerSave2::CreateSaveFile(pGame, pUnit, saveFileBuffer, (int*)&nSize, 0x2000, nParam, nParamExtra);
+      PlayerSave2::CreateSaveFile(pGame, pUnit, saveFileBuffer, (int*)&nSize, D2_SAVE_FILE_MAX, nParam, nParamExtra);
       nBytesWritten = nSize;
 #if !defined(_MSC_VER) || _MSC_VER >= 1900
       if ((int)nSize > 0 && gpfnSaveFileHook) {
@@ -986,7 +1002,9 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
       if ((int)nSize > 0) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
         // The system can kill the game at any moment: the old save stays until the new one is whole.
-        if (Win32Posix_ReplaceFile(szFilePath, saveFileBuffer, nBytesWritten)) {
+        const BOOL bSaved = Win32Posix_ReplaceFile(szFilePath, saveFileBuffer, nBytesWritten);
+        Phone::NoteSaved(bSaved);
+        if (bSaved) {
           gnReplacedSaves++;
           return;
         }
@@ -1001,10 +1019,30 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
 
         Fog::Src::LogManager::LogFileWriteStringToFile("Unable to open player save file %s", szFilePath);
       }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      else {
+        Phone::NoteTooLarge();
+        Fog::Src::LogManager::LogFileWriteStringToFile("Player save file %s would be too large", szFilePath);
+      }
+#endif
     }
 }
 
 static void __stdcall sSaveToBuffer(::SGAMEDATA * pGame, int32_t nSaveParam, D2UnitStrc * pUnit, D2ClientStrc * pClient) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    std::vector<uint8_t> aSave(D2_SAVE_FILE_MAX);
+    int nSize = 0;
+    PlayerSave2::CreateSaveFile(pGame, pUnit, aSave.data(), &nSize, D2_SAVE_FILE_MAX, nSaveParam, 0);
+    if (nSize <= 0) {
+      Fog::Src::LogManager::LogFileWriteStringToFile("The save of %s would be too large", GAME::Clients::GetCharName(pClient));
+      return;
+    }
+    if (GAME::Clients::GetSaveGame(pClient)) {
+      GAME::Clients::DeleteCurrentSave(pClient);
+    }
+
+    GAME::Clients::AccumulateSaveData(GAME::Clients::GetClientNo(pClient), aSave.data(), nSize, nSize, 0, 0, 0);
+#else
     uint8_t charSaveBuffer[8192];
     uint32_t nSecurityCookie;
     D2SaveFileHeaderStrc* pExistingSave = GAME::Clients::GetSaveGame(pClient);
@@ -1022,6 +1060,7 @@ static void __stdcall sSaveToBuffer(::SGAMEDATA * pGame, int32_t nSaveParam, D2U
 
     uint32_t nClientId = GAME::Clients::GetClientNo(pClient);
     GAME::Clients::AccumulateSaveData(nClientId, charSaveBuffer, nSizeSave, nSizeSave, 0, 0, 0);
+#endif
     GAME::Clients::ResetSaveTransferState(pClient);
 }
 
@@ -2317,7 +2356,13 @@ int32_t __fastcall LoadPlayerFromSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pC
 static int32_t __fastcall sReadAndLoadSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pClient, char * charName, D2UnitStrc * * ppUnit, D2RoomStrc * pRoom, uint32_t nX, uint32_t nY) {
     char saveDirectory[1024];
     char saveFile[500];
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // The item readers look a little past the end of a damaged file.
+    std::vector<uint8_t> aSave(D2_SAVE_FILE_MAX + 0x100);
+    uint8_t* saveBuffer = aSave.data();
+#else
     uint8_t saveBuffer[0x2000];
+#endif
     D2UnitStrc* pLoadedUnit = nullptr;
     int32_t nLoadResult = 0;
     *ppUnit = nullptr;
@@ -2325,9 +2370,16 @@ static int32_t __fastcall sReadAndLoadSaveFile(::SGAMEDATA * pGame, D2ClientStrc
     sprintf(saveFile, "%s%s.d2s", saveDirectory, charName);
     FILE* pFile = fopen(saveFile, "rb");
     if (pFile) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      uint32_t nBytesRead = (uint32_t)fread(saveBuffer, 1, D2_SAVE_FILE_MAX + 1, pFile);
+#else
       uint32_t nBytesRead = (uint32_t)fread(saveBuffer, 1, sizeof(saveBuffer), pFile);
+#endif
       fclose(pFile);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (nBytesRead > D2_SAVE_FILE_MAX) {
+        return 0xe;
+      }
       Phone::NoteLoading(charName, saveBuffer, nBytesRead);
 #endif
       if (nBytesRead) {
