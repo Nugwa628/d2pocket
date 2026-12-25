@@ -3037,7 +3037,7 @@ void TestFloodGone() {
         clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &tAfter);
         tSender.join();
         printf("  %s: over after %d ms, %d ms of processor time, the others' slowest answer %d ms, why %d\n", nWhat == 2 ? "asks" : bOwn ? "the gate's own" : "the engine's", nMs, int((tAfter.tv_sec - tBefore.tv_sec) * 1000 + (tAfter.tv_nsec - tBefore.tv_nsec) / 1000000), nWorst, int(t.eWhy));
-        CHECK(t.eWhy == Wire::Ended::TooMany && nMs < (bOwn ? 13000 : 5000) && nWorst < 1000);
+        CHECK(t.eWhy == Wire::Ended::TooMany && nMs < (bOwn ? 13000 : kChecked ? 13000 : 5000) && nWorst < 1000);  // the engine's: after so many bytes, so a slow build takes longer
         CHECK(Soon([&] { return tHost.Seated() == 2; }) && tHost.StateOf("Maira") == Seat::Playing && KeptSaves() == 1);
         With([] { g.aKept.clear(); });
     }
