@@ -793,7 +793,7 @@ static SaveFaults sFinishSaves() {
     const std::vector<std::string> asKept = PhoneSetup::KeptSaves(tLock.Dir());
     const auto Tell = [](const std::string& sName) {
       gaSaveBoxes.push_back("The last save " + (sName.empty() ? std::string() : "of " + sName + " ")
-          + "could not be completed, because the files were changed outside the game. The files are as you left them. "
+          + "could not be completed, because its files can't be read or were changed outside the game. The files are as you left them. "
             "The unfinished save was kept.");
     };
     for (; gnKeptSavesTold < asKept.size(); gnKeptSavesTold++) {
@@ -936,6 +936,18 @@ void __fastcall DeleteCharacterFiles(D2CharSelStrc * pCharSel, char * szSubdirec
     }
 #endif
     sprintf(szSearchPattern, "%s%s.*", szSavePath, pCharSel->szCharname);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // The search takes any spelling, and here "aldric.d2s" can lie beside another character's "Aldric.d2s".
+    bool bOwnSpelling = false;
+    HANDLE hSpelling = FindFirstFileA(szSearchPattern, &findData);
+    if (hSpelling != (HANDLE)-1) {
+      const std::string sOwn = std::string(pCharSel->szCharname) + ".d2s";
+      do {
+        bOwnSpelling = bOwnSpelling || sOwn == findData.cFileName;
+      } while (FindNextFileA(hSpelling, &findData));
+      FindClose(hSpelling);
+    }
+#endif
     HANDLE hFindFile = FindFirstFileA(szSearchPattern, &findData);
     if (hFindFile == (HANDLE)-1) {
       return;
@@ -945,7 +957,8 @@ void __fastcall DeleteCharacterFiles(D2CharSelStrc * pCharSel, char * szSubdirec
       sprintf(szFullFilePath, "%s%s", szSavePath, findData.cFileName);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
       // A character called SharedStash: the lock is not its file.
-      const bool bKeep = GetFileAttributesA(szFullFilePath) & 0x10 || strcasecmp(findData.cFileName, "SharedStash.lock") == 0;
+      const bool bKeep = GetFileAttributesA(szFullFilePath) & 0x10 || strcasecmp(findData.cFileName, "SharedStash.lock") == 0
+          || (bOwnSpelling && strncmp(findData.cFileName, pCharSel->szCharname, strlen(pCharSel->szCharname)) != 0);
 #else
       const bool bKeep = GetFileAttributesA(szFullFilePath) & 0x10;
 #endif

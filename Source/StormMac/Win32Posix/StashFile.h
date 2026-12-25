@@ -164,8 +164,8 @@ enum class Recovery : uint8_t {
     Nothing,   // there was no save under way
     Finished,  // there was one, and both files are whole now. Nothing to tell
     // The files were changed outside the game. They are as they were, and the save is in sFile. Say message 1 once, with sName:
-    // "The last save of Bram could not be completed, because the files were changed outside the game. The files are as you left
-    // them. The unfinished save was kept." sName is empty when the file did not tell it. Also for a save, or one of its two files,
+    // "The last save of Bram could not be completed, because its files can't be read or were changed outside the game. The files are
+    // as you left them. The unfinished save was kept." sName is empty when the file did not tell it. Also for a save, or one of its two files,
     // that can never be read (FailsForGood).
     SetAside,
     // It can't be finished now; nothing is lost, and the next call tries again. Until then no character of this kind is loaded,

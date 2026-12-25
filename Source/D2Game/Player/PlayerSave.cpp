@@ -2454,7 +2454,7 @@ static void sFinishSaves(const StashFile::Lock & tLock, const char * (&aszWhyNot
       if (!t.sFile.empty()) {
         Fog::Src::LogManager::LogFileWriteStringToFile("The unfinished save of %s was kept as %s", t.sName.c_str(), t.sFile.c_str());
         char szText[128];
-        snprintf(szText, sizeof(szText), "The save%s%s was kept but not used: its files were changed.", t.sName.empty() ? "" : " of ", t.sName.c_str());
+        snprintf(szText, sizeof(szText), "The save%s%s was kept but not used: its files were changed or can't be read.", t.sName.empty() ? "" : " of ", t.sName.c_str());
         Phone::NoteWords(szText);
       }
       if (!t.MayLoad()) {

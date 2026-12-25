@@ -291,7 +291,7 @@ Day DayOf(uint32_t nDos, time_t nNow) {
 
 std::string SaveKeptText(const std::string& sName) {
     return "The last save" + (sName.empty() ? "" : " of " + sName) +
-           " could not be completed, because the files were changed outside the game. The files are as you left them. "
+           " could not be completed, because its files can't be read or were changed outside the game. The files are as you left them. "
            "The unfinished save was kept.";
 }
 
