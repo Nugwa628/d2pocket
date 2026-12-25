@@ -195,12 +195,13 @@ int Win32Posix_rename(const char* szOld, const char* szNew) {
 
 namespace {
 
-BOOL ReplaceFile(const char* szPath, const void* pBytes, size_t nSize, bool bMayOverwrite) {
+// pnFolderError: gets the errno of the folder's sync, or 0. With it a folder that is missing is not made.
+BOOL ReplaceFile(const char* szPath, const void* pBytes, size_t nSize, bool bMayOverwrite, int* pnFolderError = nullptr) {
     if (!szPath || (!pBytes && nSize > 0)) {
         errno = EINVAL;
         return FALSE;
     }
-    std::string sPath = OpenPath(szPath, true);
+    std::string sPath = pnFolderError ? Path_ToPosix(szPath) : OpenPath(szPath, true);
     // A linked file stays linked: the file it leads to is the one replaced.
     char szReal[PATH_MAX];
     if (realpath(sPath.c_str(), szReal)) {
@@ -242,9 +243,12 @@ BOOL ReplaceFile(const char* szPath, const void* pBytes, size_t nSize, bool bMay
     }
     // Not every file system can sync a folder, so this can't fail the work.
     int nDir = open(sPath.substr(0, sPath.rfind('/') + 1).c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    nError = nDir < 0 || fsync(nDir) != 0 ? errno : 0;
     if (nDir >= 0) {
-        (void)fsync(nDir);
         close(nDir);
+    }
+    if (pnFolderError) {
+        *pnFolderError = nError;
     }
     return TRUE;
 }
@@ -257,6 +261,10 @@ BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize
 
 BOOL Win32Posix_ReplaceSave(const char* szPath, const void* pBytes, size_t nSize) {
     return ReplaceFile(szPath, pBytes, nSize, false);
+}
+
+BOOL Win32Posix_ReplaceSaveSynced(const char* szPath, const void* pBytes, size_t nSize, int* pnFolderError) {
+    return ReplaceFile(szPath, pBytes, nSize, false, pnFolderError);
 }
 
 int _mkdir(const char* szPath) {

@@ -5,8 +5,11 @@
 //   SharedStash-Softcore.d2pstash          S, the shared stash
 //   SharedStash-Pending-Softcore.d2pstash  P, a save under way: the whole new character A and the whole new S. Normally absent
 //   SharedStash-Aside-<date>.d2pstash      a P that could not be used, kept for the player
+//   SharedStash-Changed-Softcore-<date>.d2pstash, SharedStash-Changed-<name>-<date>.d2pkept
+//                                          an S or A changed outside during a game, copied before a save replaced it
 //   SharedStash-Seen                       per character: the last .d2s known to be on the disk, and the one being written
-//   SharedStash.lock                       one program at a time
+//   SharedStash.lock                       one program at a time. Nobody ever deletes it, no clean-up and no restore either: a
+//                                          second program would get a new one while the first still holds the old
 //
 // ---- who calls, and when ----
 //   Lock       first, by everybody who changes something here or in a .d2s. The game holds one from before its first character
@@ -18,9 +21,13 @@
 //   WritePair  for every .d2s the game writes, with or without the stash. It does the noting of Seen by itself.
 //
 // ---- rules ----
-// Nothing throws, and every function may be called from any thread: they wait for each other. There is no state in here but the
-// lock and the one hook of Recover. A call with a Lock that is not held changes nothing and says that it failed.
-// A file of ours that is damaged or too new is never written over, whoever asks.
+// Every function may be called from any thread: they wait for each other. There is no state in here but the lock and the one hook
+// of Recover. A call with a Lock that is not held changes nothing and says that it failed.
+// Without memory any of them may throw std::bad_alloc, and nothing else. The files are then as after a kill at that point: the
+// next Recover finishes or undoes it. A caller that goes on without catching it ends the program, which is as safe.
+// An S that is damaged or too new, and a P that is too new, are never written over, whoever asks.
+// A Save folder that is not there is not an empty one: every function then changes nothing and says "not now". Only a new Lock
+// makes it, and only when this program holds no other on it.
 #pragma once
 
 #if !defined(_WIN32)
@@ -48,7 +55,7 @@ constexpr size_t kMaxName = 15;             // letters of a character's name
 // ---- the lock ----
 
 // Holds the folder for one program from construction to destruction. A second Lock of the same program on the same folder shares
-// it, so the game, a load and the Wi-Fi gate each make their own. It never waits. Makes the folder if it is missing.
+// it, so the game, a load and the Wi-Fi gate each make their own. It never waits. The first one makes a missing folder.
 class Lock {
 public:
     // sSaveDir: the Save folder, as a POSIX path or as the game spells it, with or without the last slash.
@@ -99,12 +106,15 @@ bool IsEmpty(const Stash& tStash);
 // Whether every item lies inside its page and on no other. False is no damage: such an item stays in the file (5.1).
 bool AllFit(const std::vector<Item>& aPage);
 
-// The four answers of 5.1.
+// The four answers of 5.1, and one that is none.
 enum class State : uint8_t {
     Missing,  // no file: the tabs are open and empty
     Whole,    // the tabs are open
     Damaged,  // cut, changed, of another game or kind, or not readable at all: the shared tabs are closed (kTextDamaged)
     TooNew,   // of a newer D2Pocket: the shared tabs are closed (kTextTooNew)
+    // Only from Read: nobody could look. The Save folder is not there, the lock is not held, or the program has no file handle or
+    // memory left. It says nothing about the stash: the shared tabs are closed (kTextDamaged), and a later Read may answer.
+    NotNow,
 };
 
 // The bytes of a stash, for WritePair and for the bundle. False, and nothing written, when it is more than kMaxStashBytes or
@@ -112,9 +122,6 @@ enum class State : uint8_t {
 bool Build(const Stash& tStash, const std::string& sGame, Kind eKind, Bytes* paBytes);
 // The other way: Whole, Damaged or TooNew. *ptStash is written for Whole only. ptStash may be null.
 State Parse(const Bytes& aBytes, const std::string& sGame, Kind eKind, Stash* ptStash);
-// What is on the disk now. *ptStash is written for Whole, and made empty for Missing. Call Recover first. Either may be null.
-State Read(const Lock& tLock, Kind eKind, Stash* ptStash, Bytes* paBytes = nullptr);
-
 // ---- fingerprints ----
 
 struct Fingerprint {
@@ -130,11 +137,16 @@ struct Fingerprint {
 bool Same(const Fingerprint& tA, const Fingerprint& tB);
 Fingerprint FingerprintOf(const void* pBytes, size_t nSize);
 
+// What is on the disk now. *ptStash is written for Whole, and made empty for Missing. Call Recover first. Each may be null.
+// *ptBase: the S that *ptStash was made from. Keep it with the stash in memory for as long as that lives: WritePair asks for it.
+State Read(const Lock& tLock, Kind eKind, Stash* ptStash, Fingerprint* ptBase = nullptr, Bytes* paBytes = nullptr);
+
 struct Pair {
     Fingerprint tCharacter;
     Fingerprint tStash;
 };
-// Both files as they are on the disk now, for "Join again" (package W). sName: without ".d2s".
+// Both files as they are on the disk now, for "Join again" (package W). sName: without ".d2s". Both are Unreadable, not Missing,
+// when the folder is not there.
 Pair Fingerprints(const Lock& tLock, Kind eKind, const std::string& sName);
 
 // ---- finishing the last save ----
@@ -148,16 +160,23 @@ enum class Recovery : uint8_t {
     SetAside,
     // It can't be finished now; nothing is lost, and the next call tries again. Until then no character of this kind is loaded,
     // made, converted or deleted; the list still shows them. nError says why, nearly always ENOSPC: "There is not enough free
-    // space to finish the last save. Free some space and try again. Nothing is lost."
+    // space to finish the last save. Free some space and try again. Nothing is lost." ENOENT: the Save folder is not there.
     NoSpace,
     // The save is of a newer D2Pocket. Nothing was touched, and no character of this kind loads: "Please update D2Pocket".
     TooNew,
 };
+// What the hook answers. nError: the errno, for NoSpace.
+struct HookAnswer {
+    Recovery eAnswer = Recovery::Nothing;
+    int nError = 0;
+};
 struct Recovered {
     Recovery eAnswer = Recovery::Nothing;
-    std::string sName;  // whose save it was, where P told it; empty for one that should go aside and could not (NoSpace)
-    std::string sFile;  // SetAside: the name of the file it is kept in
-    int nError = 0;     // NoSpace: the errno
+    std::string sName;  // whose save it was. Empty where P did not tell it, and with NoSpace also when no save may replace that P
+    // The name of the file it is kept in. Not empty: message 1 is due, also when eAnswer is no longer SetAside because of the hook.
+    std::string sFile;
+    int nError = 0;    // NoSpace: the errno, the stash's or the hook's
+    HookAnswer tHook;  // the hook's own answer, whatever became of eAnswer: what the caller tells the player about its file
     bool MayLoad() const { return eAnswer != Recovery::NoSpace && eAnswer != Recovery::TooNew; }
 };
 // The first table of 5.3, for one kind. May be called at any time and as often as wanted.
@@ -165,10 +184,16 @@ Recovered Recover(const Lock& tLock, Kind eKind);
 
 // One function that Recover calls at its very end, each time it runs and with every answer, also Nothing, NoSpace and TooNew and
 // with a Lock that is not held: for another part of the app that has a file to finish before a character is listed or loaded.
-// The stash's own files are as they will stay. It gets the caller's Lock (Dir() is the Save folder), the kind and the answer, which
-// it can't change. The folder is still locked, by Recover's caller, unless tLock.IsHeld() says no; the functions here do not wait
-// for it, so it may call Read, Fingerprints and WritePair with tLock, but never Recover. WritePair does not call it.
-using RecoverHook = void (*)(const Lock& tLock, Kind eKind, const Recovered& tAnswer);
+// The stash's own files are as they will stay. It gets the caller's Lock (Dir() is the Save folder), the kind and the stash's own
+// answer.
+//
+// It can stop a load but never allow one: where the stash's answer lets characters load, NoSpace and TooNew from the hook become
+// Recover's answer. Its Nothing, Finished and SetAside change nothing, and no name or file of the stash is lost by any.
+//
+// The folder is still locked, by Recover's caller, unless tLock.IsHeld() says no; the functions here do not wait for it, so it may
+// call Read, Fingerprints and WritePair with tLock, but never Recover. Two threads that call Recover may be in the hook at the
+// same time: it keeps them apart by itself. WritePair never calls it, nor does the recovery that WritePair does.
+using RecoverHook = HookAnswer (*)(const Lock& tLock, Kind eKind, const Recovered& tAnswer);
 // Null, as at the start: none. Once, when the program starts and before it has other threads; there is only one.
 void SetRecoverHook(RecoverHook pfnHook);
 
@@ -178,25 +203,35 @@ enum class Why : uint8_t {
     None,
     TooLarge,        // the character is over D2_SAVE_FILE_MAX: "too many items"
     NoSpace,         // "no free space"
-    WriteFailed,     // "writing failed"; nError has the errno
+    WriteFailed,     // "writing failed"; nError has the errno. ENOENT: the Save folder is not there
     OtherPending,    // the last save of another character, sOther, can't be finished; nError says why
     StashDamaged,    // S can't be read or is damaged, and there is a stash to write
     StashTooNew,     // S, or the save under way, is of a newer D2Pocket
-    BadStash,        // aStash is not Whole for this game and kind: a fault of the caller
+    BadStash,        // pStash is not Whole for this game and kind, or its base is Unreadable: a fault of the caller
     BadName,         // the same
-    ChangedOutside,  // pStash was null, and the save that had the stash has just gone aside: give the stash the next time
+    // pStash was null, and the save that had the stash has just gone aside. Nothing is saved: call again at once, in the same
+    // frame, with the bytes. A caller whose stash is not open has none and calls again with null; it works then.
+    ChangedOutside,
     NotLocked,
 };
 struct Written {
     // True: the save counts, also for Home's "saved" and as "written" to a Wi-Fi host. It is synced under its own name, or whole
-    // in P, and survives the end of the program. False: both files are as before, and eWhy says why; try again at the next save.
+    // in P, and survives the end of the program and a power loss. False: eWhy says why; try again at the next save. A and S are as
+    // before, or, when the disk fails to sync, the new ones are there and may not last.
     bool bSafe = false;
     Why eWhy = Why::None;
     int nError = 0;
     // With bSafe: false when it is still in P, as on a full disk. Say "Phone is full" once; the next save or Recover finishes it.
     bool bFinished = false;
     std::string sOther;  // OtherPending: whose
-    // An earlier save went aside on the way, whether this one worked or not: message 1, as for Recovery::SetAside.
+    // The base for the next WritePair. Take it over after every call, safe or not.
+    Fingerprint tBase;
+    // Not empty: S (kTextStashKept) or this character's A (kTextCharacterKept) was changed outside during the game, and that file
+    // was copied to this name before the save went on. Tell it, whether the save worked or not.
+    std::string sKeptStash;
+    std::string sKeptCharacter;
+    // An earlier save that could not be finished went aside to this file, and whose it was. For the log: message 1 is for
+    // Recover only, its "the files are as you left them" is not true once this save has replaced them.
     std::string sAsideFile;
     std::string sAsideName;
 };
@@ -204,17 +239,25 @@ struct Written {
 //
 // pStash: the bytes of Build, whether they changed or not; when the disk has the same, only the character is written.
 //         null: the player's stash has not changed since it was read or last written safely, or is not open at all (the switch is
-//         off, classic, damaged, too new). Then only the character is written, with a damaged S too.
+//         off, classic, damaged, too new). Then only the character is written, and S is not touched, whatever it is.
 //         Both are right while a P is waiting: with null the stash is taken from this character's own P.
+// tBase:  the S that the stash in memory was made from: Read's, then the tBase of the last Written. Not used with null.
 // A P of another character is never replaced: this save fails with OtherPending.
-Written WritePair(const Lock& tLock, Kind eKind, const std::string& sName, const Bytes& aCharacter, const Bytes* pStash);
+//
+// The stash in memory wins over one that was changed outside: an S that is neither tBase, nor pStash, nor in this character's own
+// P is copied first, and so is an A that this character's P does not know. If the copy fails, so does the save, and nothing
+// changed. Without a P a changed A is written over, as a .d2s always was. An S that was deleted outside is made again.
+Written WritePair(const Lock& tLock, Kind eKind, const std::string& sName, const Bytes& aCharacter, const Bytes* pStash,
+                  const Fingerprint& tBase);
 
 // ---- noticing files of different days (5.4) ----
 
+// A list that can't be read just now is left alone, with all its entries. One that can't be written any more is deleted when it
+// would give a false alarm: a lost list counts as empty.
 namespace Seen {
 // When a character loads, after Recover and before its first save. True once: the file is neither the last one known nor the one
 // that was being written, and the shared stash of its kind has something in it. Tell kTextChanged and go on. A character without an
-// entry gets one, without a message.
+// entry gets one, without a message; so does one whose entry says that there was no file yet.
 bool Compare(const Lock& tLock, Kind eKind, const std::string& sName);
 // Before a .d2s is written by anybody but WritePair: what is on the disk now, and what comes.
 void NoteWrite(const Lock& tLock, const std::string& sName, const Bytes& aCharacter);

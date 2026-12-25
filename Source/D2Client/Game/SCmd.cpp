@@ -485,7 +485,11 @@ static D2NET_CLIENT_D2GS_ServerToClient NET_D2GS_CLIENT_INCOMING[] = {
     },
     /* [0x2B] */ {
         /* .fpIncomingHandler = */ &D2Client::GAME::SCmd::ReceiveIgnoreShared3,
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        /* .nExpectedSize = */ 0x10,  // StashWire.h
+#else
         /* .nExpectedSize = */ 0x0,
+#endif
         /* .fpIncomingHandlerUnit = */ nullptr
     },
     /* [0x2C] SCMD_PLAY_SOUND */ {

@@ -5,7 +5,7 @@
 
 namespace D2Game::PLAYER::SharedStash {
 
-bool Begin(SGAMEDATA*, D2UnitStrc*, StashFile::State, const StashFile::Bytes&, StashWire::Text) { return false; }
+bool Begin(SGAMEDATA*, D2UnitStrc*, StashFile::State, const StashFile::Bytes&, const StashFile::Fingerprint&, StashWire::Text) { return false; }
 void End(D2UnitStrc*) {}
 StashFile::Stash* StashOf(D2UnitStrc*) { return nullptr; }
 void NoteChanged(D2UnitStrc*) {}

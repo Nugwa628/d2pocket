@@ -35,9 +35,10 @@ constexpr int kPage = 5;
 
 // Gives the player this stash, in place of an earlier one. eState: what StashFile::Read or Check answered. With Damaged and TooNew
 // the shared tabs are closed and Save never touches the file; aBytes is then not looked at. Missing: an empty stash.
+// NotNow counts as Damaged. tBase: from the same Read. Save hands it to WritePair and takes the next one over from Written.
 // eClosed: another reason to keep the shared tabs closed (Wi-Fi, left at home, classic), else kTextNone.
 // False when aBytes is not Whole: nothing changed.
-bool Begin(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::State eState, const StashFile::Bytes& aBytes,
+bool Begin(SGAMEDATA* pGame, D2UnitStrc* pPlayer, StashFile::State eState, const StashFile::Bytes& aBytes, const StashFile::Fingerprint& tBase,
            StashWire::Text eClosed = StashWire::kTextNone);
 // Frees it, without saving. The player has left the stash before (Leave).
 void End(D2UnitStrc* pPlayer);

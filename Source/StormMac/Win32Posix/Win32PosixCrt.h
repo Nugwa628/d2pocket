@@ -78,6 +78,9 @@ int Win32Posix_rename(const char* szOld, const char* szNew);
 BOOL Win32Posix_ReplaceFile(const char* szPath, const void* pBytes, size_t nSize);
 // The same for a character, which is never written over: where the folder takes no new file it fails.
 BOOL Win32Posix_ReplaceSave(const char* szPath, const void* pBytes, size_t nSize);
+// The same, and TRUE does not hide it when the folder could not be synced: *pnFolderError is that errno, or 0. The new file is
+// in place then, but may not survive a power loss. A missing folder is not made.
+BOOL Win32Posix_ReplaceSaveSynced(const char* szPath, const void* pBytes, size_t nSize, int* pnFolderError);
 
 // stdio.h, io.h, direct.h, stdlib.h: the Microsoft CRT's own.
 FILE* _fsopen(const char* szPath, const char* szMode, int nShare);

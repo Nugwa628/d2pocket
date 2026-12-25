@@ -20,6 +20,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <atomic>
 #include <functional>
 #include <map>
 #include <set>
@@ -57,6 +58,23 @@ std::vector<std::string> g_aRefused;  // a rename to a name that ends so fails, 
 std::vector<std::string> g_aKept;     // and so does a delete
 bool g_bNoAside = false;              // and a rename to an aside file
 
+int g_nSyncError = 0;                 // a sync of a file or folder whose path is in g_aNoSync fails with it
+std::vector<std::string> g_aNoSync;
+bool g_bLog = false;
+std::vector<std::string> g_aLog;  // "sync a", "rename a>b" and "delete a" as they worked, without the folder; that is "."
+std::string g_sFailed;            // the call that Do::Fail hit
+
+std::string Short(const std::string& sPath) {
+    const size_t n = sPath.rfind('/');
+    const std::string s = n == std::string::npos ? sPath : sPath.substr(n + 1);
+    return s == "Save" ? "." : s;
+}
+std::string PathOfFd(int fd) {
+    char aPath[PATH_MAX];
+    const ssize_t n = readlink(("/proc/self/fd/" + std::to_string(fd)).c_str(), aPath, sizeof(aPath));
+    return n > 0 ? std::string(aPath, (size_t)n) : std::string();
+}
+
 bool IsIn(const std::vector<std::string>& a, const std::string& sPath) {
     return std::any_of(a.begin(), a.end(), [&](const std::string& s) {
         return sPath.size() >= s.size() && sPath.compare(sPath.size() - s.size(), s.size(), s) == 0;
@@ -70,12 +88,19 @@ bool IsIn(const std::vector<std::string>& a, const std::string& sPath) {
 }
 
 // pfnHalf: a part of the call's work, for KillHalf.
-long Step(const std::function<long()>& pfnCall, const std::function<void()>& pfnHalf = nullptr) {
+long Step(const std::string& sWhat, const std::function<long()>& pfnCall, const std::function<void()>& pfnHalf = nullptr) {
     const bool bHere = g_eDo != Do::Nothing && g_nCalls++ == g_nAt;
     if (!bHere) {
-        return pfnCall();
+        const long n = pfnCall();
+        if (g_bLog && n == 0 && !sWhat.empty()) {
+            const int nError = errno;
+            g_aLog.push_back(sWhat);
+            errno = nError;
+        }
+        return n;
     }
     if (g_eDo == Do::Fail) {
+        g_sFailed = sWhat;
         errno = g_nError;
         return -1;
     }
@@ -91,13 +116,20 @@ long Step(const std::function<long()>& pfnCall, const std::function<void()>& pfn
 }  // namespace
 
 extern "C" ssize_t write(int fd, const void* p, size_t n) {
-    return Step([=] { return syscall(SYS_write, fd, p, n); }, [=] { (void)syscall(SYS_write, fd, p, n / 2); });
+    return Step("", [=] { return syscall(SYS_write, fd, p, n); }, [=] { (void)syscall(SYS_write, fd, p, n / 2); });
 }
-extern "C" int fsync(int) {
-    return (int)Step([] { return 0L; });
+extern "C" int fsync(int fd) {
+    const std::string sPath = PathOfFd(fd);
+    return (int)Step("sync " + Short(sPath), [=]() -> long {
+        if (IsIn(g_aNoSync, sPath)) {
+            errno = g_nSyncError;
+            return -1;
+        }
+        return 0;
+    });
 }
 extern "C" int rename(const char* szOld, const char* szNew) noexcept {
-    return (int)Step([=]() -> long {
+    return (int)Step("rename " + Short(szOld) + ">" + Short(szNew), [=]() -> long {
         if (IsIn(g_aRefused, szNew) || (g_bNoAside && strstr(szNew, "-Aside-"))) {
             errno = ENOSPC;
             return -1;
@@ -106,7 +138,7 @@ extern "C" int rename(const char* szOld, const char* szNew) noexcept {
     });
 }
 extern "C" int unlink(const char* szPath) noexcept {
-    return (int)Step([=]() -> long {
+    return (int)Step("delete " + Short(szPath), [=]() -> long {
         if (IsIn(g_aKept, szPath)) {
             errno = EIO;
             return -1;
@@ -168,6 +200,14 @@ Files All() {
     }
     return t;
 }
+
+// The S that the stash in memory was made from, as the game keeps it: SetAll is a load, and each save hands out the next one.
+Fingerprint g_aBase[2];
+Fingerprint FileNow(const char* szFile) {
+    const std::string s = Get(szFile);
+    return IsThere(szFile) ? FingerprintOf(s.data(), s.size()) : Fingerprint();
+}
+
 void SetAll(const Files& t) {
     for (const auto& f : All()) {
         if (!t.count(f.first)) {
@@ -177,6 +217,8 @@ void SetAll(const Files& t) {
     for (const auto& f : t) {
         Put(f.first, f.second);
     }
+    g_aBase[0] = FileNow(kS);
+    g_aBase[1] = FileNow(kSHard);
 }
 Files Without(Files t, std::initializer_list<const char*> aNames) {
     for (const char* sz : aNames) {
@@ -184,10 +226,10 @@ Files Without(Files t, std::initializer_list<const char*> aNames) {
     }
     return t;
 }
-std::vector<std::string> Asides() {
+std::vector<std::string> Asides(const std::string& sStart = "SharedStash-Aside-") {
     std::vector<std::string> a;
     for (const auto& f : All()) {
-        if (f.first.compare(0, 18, "SharedStash-Aside-") == 0) {
+        if (f.first.compare(0, sStart.size(), sStart) == 0) {
             a.push_back(f.first);
         }
     }
@@ -218,9 +260,15 @@ std::string S(int n, Kind eKind = Kind::Softcore) {
 }
 
 Recovered DoRecover(Kind eKind = Kind::Softcore) { return Recover(Lock(g_sSave, ""), eKind); }
+Written SavePair(const Lock& tLock, Kind eKind, const std::string& sName, const Bytes& aCharacter, const Bytes* pStash) {
+    Fingerprint& tBase = g_aBase[eKind == Kind::Hardcore];
+    const Written t = WritePair(tLock, eKind, sName, aCharacter, pStash, tBase);
+    tBase = t.tBase;
+    return t;
+}
 Written Save(int n, const std::string& sName = "Bram", bool bNull = false) {
     const Bytes aStash = B(S(n));
-    return WritePair(Lock(g_sSave, ""), Kind::Softcore, sName, B(A(n, sName)), bNull ? nullptr : &aStash);
+    return SavePair(Lock(g_sSave, ""), Kind::Softcore, sName, B(A(n, sName)), bNull ? nullptr : &aStash);
 }
 
 // The save under way from state 0 to n, as our own code writes it. Leaves an empty folder.
@@ -276,7 +324,7 @@ void TestWire() {
     Packet tBack;
     CHECK(Decode(aBytes, &tBack) && tBack.eKind == kMessage && tBack.ePlace == kTabShared && tBack.nPage == 4 && tBack.nCount == 99 &&
           tBack.nItemNumber == 0x1234 && tBack.nText == kTextLeftOver && tBack.nValue == 0xFEDCBA98);
-    const uint8_t aBad[][2] = {{0, 0x2C}, {1, kPacketKindCount}, {2, kTabCount}, {3, 5}, {4, 100}, {8, kTextCount}, {9, 1}};
+    const uint8_t aBad[][2] = {{0, 0x2C}, {1, kPacketKindCount}, {2, kTabCount}, {3, 5}, {4, 100}, {8, kTextOverWire}, {9, 1}};
     for (const auto& t : aBad) {
         uint8_t aChanged[kPacketSize];
         memcpy(aChanged, aWant, sizeof(aWant));
@@ -286,6 +334,11 @@ void TestWire() {
     for (uint32_t i = 1; i < kTextCount; i++) {
         CHECK_AT(*Words(i) != 0, i);
     }
+    char aText[300];
+    snprintf(aText, sizeof(aText), Words(kTextStashKept), "Bram", "a.d2pstash");
+    CHECK(!strcmp(aText, "The shared stash was changed outside the game while Bram was playing. The changed file was kept as a.d2pstash."));
+    snprintf(aText, sizeof(aText), Words(kTextCharacterKept), "Bram", "b.d2pkept");
+    CHECK(!strcmp(aText, "Bram was changed outside the game while playing. The changed file was kept as b.d2pkept."));
     CHECK(!*Words(kTextNone) && !*Words(kTextCount) && !*Words(0xFFFFFFFF));
 }
 
@@ -424,7 +477,7 @@ void TestFirstTable() {
         const Recovered tAnswer = Recover(tLock, Kind::Softcore);
         const State eState = Read(tLock, Kind::Softcore, nullptr);
         setrlimit(RLIMIT_NOFILE, &tOld);
-        CHECK(tAnswer.eAnswer == Recovery::NoSpace && tAnswer.nError == EMFILE && eState == State::Damaged && All() == t);
+        CHECK(tAnswer.eAnswer == Recovery::NoSpace && tAnswer.nError == EMFILE && eState == State::NotNow && All() == t);
     }
     CHECK(DoRecover().eAnswer == Recovery::Finished && Get(kS) == aS[1]);
 
@@ -466,11 +519,66 @@ struct Hooked {
 };
 Hooked g_tHooked;
 
-void Hook(const Lock& tLock, Kind eKind, const Recovered& tAnswer) {
+HookAnswer Hook(const Lock& tLock, Kind eKind, const Recovered& tAnswer) {
     // Reading here would wait for ever if Recover still kept the others out.
     const Fingerprint tStash = Fingerprints(tLock, eKind, "Bram").tStash;
     CHECK(tLock.IsHeld() == (tStash.eIs != Fingerprint::Is::Unreadable));
     g_tHooked = {g_tHooked.nCalls + 1, tLock.Dir(), eKind, tAnswer.eAnswer, tAnswer.sFile, tLock.IsHeld(), All()};
+    return {};
+}
+
+HookAnswer g_tHookSays;
+std::atomic<int> g_nInHook{0};
+
+// What the hook answers can stop a load, never allow one, and is handed out beside the stash's own answer.
+void TestHookAnswers() {
+    const std::string sP = PendingOf(1);
+    const Files aFiles[] = {
+        {{"Bram.d2s", A(0)}, {kS, S(0)}},                      // Nothing
+        {{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}},            // Finished
+        {{"Bram.d2s", A(2)}, {kS, S(0)}, {kP, sP}},            // SetAside
+        {{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}},            // NoSpace
+        {{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, Newer(sP)}},     // TooNew
+    };
+    for (int nOwn = 0; nOwn < 5; nOwn++) {
+        for (int nHook = 0; nHook < 5; nHook++) {
+            const long nCase = nOwn * 10 + nHook;
+            const Recovery eOwn = (Recovery)nOwn, eHook = (Recovery)nHook;
+            SetAll(aFiles[nOwn]);
+            if (eOwn == Recovery::NoSpace) {
+                g_aRefused = {kS};
+            }
+            g_tHookSays = {eHook, eHook == Recovery::NoSpace ? EDQUOT : 0};
+            SetRecoverHook([](const Lock&, Kind, const Recovered&) { return g_tHookSays; });
+            const Recovered t = DoRecover();
+            SetRecoverHook(nullptr);
+            g_aRefused.clear();
+            const bool bOwnLets = nOwn < 3, bHookLets = nHook < 3;
+            CHECK_AT(t.eAnswer == (bOwnLets && !bHookLets ? eHook : eOwn), nCase);
+            CHECK_AT(t.MayLoad() == (bOwnLets && bHookLets), nCase);
+            CHECK_AT(t.nError == (eOwn == Recovery::NoSpace ? ENOSPC : bOwnLets && eHook == Recovery::NoSpace ? EDQUOT : 0), nCase);
+            CHECK_AT(t.tHook.eAnswer == eHook && t.tHook.nError == g_tHookSays.nError, nCase);
+            CHECK_AT((t.sName == "Bram") == (nOwn >= 1 && nOwn <= 3), nCase);
+            CHECK_AT(eOwn == Recovery::SetAside ? Get(t.sFile) == sP : t.sFile.empty(), nCase);
+        }
+    }
+
+    g_sRow = "two threads in the hook at once";
+    SetAll(aFiles[0]);
+    g_nInHook = 0;
+    SetRecoverHook([](const Lock&, Kind, const Recovered&) {
+        ++g_nInHook;
+        for (int i = 0; i < 5000 && g_nInHook < 2; i++) {
+            usleep(1000);
+        }
+        return HookAnswer();
+    });
+    std::thread tOther([] { DoRecover(Kind::Hardcore); });
+    DoRecover();
+    CHECK(g_nInHook == 2);
+    tOther.join();
+    SetRecoverHook(nullptr);
+    g_sRow.clear();
 }
 
 void TestHook() {
@@ -530,8 +638,20 @@ void TestHook() {
     g_sRow = "a save does not call it";
     SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
     CHECK(Save(1).bFinished && g_tHooked.nCalls == 1);
+    for (const auto& tFiles : {Files{{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}}, Files{{"Bram.d2s", A(2)}, {kS, S(0)}, {kP, sP}},
+                               Files{{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, "x"}}, Files{{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, Newer(sP)}}}) {
+        for (bool bNull : {false, true}) {
+            SetAll(tFiles);
+            Save(2, "Bram", bNull);
+            CHECK(g_tHooked.nCalls == 1);
+        }
+    }
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}});
+    g_aRefused = {kS};
+    CHECK(!Save(2).bFinished && g_tHooked.nCalls == 1);
+    g_aRefused.clear();
     SetRecoverHook(nullptr);
-    CHECK(DoRecover().eAnswer == Recovery::Nothing && g_tHooked.nCalls == 1);
+    CHECK(DoRecover().eAnswer == Recovery::Finished && g_tHooked.nCalls == 1);
     g_sRow.clear();
 }
 
@@ -680,7 +800,10 @@ void TestFailures() {
                 CHECK_AT(t.bFinished == (t.bSafe && !IsThere(kP)) && t.sAsideFile.empty(), nAt);
                 const Files tAfter = All();
 
-                CHECK_AT(DoRecover().MayLoad() && PairNow(tStart.bNoStash) == (t.bSafe ? nOld + 1 : nOld), nAt);
+                CHECK_AT(DoRecover().MayLoad(), nAt);
+                // A folder that did not sync: the new files may be there, and it is only not known whether they last.
+                const int nNow = PairNow(tStart.bNoStash);
+                CHECK_AT(nNow == (t.bSafe ? nOld + 1 : nOld) || (!t.bSafe && g_sFailed == "sync ." && nNow == nOld + 1), nAt);
                 CHECK_AT(!Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"), nAt);
 
                 if (nOld == 0) {
@@ -713,7 +836,7 @@ void TestSecondTable() {
     g_sRow = "step 1 (too large)";
     SetAll(tOld);
     const Bytes aStash = B(S(1));
-    Written t = WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", Bytes(0x10001, 'x'), &aStash);
+    Written t = SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", Bytes(0x10001, 'x'), &aStash);
     CHECK(!t.bSafe && t.eWhy == Why::TooLarge && All() == tOld);
 
     g_sRow = "step 3, no earlier P";
@@ -817,7 +940,7 @@ void TestAlone() {
     // The same bytes as on the disk: the character alone, so the refused stash is no trouble.
     g_aRefused = {kS, kP};
     const Bytes aSame = B(S(0));
-    t = WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &aSame);
+    t = SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &aSame);
     g_aRefused.clear();
     CHECK(t.bSafe && Get("Bram.d2s") == A(2) && !IsThere(kP));
 
@@ -836,14 +959,14 @@ void TestAlone() {
     SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
     g_aRefused = {"Bram.d2s"};
     CHECK(Save(1).bSafe);
-    t = WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &aSame);
+    t = SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &aSame);
     g_aRefused.clear();
     CHECK(t.bSafe && DoRecover().eAnswer == Recovery::Finished && Get("Bram.d2s") == A(2) && Get(kS) == S(0));
 
     // Such a P with a character from outside: nobody can say whether it was done, so it is kept.
     SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
     g_aRefused = {"Bram.d2s"};
-    CHECK(Save(1).bSafe && WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &aSame).bSafe);
+    CHECK(Save(1).bSafe && SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &aSame).bSafe);
     g_aRefused.clear();
     Put("Bram.d2s", "outside");
     CHECK(DoRecover().eAnswer == Recovery::SetAside && Get("Bram.d2s") == "outside" && Get(kS) == S(0));
@@ -856,6 +979,7 @@ void TestAlone() {
     SetAll({{"Bram.d2s", "outside"}, {kS, S(0)}, {kP, sP}});
     t = Save(2);
     CHECK(t.bSafe && t.bFinished && Get(t.sAsideFile) == sP && Get("Bram.d2s") == A(2) && Get(kS) == S(2));
+    CHECK(!t.sKeptCharacter.empty() && Get(t.sKeptCharacter) == "outside" && t.sKeptStash.empty());
 
     // It can't be set aside: it stays, and no save replaces it.
     for (const char* szName : {"Bram", "Cora"}) {
@@ -872,7 +996,7 @@ void TestAlone() {
     SetAll({});
     Bytes aEmpty;
     CHECK(Build(Stash(), "", Kind::Softcore, &aEmpty));
-    CHECK(WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(0)), &aEmpty).bFinished && !IsThere(kS));
+    CHECK(SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(0)), &aEmpty).bFinished && !IsThere(kS));
     SetAll({});
     CHECK(Save(1).bFinished && PairNow() == 1);
 
@@ -886,12 +1010,363 @@ void TestAlone() {
     SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
     const Files tOld = All();
     const Bytes aBad = B("no stash"), aHard = B(S(1, Kind::Hardcore)), aStash = B(S(1));
-    CHECK(WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &aBad).eWhy == Why::BadStash);
-    CHECK(WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &aHard).eWhy == Why::BadStash);
+    CHECK(SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &aBad).eWhy == Why::BadStash);
+    CHECK(SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &aHard).eWhy == Why::BadStash);
     for (const char* szName : {"", "../Bram", "a\\b", "SixteenLettersAB"}) {
-        CHECK(WritePair(Lock(g_sSave, ""), Kind::Softcore, szName, B(A(1)), &aStash).eWhy == Why::BadName);
+        CHECK(SavePair(Lock(g_sSave, ""), Kind::Softcore, szName, B(A(1)), &aStash).eWhy == Why::BadName);
     }
     CHECK(All() == tOld);
+}
+
+// ---- changed outside during a game ----
+
+Stash OutsideStash() {
+    Stash t = StashOf(0);
+    t.aPages[2].push_back({C("cap "), 2, 2, 0, 0, Bytes(40, 0xCC)});
+    return t;
+}
+std::string X() {
+    Bytes a;
+    CHECK(Build(OutsideStash(), "", Kind::Softcore, &a));
+    return Str(a);
+}
+bool Anywhere(const std::string& s) {
+    const Files t = All();
+    return std::any_of(t.begin(), t.end(), [&](const auto& f) { return f.second == s; });
+}
+
+void TestOutside() {
+    const Files tOld = {{"Bram.d2s", A(0)}, {kS, S(0)}};
+    const std::string sX = X(), sP = PendingOf(1);
+
+    g_sRow = "S changed, no P";
+    SetAll(tOld);
+    Put(kS, sX);
+    Written t = Save(1);
+    CHECK(t.bFinished && Get("Bram.d2s") == A(1) && Get(kS) == S(1) && t.sAsideFile.empty() && t.sKeptCharacter.empty());
+    CHECK(!t.sKeptStash.empty() && Get(t.sKeptStash) == sX && Same(t.tBase, FileNow(kS)));
+    CHECK(Save(2).sKeptStash.empty() && Get(kS) == S(2) && Asides("SharedStash-Changed-").size() == 1);
+
+    g_sRow = "S changed, P waits";
+    for (const char* szStuck : {"Bram.d2s", kS}) {
+        for (const char* szChanged : {kS, "Bram.d2s"}) {
+            for (bool bNull : {false, true}) {
+                SetAll(tOld);
+                g_aRefused = {szStuck};
+                CHECK(Save(1).bSafe);
+                g_aRefused.clear();
+                Put(szChanged, sX);
+                t = Save(2, "Bram", bNull);
+                CHECK(!t.sAsideFile.empty() && (szChanged == kS && bNull) == t.sKeptStash.empty() + t.sKeptCharacter.empty() - 1);
+                CHECK(Anywhere(sX) && Anywhere(sP));
+                if (bNull) {
+                    CHECK(!t.bSafe && t.eWhy == Why::ChangedOutside && Get(szChanged) == sX);
+                    t = Save(2);
+                    CHECK(szChanged == kS ? Get(t.sKeptStash) == sX : t.sKeptStash.empty());
+                }
+                CHECK(t.bFinished && Get("Bram.d2s") == A(2) && Get(kS) == S(2) && Anywhere(sX) && Anywhere(sP));
+                CHECK(Asides("SharedStash-Changed-").size() == 1);
+            }
+        }
+    }
+
+    g_sRow = "step 4 done, then the character replaced";
+    SetAll({{"Bram.d2s", "outside"}, {kS, S(1)}, {kP, sP}});
+    t = Save(2);
+    CHECK(t.bFinished && Get(t.sKeptCharacter) == "outside" && t.sKeptStash.empty() && Get("Bram.d2s") == A(2));
+
+    g_sRow = "nothing was changed outside";
+    for (const char* szStuck : {"", "Bram.d2s", kS}) {
+        g_aRefused.clear();
+        SetAll(tOld);
+        if (*szStuck) {
+            g_aRefused = {szStuck};
+        }
+        for (int n : {1, 2, 0, 1}) {
+            t = Save(n, "Bram", n == 0);
+            CHECK(t.bSafe && t.sKeptStash.empty() && t.sKeptCharacter.empty() && t.sAsideFile.empty());
+        }
+    }
+    g_aRefused.clear();
+    CHECK(Save(2).bFinished && PairNow() == 2);
+
+    // A P from before this game, finished by a save without stash bytes: its S is the base of the next one.
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}, {kP, sP}});
+    CHECK(Save(2, "Bram", true).bFinished && Get(kS) == S(1) && Save(2).sKeptStash.empty() && PairNow() == 2);
+
+    g_sRow = "S was missing at the load, and is there now";
+    SetAll({{"Bram.d2s", A(0)}});
+    Put(kS, sX);
+    t = Save(1);
+    CHECK(t.bFinished && Get(t.sKeptStash) == sX && Get(kS) == S(1));
+
+    g_sRow = "the copy fails";
+    for (bool bP : {false, true}) {
+        SetAll(tOld);
+        if (bP) {
+            SetAll({{"Bram.d2s", "outside"}, {kS, S(0)}, {kP, sP}});
+        }
+        Put(kS, sX);
+        const Files tBefore = All();
+        for (const char* szCopy : {".d2pkept", ".d2pstash"}) {
+            if (!bP && !strcmp(szCopy, ".d2pkept")) {
+                continue;
+            }
+            g_aRefused = {szCopy};
+            t = Save(1);
+            g_aRefused.clear();
+            CHECK(!t.bSafe && t.eWhy == Why::NoSpace && t.sKeptStash.empty() && t.sKeptCharacter.empty() && All() == tBefore);
+        }
+        t = Save(2);
+        CHECK(t.bFinished && Get(t.sKeptStash) == sX && bP == !t.sKeptCharacter.empty() && Get(kS) == S(2));
+    }
+
+    g_sRow = "copied, then the save fails: not copied again";
+    SetAll(tOld);
+    Put(kS, sX);
+    for (int i = 0; i < 3; i++) {
+        g_aRefused = {kP};
+        t = Save(1);
+        CHECK(!t.bSafe && t.sKeptStash.empty() == (i > 0) && Get(kS) == sX);
+    }
+    g_aRefused.clear();
+    CHECK(Save(1).sKeptStash.empty() && Get(kS) == S(1) && Asides("SharedStash-Changed-").size() == 1 && Anywhere(sX));
+
+    g_sRow = "without stash bytes S is not touched";
+    for (const std::string& s : {sX, std::string("damaged"), Newer(S(1)), std::string()}) {
+        SetAll(tOld);
+        if (s.empty()) {
+            Remove(kS);
+        } else {
+            Put(kS, s);
+        }
+        t = Save(1, "Bram", true);
+        CHECK(t.bFinished && t.sKeptStash.empty() && IsThere(kS) == !s.empty() && Get(kS) == s && Asides("SharedStash-Changed-").empty());
+    }
+    g_sRow = "a damaged or newer S still refuses";
+    for (const std::string& s : {std::string("damaged"), Newer(S(1))}) {
+        SetAll(tOld);
+        Put(kS, s);
+        CHECK(!Save(1).bSafe && Get(kS) == s && Get("Bram.d2s") == A(0) && Asides("SharedStash-Changed-").empty());
+    }
+    g_sRow = "S deleted, or changed to what is saved";
+    SetAll(tOld);
+    Remove(kS);
+    t = Save(1);
+    CHECK(t.bFinished && t.sKeptStash.empty() && PairNow() == 1);
+    Put(kS, S(2));
+    CHECK(Save(2).sKeptStash.empty() && PairNow() == 2);
+
+    g_sRow = "Read's base";
+    SetAll(tOld);
+    Fingerprint tBase;
+    CHECK(Read(Lock(g_sSave, ""), Kind::Softcore, nullptr, &tBase) == State::Whole && Same(tBase, FileNow(kS)));
+    const Bytes aStash = B(S(1));
+    Fingerprint tNone;
+    tNone.eIs = Fingerprint::Is::Unreadable;
+    CHECK(WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &aStash, tNone).eWhy == Why::BadStash && Get(kS) == S(0));
+    CHECK(WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &aStash, tBase).bFinished);
+    g_sRow.clear();
+}
+
+// Killed, or one call failing, at every step of a save over changed files: they stay somewhere, whole, and so does the P.
+void TestOutsideSteps() {
+    const std::string sX = X(), sP = PendingOf(1);
+    for (bool bP : {false, true}) {
+        g_sRow = bP ? "S and A changed while P waits" : "S changed";
+        const std::string sA = bP ? "outside" : A(0);
+        const auto Start = [&] {
+            SetAll(bP ? Files{{"Bram.d2s", sA}, {kS, S(0)}, {kP, sP}} : Files{{"Bram.d2s", sA}, {kS, S(0)}});
+            Put(kS, sX);
+        };
+        for (Do eDo : {Do::KillBefore, Do::KillHalf, Do::KillAfter, Do::Fail}) {
+            int nAt = 0;
+            for (;; nAt++) {
+                Start();
+                bool bHit;
+                Written t;
+                if (eDo == Do::Fail) {
+                    g_nAt = nAt;
+                    g_nCalls = 0;
+                    g_nError = ENOSPC;
+                    g_eDo = Do::Fail;
+                    t = Save(2);
+                    g_eDo = Do::Nothing;
+                    bHit = g_nCalls > nAt;
+                } else {
+                    bHit = KilledAt(eDo, nAt, [] { Save(2); });
+                }
+                const auto IsGood = [&] {
+                    const std::string sNowA = Get("Bram.d2s"), sNowS = Get(kS);
+                    return ((sNowA == sA && sNowS == sX) || (sNowA == A(2) && sNowS == S(2))) && Anywhere(sX) && (!bP || (Anywhere(sA) && Anywhere(sP)));
+                };
+                const Files tAfter = All();
+                const Recovered tAnswer = DoRecover();
+                CHECK_AT(tAnswer.MayLoad() && IsGood(), nAt);
+                CHECK_AT(eDo != Do::Fail || !t.bSafe || Get(kS) == S(2), nAt);
+                if (eDo == Do::Fail) {
+                    SetAll(tAfter);
+                    g_aBase[0] = t.tBase;  // the same run goes on
+                    CHECK_AT(Save(2).bFinished && IsGood() && Get(kS) == S(2), nAt);
+                    CHECK_AT(Asides("SharedStash-Changed-Softcore-").size() == 1, nAt);
+                }
+                if (!bHit) {
+                    break;
+                }
+            }
+            CHECK(nAt > 15);
+        }
+    }
+    g_sRow.clear();
+}
+
+// ---- a Save folder that is away ----
+
+void TestFolderAway() {
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}, {"Cora.d2s", A(0, "Cora")}});
+    const Files tBefore = All();
+    const Bytes aStash = B(S(1));
+    const std::string sAway = g_sSave + "-away";
+    const Lock tLock(g_sSave, "");
+    CHECK(syscall(SYS_renameat2, AT_FDCWD, g_sSave.c_str(), AT_FDCWD, sAway.c_str(), 0) == 0);
+    Fingerprint tBase;
+    Stash tStash;
+    tStash.nGold = 5;
+    CHECK(Read(tLock, Kind::Softcore, &tStash, &tBase) == State::NotNow && tBase.eIs == Fingerprint::Is::Unreadable && tStash.nGold == 5);
+    const Pair t = Fingerprints(tLock, Kind::Softcore, "Bram");
+    CHECK(t.tCharacter.eIs == Fingerprint::Is::Unreadable && t.tStash.eIs == Fingerprint::Is::Unreadable);
+    const Recovered tAnswer = Recover(tLock, Kind::Softcore);
+    CHECK(tAnswer.eAnswer == Recovery::NoSpace && tAnswer.nError == ENOENT && !tAnswer.MayLoad());
+    for (const Bytes* p : {&aStash, (const Bytes*)nullptr}) {
+        const Written tWritten = SavePair(tLock, Kind::Softcore, "Bram", B(A(1)), p);
+        CHECK(!tWritten.bSafe && tWritten.eWhy == Why::WriteFailed && tWritten.nError == ENOENT);
+    }
+    Seen::NoteWrite(tLock, "Bram", B(A(1)));
+    CHECK(!Lock(g_sSave, "").IsHeld() && access(g_sSave.c_str(), F_OK) != 0);
+    if (access(g_sSave.c_str(), F_OK) == 0) {
+        (void)system(("rm -rf '" + g_sSave + "'").c_str());
+    }
+    CHECK(syscall(SYS_renameat2, AT_FDCWD, sAway.c_str(), AT_FDCWD, g_sSave.c_str(), 0) == 0);
+    CHECK(All() == tBefore && Read(tLock, Kind::Softcore, nullptr) == State::Whole && Save(1).bFinished && Get(kS) == S(1));
+}
+
+// ---- what is synced before what ----
+
+// The log of one call: each new file is synced before it gets its name and its folder after; and before P goes, whatever else was
+// done, A (when it is there), S and the folder.
+void CheckLog(const char* szCase, bool bCharacter) {
+    g_sRow = szCase;
+    int nDeletes = 0;
+    for (size_t i = 0; i < g_aLog.size(); i++) {
+        const std::string& s = g_aLog[i];
+        const auto At = [&](size_t n) { return n < g_aLog.size() ? g_aLog[n] : std::string(); };
+        if (s.compare(0, 7, "rename ") == 0) {
+            const std::string sOld = s.substr(7, s.find('>') - 7);
+            CHECK_AT(sOld == kP || At(i - 1) == "sync " + sOld, i);
+            CHECK_AT(At(i + 1) == "sync .", i);
+        }
+        if (s == std::string("delete ") + kP) {
+            nDeletes++;
+            CHECK_AT(At(i - 1) == "sync ." && At(i - 2) == std::string("sync ") + kS, i);
+            CHECK_AT(!bCharacter || At(i - 3) == "sync Bram.d2s", i);
+            CHECK_AT(At(i + 1) == "sync .", i);
+        }
+    }
+    CHECK(nDeletes == 1);
+    if (g_nFailures && nDeletes != 1) {
+        for (const std::string& s : g_aLog) {
+            fprintf(stderr, "    %s\n", s.c_str());
+        }
+    }
+    g_sRow.clear();
+}
+
+void TestSyncs() {
+    const std::string sP = PendingOf(1);
+    struct {
+        const char* szName;
+        std::string sA, sS;
+    } const aRows[] = {
+        {"old / old", A(0), S(0)}, {"new / old", A(1), S(0)}, {"old / new", A(0), S(1)}, {"new / new", A(1), S(1)},
+        {"other / new", A(2), S(1)}, {"missing / new", "", S(1)},
+    };
+    for (const auto& t : aRows) {
+        Files tFiles = {{"Bram.d2s", t.sA}, {kS, t.sS}, {kP, sP}};
+        if (t.sA.empty()) {
+            tFiles.erase("Bram.d2s");
+        }
+        SetAll(tFiles);
+        g_aLog.clear();
+        g_bLog = true;
+        const Recovered tAnswer = DoRecover();
+        g_bLog = false;
+        CHECK(tAnswer.eAnswer == Recovery::Finished);
+        CheckLog(t.szName, !t.sA.empty());
+
+        // An error of the disk keeps P, and no save replaces it. "Not supported" is no error.
+        for (const char* szFile : {"/Save", kS, "Bram.d2s"}) {
+            if (t.sA.empty() && szFile[0] == 'B') {
+                continue;
+            }
+            g_sRow = std::string(t.szName) + ", no sync of " + szFile;
+            SetAll(tFiles);
+            g_aNoSync = {szFile};
+            g_nSyncError = EIO;
+            const Recovered tFailed = DoRecover();
+            CHECK(tFailed.eAnswer == Recovery::NoSpace && tFailed.nError == EIO && Get(kP) == sP);
+            const Written tSaved = Save(2);
+            CHECK(!tSaved.bSafe && tSaved.eWhy == Why::WriteFailed && Get(kP) == sP && tSaved.sKeptCharacter.empty());
+            CHECK(Asides("SharedStash-Changed-").empty());
+            for (int nError : {EINVAL, ENOTSUP, ENOSYS}) {
+                SetAll(tFiles);
+                g_nSyncError = nError;
+                CHECK_AT(DoRecover().eAnswer == Recovery::Finished && !IsThere(kP), nError);
+            }
+            g_aNoSync.clear();
+        }
+    }
+
+    g_sRow = "a save";
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+    g_aLog.clear();
+    g_bLog = true;
+    CHECK(Save(1).bFinished);
+    g_bLog = false;
+    CheckLog("a save", true);
+
+    g_sRow = "a save over changed files";
+    SetAll({{"Bram.d2s", "outside"}, {kS, S(0)}, {kP, sP}});
+    Put(kS, X());
+    g_aLog.clear();
+    g_bLog = true;
+    CHECK(Save(2).bFinished);
+    g_bLog = false;
+    CheckLog("a save over changed files", true);
+    const auto Find = [](const char* sz) {
+        return std::find_if(g_aLog.begin(), g_aLog.end(), [&](const std::string& s) { return s.find(sz) != std::string::npos && s[0] == 'r'; });
+    };
+    CHECK(Find("-Changed-Bram-") < Find("-Aside-") && Find("-Changed-Softcore-") < Find("-Aside-") && Find("-Aside-") < Find("d2pnew>SharedStash-Pending"));
+
+    g_sRow = "the folder does not sync after the rename of P";
+    for (int nError : {EIO, EINVAL}) {
+        SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+        g_aNoSync = {"/Save"};
+        g_nSyncError = nError;
+        const Written t = Save(1);
+        g_aNoSync.clear();
+        CHECK_AT(t.bSafe == (nError == EINVAL) && t.bFinished == t.bSafe, nError);
+        CHECK_AT(nError == EINVAL || (t.eWhy == Why::WriteFailed && t.nError == EIO && Get("Bram.d2s") == A(0) && Get(kS) == S(0)), nError);
+        const Written tNext = Save(2);
+        CHECK_AT(tNext.bFinished && tNext.sKeptStash.empty() && PairNow() == 2, nError);
+    }
+    g_sRow = "nor after that of a character alone";
+    SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
+    g_aNoSync = {"/Save"};
+    g_nSyncError = EIO;
+    CHECK(!Save(1, "Bram", true).bSafe);
+    g_aNoSync.clear();
+    CHECK(Save(1, "Bram", true).bSafe && !Seen::Compare(Lock(g_sSave, ""), Kind::Softcore, "Bram"));
+    g_sRow.clear();
 }
 
 // ---- the format ----
@@ -950,7 +1425,7 @@ void TestDamaged() {
     const auto Is = [&](const std::string& s, State eWant, long nCase) {
         SetAll({{"Bram.d2s", A(0)}, {kS, s}});
         Bytes aBytes;
-        CHECK_AT(Read(Lock(g_sSave, ""), Kind::Softcore, nullptr, &aBytes) == eWant && Str(aBytes) == (s.size() > 8 << 20 ? "" : s), nCase);
+        CHECK_AT(Read(Lock(g_sSave, ""), Kind::Softcore, nullptr, nullptr, &aBytes) == eWant && Str(aBytes) == (s.size() > 8 << 20 ? "" : s), nCase);
         // Neither a save with a stash nor the recovery writes it; the character alone is saved.
         const Written t = Save(1);
         CHECK_AT(!t.bSafe && t.eWhy == (eWant == State::TooNew ? Why::StashTooNew : Why::StashDamaged), nCase);
@@ -1005,11 +1480,11 @@ void TestKept() {
     Bytes a;
     CHECK(Build(t, "", Kind::Softcore, &a) && !AllFit(t.aPages[2]));
     SetAll({{"Bram.d2s", A(0)}, {kS, S(0)}});
-    CHECK(WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &a).bFinished && Get(kS) == Str(a));
+    CHECK(SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(1)), &a).bFinished && Get(kS) == Str(a));
     Stash tBack;
     CHECK(Read(Lock(g_sSave, ""), Kind::Softcore, &tBack) == State::Whole);
     tBack.nGold++;
-    CHECK(Build(tBack, "", Kind::Softcore, &a) && WritePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &a).bFinished);
+    CHECK(Build(tBack, "", Kind::Softcore, &a) && SavePair(Lock(g_sSave, ""), Kind::Softcore, "Bram", B(A(2)), &a).bFinished);
     CHECK(Read(Lock(g_sSave, ""), Kind::Softcore, &tBack) == State::Whole && tBack.nTables == 0xDEADBEEF);
     CHECK(tBack.aPages[2][0].aBytes == Bytes(100, 0xEE) && tBack.aPages[2][0].nWidth == 200 && tBack.aPages[2][0].nX == 250);
     CHECK(tBack.aStacks.back().tCode == C("zzzz") && tBack.aStacks.back().nCount == 42);
@@ -1077,6 +1552,73 @@ void TestSeen() {
     g_aRefused.clear();
     CHECK(!Warns());
 
+    g_sRow = "the list can't be written, and the program ends after the character was";
+    for (Do eDo : {Do::KillBefore, Do::KillAfter}) {
+        int nAt = 0;
+        for (;; nAt++) {
+            SetAll(tOld);
+            Seen::MakeNew(Lock(g_sSave, ""), {"Bram"});
+            g_aRefused = {kSeen};
+            const bool bKilled = KilledAt(eDo, nAt, [] { Save(1, "Bram", true); });
+            g_aRefused.clear();
+            DoRecover();
+            CHECK_AT(!Warns(), nAt);
+            if (!bKilled) {
+                break;
+            }
+        }
+        CHECK(nAt > 5);
+    }
+
+    g_sRow = "one failed note does not lose the others";
+    Files tTwo = tOld;
+    tTwo["Cora.d2s"] = A(0, "Cora");
+    SetAll(tTwo);
+    Seen::MakeNew(Lock(g_sSave, ""), {"Bram", "Cora"});
+    g_nAt = g_nCalls = 0;
+    g_nError = ENOSPC;
+    g_eDo = Do::Fail;
+    CHECK(Save(1, "Bram", true).bSafe);
+    g_eDo = Do::Nothing;
+    Put("Cora.d2s", "changed");
+    CHECK(!Warns() && Warns("Cora"));
+
+    g_sRow = "the entry says that there was no file";
+    SetAll({{kS, S(0)}});
+    g_aRefused = {"Bram.d2s"};
+    CHECK(!Save(1, "Bram", true).bSafe);
+    g_aRefused.clear();
+    Put("Bram.d2s", "imported");
+    CHECK(!Warns());
+    SetAll({{kS, S(0)}});
+    Seen::MakeNew(Lock(g_sSave, ""), {"Bram"});
+    Put("Bram.d2s", "imported");
+    CHECK(!Warns());
+    // But a first save that worked is known.
+    SetAll({{kS, S(0)}});
+    CHECK(Save(1, "Bram", true).bSafe);
+    Put("Bram.d2s", "changed");
+    CHECK(Warns());
+
+    g_sRow = "the list can't be read for a moment";
+    if (geteuid() != 0) {
+        const std::function<void()> aCalls[] = {[] { Save(1, "Bram", true); }, [] { Warns(); },
+                                                [] { Seen::Forget(Lock(g_sSave, ""), "Bram"); },
+                                                [] { Seen::NoteWrite(Lock(g_sSave, ""), "Bram", B("x")); },
+                                                [] { Seen::MakeNew(Lock(g_sSave, ""), {"Bram"}); }};
+        for (size_t i = 0; i < sizeof(aCalls) / sizeof(aCalls[0]); i++) {
+            SetAll(tTwo);
+            Seen::MakeNew(Lock(g_sSave, ""), {"Bram", "Cora"});
+            const std::string sList = Get(kSeen);
+            chmod(PathOf(kSeen).c_str(), 0);
+            aCalls[i]();
+            chmod(PathOf(kSeen).c_str(), 0644);
+            CHECK_AT(Get(kSeen) == sList, i);
+            Put("Cora.d2s", "changed");
+            CHECK_AT(Warns("Cora"), i);
+        }
+    }
+
     g_sRow = "the list is lost or damaged";
     SetAll(tOld);
     CHECK(Save(1).bFinished);
@@ -1106,7 +1648,7 @@ void TestNamesAndKinds() {
     SetAll({{"Bram.d2s", A(0)}, {"Hilda.d2s", A(0, "Hilda")}, {kS, S(0)}, {kSHard, S(0, Kind::Hardcore)}});
     const Bytes aHard = B(S(1, Kind::Hardcore));
     g_aRefused = {".d2s"};
-    CHECK(Save(1).bSafe && WritePair(Lock(g_sSave, ""), Kind::Hardcore, "Hilda", B(A(1, "Hilda")), &aHard).bSafe);
+    CHECK(Save(1).bSafe && SavePair(Lock(g_sSave, ""), Kind::Hardcore, "Hilda", B(A(1, "Hilda")), &aHard).bSafe);
     CHECK(IsThere(kP) && IsThere(kPHard));
     g_aRefused.clear();
     CHECK(DoRecover().sName == "Bram" && Get(kS) == S(1) && Get(kSHard) == S(0, Kind::Hardcore) && IsThere(kPHard));
@@ -1141,7 +1683,7 @@ void TestLock() {
     {
         const Lock tLock(g_sSave, "");
         CHECK(!tLock.IsHeld() && tLock.Error() == EWOULDBLOCK);
-        CHECK(Save(1).eWhy == Why::NotLocked && !DoRecover().MayLoad() && Read(tLock, Kind::Softcore, nullptr) == State::Damaged);
+        CHECK(Save(1).eWhy == Why::NotLocked && !DoRecover().MayLoad() && Read(tLock, Kind::Softcore, nullptr) == State::NotNow);
     }
     kill(nPid, SIGKILL);
     waitpid(nPid, nullptr, 0);
@@ -1159,13 +1701,18 @@ void TestLock() {
     for (int n = 0; n < 4; n++) {
         aThreads.emplace_back([n] {
             for (int i = 0; i < 25; i++) {
-                Save((n + i) % 3);
+                const Lock tLock(g_sSave, "");
+                const Bytes aStash = B(S((n + i) % 3));
+                WritePair(tLock, Kind::Softcore, "Bram", B(A((n + i) % 3)), &aStash, Fingerprints(tLock, Kind::Softcore, "Bram").tStash);
                 DoRecover();
             }
         });
     }
     for (std::thread& t : aThreads) {
         t.join();
+    }
+    for (const std::string& s : Asides("SharedStash-Changed-")) {
+        Remove(s);  // another thread's save came between the look and the save
     }
     CHECK(PairNow() >= 0);
 }
@@ -1294,11 +1841,16 @@ int main(int nArgs, char** aszArgs) {
     TestFormat();
     TestFirstTable();
     TestHook();
+    TestHookAnswers();
     TestSecondTable();
     TestFailures();
     TestKills();
     TestKillAside();
     TestAlone();
+    TestOutside();
+    TestOutsideSteps();
+    TestFolderAway();
+    TestSyncs();
     TestDamaged();
     TestKept();
     TestSeen();
