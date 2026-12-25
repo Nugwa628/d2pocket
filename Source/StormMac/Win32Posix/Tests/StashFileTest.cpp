@@ -2249,8 +2249,9 @@ void TestLock() {
 }
 
 void TestSwitch() {
-    CHECK(!IsOn("") && !IsOn("median"));
-    CHECK(SetOn("", true) && IsOn("") && !IsOn("median") && SetOn("median", true) && SetOn("", false) && !IsOn("") && IsOn("median"));
+    CHECK(IsOn("") && IsOn("median"));  // on until somebody switches it off, each game for itself
+    CHECK(SetOn("", false) && !IsOn("") && IsOn("median") && SetOn("median", false) && SetOn("", true) && IsOn("") && !IsOn("median"));
+    CHECK(SetOn("median", true) && SetOn("", false) && !IsOn("") && IsOn("median"));
     CHECK(!SetOn("no id!", true) && SetOn("median", false) && !IsOn("median"));
 }
 

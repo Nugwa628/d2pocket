@@ -953,7 +953,6 @@ Written WritePairHeld(const Lock& tLock, Kind eKind, const std::string& sName, c
 
 std::string SwitchKey(const std::string& sGame) { return sGame.empty() ? "Bigger" : "Bigger-" + sGame; }
 constexpr char kSwitchSection[] = "Stash";
-constexpr bool kOnByDefault = false;  // until package 11
 
 }  // namespace
 
@@ -1382,7 +1381,7 @@ bool SameExcept(const Bytes& aOld, const Bytes& aNew, const std::string& sGame, 
 
 bool IsOn(const std::string& sGame) {
     char szValue[8];
-    GetPrivateProfileStringA(kSwitchSection, SwitchKey(sGame).c_str(), kOnByDefault ? "1" : "0", szValue, sizeof(szValue), POSIX_SettingsFile());
+    GetPrivateProfileStringA(kSwitchSection, SwitchKey(sGame).c_str(), "1", szValue, sizeof(szValue), POSIX_SettingsFile());
     return strcmp(szValue, "1") == 0;
 }
 

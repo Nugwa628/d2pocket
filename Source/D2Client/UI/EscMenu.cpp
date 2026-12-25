@@ -58682,11 +58682,6 @@ static void PadDrawOwnLine(int nLine, int nBottomY) {
 
 static bool s_bStashShowOffNote;
 
-static bool StashOptionShown() {
-    const char* sz = getenv("D2_STASH_OPTION");
-    return sz && *sz && strcmp(sz, "0") != 0;
-}
-
 static bool StashRow5Supported() {
     D2GridScreenCoordinates t = {};
     D2Common::DATATBLS::TokTbls::GetGridDimensions(5, 0, &t);
@@ -58708,11 +58703,6 @@ static void __fastcall StashOptionClick(D2EscMenuItemStrc* pItem, D2UIMouseMsgSt
 
 static void StashUseOptions() {
     s_bStashShowOffNote = false;
-    if (!StashOptionShown()) {
-        gpEscMenuItemCount = &gaEscMenuHeaderOptions;
-        gpEscMenuCurrentTable = gaEscMenuOptionsTable;
-        return;
-    }
     gStashOptionsHeader = gaEscMenuHeaderOptions;
     gStashOptionsHeader.nItemCount = 6;
     for (int i = 0; i < 4; i++) {
