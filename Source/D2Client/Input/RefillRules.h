@@ -62,16 +62,17 @@ private:
 };
 
 // Whether nGround pieces go into equal stacks to the last one. nWornRoom and nBagRoom: the free room in the equal stacks worn (either weapon set)
-// and in the bag. The server fills worn quivers first and never goes on from there to the bag's stacks; other things it adds to the bag's only.
+// and in the bag. The server fills the worn quivers, then every stack in the bag; other things it adds to the bag's only.
 constexpr bool FitsStacks(int nGround, bool bQuiver, int nWornRoom, int nBagRoom) {
-    return nGround > 0 && nGround <= (bQuiver && nWornRoom > 0 ? nWornRoom : nBagRoom);
+    return nGround > 0 && nGround <= nBagRoom + (bQuiver ? nWornRoom : 0);
 }
 
 // One pickup at a time, and none while the player's own last commands may still be on their way to the server.
 class PickupGate {
 public:
     // Every tick the game is played; bBusy: the player does something that can change what is carried. nLagTicks: the way there and back.
-    void Step(uint32_t nTick, bool bBusy, uint32_t nLagTicks) {
+    // True once for a pickup that had no result in time.
+    bool Step(uint32_t nTick, bool bBusy, uint32_t nLagTicks) {
         if (bBusy || !m_bStepped || nTick < m_nLastTick || nTick - m_nLastTick > kGapTicks) {
             m_nBusyTick = nTick;
         }
@@ -80,7 +81,9 @@ public:
         m_nLagTicks = nLagTicks;
         if (m_bUnderWay && (nTick < m_nSentTick || nTick - m_nSentTick >= kLimitTicks + nLagTicks)) {
             m_bUnderWay = false;
+            return true;
         }
+        return false;
     }
 
     bool IsQuiet() const { return m_bStepped && m_nLastTick - m_nBusyTick >= kQuietTicks + m_nLagTicks; }
@@ -94,6 +97,7 @@ public:
 
     static constexpr uint32_t kQuietTicks = 10;
     static constexpr uint32_t kLimitTicks = 50;
+    static constexpr uint32_t kRefusedTicks = 250;  // outlasts the wait, so that others get their turn
     static constexpr uint32_t kGapTicks = 5;  // a panel was open; fewer are a slow frame
 
 private:

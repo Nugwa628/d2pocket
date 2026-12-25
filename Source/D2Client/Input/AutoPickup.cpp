@@ -36,6 +36,7 @@ constexpr uint32_t kTickMs = 40;
 struct SkippedPile {
     UnitRef tRef;
     uint32_t nSentTick = 0;
+    uint32_t nDelay = kRetryDelayTicks;
     bool bUsed = false;
 };
 
@@ -240,7 +241,7 @@ bool IsPileSkipped(const UnitRef& tRef, uint32_t nTick) {
         if (!tPile.bUsed) {
             continue;
         }
-        if (!IsActiveCooldown(nTick, tPile.nSentTick, kRetryDelayTicks)) {
+        if (!IsActiveCooldown(nTick, tPile.nSentTick, tPile.nDelay)) {
             tPile.bUsed = false;
             continue;
         }
@@ -251,14 +252,15 @@ bool IsPileSkipped(const UnitRef& tRef, uint32_t nTick) {
     return false;
 }
 
-void RememberSkippedPile(const UnitRef& tRef, uint32_t nTick) {
+void RememberSkippedPile(const UnitRef& tRef, uint32_t nTick, uint32_t nDelay = kRetryDelayTicks) {
     SkippedPile* pSlot = nullptr;
     for (SkippedPile& tPile : s_aSkipped) {
-        if (tPile.bUsed && !IsActiveCooldown(nTick, tPile.nSentTick, kRetryDelayTicks)) {
+        if (tPile.bUsed && !IsActiveCooldown(nTick, tPile.nSentTick, tPile.nDelay)) {
             tPile.bUsed = false;
         }
         if (tPile.bUsed && SameRef(tPile.tRef, tRef)) {
             tPile.nSentTick = nTick;
+            tPile.nDelay = nDelay;
             return;
         }
         if (!tPile.bUsed && !pSlot) {
@@ -275,6 +277,7 @@ void RememberSkippedPile(const UnitRef& tRef, uint32_t nTick) {
     }
     pSlot->tRef = tRef;
     pSlot->nSentTick = nTick;
+    pSlot->nDelay = nDelay;
     pSlot->bUsed = true;
 }
 
@@ -302,8 +305,9 @@ void StepAutoPickup(uint32_t nTick, bool bBusy) {
     NoteTile(pPlayer);
     if (bRefill && pInventory) {
         const bool bChanging = bBusy || !CanAutoPickMode(pPlayer) || D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory) || IsDrinking(pInventory);
-        s_tGate.Step(nTick, bChanging, GAME::Game::GetPing() / kTickMs);
-        if (s_tGate.IsUnderWay() && HasArrived(pInventory, s_tPickup)) {
+        if (s_tGate.Step(nTick, bChanging, GAME::Game::GetPing() / kTickMs)) {
+            RememberSkippedPile(s_tPickup.tRef, nTick, PickupGate::kRefusedTicks);
+        } else if (s_tGate.IsUnderWay() && HasArrived(pInventory, s_tPickup)) {
             s_tGate.Done();
         }
     }

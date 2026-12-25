@@ -78,8 +78,10 @@ void TestBelt() {
 void TestStacks() {
     PAD_CHECK(FitsStacks(50, true, 50, 0));
     PAD_CHECK(!FitsStacks(51, true, 50, 0));
-    PAD_CHECK(!FitsStacks(51, true, 50, 500));  // the rest would not find the bag's stack
-    PAD_CHECK(FitsStacks(51, true, 0, 500));    // the worn one is full: the bag's is filled
+    PAD_CHECK(FitsStacks(51, true, 50, 500));  // the rest goes on to the bag's stacks
+    PAD_CHECK(FitsStacks(100, true, 50, 50));
+    PAD_CHECK(!FitsStacks(101, true, 50, 50));
+    PAD_CHECK(FitsStacks(51, true, 0, 500));
     PAD_CHECK(FitsStacks(20, false, 0, 20));
     PAD_CHECK(!FitsStacks(20, false, 500, 0));  // what is thrown from the hand is not filled
     PAD_CHECK(!FitsStacks(20, false, 500, 19));
@@ -130,8 +132,14 @@ void TestGate() {
     tGate.Sent(nTick);
     Run(PickupGate::kLimitTicks - 1);
     PAD_CHECK(tGate.IsUnderWay());
-    Run(1);
+    PAD_CHECK(tGate.Step(++nTick, false, 0));  // told once: this one was refused
     PAD_CHECK(!tGate.IsUnderWay());
+    PAD_CHECK(!tGate.Step(++nTick, false, 0));
+    tGate.Sent(nTick);
+    Run(PickupGate::kLimitTicks + 7, false, 8);
+    PAD_CHECK(tGate.IsUnderWay());
+    PAD_CHECK(tGate.Step(++nTick, false, 8));
+    PAD_CHECK(PickupGate::kRefusedTicks > PickupGate::kLimitTicks);  // or the next wait would be for the same one
 
     // The ticks start again.
     tGate.Sent(nTick);
