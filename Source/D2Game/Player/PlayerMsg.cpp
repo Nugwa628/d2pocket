@@ -2663,6 +2663,11 @@ static bool sIsInSharedPage(int32_t nX, int32_t nY) {
     return nX >= 0 && nX < StashFile::kPageSide && nY >= 0 && nY < StashFile::kPageSide;
 }
 
+// A save has four bits for each. The original takes a place far beyond them and puts the item nowhere, and such a save is not loaded.
+static bool sIsPlaceOfAnyGrid(int32_t nX, int32_t nY) {
+    return nX >= 0 && nX < 16 && nY >= 0 && nY < 16;
+}
+
 // Whether the pointer's item can lie at the place once pGridItem is gone.
 static bool sFitsInPlaceOf(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2UnitStrc * pCursorItem, D2UnitStrc * pGridItem, int32_t nX, int32_t nY) {
     D2UnitStrc* pThere = nullptr;
@@ -2714,6 +2719,9 @@ eD2ServerIncomingStatus __fastcall ReceiveItemToInventory(::SGAMEDATA * pGame, D
       return (eD2ServerIncomingStatus)eStatus;
     }
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!sIsPlaceOfAnyGrid(nDestX, nDestY)) {
+      return SERVERSTATUS_BAD_PARAMS;
+    }
     if (pUnit && bufferId == SharedStash::kPage) {
       pItem = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, dwItemGUID);
       if (!sIsInSharedPage(nDestX, nDestY) || !SharedStash::MayEnter(pGame, pUnit, pItem)) {
@@ -3050,6 +3058,9 @@ eD2ServerIncomingStatus __fastcall ReceiveSwapCursorAndGridItem(::SGAMEDATA * pG
     }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!sIsPlaceOfAnyGrid(dwTargetUnitGUID, nArg)) {
+      return SERVERSTATUS_BAD_PARAMS;
+    }
     if (SharedStash::IsOnSharedPage(pUnit, pItem)) {
       D2UnitStrc* pEntering = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, dwCursorItemGUID);
       if (!sFitsInPlaceOf(pGame, pUnit, pEntering, pItem, dwTargetUnitGUID, nArg) || !SharedStash::MayLeave(pGame, pUnit, pItem) || !SharedStash::MayEnter(pGame, pUnit, pEntering)) {
