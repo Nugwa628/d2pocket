@@ -27,11 +27,11 @@ void __stdcall GetLocalIPAddressString(char * szIpAddressOut) {
 
 // @sourcefile .\SRC\D2Net.cpp
 // 1.14d mac: 002dd7d1
-uint32_t __fastcall ExtractPacketSize(LPCRITICAL_SECTION * lpCriticalSection, D2OnePacketClientStrc * * pD2OnePacketClient, char * pBytes, uint32_t nSize) {
+uint32_t __fastcall ExtractPacketSize(LPCRITICAL_SECTION * lpCriticalSection, D2OnePacketClientStrc * * pOnePacketClient, char * pBytes, uint32_t nSize) {
     DWORD dwTick;
     uint32_t nPacketSize;
     /* LPCRITICAL_SECTION lpCriticalSection for EnterCriticalSection */ EnterCriticalSection((LPCRITICAL_SECTION)lpCriticalSection);
-    D2OnePacketClientStrc* pPacket = *pD2OnePacketClient;
+    D2OnePacketClientStrc* pPacket = *pOnePacketClient;
     if (!pPacket || ::D2Net::Game::Server::nD2GSConnectionType == CONNECTIONTYPE_SINGLEPLAYERUNCAPPED && (dwTick = GetTickCount() , dwTick - pPacket->nTickCount < 500)) {
       nPacketSize = -1;
     } else {
@@ -41,7 +41,7 @@ uint32_t __fastcall ExtractPacketSize(LPCRITICAL_SECTION * lpCriticalSection, D2
 
       memcpy(pBytes, pPacket, nSize);
       nPacketSize = pPacket->nSize;
-      *pD2OnePacketClient = pPacket->pD2PacketClientNext;
+      *pOnePacketClient = pPacket->pPacketClientNext;
       D2_FREE_AT(pPacket, ".\\SRC\\D2Net.cpp", 0x46);
     }
 
@@ -51,11 +51,11 @@ uint32_t __fastcall ExtractPacketSize(LPCRITICAL_SECTION * lpCriticalSection, D2
 
 // @sourcefile .\SRC\D2Net.cpp
 // 1.14d mac: 002dd882
-BOOL __fastcall FreeAllClientD2Packets(LPCRITICAL_SECTION lpCriticalSection, D2OnePacketClientStrc * * pD2PacketClient) {
+BOOL __fastcall FreeAllClientD2Packets(LPCRITICAL_SECTION lpCriticalSection, D2OnePacketClientStrc * * pPacketClient) {
     EnterCriticalSection(lpCriticalSection);
-    while (*pD2PacketClient) {
-      D2OnePacketClientStrc* pPacket = *pD2PacketClient;
-      *pD2PacketClient = pPacket->pD2PacketClientNext;
+    while (*pPacketClient) {
+      D2OnePacketClientStrc* pPacket = *pPacketClient;
+      *pPacketClient = pPacket->pPacketClientNext;
       D2_FREE_AT(pPacket, ".\\SRC\\D2Net.cpp", 0x5d);
     }
 

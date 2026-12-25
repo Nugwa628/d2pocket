@@ -110,6 +110,10 @@ int32_t __fastcall DecompressPacket(char * pBuffer, uint32_t nBufferSize, char *
     0x7fff
 }; D2_STATIC_GUARD(gadwHuffmanBitMasks, "Fog::Src::D2Net::DecompressPacket::gadwHuffmanBitMasks");
 
+    if (!Source::SSComp::gaHuffmanFastDecodeTable[0] || (!pBytes && nBytesSize > 0) || (!pBuffer && nBufferSize > 0)) {
+      return -1;
+    }
+
     char* pStart = pBuffer;
     uint32_t uBitBuffer = 0;
     int nBitsAvail = 0x20;
@@ -120,22 +124,32 @@ int32_t __fastcall DecompressPacket(char * pBuffer, uint32_t nBufferSize, char *
         uBitBuffer |= (uint32_t)(uint8_t)*pBytes++ << D2_SHIFT_COUNT(nBitsAvail);
       }
 
-      uint8_t byEntryLen = *Source::SSComp::gaHuffmanFastDecodeTable[uBitBuffer >> 0x18];
-      byEntryLen = Source::SSComp::gaHuffmanFastDecodeTable[uBitBuffer >> 0x18][(uBitBuffer >> D2_SHIFT_COUNT(0x18 - byEntryLen) & gadwHuffmanBitMasks[byEntryLen]) + 1];
+      uint8_t* pEntry = Source::SSComp::gaHuffmanFastDecodeTable[uBitBuffer >> 0x18];
+      if (!pEntry) {
+        return -1;
+      }
+      uint8_t bySubBits = *pEntry;
+      if (bySubBits > 7) {
+        return -1;
+      }
+      uint8_t byEntryLen = pEntry[(uBitBuffer >> D2_SHIFT_COUNT(0x18 - bySubBits) & gadwHuffmanBitMasks[bySubBits]) + 1];
       uint8_t byCodeLen = Source::SSComp::gabHuffmanCodeLengths[byEntryLen];
+      if (byCodeLen == 0 || byCodeLen > 15) {
+        return -1;
+      }
       nBitsAvail += byCodeLen;
       if (nBitsAvail > 0x20) {
         break;
       }
       if (!nBufferSize--) {
-        return 0;
+        return -1;
       }
 
       *pBuffer++ = byEntryLen;
       uBitBuffer <<= D2_SHIFT_COUNT(byCodeLen);
     }
 
-    return pBuffer - pStart;
+    return (int32_t)(pBuffer - pStart);
 }
 
 } // namespace Fog::Src::D2Net

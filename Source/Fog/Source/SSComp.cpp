@@ -112,24 +112,24 @@ BOOL __fastcall CompressBuildHuffmanDecodeTable(uint8_t * pCodeLengths) {
     // Static local variables (originally global data)
     static uint8_t gaHuffmanDecodeBuffer[768] = {}; D2_STATIC_GUARD(gaHuffmanDecodeBuffer, "Fog::Source::SSComp::CompressBuildHuffmanDecodeTable::gaHuffmanDecodeBuffer");
 
-    int anOffsets[16];
-    uint8_t abSortedSymbols[256];
-    uint8_t abSortedLengths[256];
-    int i;
-    for (i = 0; i < (int)_countof(anOffsets); i++) {
-      anOffsets[i] = 0;
+    if (!pCodeLengths) {
+      return FALSE;
     }
 
-    for (i = 0; i < 0x100; i++) {
-      if (pCodeLengths[i] <= 0) {
+    int anOffsets[16] = {};
+    uint32_t nKraftSum = 0;
+    for (int i = 0; i < 0x100; i++) {
+      uint8_t nLength = pCodeLengths[i];
+      if (nLength == 0 || nLength >= 0x10) {
         return FALSE;
       }
 
-      if (pCodeLengths[i] >= 0x10) {
-        return FALSE;
-      }
+      anOffsets[nLength]++;
+      nKraftSum += 1u << (15 - nLength);
+    }
 
-      anOffsets[pCodeLengths[i]]++;
+    if (nKraftSum != (1u << 15)) {
+      return FALSE;
     }
 
     for (int nLength = 0xf; nLength > 0; nLength--) {
@@ -138,60 +138,100 @@ BOOL __fastcall CompressBuildHuffmanDecodeTable(uint8_t * pCodeLengths) {
       anOffsets[0] += nCount;
     }
 
-    for (i = 0; i < 0x100; i++) {
+    uint8_t abSortedSymbols[256];
+    uint8_t abSortedLengths[256];
+    for (int i = 0; i < 0x100; i++) {
       abSortedSymbols[anOffsets[pCodeLengths[i]]++] = (uint8_t)i;
     }
 
-    for (i = 0; i < (int)_countof(abSortedLengths); i++) {
+    for (int i = 0; i < 0x100; i++) {
       abSortedLengths[i] = pCodeLengths[abSortedSymbols[i]];
-      gabHuffmanCodeLengths[i] = pCodeLengths[i];
     }
 
-    gabHuffmanNextTable[abSortedSymbols[0]] = 0;
-    for (i = 1; i < (int)_countof(abSortedSymbols); i++) {
-      gabHuffmanNextTable[abSortedSymbols[i]] = (uint8_t)((gabHuffmanNextTable[abSortedSymbols[i - 1]] + 1) >> (abSortedLengths[i - 1] - abSortedLengths[i]));
+    uint8_t abNextTable[256];
+    abNextTable[abSortedSymbols[0]] = 0;
+    for (int i = 1; i < 0x100; i++) {
+      uint32_t nCode = ((uint32_t)abNextTable[abSortedSymbols[i - 1]] + 1u) >> (abSortedLengths[i - 1] - abSortedLengths[i]);
+      if (nCode > 0xffu) {
+        return FALSE;
+      }
+      abNextTable[abSortedSymbols[i]] = (uint8_t)nCode;
     }
 
-    uint8_t* pDecodeBuf = gaHuffmanDecodeBuffer;
-    for (i = 0xff; i >= 0; i--) {
+    uint8_t abDecodeBuf[sizeof(gaHuffmanDecodeBuffer)];
+    int anFastTableOffset[256];
+    for (int i = 0; i < 0x100; i++) {
+      anFastTableOffset[i] = -1;
+    }
+
+    size_t nDecodeUsed = 0;
+    for (int i = 0xff; i >= 0; i--) {
       uint8_t nLength = abSortedLengths[i];
       if (nLength <= 8) {
         uint8_t bySymbol = abSortedSymbols[i];
-        int nIndex = gabHuffmanNextTable[bySymbol] << (8 - nLength);
-        int nFill = 1u << (8 - nLength);
-        uint8_t** ppEntry = &gaHuffmanFastDecodeTable[nIndex];
-        *ppEntry = pDecodeBuf;
-        pDecodeBuf[0] = 0;
-        (*ppEntry)[1] = bySymbol;
-        pDecodeBuf += 2;
-        for (int j = 0; j < nFill; j++) {
-          gaHuffmanFastDecodeTable[nIndex + j] = *ppEntry;
+        uint32_t nIndex = (uint32_t)abNextTable[bySymbol] << (8 - nLength);
+        uint32_t nFill = 1u << (8 - nLength);
+        if (nIndex + nFill > 0x100u || nDecodeUsed + 2 > sizeof(abDecodeBuf)) {
+          return FALSE;
+        }
+        int nEntryOffset = (int)nDecodeUsed;
+        abDecodeBuf[nDecodeUsed++] = 0;
+        abDecodeBuf[nDecodeUsed++] = bySymbol;
+        for (uint32_t j = 0; j < nFill; j++) {
+          anFastTableOffset[nIndex + j] = nEntryOffset;
         }
       } else {
-        uint8_t* pSymbol = &abSortedSymbols[i];
-        uint32_t nCode = gabHuffmanNextTable[*pSymbol];
-        uint32_t nPrefix = nCode >> (uint8_t)(nLength - 8);
-        if (!(nCode & ((1 << (nLength - 8)) - 1))) {
-          int nSubCount = 1 << (nLength - 8);
-          gaHuffmanFastDecodeTable[nPrefix] = pDecodeBuf;
-          *pDecodeBuf++ = (uint8_t)(nLength - 8);
-          int j = 0;
+        uint32_t nCode = abNextTable[abSortedSymbols[i]];
+        uint32_t nSubBits = (uint32_t)(nLength - 8);
+        uint32_t nSubCount = 1u << nSubBits;
+        uint32_t nPrefix = nCode >> nSubBits;
+        if (!(nCode & (nSubCount - 1u))) {
+          if (nPrefix >= 0x100u || nDecodeUsed + 1 + nSubCount > sizeof(abDecodeBuf)) {
+            return FALSE;
+          }
+          int nEntryOffset = (int)nDecodeUsed;
+          anFastTableOffset[nPrefix] = nEntryOffset;
+          abDecodeBuf[nDecodeUsed++] = (uint8_t)nSubBits;
+          uint32_t j = 0;
           int nSymbol = 0;
           while (j < nSubCount) {
-            int nRepeat = 1 << (nLength - abSortedLengths[i + j]);
-            if (nRepeat) {
-              uint8_t byValue = pSymbol[nSymbol];
-              pDecodeBuf += nRepeat;
-              do {
-                gaHuffmanFastDecodeTable[nPrefix][j + 1] = byValue;
-                j++;
-              } while (--nRepeat);
+            if (i + nSymbol >= 0x100) {
+              return FALSE;
             }
-
+            uint8_t nSymLen = abSortedLengths[i + nSymbol];
+            if (nSymLen > nLength) {
+              return FALSE;
+            }
+            uint32_t nRepeat = 1u << (nLength - nSymLen);
+            if (j + nRepeat > nSubCount) {
+              return FALSE;
+            }
+            uint8_t byValue = abSortedSymbols[i + nSymbol];
+            for (uint32_t k = 0; k < nRepeat; k++) {
+              abDecodeBuf[nDecodeUsed++] = byValue;
+              j++;
+            }
             nSymbol++;
           }
         }
       }
+    }
+
+    for (int i = 0; i < 0x100; i++) {
+      if (anFastTableOffset[i] < 0) {
+        return FALSE;
+      }
+    }
+
+    // Commit only after every bound and completeness check passes; memmove allows pCodeLengths == gabHuffmanCodeLengths.
+    memmove(gabHuffmanCodeLengths, pCodeLengths, sizeof(gabHuffmanCodeLengths));
+    memcpy(gabHuffmanNextTable, abNextTable, sizeof(gabHuffmanNextTable));
+    memcpy(gaHuffmanDecodeBuffer, abDecodeBuf, nDecodeUsed);
+    if (nDecodeUsed < sizeof(gaHuffmanDecodeBuffer)) {
+      memset(gaHuffmanDecodeBuffer + nDecodeUsed, 0, sizeof(gaHuffmanDecodeBuffer) - nDecodeUsed);
+    }
+    for (int i = 0; i < 0x100; i++) {
+      gaHuffmanFastDecodeTable[i] = &gaHuffmanDecodeBuffer[anFastTableOffset[i]];
     }
 
     return TRUE;

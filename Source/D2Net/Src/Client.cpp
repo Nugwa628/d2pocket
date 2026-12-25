@@ -7,6 +7,10 @@
 #include "Source/D2Net/D2Net.globals.h"
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Net/Src/Client.data.h"
+#if D2_WIFI_PLAY
+#include "Source/StormMac/Win32Posix/WifiLimits.h"
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -27,15 +31,33 @@ static_assert(sizeof(void*) != 4 || sizeof(::D2PacketsClientStrc) == 0x7bc, "D2_
 static_assert(sizeof(void*) != 4 || sizeof(::D2OnePacketClientStrc) == 0x210, "D2_NEW_AT(D2OnePacketClientStrc): the 32-bit layout must be the 0x210 bytes 1.14d allocates");
 
 
-static D2PacketsClientStrc * pD2PacketsClientBuffer = 0; D2_STATIC_GUARD(pD2PacketsClientBuffer, "pD2PacketsClientBuffer");
+static D2PacketsClientStrc * pPacketsClientBuffer = 0; D2_STATIC_GUARD(pPacketsClientBuffer, "pPacketsClientBuffer");
 HANDLE hClientConnectionThread = 0; D2_GLOBAL_GUARD(hClientConnectionThread, "hClientConnectionThread");
-static D2OnePacketClientStrc * pD2PacketClient_from_0xAF = 0; D2_STATIC_GUARD(pD2PacketClient_from_0xAF, "pD2PacketClient_from_0xAF");
+static D2OnePacketClientStrc * pPacketClient_from_0xAF = 0; D2_STATIC_GUARD(pPacketClient_from_0xAF, "pPacketClient_from_0xAF");
 HANDLE SERVER_THREAD = 0; D2_GLOBAL_GUARD(SERVER_THREAD, "SERVER_THREAD");
-static D2OnePacketClientStrc * pD2PacketClient_to_0xAE = 0; D2_STATIC_GUARD(pD2PacketClient_to_0xAE, "pD2PacketClient_to_0xAE");
+static D2OnePacketClientStrc * pPacketClient_to_0xAE = 0; D2_STATIC_GUARD(pPacketClient_to_0xAE, "pPacketClient_to_0xAE");
 _RTL_CRITICAL_SECTION gNetClientCritSect = {}; D2_GLOBAL_GUARD(gNetClientCritSect, "gNetClientCritSect");
 static uint32_t gbClientConnectionShutdown = 0; D2_STATIC_GUARD(gbClientConnectionShutdown, "gbClientConnectionShutdown");
 
 namespace D2Net::SRC::Client {
+
+static void EndConnectionOnFault(const char* szRule) {
+    BOOL bWasConnected = FALSE;
+    if (!::D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer()) {
+      EnterCriticalSection(&gNetClientCritSect);
+      bWasConnected = ::D2Net::SRC::Client::gbClientConnected;
+      ::D2Net::SRC::Client::gbClientConnected = 0;
+      LeaveCriticalSection(&gNetClientCritSect);
+    }
+#if D2_WIFI_PLAY
+    if (szRule && bWasConnected) {
+      Win32Posix::Wifi::ClientFault(szRule);
+    }
+#else
+    (void)szRule;
+    (void)bWasConnected;
+#endif
+}
 
 // Sets client connection timeout value in gnNetConnectionTimeoutMs. Thread-safe update via critical section. Only applies to non-singleplayer modes.
 // 1.14d mac: 002dcb35
@@ -57,7 +79,7 @@ int32_t __stdcall IsConnected() {
     if (bSinglePlayer) {
       return 1;
     }
-    if (!pD2PacketsClientBuffer) {
+    if (!pPacketsClientBuffer) {
       return 0;
     }
 
@@ -77,6 +99,17 @@ DWORD __stdcall ServerConnectionThreadLpStartAddress(void * lpThreadParam) {
 
     /* LPWSADATA lpWSAData for WSAStartup */ /* WORD wVersionRequired for WSAStartup */ gbClientConnectionShutdown = 0;
     WSAStartup(0x101, &gWSAData);
+#if D2_WIFI_PLAY
+    if (Win32Posix::Wifi::Now() != Win32Posix::Wifi::Role::None) {
+      int nGateSocket = Win32Posix::Wifi::TakeClientSocket();
+      ::D2Net::SRC::Client::CLIENT_SocketToServer = nGateSocket < 0 ? (SOCKET)-1 : (SOCKET)nGateSocket;
+      if (nGateSocket >= 0) {
+        DWORD nSendTimeoutMs = 100;
+        setsockopt(::D2Net::SRC::Client::CLIENT_SocketToServer, SOL_SOCKET, SO_SNDTIMEO, (const char*)&nSendTimeoutMs, sizeof(nSendTimeoutMs));
+      }
+      return 1;
+    }
+#endif
     /* int protocol for socket */ /* int type for socket */ /* int af for socket */ ::D2Net::SRC::Client::CLIENT_SocketToServer = socket(2, 1, 0);
     if (::D2Net::SRC::Client::CLIENT_SocketToServer == -1) {
       WSAGetLastError();
@@ -108,11 +141,12 @@ static HANDLE __stdcall CreateServerConnectionThread(void * pThreadParam) {
 // @sourcefile .\SRC\Client.cpp
 // 1.14d mac: 002dd101
 void __stdcall ConnectToServer(eD2GSConnectionType neD2GSConnectionType, char * szIpAddress) {
-    /* LPCRITICAL_SECTION lpCriticalSection for InitializeCriticalSection */ pD2PacketClient_to_0xAE = 0;
-    pD2PacketClient_from_0xAF = 0;
+    /* LPCRITICAL_SECTION lpCriticalSection for InitializeCriticalSection */ gbClientConnectionShutdown = 0;
+    pPacketClient_to_0xAE = 0;
+    pPacketClient_from_0xAF = 0;
     InitializeCriticalSection(&gNetClientCritSect);
-    pD2PacketsClientBuffer = D2_NEW_AT(D2PacketsClientStrc, ".\\SRC\\Client.cpp", 200);
-    memset(pD2PacketsClientBuffer, 0, sizeof(D2PacketsClientStrc));
+    pPacketsClientBuffer = D2_NEW_AT(D2PacketsClientStrc, ".\\SRC\\Client.cpp", 200);
+    memset(pPacketsClientBuffer, 0, sizeof(D2PacketsClientStrc));
     ::D2Net::Game::Server::SetD2GSConnectionType(neD2GSConnectionType);
     BOOL bSinglePlayer = ::D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer();
     if (bSinglePlayer) {
@@ -132,18 +166,37 @@ void __stdcall ConnectToServer(eD2GSConnectionType neD2GSConnectionType, char * 
 // 1.14d mac: 002dd1d7
 void __stdcall ShutdownConnection() {
     /* LPCRITICAL_SECTION lpCriticalSection for EnterCriticalSection */ EnterCriticalSection(&gNetClientCritSect);
-    if (pD2PacketsClientBuffer) {
-      D2_FREE_AT(pD2PacketsClientBuffer, ".\\SRC\\Client.cpp", 0xda);
+    if (pPacketsClientBuffer) {
+      D2_FREE_AT(pPacketsClientBuffer, ".\\SRC\\Client.cpp", 0xda);
     }
 
-    /* LPCRITICAL_SECTION lpCriticalSection for LeaveCriticalSection */ pD2PacketsClientBuffer = 0;
+    /* LPCRITICAL_SECTION lpCriticalSection for LeaveCriticalSection */ pPacketsClientBuffer = 0;
     gbClientConnectionShutdown = 1;
     LeaveCriticalSection(&gNetClientCritSect);
-    /* DWORD dwMilliseconds for WaitForSingleObject */ /* HANDLE hHandle for WaitForSingleObject */ WaitForSingleObject(hClientConnectionThread, 6000);
-    ::D2Net::SRC::D2Net::FreeAllClientD2Packets(&gNetClientCritSect, &pD2PacketClient_from_0xAF);
-    ::D2Net::SRC::D2Net::FreeAllClientD2Packets(&gNetClientCritSect, &pD2PacketClient_to_0xAE);
-    /* LPCRITICAL_SECTION lpCriticalSection for DeleteCriticalSection */ DeleteCriticalSection(&gNetClientCritSect);
     BOOL bSinglePlayer = ::D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer();
+#if D2_WIFI_PLAY
+    if (!bSinglePlayer && Win32Posix::Wifi::Now() != Win32Posix::Wifi::Role::None) {
+      // Taking the gate's socket is quick, and one taken after this would never be closed.
+      if (SERVER_THREAD) {
+        WaitForSingleObject(SERVER_THREAD, 6000);
+      }
+      if (::D2Net::SRC::Client::CLIENT_SocketToServer != (SOCKET)-1) {
+        shutdown(::D2Net::SRC::Client::CLIENT_SocketToServer, 2);
+      }
+    }
+#endif
+    if (hClientConnectionThread) {
+      /* DWORD dwMilliseconds for WaitForSingleObject */ /* HANDLE hHandle for WaitForSingleObject */ WaitForSingleObject(hClientConnectionThread, 6000);
+      CloseHandle(hClientConnectionThread);
+      hClientConnectionThread = 0;
+    }
+    if (SERVER_THREAD && WaitForSingleObject(SERVER_THREAD, 0) == WAIT_OBJECT_0) {
+      CloseHandle(SERVER_THREAD);
+      SERVER_THREAD = 0;
+    }
+    ::D2Net::SRC::D2Net::FreeAllClientD2Packets(&gNetClientCritSect, &pPacketClient_from_0xAF);
+    ::D2Net::SRC::D2Net::FreeAllClientD2Packets(&gNetClientCritSect, &pPacketClient_to_0xAE);
+    /* LPCRITICAL_SECTION lpCriticalSection for DeleteCriticalSection */ DeleteCriticalSection(&gNetClientCritSect);
     if (bSinglePlayer) {
       return;
     }
@@ -158,77 +211,122 @@ void __stdcall ShutdownConnection() {
 }
 
 uint32_t __stdcall ExtractPacketSizeTo0xAE(char * pBytes, uint32_t nSize) {
-    uint32_t nPacketSize = ::D2Net::SRC::D2Net::ExtractPacketSize((LPCRITICAL_SECTION*)&gNetClientCritSect, &pD2PacketClient_to_0xAE, pBytes, nSize);
+    uint32_t nPacketSize = ::D2Net::SRC::D2Net::ExtractPacketSize((LPCRITICAL_SECTION*)&gNetClientCritSect, &pPacketClient_to_0xAE, pBytes, nSize);
     return nPacketSize;
 }
 
 // 1.14d mac: 002dd2e9
 uint32_t __stdcall ExtractPacketSizeFrom0xAE(char * pBytes, uint32_t nSize) {
-    uint32_t nPacketSize = ::D2Net::SRC::D2Net::ExtractPacketSize((LPCRITICAL_SECTION*)&gNetClientCritSect, &pD2PacketClient_from_0xAF, pBytes, nSize);
+    uint32_t nPacketSize = ::D2Net::SRC::D2Net::ExtractPacketSize((LPCRITICAL_SECTION*)&gNetClientCritSect, &pPacketClient_from_0xAF, pBytes, nSize);
     return nPacketSize;
 }
 
+#if D2_WIFI_PLAY
+// Messages the game has not taken yet (0x210 bytes each); in a Wi-Fi game only a broken or hostile host sends more.
+static const uint32_t kMostWaitingPackets = 0x10000;
+#endif
+
 // @sourcefile .\SRC\Client.cpp
-// 1.14d mac: 002dd320
-int __stdcall ParseReceiveBufferIntoPacketQueues() {
-    uint32_t nRemaining = pD2PacketsClientBuffer->nCount;
-    char* pCursor = pD2PacketsClientBuffer->pBytes;
+// 1.14d mac: 002dd320 (ParseReceiveBufferIntoPacketQueues)
+static int sParseReceiveBufferLocked(const char** pszFault, BOOL bStopAfterCompressionSwitch) {
+    if (!pPacketsClientBuffer) {
+      return 0;
+    }
+    // The ends of both queues, looked for once: a walk per message holds the lock for seconds when a server floods the client.
+    D2OnePacketClientStrc** appTailNext[2] = {&pPacketClient_to_0xAE, &pPacketClient_from_0xAF};
+    uint32_t nWaiting = 0;
+    for (int i = 0; i < 2; i++) {
+      for (; *appTailNext[i]; nWaiting++) {
+        appTailNext[i] = &(*appTailNext[i])->pPacketClientNext;
+      }
+    }
+#if D2_WIFI_PLAY
+    if (nWaiting > kMostWaitingPackets && Win32Posix::Wifi::Now() != Win32Posix::Wifi::Role::None) {
+      *pszFault = "net.client.too_many";
+      return -1;
+    }
+#else
+    (void)nWaiting;
+#endif
+
+    uint32_t nRemaining = (uint32_t)pPacketsClientBuffer->nCount;
+    char* pCursor = pPacketsClientBuffer->pBytes;
     int bHasCompressionPacket = 0;
     while (nRemaining >= 1) {
       int nPacketSize;
       D2OnePacketClientStrc* pNewPacket;
+      // 0x26 scans two NUL-terminated strings via SStrLen; ensure both terminators lie inside nRemaining.
+      if ((uint8_t)pCursor[0] == 0x26 && nRemaining >= 10) {
+        const char* pFirstEnd = (const char*)memchr(pCursor + 10, '\0', nRemaining - 10);
+        const char* pSecondEnd = pFirstEnd ? (const char*)memchr(pFirstEnd + 1, '\0', (size_t)((pCursor + nRemaining) - (pFirstEnd + 1))) : nullptr;
+        if (!pSecondEnd) {
+          if (nRemaining > sizeof(pNewPacket->pBytes)) {
+            pPacketsClientBuffer->nCount = 0;
+            *pszFault = "net.client.packet_size";
+            return -1;
+          }
+          break;
+        }
+      }
       if (!::D2Net::Game::Server::GetIncomingPacketSizeFromTableAndVariableSize(pCursor, nRemaining, &nPacketSize)) {
         break;
       }
-      if (nPacketSize > sizeof(pNewPacket->pBytes)) {
-        Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x129);
-        exit(-1);
+      if (nPacketSize <= 0 || nPacketSize > (int)sizeof(pNewPacket->pBytes)) {
+        pPacketsClientBuffer->nCount = 0;
+        *pszFault = "net.client.packet_size";
+        return -1;
       }
       if (nPacketSize > (int)nRemaining) {
         break;
       }
 
-      pNewPacket = D2_NEW_AT(D2OnePacketClientStrc, ".\\SRC\\Client.cpp", 300);
-      pNewPacket->nSize = nPacketSize;
-      pNewPacket->nTickCount = 0;
-      pNewPacket->pD2PacketClientNext = 0;
-      memcpy(pNewPacket, pCursor, nPacketSize);
-      if (pCursor[0] == -0x51 && pCursor[1]) {
-        bHasCompressionPacket = 1;
-        if (pCursor[1] == -0x7f) {
-          uint8_t aHuffmanTable[256];
-          uint8_t* pHighNibble = aHuffmanTable + 1;
-          char* pCodeLengths = pCursor + 1;
-          for (int i = 0x80; i; i--) {
-            uint8_t byCodeLengths = *pCodeLengths++;
-            pHighNibble[-1] = (byCodeLengths & 0xf) + 1;
-            pHighNibble[0] = (byCodeLengths >> 4) + 1;
-            pHighNibble += 2;
-          }
-
-          Fog::Source::SSComp::CompressBuildHuffmanDecodeTable(aHuffmanTable);
+      const BOOL bCompressionSwitch = (uint8_t)pCursor[0] == 0xaf && nPacketSize >= 2 && pCursor[1] != 0;
+      if (bCompressionSwitch && (uint8_t)pCursor[1] == 0x81) {
+        if (nPacketSize < 0x82) {
+          pPacketsClientBuffer->nCount = 0;
+          *pszFault = "net.client.huffman_table";
+          return -1;
         }
-      } else if (pCursor[0] == -0x71) {
+        uint8_t aHuffmanTable[256];
+        uint8_t* pHighNibble = aHuffmanTable + 1;
+        char* pCodeLengths = pCursor + 1;
+        for (int i = 0x80; i; i--) {
+          uint8_t byCodeLengths = *pCodeLengths++;
+          pHighNibble[-1] = (byCodeLengths & 0xf) + 1;
+          pHighNibble[0] = (byCodeLengths >> 4) + 1;
+          pHighNibble += 2;
+        }
+        if (!Fog::Source::SSComp::CompressBuildHuffmanDecodeTable(aHuffmanTable)) {
+          pPacketsClientBuffer->nCount = 0;
+          *pszFault = "net.client.huffman_table";
+          return -1;
+        }
+      }
+
+      pNewPacket = D2_NEW_AT(D2OnePacketClientStrc, ".\\SRC\\Client.cpp", 300);
+      pNewPacket->nSize = (uint32_t)nPacketSize;
+      pNewPacket->nTickCount = 0;
+      pNewPacket->pPacketClientNext = 0;
+      memcpy(pNewPacket->pBytes, pCursor, (size_t)nPacketSize);
+      if (bCompressionSwitch) {
+        bHasCompressionPacket = 1;
+      } else if ((uint8_t)pCursor[0] == 0x8f && nPacketSize >= 0x11) {
         *(DWORD*)(pNewPacket->pBytes + 0xd) = GetTickCount();
       }
 
-      D2OnePacketClientStrc** ppTailNext = &pD2PacketClient_to_0xAE;
-      if ((uint8_t)pCursor[0] >= 0xaf) {
-        ppTailNext = &pD2PacketClient_from_0xAF;
-      }
-
-      while (*ppTailNext) {
-        ppTailNext = &(*ppTailNext)->pD2PacketClientNext;
-      }
-
+      D2OnePacketClientStrc**& ppTailNext = appTailNext[(uint8_t)pCursor[0] >= 0xaf];
       *ppTailNext = pNewPacket;
+      ppTailNext = &pNewPacket->pPacketClientNext;
       pCursor += nPacketSize;
-      nRemaining -= nPacketSize;
+      nRemaining -= (uint32_t)nPacketSize;
+      if (bCompressionSwitch && bStopAfterCompressionSwitch) {
+        break;
+      }
     }
 
-    pD2PacketsClientBuffer->nCount = nRemaining;
-    if (nRemaining && pCursor != pD2PacketsClientBuffer->pBytes) {
-      memmove(pD2PacketsClientBuffer, pCursor, nRemaining);
+    pPacketsClientBuffer->nCount = (int)nRemaining;
+    if (nRemaining && pCursor != pPacketsClientBuffer->pBytes) {
+      memmove(pPacketsClientBuffer->pBytes, pCursor, nRemaining);
     }
 
     return bHasCompressionPacket;
@@ -280,74 +378,127 @@ DWORD __stdcall ThreadClientToServer(void * lpThreadParam) {
       if (nResult) {
         if (nResult == -1) {
           WSAGetLastError();
-          if (!::D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer()) {
-            EnterCriticalSection(&gNetClientCritSect);
-            ::D2Net::SRC::Client::gbClientConnected = 0;
-            LeaveCriticalSection(&gNetClientCritSect);
-          }
+          EndConnectionOnFault(nullptr);
+          return 0;
         } else if (__WSAFDIsSet(::D2Net::SRC::Client::CLIENT_SocketToServer, &fdSetRead)) {
-          if (gbClientConnectionShutdown) {
+          EnterCriticalSection(&gNetClientCritSect);
+          if (gbClientConnectionShutdown || !pPacketsClientBuffer) {
+            LeaveCriticalSection(&gNetClientCritSect);
             OutputDebugStringA("Client thread close #3\n");
             return 0;
           }
 
-          EnterCriticalSection(&gNetClientCritSect);
-          if (bCompressedMode) {
-            nResult = recv(::D2Net::SRC::Client::CLIENT_SocketToServer, (char*)&aCompressedBuf[nBuffered], 1460, 0);
-            if (nResult > 0) {
-              nBuffered += nResult;
-              int nOffset = 0;
-              while (nBuffered >= 2) {
-                const uint8_t nFirst = aCompressedBuf[nOffset];
-                uint32_t nPacketSize;
-                if (nFirst < 0xf0) {
-                  nPacketSize = nFirst;
-                } else {
-                  nPacketSize = aCompressedBuf[nOffset + 1] + ((nFirst & 0xf) << 8);
-                }
-                if (nBuffered < nPacketSize) {
-                  break;
-                }
+          int nRecv = 1;
+          const char* szFault = nullptr;
+          auto ProcessCompressedBuf = [&]() {
+            uint32_t nOffset = 0;
+            while (nBuffered >= 1) {
+              const uint8_t nFirst = aCompressedBuf[nOffset];
+              const uint32_t nHeaderSize = nFirst < 0xf0 ? 1u : 2u;
+              if (nBuffered < nHeaderSize) {
+                break;
+              }
+              const uint32_t nPacketSize = nHeaderSize == 1u
+                  ? (uint32_t)nFirst
+                  : (uint32_t)aCompressedBuf[nOffset + 1] + (((uint32_t)nFirst & 0xfu) << 8);
+              if (nPacketSize < nHeaderSize + 1u || (nHeaderSize == 2u && nPacketSize < 0xf0u) || nPacketSize > sizeof(aCompressedBuf)) {
+                szFault = "net.client.frame_size";
+                return;
+              }
+              if (nBuffered < nPacketSize) {
+                break;
+              }
 
-                const int nHeaderSize = nPacketSize < 0xf0 ? 1 : 2;
-                const int nUsedBytes = pD2PacketsClientBuffer->nCount;
-                nResult = Fog::Src::D2Net::DecompressPacket(&pD2PacketsClientBuffer->pBytes[nUsedBytes], (int)sizeof(pD2PacketsClientBuffer->pBytes) - nUsedBytes, (char*)&aCompressedBuf[nHeaderSize + nOffset], nPacketSize - nHeaderSize);
-                nBuffered -= nPacketSize;
-                nOffset += nPacketSize;
-                if (nResult > 0) {
-                  pD2PacketsClientBuffer->nCount += nResult;
-                  ParseReceiveBufferIntoPacketQueues();
+              const int nUsedBytes = pPacketsClientBuffer->nCount;
+              if (nUsedBytes < 0 || nUsedBytes > (int)sizeof(pPacketsClientBuffer->pBytes)) {
+                szFault = "net.client.recv_buffer";
+                return;
+              }
+              const int nDecompressed = Fog::Src::D2Net::DecompressPacket(
+                  &pPacketsClientBuffer->pBytes[nUsedBytes],
+                  (uint32_t)(sizeof(pPacketsClientBuffer->pBytes) - (size_t)nUsedBytes),
+                  (char*)&aCompressedBuf[nHeaderSize + nOffset],
+                  nPacketSize - nHeaderSize);
+              nBuffered -= nPacketSize;
+              nOffset += nPacketSize;
+              if (nDecompressed < 0) {
+                szFault = "net.client.decompress";
+                return;
+              }
+              if (nDecompressed > 0) {
+                pPacketsClientBuffer->nCount += nDecompressed;
+                if (sParseReceiveBufferLocked(&szFault, FALSE) < 0) {
+                  return;
+                }
+                if (pPacketsClientBuffer->nCount >= (int)sizeof(pPacketsClientBuffer->pBytes)) {
+                  szFault = "net.client.recv_full";
+                  return;
                 }
               }
-              if (nBuffered && nOffset) {
-                memmove(aCompressedBuf, &aCompressedBuf[nOffset], nBuffered);
+            }
+            if (nBuffered && nOffset) {
+              memmove(aCompressedBuf, &aCompressedBuf[nOffset], nBuffered);
+            }
+          };
+
+          if (bCompressedMode) {
+            if (nBuffered >= sizeof(aCompressedBuf)) {
+              szFault = "net.client.comp_full";
+            } else {
+              const uint32_t nRoom = (uint32_t)(sizeof(aCompressedBuf) - nBuffered);
+              const int nMaxRead = nRoom < 1460u ? (int)nRoom : 1460;
+              nRecv = recv(::D2Net::SRC::Client::CLIENT_SocketToServer, (char*)&aCompressedBuf[nBuffered], nMaxRead, 0);
+              if (nRecv > 0) {
+                nBuffered += (uint32_t)nRecv;
+                ProcessCompressedBuf();
+                if (!szFault && nBuffered >= sizeof(aCompressedBuf)) {
+                  szFault = "net.client.comp_full";
+                }
               }
             }
           } else {
-            nResult = recv(::D2Net::SRC::Client::CLIENT_SocketToServer, &pD2PacketsClientBuffer->pBytes[pD2PacketsClientBuffer->nCount], 1460, 0);
-            if (nResult > 0) {
-              pD2PacketsClientBuffer->nCount += nResult;
-              bCompressedMode = ParseReceiveBufferIntoPacketQueues();
+            if (pPacketsClientBuffer->nCount < 0 || pPacketsClientBuffer->nCount >= (int)sizeof(pPacketsClientBuffer->pBytes)) {
+              szFault = "net.client.recv_full";
+            } else {
+              const int nRoom = (int)sizeof(pPacketsClientBuffer->pBytes) - pPacketsClientBuffer->nCount;
+              const int nMaxRead = nRoom < 1460 ? nRoom : 1460;
+              nRecv = recv(::D2Net::SRC::Client::CLIENT_SocketToServer, &pPacketsClientBuffer->pBytes[pPacketsClientBuffer->nCount], nMaxRead, 0);
+              if (nRecv > 0) {
+                pPacketsClientBuffer->nCount += nRecv;
+                const int nParseResult = sParseReceiveBufferLocked(&szFault, TRUE);
+                if (nParseResult > 0) {
+                  bCompressedMode = TRUE;
+                  if (pPacketsClientBuffer->nCount > 0) {
+                    const uint32_t nCarry = (uint32_t)pPacketsClientBuffer->nCount;
+                    if (nCarry > sizeof(aCompressedBuf)) {
+                      szFault = "net.client.comp_full";
+                    } else {
+                      memcpy(aCompressedBuf, pPacketsClientBuffer->pBytes, nCarry);
+                      nBuffered = nCarry;
+                      pPacketsClientBuffer->nCount = 0;
+                      ProcessCompressedBuf();
+                    }
+                  }
+                } else if (!szFault && pPacketsClientBuffer->nCount >= (int)sizeof(pPacketsClientBuffer->pBytes)) {
+                  szFault = "net.client.recv_full";
+                }
+              }
             }
           }
           LeaveCriticalSection(&gNetClientCritSect);
 
-          if (nResult == -1) {
+          if (szFault) {
+            EndConnectionOnFault(szFault);
+            return 0;
+          }
+          if (nRecv == -1) {
             WSAGetLastError();
-            if (!::D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer()) {
-              EnterCriticalSection(&gNetClientCritSect);
-              ::D2Net::SRC::Client::gbClientConnected = 0;
-              LeaveCriticalSection(&gNetClientCritSect);
-            }
+            EndConnectionOnFault(nullptr);
             OutputDebugStringA("Client thread close #5\n");
             return 0;
           }
-          if (!nResult) {
-            if (!::D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer()) {
-              EnterCriticalSection(&gNetClientCritSect);
-              ::D2Net::SRC::Client::gbClientConnected = 0;
-              LeaveCriticalSection(&gNetClientCritSect);
-            }
+          if (!nRecv) {
+            EndConnectionOnFault(nullptr);
             OutputDebugStringA("Client thread close #6\n");
             return 0;
           }
@@ -367,27 +518,70 @@ void __fastcall SendPacketToServer(void * pUnused, uint16_t nPacketSize, char * 
 }
 
 static int32_t sSendPacketToD2GSOnline(char * pBytes, uint32_t nSize) {
+#if D2_WIFI_PLAY
+    const SOCKET hSocket = ::D2Net::SRC::Client::CLIENT_SocketToServer;
+    if (hSocket == (SOCKET)-1) {
+      EndConnectionOnFault("net.client.send_closed");
+      return 0;
+    }
+    const auto tDeadline = std::chrono::steady_clock::now() + Win32Posix::Wifi::kQueueFullTime;
+    uint32_t nTotalSent = 0;
+    while (nTotalSent < nSize) {
+      if (gbClientConnectionShutdown) {
+        EndConnectionOnFault(nullptr);
+        return 0;
+      }
+      int32_t nSent = send(hSocket, pBytes + nTotalSent, (int)(nSize - nTotalSent), 0);
+      if (nSent > 0) {
+        nTotalSent += (uint32_t)nSent;
+        continue;
+      }
+      if (nSent == 0) {
+        EndConnectionOnFault("net.client.send_closed");
+        return 0;
+      }
+      const int nErr = WSAGetLastError();
+      if (nErr != WSAEWOULDBLOCK && nErr != 10004) {
+        EndConnectionOnFault("net.client.send_error");
+        return 0;
+      }
+      const auto tNow = std::chrono::steady_clock::now();
+      if (tNow >= tDeadline) {
+        EndConnectionOnFault("net.client.send_timeout");
+        return 0;
+      }
+      const auto nLeftMs = std::chrono::duration_cast<std::chrono::milliseconds>(tDeadline - tNow).count();
+      const long nWaitMs = nLeftMs > 100 ? 100 : (nLeftMs > 0 ? (long)nLeftMs : 1);
+      fd_set fdSetWrite;
+      fdSetWrite.fd_array[0] = hSocket;
+      fdSetWrite.fd_count = 1;
+      timeval tvTimeout;
+      tvTimeout.tv_sec = nWaitMs / 1000;
+      tvTimeout.tv_usec = (nWaitMs % 1000) * 1000;
+      int nReady = select(0x40, nullptr, &fdSetWrite, nullptr, &tvTimeout);
+      if (nReady == -1) {
+        WSAGetLastError();
+        EndConnectionOnFault("net.client.send_error");
+        return 0;
+      }
+    }
+    return (int32_t)nTotalSent;
+#else
     int32_t nSendResult = send(::D2Net::SRC::Client::CLIENT_SocketToServer, pBytes, nSize, 0);
     if (nSendResult == -1) {
-      BOOL bSinglePlayer;
       WSAGetLastError();
-      bSinglePlayer = ::D2Net::Game::Server::CheckIfConnectionTypeIsSinglePlayer();
-      if (!bSinglePlayer) {
-        /* LPCRITICAL_SECTION lpCriticalSection for EnterCriticalSection */ EnterCriticalSection(&gNetClientCritSect);
-        /* LPCRITICAL_SECTION lpCriticalSection for LeaveCriticalSection */ ::D2Net::SRC::Client::gbClientConnected = 0;
-        LeaveCriticalSection(&gNetClientCritSect);
-      }
-
+      EndConnectionOnFault(nullptr);
       nSendResult = 0;
     }
 
     return nSendResult;
+#endif
 }
 
 // 1.14d mac: 002dd549
 uint32_t __stdcall SendPacketAfterChecks(uint32_t nSize, int32_t Unused, char * pBytes) {
     uint32_t nSendResult;
-    if (!pD2PacketsClientBuffer) {
+    if (!pPacketsClientBuffer) {
       return 0;
     }
 
@@ -427,14 +621,14 @@ void __fastcall HandleIncomingBufferAndCreatePacket(char * pBytes, size_t pBytes
       memcpy(pNewPacket, pBytes, nPacketSize);
       pNewPacket->nSize = nPacketSize;
       pNewPacket->nTickCount = GetTickCount();
-      pNewPacket->pD2PacketClientNext = 0;
+      pNewPacket->pPacketClientNext = 0;
 
       const uint8_t byOpcode = (uint8_t)pBytes[0];
       D2OnePacketClientStrc* pTail;
       if (byOpcode < 0xaf) {
-        pTail = pD2PacketClient_to_0xAE;
+        pTail = pPacketClient_to_0xAE;
       } else if (byOpcode < 0xb5) {
-        pTail = pD2PacketClient_from_0xAF;
+        pTail = pPacketClient_from_0xAF;
       } else {
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x217);
         exit(-1);
@@ -442,18 +636,18 @@ void __fastcall HandleIncomingBufferAndCreatePacket(char * pBytes, size_t pBytes
 
       if (!pTail) {
         if (byOpcode < 0xaf) {
-          pD2PacketClient_to_0xAE = pNewPacket;
+          pPacketClient_to_0xAE = pNewPacket;
         } else if (byOpcode < 0xb5) {
-          pD2PacketClient_from_0xAF = pNewPacket;
+          pPacketClient_from_0xAF = pNewPacket;
         } else {
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x21e);
           exit(-1);
         }
       } else {
-        while (pTail->pD2PacketClientNext) {
-          pTail = pTail->pD2PacketClientNext;
+        while (pTail->pPacketClientNext) {
+          pTail = pTail->pPacketClientNext;
         }
-        pTail->pD2PacketClientNext = pNewPacket;
+        pTail->pPacketClientNext = pNewPacket;
       }
 
       pBytes += nPacketSize;

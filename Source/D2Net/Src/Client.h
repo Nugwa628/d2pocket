@@ -310,7 +310,7 @@ D2_PACKED_BEGIN struct __attribute__((packed)) D2OnePacketClientStrc {
     /* 0x000 */ char pBytes[516];
     /* 0x204 */ uint32_t nSize;
     /* 0x208 */ DWORD nTickCount;
-    /* 0x20C */ struct D2OnePacketClientStrc * pD2PacketClientNext;
+    /* 0x20C */ struct D2OnePacketClientStrc * pPacketClientNext;
 }; D2_PACKED_END
 
 #endif // D2_DEFINED_D2OnePacketClientStrc
@@ -341,8 +341,6 @@ uint32_t __stdcall SendPacketAfterChecks(uint32_t nSize, int32_t Unused, char * 
 void __fastcall SetConnected(int32_t bConnected);
 // lpStartAddress parameter of CreateThread
 DWORD __stdcall ServerConnectionThreadLpStartAddress(void * lpThreadParam);
-// @sourcefile .\SRC\Client.cpp
-int __stdcall ParseReceiveBufferIntoPacketQueues();
 void ClearClientConnectedOnSocketError();
 void ClearClientConnected();
 // lpStartAddress parameter of CreateThread
