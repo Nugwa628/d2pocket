@@ -27,6 +27,9 @@ namespace PhoneSetup {
 // For the test: asked before each change on the disk; an errno other than 0 makes that change fail.
 int (*g_pfnSaveFault)() = nullptr;
 
+static ListOtherAsides g_pfnOtherAsides = nullptr;
+void SetOtherAsides(ListOtherAsides pfnList) { g_pfnOtherAsides = pfnList; }
+
 const char* const kStashFiles[2] = {"SharedStash-Softcore.d2pstash", "SharedStash-Hardcore.d2pstash"};
 
 namespace {
@@ -953,6 +956,7 @@ struct KeptList {
     bool bWatch = false;
     std::vector<std::string> asHad;
     bool bRestore = false;
+    std::vector<std::string> asOther;  // OtherAside::sFile of those that are in asNames or were told, as long as they are there
 };
 
 // As StashFile::Lock has it, so that a Save folder has one note by whatever path it comes. "" where that can't be told.
@@ -983,6 +987,8 @@ bool ReadKept(const std::string& sSaveDir, KeptList* pt) {
             t.bRestore = true;
         } else if (sLine.compare(0, 4, "Had=") == 0) {
             t.asHad.push_back(sLine.substr(4));
+        } else if (sLine.compare(0, 6, "Other=") == 0) {
+            t.asOther.push_back(sLine.substr(6));
         } else if (sLine.compare(0, 5, "Name=") == 0 && (sLine.size() == 5 || IsCharacterName(sLine.substr(5)))) {
             t.asNames.push_back(sLine.substr(5));
         } else if (sLine.compare(0, 7, "Folder=") == 0 && IsKeptFolder(sLine.substr(7))) {
@@ -994,12 +1000,15 @@ bool ReadKept(const std::string& sSaveDir, KeptList* pt) {
 
 bool WriteKept(const std::string& sSaveDir, const KeptList& t) {
     const std::string sPath = sSaveDir + kKeptSuffix, sNew = sSaveDir + kNewKeptSuffix;
-    if (t.asNames.empty() && !t.bWatch && !t.bRestore) {
+    if (t.asNames.empty() && !t.bWatch && !t.bRestore && t.asOther.empty()) {
         return MayChange() && (unlink(sPath.c_str()) == 0 || errno == ENOENT);
     }
     std::string sText = std::string(t.bRestore ? "Restore\n" : "") + (t.bWatch ? "Watch\n" : "");
     for (const std::string& s : t.asHad) {
         sText += "Had=" + s + "\n";
+    }
+    for (const std::string& s : t.asOther) {
+        sText += "Other=" + s + "\n";
     }
     for (const std::string& s : t.asNames) {
         sText += (IsKeptFolder(s) ? "Folder=" : "Name=") + s + "\n";
@@ -1112,7 +1121,20 @@ OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool
             m_bTooNew = m_nError == 0;
         }
     }
-    if (bWatch && bNote) {
+    bool bOther = false;
+    std::vector<OtherAside> aOther;
+    if (bNote && g_pfnOtherAsides && g_pfnOtherAsides(sDir, tKept.asOther, &aOther)) {
+        std::vector<std::string> asNow;
+        for (const OtherAside& t : aOther) {
+            asNow.push_back(t.sFile);
+            if (std::find(tKept.asOther.begin(), tKept.asOther.end(), t.sFile) == tKept.asOther.end()) {
+                tKept.asNames.push_back(IsCharacterName(t.sName) ? t.sName : "");
+            }
+        }
+        bOther = asNow != tKept.asOther;
+        tKept.asOther = std::move(asNow);
+    }
+    if (bNote && (bWatch || bOther)) {
         tKept.bWatch = false;
         tKept.asHad.clear();
         (void)WriteKept(sDir, tKept);  // else the next one finds the aside file, and tells it without the name

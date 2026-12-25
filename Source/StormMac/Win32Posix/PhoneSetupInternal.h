@@ -192,6 +192,15 @@ struct KeptNote {
     bool bRestore = false;             // a restore was put aside (kRestoreSetAside)
 };
 bool IsKeptFolder(const std::string& sName);
+// Saves that are set aside outside the Save folder: the host's of Wi-Fi games. OpenSaves notes each one once, by the files
+// themselves, so it does not matter who set it aside, or whether the program ended right after that.
+struct OtherAside {
+    std::string sFile;
+    std::string sName;  // whose; "" where that is not known, or sFile is in asKnown
+};
+// Gives those that belong to this Save folder, sorted by file. False when they can't be listed now.
+using ListOtherAsides = bool (*)(const std::string& sSaveDir, const std::vector<std::string>& asKnown, std::vector<OtherAside>* pa);
+void SetOtherAsides(ListOtherAsides pfnList);  // null, as at the start: there are none. Before there are other threads
 // False when it can't be read now: it is told later.
 bool KeptSaves(const std::string& sSaveDir, KeptNote* ptNote);
 // tTold: what KeptSaves gave; what came after it stays. False when it could not be written: then it is told again.

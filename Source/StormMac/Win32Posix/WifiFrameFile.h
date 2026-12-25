@@ -153,6 +153,9 @@ struct Aside {
     int64_t nSince = 0;  // seconds since 1970
 };
 std::vector<Aside> ListAside(const std::string& sFolder);
+// For telling the player: every file put aside of this game, damaged ones too, sorted. False: the folder can't be read now.
+bool AsideFiles(const std::string& sFolder, const std::string& sGame, std::vector<std::string>* pasFiles);
+std::string WhoseAside(const std::string& sFolder, const std::string& sFile);  // "": not known
 bool ReadAside(const std::string& sFolder, const Aside& t, Bundle* ptPair);  // its stash is Whole, or the pair is the character alone
 bool DeleteAside(const std::string& sFolder, const Aside& t);  // false: it is still there, or there was none
 

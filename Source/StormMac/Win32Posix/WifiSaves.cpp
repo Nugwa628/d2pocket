@@ -28,7 +28,7 @@
 #include <thread>
 
 #include "Source/StormMac/Win32Posix/ModId.h"
-#include "Source/StormMac/Win32Posix/PhoneSetup.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 #include "Source/StormMac/Win32Posix/SaveCheck.h"
 #include "Source/StormMac/Win32Posix/StashFile.h"
 #include "Source/StormMac/Win32Posix/WifiDevice.h"
@@ -306,12 +306,17 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
         return No(IsSpace(tRestore.nError) ? Verdict::NoSpaceHere : Verdict::Failed,
                   tRestore.nError == ENOTSUP ? kUpdate : "The restore of your characters can't be finished now.");
     }
-    StashFile::Recovered atRecovered[2];
-    for (const Kind e : {Kind::Softcore, Kind::Hardcore}) {
-        atRecovered[(int)e] = StashFile::Recover(*pt->pLock, e);
-    }
-    Bytes aCharacter;
+    bool abWhole[2], bTooNew;
     int nError;
+    {
+        const PhoneSetup::OpenSaves tSaves(pt->pLock->Dir(), ModId());  // Recover, and a note of what it sets aside
+        abWhole[0] = tSaves.IsWhole(Kind::Softcore);
+        abWhole[1] = tSaves.IsWhole(Kind::Hardcore);
+        bTooNew = tSaves.IsTooNew();
+        nError = tSaves.Error();
+    }
+    const int nSavesError = nError;
+    Bytes aCharacter;
     if (OnDisk::ReadAll(CharacterFile(pt->pLock->Dir(), sCharacter), kMostFile, &aCharacter, &nError) != OnDisk::State::Whole) {
         return No(Verdict::BadSave, strerror(nError ? nError : ENOENT));
     }
@@ -325,12 +330,11 @@ bool OpenMine(const std::string& sCharacter, bool bStash, Mine* pt, Verdict* peV
         return No(Verdict::BadSave, "its file has another name");
     }
     pt->eKind = KindOf(pt->tFacts.nStatus & kStatusHardcore);
-    const StashFile::Recovered& tRecovered = atRecovered[(int)pt->eKind];
-    if (tRecovered.eAnswer == StashFile::Recovery::TooNew) {
-        return No(Verdict::Failed, kUpdate);
-    }
-    if (!tRecovered.MayLoad()) {
-        return No(IsSpace(tRecovered.nError) ? Verdict::NoSpaceHere : Verdict::Failed, "The last save can't be finished now.");
+    if (!abWhole[(int)pt->eKind]) {
+        if (bTooNew) {
+            return No(Verdict::Failed, kUpdate);
+        }
+        return No(IsSpace(nSavesError) ? Verdict::NoSpaceHere : Verdict::Failed, "The last save can't be finished now.");
     }
     if (const int nSyncError = OnDisk::SyncPair(pt->pLock->Dir(), pt->sName, pt->eKind == Kind::Hardcore)) {
         return No(Verdict::Failed, strerror(nSyncError));
@@ -1887,10 +1891,12 @@ struct Playing {
 
     // The files now, with nothing under way. False: they can't be looked at.
     bool Look(Found* ptCharacter, Found* ptStash, int* pnError) {
-        const StashFile::Recovered t = StashFile::Recover(*tMine.pLock, tMine.eKind);
-        *pnError = t.nError;
-        if (!t.MayLoad()) {
-            return false;
+        {
+            const PhoneSetup::OpenSaves t(tMine.pLock->Dir(), ModId());  // a cut-off restore and the last save, and a note of what is set aside
+            if (!t.IsWhole(tMine.eKind)) {
+                *pnError = t.IsTooNew() ? ENOTSUP : t.Error();
+                return false;
+            }
         }
         *pnError = OnDisk::SyncPair(tMine.pLock->Dir(), tMine.sName, tMine.eKind == Kind::Hardcore);
         if (*pnError) {
@@ -2122,8 +2128,7 @@ static std::unique_ptr<Playing> OpenNote(uint64_t nNote, Secret* ptCollect, uint
     p->tMine.pLock = std::make_unique<StashFile::Lock>(InstallDir() + "/Save", ModId());
     Found tCharacter, tStash;
     int nError = 0;
-    if (!p->tMine.pLock->IsHeld() || !PhoneSetup::FinishRestore(*p->tMine.pLock).MayLoad() || !p->Look(&tCharacter, &tStash, &nError) ||
-        !tCharacter || (tNote.bStash && !tStash) ||
+    if (!p->tMine.pLock->IsHeld() || !p->Look(&tCharacter, &tStash, &nError) || !tCharacter || (tNote.bStash && !tStash) ||
         (tNote.bStash && Notebook::The().ReadBase(nNote, &p->aBase) != OnDisk::State::Whole)) {
         return nullptr;
     }
@@ -2166,7 +2171,7 @@ Collected Playing::WeighIt(const Bundle& tBundle, uint64_t nHostingNow) {
     Found tCharacter, tStash;
     int nError = 0;
     if (!Look(&tCharacter, &tStash, &nError)) {
-        return Say(Collected::Failed, IsSpace(nError) ? kFull : strerror(nError));
+        return Say(Collected::Failed, IsSpace(nError) ? kFull : nError == ENOTSUP ? kUpdate : strerror(nError));
     }
     const NoteFile::Weight eWeight = NoteFile::Weigh(tNote, tBundle.eStash, tCharacter, tStash);
     switch (eWeight) {
@@ -2374,7 +2379,10 @@ static Recovered Finish(const StashFile::Lock& tLock, bool bHardcore, int* pnErr
             return NotNow(tWritten.nError);
         }
         *pnError = FrameFile::MarkDone(sPath, bHardcore);
-        return *pnError ? NotNow(*pnError) : Recovered::Finished;
+        if (*pnError || !tWritten.bFinished) {  // not finished: safe in the stash's pending file, but the files are still the older ones
+            return NotNow(*pnError ? *pnError : tWritten.nError);
+        }
+        return Recovered::Finished;
     }
     case OwnDo::Drop:
         *pnError = FrameFile::MarkDone(sPath, bHardcore);
@@ -2427,8 +2435,21 @@ void HookRecover() {
         return t;
     });
 }
+static bool ListAsides(const std::string& sSaveDir, const std::vector<std::string>& asKnown, std::vector<PhoneSetup::OtherAside>* pa) {
+    const std::string sFolder = Device::PrivateFolder();
+    std::vector<std::string> as;
+    if (sFolder.empty() || !FrameFile::AsideFiles(sFolder, GameOf(sSaveDir), &as)) {
+        return false;
+    }
+    for (const std::string& s : as) {
+        const bool bKnown = std::find(asKnown.begin(), asKnown.end(), s) != asKnown.end();
+        pa->push_back({s, bKnown ? "" : FrameFile::WhoseAside(sFolder, s)});
+    }
+    return true;
+}
+
 // Else a program that forgets the call would load the older pair without a word. StashFile's own pointer is there before this runs.
-static const bool g_bHooked = (HookRecover(), true);
+static const bool g_bHooked = (HookRecover(), PhoneSetup::SetOtherAsides(ListAsides), true);
 
 }  // namespace Win32Posix::Wifi
 

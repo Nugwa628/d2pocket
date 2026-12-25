@@ -313,6 +313,27 @@ bool ReadKept(ByteReader* pr, Kept* pt, bool* pbNewer) {
     return eReading != Reading::Broken;
 }
 
+bool ReadAsideName(const std::string& s, Aside* pt);
+// What a kill left of one that was being written. It is written again under another name.
+void DeleteHalfAsides(const std::string& sPath, const std::string& sGame) {
+    const std::string sFolder = sPath.substr(0, sPath.rfind('/')), sEnd = std::string(kEnd) + ".d2pnew";
+    std::vector<std::string> as;
+    if (DIR* pDir = opendir(sFolder.c_str())) {
+        while (const dirent* p = readdir(pDir)) {
+            const std::string s = p->d_name;
+            Aside t;
+            if (s.size() > sEnd.size() && s.compare(s.size() - sEnd.size(), std::string::npos, sEnd) == 0 && ReadAsideName(s.substr(0, s.size() - 7), &t) &&
+                t.sGame == sGame) {
+                as.push_back(s);
+            }
+        }
+        closedir(pDir);
+    }
+    for (const std::string& s : as) {
+        unlink((sFolder + "/" + s).c_str());
+    }
+}
+
 // A name beside sPath that nothing has yet.
 int AsidePath(const std::string& sPath, int64_t nNow, std::string* psAside) {
     const std::string sStart = sPath.substr(0, sPath.size() - strlen(kEnd)) + "-Aside-" + std::to_string(nNow);
@@ -585,6 +606,7 @@ int PutOwnAside(const std::string& sPath, const std::string& sGame, const Kept& 
     if (!Build(tAlone, sGame, &a)) {
         return EINVAL;
     }
+    DeleteHalfAsides(sPath, sGame);
     int nError = AsidePath(sPath, nNow, &sAside);
     nError = nError ? nError : Save(sAside, a);
     return nError ? nError : MarkDone(sPath, tOwn.bHardcore);
@@ -621,6 +643,32 @@ bool LoadAside(const std::string& sFolder, Aside* pt, Kept* ptOwn) {
 }
 
 }  // namespace
+
+bool AsideFiles(const std::string& sFolder, const std::string& sGame, std::vector<std::string>* pasFiles) {
+    pasFiles->clear();
+    DIR* pDir = opendir(sFolder.c_str());
+    if (!pDir) {
+        return errno == ENOENT;
+    }
+    errno = 0;
+    while (const dirent* p = readdir(pDir)) {
+        Aside t;
+        if (ReadAsideName(p->d_name, &t) && t.sGame == sGame) {
+            pasFiles->push_back(t.sFile);
+        }
+        errno = 0;
+    }
+    const bool bAll = errno == 0;
+    closedir(pDir);
+    std::sort(pasFiles->begin(), pasFiles->end());
+    return bAll;
+}
+std::string WhoseAside(const std::string& sFolder, const std::string& sFile) {
+    Aside t;
+    Kept tOwn;
+    t.sFile = sFile;
+    return LoadAside(sFolder, &t, &tOwn) ? t.sCharacter : "";
+}
 
 std::vector<Aside> ListAside(const std::string& sFolder) {
     std::vector<Aside> a;
