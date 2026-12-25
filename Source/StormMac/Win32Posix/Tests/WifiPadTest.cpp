@@ -396,6 +396,13 @@ static void TestWords() {
     Check(Has(FetchedWords(n, true), "The newest Bram is on this phone now."), "after fetching");
     Check(!Has(FetchedWords(n, false), "newest"), "dropped is not fetched", All(FetchedWords(n, false)));
 
+    PadTurn tTurn;
+    Check(!tTurn.ComesBack(false, false), "the mouse and a finger may be anywhere");
+    Check(tTurn.ComesBack(true, false), "after them the pad finds its way from nothing to a button");
+    Check(!tTurn.ComesBack(true, false), "once: its stick may leave the buttons");
+    Check(!tTurn.ComesBack(false, true) && !tTurn.ComesBack(true, true), "what was tapped last stays");
+    Check(!tTurn.ComesBack(true, false) && !tTurn.ComesBack(false, false) && tTurn.ComesBack(true, false), "each time anew");
+
     Check(AddressText(0xC0000218, Wifi::kPort) == "192.0.2.24", "the usual port isn't shown");
     Check(AddressText(0xC0000218, 41141) == "192.0.2.24:41141", "another one is");
 }

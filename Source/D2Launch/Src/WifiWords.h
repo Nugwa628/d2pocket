@@ -59,6 +59,13 @@ struct Drag {
     int Top(int nY, int nStep);  // where the window should be now
 };
 
+// The pad after the mouse or a finger.
+struct PadTurn {
+    bool bPad = false;
+
+    bool ComesBack(bool bPadNow, bool bOnPart);  // each frame. True: the pointer lies on nothing, and goes where the pad begins
+};
+
 struct Character {
     std::string sName;
     int nClass = 0, nLevel = 0;

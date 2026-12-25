@@ -211,6 +211,7 @@ struct Screen {
     int nCount = 0, nStep = 0;
     Part *pUp = nullptr, *pDown = nullptr;
     Part* pPadWasOn = nullptr;
+    WifiWords::PadTurn tPadTurn;
 };
 Screen gScreen;
 std::function<void()> gfnNext;  // opened by the next tick, never from inside a press
@@ -430,13 +431,23 @@ Part* PadIsOn() {
     return nullptr;
 }
 
+bool IsPointerOnPart() {
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    return std::any_of(gScreen.aParts.begin(), gScreen.aParts.end(), [&](const auto& pPart) {
+        const Box& t = pPart->tBox;
+        return !pPart->bHidden && pPart->eKind != Part::kArea && fX >= t.nX && fX < t.nX + t.nWidth && fY >= t.nY && fY < t.nY + t.nHeight;
+    });
+}
+
 // A step of the D-pad out of a list that goes on that way scrolls it instead.
 void TickPad() {
-    if (Pad::ActiveDevice() != Pad::kDevicePad) {
+    const bool bPad = Pad::ActiveDevice() == Pad::kDevicePad, bComesBack = gScreen.tPadTurn.ComesBack(bPad, IsPointerOnPart());
+    if (!bPad) {
         gScreen.pPadWasOn = nullptr;
         return;
     }
-    if (gScreen.bNew && gScreen.pFirst && !gScreen.pFirst->bHidden) {
+    if ((gScreen.bNew || bComesBack) && gScreen.pFirst && !gScreen.pFirst->bHidden) {
         PadTo(*gScreen.pFirst);
         gScreen.pPadWasOn = gScreen.pFirst;
         return;

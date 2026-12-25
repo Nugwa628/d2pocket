@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <cstdlib>
+#include <utility>
 
 #include "Source/StormMac/Win32Posix/WifiLimits.h"
 
@@ -109,6 +110,8 @@ int Drag::Top(int nY, int nStep) {
     bMoved = bMoved || std::abs(nMoved) > kShake;
     return bMoved ? nFromTop + (nMoved + (nMoved < 0 ? -nStep : nStep) / 2) / nStep : nFromTop;
 }
+
+bool PadTurn::ComesBack(bool bPadNow, bool bOnPart) { return !std::exchange(bPad, bPadNow) && bPadNow && !bOnPart; }
 
 // ---- what fits ----
 
