@@ -8,6 +8,8 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 # disable it so decompiled string/memory operations do not abort under __BIONIC_FORTIFY.
 add_compile_options(-fsigned-char -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=0)
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:SHELL:-include ${CMAKE_SOURCE_DIR}/Source/D2Headers/D2Arch.h>")
+# Wi-Fi play, with d2_mbedtls, if D2_MBEDTLS_DIR is given.
+include("${CMAKE_SOURCE_DIR}/cmake/mbedtls/mbedtls.cmake")
 
 # VC8 had no TBAA; -fno-strict-aliasing preserves decompiled type-punned accesses under -O2.
 set(D2_ANDROID_CC_FLAGS -fpascal-strings -Wno-writable-strings -ferror-limit=0 -fno-strict-aliasing)
@@ -107,6 +109,7 @@ function(d2_win32posix_setup _target)
     target_compile_options(${_target} PRIVATE
         -g -fwrapv ${D2_ANDROID_CC_FLAGS} ${D2_ANDROID_SHORTEN_FLAGS} -Wno-ignored-attributes
         -Wno-deprecated-declarations -Werror=implicit-function-declaration)
+    target_link_libraries(${_target} PRIVATE d2_mbedtls)
 endfunction()
 
 add_library(d2_win32posix_kernel OBJECT EXCLUDE_FROM_ALL ${_posix_kernel})
@@ -141,3 +144,4 @@ set_target_properties(d2_modern PROPERTIES OUTPUT_NAME "main")
 # Export symbols for self-dlsym (GetProcAddress) and align PT_LOAD to 16 KB for Android 15+.
 target_link_options(d2_modern PRIVATE -Wl,--export-dynamic -Wl,-z,max-page-size=16384)
 target_link_libraries(d2_modern PRIVATE SDL3::SDL3 log android m ${CMAKE_DL_LIBS} Threads::Threads)
+target_link_libraries(d2_modern PRIVATE d2_mbedtls)

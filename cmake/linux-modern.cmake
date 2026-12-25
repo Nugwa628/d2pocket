@@ -31,6 +31,8 @@ add_compile_options(-fsigned-char)
 # The target axes reach every C++ and Objective-C++ unit, the ones that are not given d2_platform.h
 # too (the Win32Posix layer reads only its own host headers): D2Arch.h detects them.
 add_compile_options("$<$<COMPILE_LANGUAGE:CXX,OBJCXX>:SHELL:-include ${CMAKE_SOURCE_DIR}/Source/D2Headers/D2Arch.h>")
+# Wi-Fi play, with d2_mbedtls, if D2_MBEDTLS_DIR is given.
+include("${CMAKE_SOURCE_DIR}/cmake/mbedtls/mbedtls.cmake")
 
 # The compiler's own flags: clang (cmake/linux-clang.cmake) takes the macOS build's, GCC
 # (cmake/linux-gcc.cmake) the nearest it has - no Pascal strings (only Mac-only code uses them)
@@ -152,6 +154,7 @@ function(d2_win32posix_setup _target)
     target_compile_options(${_target} PRIVATE
         -g -fwrapv ${D2_LINUX_CC_FLAGS} ${D2_LINUX_SHORTEN_FLAGS} -Wno-ignored-attributes
         -Wno-deprecated-declarations -Werror=implicit-function-declaration)
+    target_link_libraries(${_target} PRIVATE d2_mbedtls)
 endfunction()
 
 add_library(d2_win32posix_kernel OBJECT EXCLUDE_FROM_ALL ${_posix_kernel})
@@ -219,6 +222,7 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
         ${_posix_rest_objs} $<TARGET_OBJECTS:d2_modern_link_deps> ${_media_objs} ${_ogl_objs})
     set_target_properties(d2_modern PROPERTIES OUTPUT_NAME "diablo2")
     target_link_libraries(d2_modern PRIVATE SDL3::SDL3 OpenGL::GL OpenGL::GLU Threads::Threads ${CMAKE_DL_LIBS} m)
+    target_link_libraries(d2_modern PRIVATE d2_mbedtls)
     # The tree's packed records keep 1.14d's offsets, so pointers in their static tables fall on
     # 4-byte boundaries; ELF relative relocations take them as they are (no -no_fixup_chains).
     # The executable finds an SDL3 shipped beside it (the release tarball) before the system's.
@@ -248,6 +252,7 @@ if(SDL3_FOUND AND TARGET OpenGL::GL AND TARGET OpenGL::GLU)
         $<TARGET_OBJECTS:d2_uni_objs> $<TARGET_OBJECTS:d2_win32posix_kernel> ${_posix_rest_objs})
     d2_modern_game_setup(d2_uni_test)
     target_link_libraries(d2_uni_test PRIVATE SDL3::SDL3 Threads::Threads ${CMAKE_DL_LIBS})
+    target_link_libraries(d2_uni_test PRIVATE d2_mbedtls)
 
     # d2_user_test  the user layer on SDL's dummy video driver, as on the Mac (cmake/mac-modern.cmake).
     # PadFormsTest.cpp needs the game's headers, so it is built as the game is, with the two units it tests.
