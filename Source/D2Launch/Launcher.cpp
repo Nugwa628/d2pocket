@@ -21,7 +21,7 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
-#include "Source/StormMac/Win32Posix/PhoneSetup.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 #include "Source/StormMac/Win32Posix/StashFile.h"
 #include <errno.h>
 #include <strings.h>
@@ -716,8 +716,11 @@ void __fastcall MarkCharacterHardcore(int32_t bHardcore) {
 }
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-static std::vector<std::string> gaSavesPutAside;
+static std::vector<std::string> gaSaveBoxes;       // to be told, one after the other
+static bool gbRestoreTold = false;                 // that it was put aside, in gaSaveBoxes
+static size_t gnKeptSavesTold = 0;                 // of KeptSaves, those that were in gaSaveBoxes
 static bool gbSaveBoxOverNewCharacter = false;
+static bool gabListUnfinished[2] = {};             // by StashFile::Kind: the list is of before something was finished
 
 // Held until ReleaseSaves, so nobody else changes the folder while the game runs. No destructor: exit() ends other threads later.
 static const StashFile::Lock* gpSaveLock = nullptr;
@@ -737,8 +740,24 @@ void ReleaseSaves() {
     gpSaveLock = nullptr;
 }
 
-// Null, or why no character of this kind may be started or changed.
-static const char * sFinishSaves(StashFile::Kind eKind) {
+static size_t sCountAside(const std::string& sSaveDir) {
+    size_t nFiles = 0;
+    _WIN32_FIND_DATAA findData;
+    HANDLE hFindFile = FindFirstFileA((sSaveDir + "/SharedStash-Aside-*").c_str(), &findData);
+    if (hFindFile != (HANDLE)-1) {
+      do {
+        nFiles++;
+      } while (FindNextFileA(hFindFile, &findData));
+      FindClose(hFindFile);
+    }
+    return nFiles;
+}
+
+// By StashFile::Kind: null, or why no character of this kind may be started or changed.
+struct SaveFaults {
+    const char* aszWhyNot[2] = {};
+};
+static SaveFaults sFinishSaves() {
     const auto WordsFor = [](int nError) {
       switch (nError) {
         case ENOSPC:
@@ -750,25 +769,41 @@ static const char * sFinishSaves(StashFile::Kind eKind) {
           return "The last save could not be finished, because writing failed. Try again. Nothing is lost.";
       }
     };
+    constexpr const char* kUpdate = "Please update D2Pocket.";
+    SaveFaults tFaults;
     const StashFile::Lock& tLock = sSaveLock();
     const PhoneSetup::RestoreFinish tRestore = PhoneSetup::FinishRestore(tLock);
     if (!tRestore.MayLoad()) {
-      return WordsFor(tRestore.nError);
+      const char* szWhyNot = tRestore.nError == ENOTSUP ? kUpdate : WordsFor(tRestore.nError);
+      return {{szWhyNot, szWhyNot}};
     }
 
-    const char* szWhyNot = nullptr;
+    if (tRestore.eIs == PhoneSetup::RestoreFinish::Is::SetAside) {
+      gaSaveBoxes.push_back(PhoneSetup::kRestoreSetAside);
+      gbRestoreTold = true;
+    }
+
+    const size_t nAsideBefore = sCountAside(tLock.Dir()), nKeptBefore = gnKeptSavesTold;
+    const PhoneSetup::OpenSaves tSaves(tLock.Dir(), tLock.Game());  // notes what it puts aside, so that a kill can't hide it
     for (StashFile::Kind e : { StashFile::Kind::Softcore, StashFile::Kind::Hardcore }) {
-      const StashFile::Recovered t = StashFile::Recover(tLock, e);
-      if (!t.sFile.empty()) {
-        gaSavesPutAside.push_back("The last save " + (t.sName.empty() ? std::string() : "of " + t.sName + " ")
-            + "could not be completed, because the files were changed outside the game. The files are as you left them. "
-              "The unfinished save was kept.");
-      }
-      if (e == eKind && !t.MayLoad()) {
-        szWhyNot = t.eAnswer == StashFile::Recovery::TooNew ? "Please update D2Pocket." : WordsFor(t.nError);
+      if (!tSaves.IsWhole(e)) {
+        tFaults.aszWhyNot[(int)e] = tSaves.IsTooNew() ? kUpdate : WordsFor(tSaves.Error());
       }
     }
-    return szWhyNot;
+    const std::vector<std::string> asKept = PhoneSetup::KeptSaves(tLock.Dir());
+    const auto Tell = [](const std::string& sName) {
+      gaSaveBoxes.push_back("The last save " + (sName.empty() ? std::string() : "of " + sName + " ")
+          + "could not be completed, because the files were changed outside the game. The files are as you left them. "
+            "The unfinished save was kept.");
+    };
+    for (; gnKeptSavesTold < asKept.size(); gnKeptSavesTold++) {
+      Tell(asKept[gnKeptSavesTold]);
+    }
+    // The note could not be written, as on a full disk, so nobody knows the name.
+    for (size_t n = nAsideBefore + gnKeptSavesTold - nKeptBefore; n < sCountAside(tLock.Dir()); n++) {
+      Tell("");
+    }
+    return tFaults;
 }
 
 static void __stdcall sCloseSaveBox();
@@ -797,30 +832,46 @@ static void __stdcall sCloseSaveBox() {
     if (gbSaveBoxOverNewCharacter) {
       MainMenus::CheckCharacterNameCallback();  // OK was hidden when it was pressed
     }
+    // Where the note can't be written, the next start tells it again.
+    if (gaSaveBoxes.empty() && gnKeptSavesTold && PhoneSetup::ForgetKeptSaves(sSaveLock().Dir())) {
+      gnKeptSavesTold = 0;
+    }
+    if (gaSaveBoxes.empty() && gbRestoreTold) {
+      gbRestoreTold = false;
+      PhoneSetup::ForgetSetAside(sSaveLock());
+    }
     ShowSavesPutAside();
 }
 
 void FinishSaves() {
     gbSaveBoxOverNewCharacter = false;
-    sFinishSaves(StashFile::Kind::Softcore);
+    const SaveFaults tFaults = sFinishSaves();
+    gabListUnfinished[0] = tFaults.aszWhyNot[0] != nullptr;
+    gabListUnfinished[1] = tFaults.aszWhyNot[1] != nullptr;
 }
 
 void ShowSavesPutAside() {
-    if (gaSavesPutAside.empty()) {
+    if (gaSaveBoxes.empty()) {
       return;
     }
-    const std::string sText = gaSavesPutAside.front();
-    gaSavesPutAside.erase(gaSavesPutAside.begin());
+    const std::string sText = gaSaveBoxes.front();
+    gaSaveBoxes.erase(gaSaveBoxes.begin());
     sShowSaveBox(sText.c_str());
 }
 
 bool MayChangeCharacter(bool bHardcore, bool bNew) {
     gbSaveBoxOverNewCharacter = bNew;
-    if (const char* szWhyNot = sFinishSaves(bHardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore)) {
+    if (const char* szWhyNot = sFinishSaves().aszWhyNot[bHardcore]) {
       sShowSaveBox(szWhyNot);
       return false;
     }
-    if (!gaSavesPutAside.empty()) {
+    if (!bNew && gabListUnfinished[bHardcore]) {
+      // The character that was pressed may be another one now, or gone.
+      gaSaveBoxes.insert(gaSaveBoxes.begin(), "The last save is finished now, and the list is up to date. Please choose again.");
+      CharSel::UIMenuCharacterSelectAllGameTypes();
+      return false;
+    }
+    if (!gaSaveBoxes.empty()) {
       ShowSavesPutAside();
       return false;
     }
@@ -837,7 +888,9 @@ uint32_t __fastcall WriteSaveFileToD2s(char * szCharacterName) {
     Fog::Source::SFile::GetAndCreateSavePath(szSavePathBuffer, 0x400);
     sprintf(szFullFilePath, "%s%s.d2s", szSavePathBuffer, szCharacterName);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-    if (sFinishSaves(SAVEFILE.dwCharacterStatus & PLAYERSTATUS_Hardcore ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore)) {
+    // Never over another character, whoever calls. 2: no such file, the only answer that is free.
+    if (sFinishSaves().aszWhyNot[(SAVEFILE.dwCharacterStatus & PLAYERSTATUS_Hardcore) != 0]
+        || GetFileAttributesA(szFullFilePath) != (DWORD)-1 || GetLastError() != 2) {
       return 0;
     }
     SAVEFILE.dwChecksum = Fog::Save::CalcChecksum((uint8_t*)&SAVEFILE, 0x14f);

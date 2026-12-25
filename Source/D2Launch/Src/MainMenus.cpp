@@ -5647,6 +5647,9 @@ BOOL __stdcall SaveFileFindAllSaveFiles() {
     char szSearchPattern[1024];
     char szSavePath[1024];
     _WIN32_FIND_DATAA findData;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    Launcher::FinishSaves();  // it can bring the first character
+#endif
     Fog::Source::SFile::GetAndCreateSavePath(szSavePath, 0x400);
     sprintf(szSearchPattern, "%s*.d2s", szSavePath);
     HANDLE hFindFile = FindFirstFileA(szSearchPattern, &findData);
@@ -7171,13 +7174,7 @@ static void sCreatePhoneMenu(BOOL bIsExpansion) {
 
 // Redivivus: the original draws the reason for a refused character where nobody sees it, and gives none for a failed save.
 static void sShowCharacterTrouble() {
-    const char* szText = Phone::TakeFailedSave();
-    int nReason;
-    if (Phone::TakeRefused(&nReason)) {
-      szText = nReason == 3
-          ? "This character seems to be from another game. The file was not changed."
-          : "This character could not be loaded. The file was not changed.";
-    }
+    const char* szText = Phone::TakeMenuText();
     if (!szText) {
       return;
     }
@@ -8898,6 +8895,10 @@ BOOL __stdcall OnPressCommitNewCharacterAndStartGame(D2ControlMsg * pControlMsg)
     if (OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && !Launcher::MayChangeCharacter((D2IniData_launcher->eCTEMP_eD2PlayerStatus & PLAYERSTATUS_Hardcore) != 0, true)) {
       return 1;
     }
+    if (OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && CheckCharacterSaveFileExists()) {
+      UIMenuCreateSmallPopup(D2Lang::StrTable::strtable::GetLocaleString(0x142d), FormsFreeList);
+      return 1;
+    }
 #endif
     if (D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_ASSASSIN || D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_DRUID) {
       D2IniData_launcher->eCTEMP_eD2PlayerStatus |= PLAYERSTATUS_Expansion;
@@ -8966,17 +8967,17 @@ BOOL __stdcall OnPressCreateHeroSinglePlayer(D2ControlMsg * pControlMsg) {
 void __stdcall UIMenuConfirmCreateCharacter() {
     uint16_t* wszCharName;
     char szCharNameUtf8[256];
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && !Launcher::MayChangeCharacter((D2IniData_launcher->eCTEMP_eD2PlayerStatus & PLAYERSTATUS_Hardcore) != 0, true)) {
+      return;
+    }
+#endif
     BOOL bSaveFileExists = CheckCharacterSaveFileExists();
     if (bSaveFileExists == 1 && OogCurrentCharSelectionMode != CHAR_SELECTION_BNET) {
       wszCharName = D2Lang::StrTable::strtable::GetLocaleString(0x142d);
       UIMenuCreateSmallPopup(wszCharName, FormsFreeList);
       return;
     }
-#if !defined(_WIN32) && D2_BACKEND_POSIX
-    if (OogCurrentCharSelectionMode != CHAR_SELECTION_BNET && !Launcher::MayChangeCharacter((D2IniData_launcher->eCTEMP_eD2PlayerStatus & PLAYERSTATUS_Hardcore) != 0, true)) {
-      return;
-    }
-#endif
     if (D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_ASSASSIN || D2IniData_launcher->eCTEMP_eD2PlayerClassID == CLASS_DRUID) {
       D2IniData_launcher->eCTEMP_eD2PlayerStatus |= PLAYERSTATUS_Expansion;
     }

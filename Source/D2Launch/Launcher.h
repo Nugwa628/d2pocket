@@ -69,7 +69,7 @@ void __fastcall DeleteCharacterFiles(struct D2CharSelStrc * pCharSel, char * szS
 uint32_t __fastcall LoadCharacterAppearanceFromD2s(char * szCharacterName, uint8_t * pOutputBuffer);
 BOOL __fastcall UpdateSaveFileToExpansion(char * szCharname);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-// Redivivus: finishes a restore or a save that was cut off (StashFile.h), before the characters are listed.
+// Redivivus: finishes a restore or a save that was cut off (StashFile.h), before anybody looks which characters there are.
 void FinishSaves();
 // After the list is drawn: tells once which unfinished saves were put aside.
 void ShowSavesPutAside();
