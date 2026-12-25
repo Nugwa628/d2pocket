@@ -5,6 +5,7 @@
 #if D2_WIFI_PLAY
 
 #include "Source/StormMac/Win32Posix/WifiPlay.h"
+#include "Source/StormMac/Win32Posix/WifiSaves.h"
 
 namespace Win32Posix::Wifi {
 
@@ -16,6 +17,7 @@ Role Now() { return Role::None; }
 void Prepare() {}
 bool IsReady(std::string* psWhy) { *psWhy = kNotYet; return false; }
 bool Ours(Game*) { return false; }
+std::shared_ptr<const Check::ItemTables> Tables() { return nullptr; }
 int TakeClientSocket() { return -1; }
 void ClientFault(const char*) {}
 void NoteNetwork() {}

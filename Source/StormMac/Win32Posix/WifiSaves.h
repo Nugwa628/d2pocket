@@ -3,14 +3,21 @@
 
 #if D2_WIFI_PLAY
 
+#include "Source/StormMac/Win32Posix/SaveCheck.h"
 #include "Source/StormMac/Win32Posix/WifiPlay.h"
 
 namespace Win32Posix::Wifi {
+
+// The game's tables for checking characters, answered by the gate; any thread. Null until IsReady, then always the same.
+std::shared_ptr<const Check::ItemTables> Tables();
 
 struct Owner {
     std::string sName;
     uint32_t nClass = 0, nMade = 0;  // nMade: when the character was made
 };
+
+// Later: something is kept but can't be given yet, or a confirmed save is still in the file; ask again.
+enum class Keeps { Later, Nothing, Bundle };
 
 // Any thread; it has its own disk thread, so only Begin and End wait.
 class HostSaves {
@@ -31,11 +38,11 @@ public:
     void Failed(int nSeat, uint32_t nNumber, SaveState eWhy);
     SaveInfo StateOf(int nSeat);
     bool IsFull();
-    bool AllConfirmed(int nSeat);
+    bool AllConfirmed(int nSeat);  // and nothing of it is left in the file
 
     // Kept saves, also of earlier hostings.
     bool FindKey(const std::array<uint8_t, 16>& aId, std::array<uint8_t, 32>* paKey);
-    std::shared_ptr<const Bundle> Kept(const std::array<uint8_t, 16>& aId, uint32_t nWritten);  // drops up to nWritten; null: nothing left
+    Keeps Kept(const std::array<uint8_t, 16>& aId, uint32_t nWritten, std::shared_ptr<const Bundle>* pptBundle);  // drops up to nWritten; never waits
     void KeptDone(const std::array<uint8_t, 16>& aId, uint32_t nUpTo, bool bDrop);
     bool HasNewer(const Owner& tOwner);
     void KeepLonger();  // Collect refused for its version: kKeptFor starts again for all, never beyond kKeptAtMost after the save

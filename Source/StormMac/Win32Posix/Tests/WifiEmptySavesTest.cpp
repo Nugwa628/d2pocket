@@ -24,7 +24,8 @@ void TestSaves() {
     CHECK(!tHost.IsFull());
     Secret tSecret;
     CHECK(!tHost.FindKey(tSecret.aId, &tSecret.aKey));
-    CHECK(tHost.Kept(tSecret.aId, 0) == nullptr);
+    std::shared_ptr<const Bundle> ptKept;
+    CHECK(tHost.Kept(tSecret.aId, 0, &ptKept) == Keeps::Later && ptKept == nullptr);
     CHECK(tHost.HasNewer(tOwner));
 
     GuestSaves tGuest;

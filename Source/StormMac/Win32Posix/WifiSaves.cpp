@@ -48,7 +48,10 @@ SaveInfo HostSaves::StateOf(int) { return {}; }
 bool HostSaves::IsFull() { return false; }
 bool HostSaves::AllConfirmed(int) { return false; }
 bool HostSaves::FindKey(const std::array<uint8_t, 16>&, std::array<uint8_t, 32>*) { return false; }
-std::shared_ptr<const Bundle> HostSaves::Kept(const std::array<uint8_t, 16>&, uint32_t) { return nullptr; }
+Keeps HostSaves::Kept(const std::array<uint8_t, 16>&, uint32_t, std::shared_ptr<const Bundle>* pptBundle) {  // nobody has looked: the note stays
+    pptBundle->reset();
+    return Keeps::Later;
+}
 void HostSaves::KeptDone(const std::array<uint8_t, 16>&, uint32_t, bool) {}
 bool HostSaves::HasNewer(const Owner&) { return true; }  // nobody has looked, so nobody may join over it
 void HostSaves::KeepLonger() {}
