@@ -7,6 +7,7 @@
 // ChangeDisplaySettingsA(NULL, 0) puts the desktop mode back. Every mode is accepted, since any
 // size scales; the list EnumDisplaySettingsA gives is SDL's modes plus 640x480, 800x600 and
 // 1024x768.
+#include "Source/StormMac/Win32Posix/GameStuck.h"
 #include "Source/StormMac/Win32Posix/UserInternal.h"
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
@@ -340,6 +341,7 @@ extern "C" int MessageBoxA(HWND hWnd, LPCSTR lpText, LPCSTR lpCaption, UINT uTyp
     tBox.numbuttons = nButtons;
     tBox.buttons = aButtons;
     int nPressed = -1;
+    const Win32Posix::BoxOpen tOpen;
     if (!SDL_ShowMessageBox(&tBox, &nPressed) || nPressed < 0) {
         fprintf(stderr, "MessageBox [%s]: %s (%s)\n", szCaption, szText, SDL_GetError());
         return nDefaultId;

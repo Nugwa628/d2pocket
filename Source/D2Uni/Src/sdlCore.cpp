@@ -32,6 +32,7 @@
 
 #include "Source/D2Uni/Src/uniInternal.h"
 #include "Source/D2gfx/Src/InGameSize.h"
+#include "Source/StormMac/Win32Posix/GameStuck.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 
 static_assert(SDL_BYTEORDER == SDL_LIL_ENDIAN,
@@ -337,6 +338,7 @@ static BOOL sSdlPresent() {
     Win32Posix::Pad::DrawOverlay();
     sSdlTakeWindowShot();
     SDL_RenderPresent(gpSdlRenderer);
+    Win32Posix::NoteFrame();
     return 1;
 }
 

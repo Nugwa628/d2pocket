@@ -29,6 +29,7 @@
 #include "Source/StormMac/Win32Posix/Tests/TestArchive.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #if defined(D2_MPQDIR_TEST_GAMEDATA)
+#include "Source/StormMac/Win32Posix/GameStuck.h"
 #include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
@@ -184,7 +185,11 @@ int NotesChild() {
         return ReadModState(tPlace, "median", &tState) && tState.bStarting;
     };
     CHECK(IsStarting());  // left by "start"; not this start's to clear
+    // Left before the game's thread notes its start.
     Phone::NoteAway(true);
+    CHECK(IsStarting());
+    Phone::NoteStarting();
+    CHECK(!IsStarting());
     Phone::NoteAway(false);
     CHECK(IsStarting());
     Phone::NoteStarting();
@@ -193,6 +198,24 @@ int NotesChild() {
     CHECK(!IsStarting());
     Phone::NoteAway(false);
     CHECK(IsStarting());
+    // Left with a message box open, or when nothing was drawn for some seconds: that start failed.
+    {
+        const Win32Posix::BoxOpen tOpen;
+        Phone::NoteAway(true);
+        CHECK(IsStarting());
+    }
+    Phone::NoteAway(false);
+    for (const int nMs : {1000, 4000, 6000, 60000}) {
+        Win32Posix::g_nLastFrameMs = Win32Posix::SteadyMs() - nMs;
+        Phone::NoteAway(true);
+        CHECK(IsStarting() == (nMs > 5000));
+        // Coming back begins the time anew: nothing is drawn while it is away.
+        Phone::NoteAway(false);
+        CHECK(IsStarting());
+        Phone::NoteAway(true);
+        CHECK(!IsStarting());
+        Phone::NoteAway(false);
+    }
     Phone::NoteMenu();
     CHECK(!IsStarting());
     Phone::NoteAway(true);

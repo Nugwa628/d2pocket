@@ -33,7 +33,7 @@ bool TakeRefused(int* pnReason);
 
 // ---- a character that could not be saved ----
 
-// From the game's writers of a .d2s, right after each Win32Posix_ReplaceFile: errno tells why it failed.
+// From the game's writers of a .d2s, right after each Win32Posix_ReplaceSave: errno tells why it failed.
 void NoteSaved(bool bSaved);
 // From SaveToFile, when the character is more than D2_SAVE_FILE_MAX.
 void NoteTooLarge();
@@ -47,7 +47,8 @@ const char* TakeFailedSave();
 void NoteStarting();
 // From the title menu, each time it comes up: writes Starting=0, the first time only.
 void NoteMenu();
-// From the activity, on any thread, when the player leaves the app and comes back: a mod left before its menu did not fail to start.
+// From the activity, on any thread, when the player leaves the app and comes back: a mod left before its menu
+// did not fail to start, unless it had stopped drawing or a message box was open.
 void NoteAway(bool bAway);
 // From the first frame in the world, when the tables are loaded: writes them into state.ini when they are not what is there.
 // anMapCells: the pictures in MaxiMap, Act2Map, Act4Map and ExTnMap. nClassSkills: nSkillCountMaxPerClass.

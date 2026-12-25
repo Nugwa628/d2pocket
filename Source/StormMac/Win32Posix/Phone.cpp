@@ -19,6 +19,7 @@
 #include <jni.h>
 #endif
 
+#include "Source/StormMac/Win32Posix/GameStuck.h"
 #include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
@@ -56,7 +57,7 @@ int g_nRefused;
 struct Start {
     std::mutex tLock;
     bool bBeforeMenu = false;  // a mod has started and its menu has not come up
-    bool bAway = false;
+    bool bLeft = false;  // by the player, with the game going on
 };
 
 Start& TheStart() {
@@ -64,10 +65,13 @@ Start& TheStart() {
     return *s_pStart;
 }
 
+// Longer than the game draws nothing while it starts well.
+constexpr int64_t kStuckMs = 5000;
+
 // With the lock held.
 void WriteStarting(const Start& tStart) {
     PhoneSetup::ModState tState = ReadState();
-    tState.bStarting = tStart.bBeforeMenu && !tStart.bAway;
+    tState.bStarting = tStart.bBeforeMenu && !tStart.bLeft;
     WriteState(tState);
 }
 
@@ -194,6 +198,7 @@ void NoteStarting() {
     }
     Start& tStart = TheStart();
     const std::lock_guard<std::mutex> tGuard(tStart.tLock);
+    Win32Posix::NoteFrame();
     tStart.bBeforeMenu = true;
     WriteStarting(tStart);
 }
@@ -201,7 +206,10 @@ void NoteStarting() {
 void NoteAway(bool bAway) {
     Start& tStart = TheStart();
     const std::lock_guard<std::mutex> tGuard(tStart.tLock);
-    tStart.bAway = bAway;
+    tStart.bLeft = bAway && !Win32Posix::IsGameStuck(kStuckMs);
+    if (!bAway) {
+        Win32Posix::NoteFrame();  // it drew nothing while it was away
+    }
     if (tStart.bBeforeMenu) {
         WriteStarting(tStart);
     }
