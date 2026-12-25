@@ -142,16 +142,21 @@ int __fastcall SendLogonResponse2(char * szText1, char * szText2) {
 
 // 1.14d mac: 000563c0
 int __fastcall SendCreateAccount2(char * szText1, char * szText2) {
-    D2XSHA1Strc sha1Password;
-    char szUsername[256];
+    // Send reads sha1Password and szUsername as one block, so keep them in one struct.
+    struct D2CreateAccount2Packet {
+      D2XSHA1Strc sha1Password;
+      char szUsername[256];
+    };
+    static_assert(sizeof(void*) != 4 || sizeof(D2CreateAccount2Packet) == 276, "D2CreateAccount2Packet must be 276 bytes on x86");
+    D2CreateAccount2Packet sPacket;
     char szPasswordLower[256];
     Storm::Source::SSTR::SStrCopy(szPasswordLower, szText2, sizeof(szPasswordLower));
     uint32_t nLen = Storm::Source::SSTR::SStrLen(szPasswordLower);
     /* DWORD cchLength for CharLowerBuffA */ /* LPSTR lpsz for CharLowerBuffA */ CharLowerBuffA(szPasswordLower, nLen);
-    _net_sid::XSHA1(&sha1Password, szPasswordLower, nLen);
-    uint32_t nUsernameLen = Storm::Source::SSTR::SStrCopy(szUsername, szText1, sizeof(szUsername));
+    _net_sid::XSHA1(&sPacket.sha1Password, szPasswordLower, nLen);
+    uint32_t nUsernameLen = Storm::Source::SSTR::SStrCopy(sPacket.szUsername, szText1, sizeof(sPacket.szUsername));
     nUsernameLen += 0x15;
-    Send(0x3d, (char*)&sha1Password, nUsernameLen);
+    Send(0x3d, (char*)&sPacket.sha1Password, nUsernameLen);
     return 1;
 }
 
@@ -568,16 +573,21 @@ void * __fastcall SendGetAdvListEx(char * szText1, char * szText2, uint32_t dwPa
 
 // 1.14d mac: 000570ab
 BOOL __fastcall SendNotifyJoin(char * szText1, char * szText2) {
-    char szData[512];
-    int adwHeader[2];
+    // Send reads adwHeader and szData as one block, so keep them in one struct.
+    struct D2NotifyJoinPacket {
+      int adwHeader[2];
+      char szData[512];
+    };
+    static_assert(sizeof(void*) != 4 || sizeof(D2NotifyJoinPacket) == 520, "D2NotifyJoinPacket must be 520 bytes on x86");
+    D2NotifyJoinPacket sPacket;
     BOOL bIsExpansion = BnSend::D2CheckExpansionGame();
-    adwHeader[0] = bIsExpansion ? 0x44325850 : 0x44324456;
-    adwHeader[1] = 0xe;
-    char* pCursor = szData;
+    sPacket.adwHeader[0] = bIsExpansion ? 0x44325850 : 0x44324456;
+    sPacket.adwHeader[1] = 0xe;
+    char* pCursor = sPacket.szData;
     pCursor += Storm::Source::SSTR::SStrCopy(pCursor, szText1, 0x100) + 1;
     uint32_t nLength = Storm::Source::SSTR::SStrCopy(pCursor, szText2, 0x100);
-    nLength += (pCursor - szData) + 9;
-    Send(0x22, (char*)adwHeader, nLength);
+    nLength += (pCursor - sPacket.szData) + 9;
+    Send(0x22, (char*)sPacket.adwHeader, nLength);
     return 1;
 }
 

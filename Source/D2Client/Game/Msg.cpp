@@ -49,7 +49,7 @@ int __stdcall RenderingGetEngineMode() {
 // Client-side sender for opcode 0x67 (game join/create handshake). Fills D2CltSysNewGameStrc with game name, game type (SP/open-bnet/LAN/open), char class (or arena default), language code, arena flags (initialising to ClientUpdate|Expansion if zero), difficulty, and saved character name, then dispatches via SendPacketAfterChecks.
 // 1.14d mac: 00072e2f
 void __fastcall SendCreateGame(char * szGameName, uint32_t nArenaFlags) {
-    D2CltSysNewGameStrc packet;
+    D2CltSysNewGameStrc packet = {};
     packet.nId = 0x67;
     Storm::Source::SSTR::SStrCopy(packet.szGameName, szGameName, 0x7fffffff);
     switch (geGameType) {
@@ -197,7 +197,7 @@ void __stdcall SendLeaveGame() {
 
 // 1.14d mac: 000730cb
 void __fastcall SendGameLogon(int16_t nGameToken, int32_t nGameHash) {
-    D2CltSysJoinGameStrc packet;
+    D2CltSysJoinGameStrc packet = {};
     packet.nId = 0x68;
     packet.nGameHash = nGameHash;
     packet.nGameToken = nGameToken;
@@ -299,7 +299,7 @@ void __fastcall LoadingAnimateProgressBar(int32_t nCurrentChunk, int32_t nTotalC
 // @sourcefile .\GAME\Msg.cpp
 // 1.14d mac: 0007323f
 void __fastcall SendSaveFile(int32_t bAnimate) {
-    D2CltSysOpenCharStrc sPacket;
+    D2CltSysOpenCharStrc sPacket = {};
     uint32_t nFileSize = 0;
     uint8_t* pReadPtr = sReadSaveFileToBuffer(&nFileSize);
     if (!pReadPtr) {
@@ -336,6 +336,7 @@ void __fastcall SendSaveFile(int32_t bAnimate) {
     for (int i = 0; i < nTailBytes; i++) {
       sPacket.aData[i] = *pSrcByte++;
     }
+    sPacket.aData[nTailBytes] = 0;
 
     const int nPacketSize = nTailBytes + 7;
     D2Net::SRC::Client::SendPacketAfterChecks(nPacketSize, 0, (char*)&sPacket);
