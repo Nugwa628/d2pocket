@@ -1789,6 +1789,15 @@ static int sRefuseLostItem(D2UnitStrc * pUnit, const D2UnitDataItemDetailsStrc &
     Fog::Src::LogManager::LogFileWriteStringToFile("Character not loaded: %s item %.4s, mode %d, page %d, at %d,%d", szWhy, (const char*)&dwCode, tDetails.nAnimMode, tDetails.nInvPage, tDetails.x, tDetails.y);
     return 0xc;
 }
+
+// The same for an item in the sockets of the one at tPlace.
+static int sRefuseLostFiller(D2UnitStrc * pUnit, const D2UnitDataItemDetailsStrc & tPlace, const D2UnitDataItemDetailsStrc & tFiller, uint32_t eItemFormat, BOOL bWorn, const char * szWhy) {
+    const D2ItemsTxt* pItemsTxt = D2Common::DATATBLS::ItemTbls::ItemsGetLine(tFiller.classId);
+    const uint32_t dwCode = pItemsTxt ? pItemsTxt->dwCode : 0;
+    char szLine[64];
+    snprintf(szLine, sizeof(szLine), "%s %.4s in a socket of", szWhy, (const char*)&dwCode);
+    return sRefuseLostItem(pUnit, tPlace, eItemFormat, bWorn, szLine);
+}
 #endif
 
 // Deserializes a save-file item list from the bit stream and rebuilds the units. pItem must be the 'JM' list header (count follows); iterates nItemCount items, parsing each with ReadInfoFromStreamVersioned + ITEMSCreateEx (format eItemFormat), then attaching it to pUnit via PlrSaveRestoreItemToUnit or, when bUsePageHandler set, SetPageAndQuestHandler. For each item also reads its socketed/contained items (usedSockets) and attaches them to the parent. Frees units that fail to restore, and strips items whose runeword no longer validates. Writes bytes-consumed back through ppnShort. Returns 0 on success, 0xe on a parse/format error.
@@ -1855,6 +1864,11 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
           return 0xe;
         }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (pParent && !pSocketItem && sRefuseLostFiller(pUnit, tPlace, itemDetails, eItemFormat, bUsePageHandler, "cannot make")) {
+          return 0xc;
+        }
+#endif
         pItem += nBytesConsumed;
         if (!pParent) {
           if (pSocketItem) {
@@ -1865,7 +1879,14 @@ int __fastcall PlrSaveLoadItemListFromStream(::SGAMEDATA * pGame, D2UnitStrc * p
           if (bUsePageHandler) {
             sPlrSaveRestoreItemToBodyLoc(pSocketItem, pGame, pUnit, pParent);
           } else {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+            if (PlrSaveRestoreItemToUnit(pGame, pUnit, pSocketItem, pParent) && sRefuseLostFiller(pUnit, tPlace, itemDetails, eItemFormat, bUsePageHandler, "no place for")) {
+              UNIT::SUnit::FreeServerUnit(pGame, pSocketItem);
+              return 0xc;
+            }
+#else
             PlrSaveRestoreItemToUnit(pGame, pUnit, pSocketItem, pParent);
+#endif
           }
         }
       }

@@ -824,6 +824,7 @@ void SaveAsGuest(const char* szName) {
 // One process of the game, as a list of steps; prints what the player is shown, one text to a line.
 int PhoneChild(int nSteps, char** aszSteps) {
     signal(SIGXFSZ, SIG_IGN);
+    g_nNow = kXmasEve + 15 * 60;
     for (int i = 0; i < nSteps; ++i) {
         const std::string sStep = aszSteps[i], sWhat = sStep.substr(0, sStep.find(':'));
         const std::string sArg = sStep.size() > sWhat.size() ? sStep.substr(sWhat.size() + 1) : "";
@@ -856,8 +857,10 @@ int PhoneChild(int nSteps, char** aszSteps) {
             if (sWhat == "menu") {
                 Phone::NoteMenu();
             }
-            const char* szText = Phone::TakeFailedSave();
+            const char* szText = sWhat == "menu" ? Phone::TakeMenuText() : Phone::TakeFailedSave();
             printf("%s\n", szText ? szText : "-");
+        } else if (sWhat == "refused") {
+            Phone::NoteRefused(atoi(sArg.c_str()));
         } else if (sWhat == "kill") {
             fflush(stdout);
             kill(getpid(), SIGKILL);
@@ -937,9 +940,20 @@ void TestToldAtNextStart() {
     PLAY("-\n", "start menu");
     // Another day, and no good save that is known, or only another character's.
     PLAY("-\n", "start menu at:0 save:Bram at:1445 full:Bram kill");
-    PLAY("Bram was not saved at 14:25: no free space. Last save: 24 Dec 14:20.\n", "start menu");
+    PLAY("Bram was not saved at 14:25: no free space. Last save: 24 Dec 14:20.\n", "at:1446 start menu");
     PLAY("-\n", "start menu at:0 save:Anna at:12 stop:Bram kill");
     PLAY("Bram was not saved at 14:32: writing failed.\n", "start menu");
+    // Told on another day than the failure's.
+    PLAY("-\n", sFail + "kill");
+    PLAY("Bram was not saved on 24 Dec 14:32: no free space. Last save: 14:20.\n", "at:1445 start menu");
+    PLAY("-\n", "start menu at:0 save:Bram at:1445 full:Bram kill");
+    PLAY("Bram was not saved on 25 Dec 14:25: no free space. Last save: 24 Dec.\n", "at:2885 start menu");
+    // A refused character comes first and takes nothing from the failure.
+    const std::string sRefused = "This character could not be loaded. The file was not changed.\n";
+    PLAY("-\n" + sRefused + sBram + "-\n", sFail + "load:Bram refused:9 menu menu menu", "median");
+    PLAY("-\n" + sRefused, sFail + "load:Bram refused:9 menu kill", "median");
+    PLAY(sBram, "start menu", "median");
+    PLAY("-\nThis character seems to be from another game. The file was not changed.\n-\n", "start menu load:Bram refused:3 menu menu", "median");
     // The last good save is known over a start.
     PLAY("-\n", "start menu at:0 save:Bram kill");
     PLAY("-\n", "start menu at:12 large:Bram kill");
@@ -954,9 +968,15 @@ void TestToldAtNextStart() {
     // Each reason with the longest name in the title menu's box.
     for (const char* sz : {"full", "stop", "large"}) {
         PLAY("-\n", std::string("start menu at:0 save:Mwmwmwmwmwmwmwm at:1452 ") + sz + ":Mwmwmwmwmwmwmwm kill");
-        const std::string sText = Play("start menu");
+        const std::string sText = Play("at:1453 start menu");
         Check(sText.find("Last save: 24 Dec 14:20.") != std::string::npos && LinesOf(sText.substr(0, sText.size() - 1), 22) <= 4,
               sText.c_str(), __LINE__);
+        for (const char* szFailed : {"1452", "12"}) {
+            PLAY("-\n", std::string("start menu at:0 save:Mwmwmwmwmwmwmwm at:") + szFailed + " " + sz + ":Mwmwmwmwmwmwmwm kill");
+            const std::string sLater = Play("at:2890 start menu");
+            Check(sLater.find(" was not saved on 2") != std::string::npos && sLater.find("Last save: ") != std::string::npos &&
+                      LinesOf(sLater.substr(0, sLater.size() - 1), 22) <= 4, sLater.c_str(), __LINE__);
+        }
     }
 
     // Diablo II and a mod apart.

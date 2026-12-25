@@ -140,17 +140,28 @@ std::string FailedSaveText(const SaveNote& t) {
     static const char* const kReasons[] = {"", "no free space", "writing failed", "too many items"};
     static const char* const kMonths[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
     const time_t nFailed = static_cast<time_t>(t.nFailedAt), nSaved = static_cast<time_t>(t.nSavedAt);
-    struct tm tFailed = {}, tSaved = {};
+    const time_t nNow = time(nullptr);
+    struct tm tFailed = {}, tSaved = {}, tNow = {};
     localtime_r(&nFailed, &tFailed);
+    localtime_r(&nNow, &tNow);
+    const auto OtherDay = [&](const struct tm& t) { return t.tm_yday != tFailed.tm_yday || t.tm_year != tFailed.tm_year; };
+    char szWhen[16] = "at ";
+    if (OtherDay(tNow)) {
+        snprintf(szWhen, sizeof(szWhen), "on %d %s ", tFailed.tm_mday, kMonths[tFailed.tm_mon]);
+    }
     char szText[128];
-    int n = snprintf(szText, sizeof(szText), "%s was not saved at %02d:%02d: %s.", t.szName[0] ? t.szName : "Your character", tFailed.tm_hour,
-                     tFailed.tm_min, kReasons[static_cast<uint32_t>(t.eFault)]);
+    int n = snprintf(szText, sizeof(szText), "%s was not saved %s%02d:%02d: %s.", t.szName[0] ? t.szName : "Your character", szWhen,
+                     tFailed.tm_hour, tFailed.tm_min, kReasons[static_cast<uint32_t>(t.eFault)]);
     if (t.nSavedAt != 0 && localtime_r(&nSaved, &tSaved)) {
-        char szDay[16] = "";
-        if (tSaved.tm_yday != tFailed.tm_yday || tSaved.tm_year != tFailed.tm_year) {
-            snprintf(szDay, sizeof(szDay), "%d %s ", tSaved.tm_mday, kMonths[tSaved.tm_mon]);
+        char szSaved[24] = "";
+        int nDay = 0;
+        if (OtherDay(tSaved)) {
+            nDay = snprintf(szSaved, sizeof(szSaved), "%d %s", tSaved.tm_mday, kMonths[tSaved.tm_mon]);
         }
-        snprintf(szText + n, sizeof(szText) - static_cast<size_t>(n), " Last save: %s%02d:%02d.", szDay, tSaved.tm_hour, tSaved.tm_min);
+        if (nDay == 0 || !OtherDay(tNow)) {  // two days and two times are too long for the menu's box
+            snprintf(szSaved + nDay, sizeof(szSaved) - static_cast<size_t>(nDay), "%s%02d:%02d", nDay ? " " : "", tSaved.tm_hour, tSaved.tm_min);
+        }
+        snprintf(szText + n, sizeof(szText) - static_cast<size_t>(n), " Last save: %s.", szSaved);
     }
     return szText;
 }
@@ -315,6 +326,15 @@ const char* TakeFailedSave() {
         WriteSaveNote();
     }
     return s_sText.c_str();
+}
+
+const char* TakeMenuText() {
+    int nReason;
+    if (TakeRefused(&nReason)) {
+        return nReason == 3 ? "This character seems to be from another game. The file was not changed."
+                            : "This character could not be loaded. The file was not changed.";
+    }
+    return TakeFailedSave();
 }
 
 void NoteWords(const char* szText) {

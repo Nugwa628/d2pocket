@@ -42,6 +42,8 @@ void NoteTooLarge(const char* szName);
 // Only a good save or the title menu ends the failure: until then the next start tells it too. The text lives until the next call.
 // The menu's box takes four lines of about 22 letters.
 const char* TakeFailedSave();
+// For the title menu: the words for a refused character, else TakeFailedSave's, which then waits for the next title menu.
+const char* TakeMenuText();
 
 // ---- other words for the player ----
 
