@@ -79,7 +79,7 @@ constexpr int kRowBank = 0xc;
 constexpr uint8_t kPagePersonal = 4, kPageShared = 5;
 
 constexpr int kFont8 = 0, kFont16 = 1, kFontFormal10 = 4;
-constexpr int kWhite = 0, kGold = 4, kOrange = 8;
+constexpr int kWhite = 0, kGold = 4, kGrey = 5, kOrange = 8;
 
 constexpr uint16_t kSoundCannot = 0x13;
 constexpr int kKeyShift = 0x10, kKeyCtrl = 0x11;  // Windows' numbers
@@ -260,6 +260,7 @@ struct Visit {
     StashWire::Text eReason = StashWire::kTextNone;
     std::string sMessage;
     uint32_t nMessageStart = 0;
+    bool bRefusal = false;  // sMessage is about what was just tried: it goes with its tab
     int nChosen = -1;
     uint8_t nAmount = 1;
     bool bMove = false;
@@ -375,17 +376,24 @@ void PasteStone(Picture& t, Rect rc) {
     }
 }
 
+// From nTop down in one piece, past the places of the two page buttons; the two buttons that stay keep the shop's own stone.
+void PasteStoneToBottom(Picture& t, int nTop) {
+    PasteStone(t, {2, nTop, kSocketX[2] - 4, 426});
+    PasteStone(t, {kSocketX[2] - 4, nTop, 318, 383});
+}
+
 int TabLeft(int i, int nTabs) { return (i * kPanelWidth * 2 + nTabs) / (nTabs * 2); }
 
 DC6* MakePanel(bool bClosed) {
     const Tab eTab = s_pVisit->eTab;
-    const Picture &tShop = s_pVisit->pPieces->tShop, &tStone = s_pVisit->pPieces->tStone;
+    const Picture& tShop = s_pVisit->pPieces->tShop;
     Picture t = tShop;
     if (bClosed) {
-        PasteStone(t, {2, 32, 318, 383});
+        PasteStoneToBottom(t, 32);
     } else if (IsSmallPersonal()) {
         constexpr int W = 6 * kCell, H = 8 * kCell, X = kSmallGridX, Y = kSmallGridY;
-        PasteStone(t, {2, 32, 318, 356});
+        PasteStoneToBottom(t, 32);
+        Paste(t, tShop, {12, 358, 206, 382}, 12, 358);  // the gold's box
         Paste(t, tShop, {14, 61, 16 + W, 63 + H}, X - 2, Y - 2);
         Paste(t, tShop, {305, 61, 308, 63 + H}, X + W - 1, Y - 2);
         Paste(t, tShop, {14, 351, 16 + W, 356}, X - 2, Y + H - 2);
@@ -393,15 +401,15 @@ DC6* MakePanel(bool bClosed) {
     } else if (StashWire::IsStackTab(eTab)) {
         const int nRows = PageOf(eTab).nRows;
         if (nRows == kGridRows) {
-            PasteStone(t, {2, 356, 318, 383});
+            PasteStoneToBottom(t, 356);
         } else {
-            PasteStone(t, {2, 32, 318, 383});
+            PasteStoneToBottom(t, 32);
             Paste(t, tShop, {14, 61, 308, 63 + nRows * kCell}, 14, 61);
             Paste(t, tShop, {14, 351, 308, 356}, 14, 62 + nRows * kCell);
         }
     }
-    for (int i = 0; i < 2 && (eTab != StashWire::kTabShared || bClosed); i++) {
-        Paste(t, tStone, {40, 120, 80, 160}, kSocketX[i] - 4, kSocketY - 3);
+    if (!bClosed && eTab == StashWire::kTabPersonal && !IsSmallPersonal()) {
+        PasteStone(t, {2, 382, kSocketX[2] - 4, 426});
     }
     Tab aeTabs[StashWire::kTabCount];
     const int nTabs = ListTabs(aeTabs);
@@ -537,7 +545,7 @@ void DrawTabs() {
         const int x = TabLeft(i, nTabs), w = TabLeft(i + 1, nTabs) - x;
         const char* szName = TabName(aeTabs[i]);
         if (WidthOf(szName, nFont) > w - 2) {
-            szName = aeTabs[i] == StashWire::kTabMaterials ? "Mats" : aeTabs[i] == StashWire::kTabPersonal ? "Person" : szName;
+            szName = aeTabs[i] == StashWire::kTabMaterials ? "Mats" : aeTabs[i] == StashWire::kTabPersonal ? "Own" : szName;
         }
         DrawText(szName, x + w / 2, 21, aeTabs[i] == s_pVisit->eTab ? kGold : kWhite, nFont, kCentre);
     }
@@ -566,7 +574,12 @@ void DrawStacks() {
                 }
                 const uint16_t cEnd = *pEnd;
                 *pEnd = 0;
-                DrawText(p, x + 1, nBase, kWhite, kFontFormal10);
+                std::vector<uint16_t> aWord(p, pEnd + 1);
+                while (aWord.size() > 2 && WidthOf(aWord.data(), kFontFormal10) > w - 2) {  // the whole name shows when the item is pointed at or chosen
+                    aWord.pop_back();
+                    aWord.back() = 0;
+                }
+                DrawText(aWord.data(), x + 1, nBase, nCount ? kWhite : kGrey, kFontFormal10);
                 nBase += 10;
                 p = cEnd ? pEnd + 1 : pEnd;
             }
@@ -787,6 +800,9 @@ bool OpenTab(Tab eTab, int nPage) {
     if (!s_pVisit || std::find(aeTabs, aeTabs + nTabs, eTab) == aeTabs + nTabs || nPage < 0 ||
         nPage >= (eTab == StashWire::kTabShared ? StashWire::kSharedPages : 1)) {
         return false;
+    }
+    if (s_pVisit->bRefusal) {
+        s_pVisit->sMessage.clear();
     }
     Send(StashWire::kCmdOpenTab, StashWire::PackOpenTab({eTab, static_cast<uint8_t>(nPage)}));
     return true;
@@ -1010,7 +1026,8 @@ void Draw() {
         }
     } else if (HasItemGrid()) {
         if (eTab == StashWire::kTabShared) {
-            DrawText(Format("Page %d of %d", s_nLastPage + 1, StashWire::kSharedPages), 160, 52, kGold, kFont16, kCentre);
+            // Not in the title font: its 5 looks like a 6.
+            DrawText(Format("Page %d of %d", s_nLastPage + 1, StashWire::kSharedPages), 160, 52, kGold, kFontFormal10, kCentre);
             DrawButton(kTargetPrevPage, kButtonLeft, kSocketX[0], kSocketY);
             DrawButton(kTargetNextPage, kButtonRight, kSocketX[1], kSocketY);
         }
@@ -1149,7 +1166,8 @@ void HandlePacket(const uint8_t* pBytes) {
                 s_pVisit->sMessage.replace(n, 2, std::to_string(t.nValue));
             }
             s_pVisit->nMessageStart = GetTickCount();
-            if (t.nText != StashWire::kTextNone && IsRefusal(t.nText)) {
+            s_pVisit->bRefusal = t.nText != StashWire::kTextNone && IsRefusal(t.nText);
+            if (s_pVisit->bRefusal) {
                 CannotSound();
             }
             break;

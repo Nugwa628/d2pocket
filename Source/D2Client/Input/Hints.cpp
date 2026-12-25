@@ -31,7 +31,7 @@ constexpr int kRowHeight = 24;
 // A row: over a panel, on the plain strip above its 320 by 480 pixels, else in the middle above the control panel. The room for a label, a letter
 // and what is between two hints.
 constexpr int kRowAbovePanel = 11;
-constexpr int kRowUnderTabs = 47;
+constexpr int kRowUnderPanels = 53;  // of 480, above the bottom: between the panels' buttons and the belt
 constexpr int kRowAboveBottom = 78;
 constexpr int kLabelWidth = 30;
 constexpr int kMenuLabelWidth = 54;  // a word in a frame
@@ -132,17 +132,17 @@ int RowWidth(const RowHint& tHint) {
     return LabelRoom(tHint) + kLetterWidth * (int)strlen(tHint.szText);
 }
 
-// At 640x480 there is no room above the panels: the row would hide the names of the stash's tabs.
-bool IsRowOverTabs() {
+// At 640x480 there is no room above the panels, and the stash fills them: the only strip without a text or an item is under them.
+bool IsRowUnderPanels() {
     return UI::StashTabs::IsShown() && UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 < kRowAbovePanel;
 }
 
 void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
     const bool bStash = UI::StashTabs::IsShown();
     int nGap = !bStash && pRow[nRow - 1].eCommand == Pad::kCmdMenuNextTab ? kLongRowGap : kRowGap;
-    if (IsRowOverTabs()) {
-        nGap = 8;
-    }
+    // The hints are in the window's pixels, which are not the game's at 640x480: its picture is stretched.
+    int nScreenX = UI::ui::ScreenSizeX, nWindowY = 0;
+    const bool bUnder = IsRowUnderPanels() && Pad::GetPictureSize(&nScreenX, &nWindowY);
     const auto Measure = [&](int nTryGap) {
         int nW = 0;
         for (int i = 0; i < nRow; i++) {
@@ -151,20 +151,20 @@ void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
         return nW;
     };
     int nWidth = Measure(nGap);
-    while (bStash && nWidth > UI::ui::ScreenSizeX - 16 && nGap > 6) {
+    const int nRoom = bUnder ? nScreenX * 2 / 3 : nScreenX - 16;  // under the panels: from globe to globe
+    while (bStash && nWidth > nRoom && nGap > 6) {
         nGap -= 2;
         nWidth = Measure(nGap);
     }
-    int nX = (UI::ui::ScreenSizeX - nWidth) / 2, nY = UI::Inv::ScreenSizeY - kRowAboveBottom;
+    int nX = (nScreenX - nWidth) / 2, nY = UI::Inv::ScreenSizeY - kRowAboveBottom;
     if (const uint32_t nBorder = UI::Path::DrawGetTypeOfBorder()) {  // 1: a panel on the right, 2: on the left, 3: on both
         if (nBorder != 3 || !UI::StashTabs::IsShown()) {
             nX += nBorder & 1 ? 160 : -160;
         }
         nY = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 - kRowAbovePanel;
         nY = nY < kRowAbovePanel ? kRowAbovePanel : nY;
-        if (nBorder == 3 && IsRowOverTabs()) {  // between the tabs and the squares
-            nX = UI::ui::ScreenSizeX - 8 - nWidth;
-            nY = kRowUnderTabs;
+        if (nBorder == 3 && bUnder) {
+            nY = nWindowY - nWindowY * kRowUnderPanels / 480;
         }
     }
     for (int i = 0; i < nRow; i++) {
@@ -214,10 +214,8 @@ void ListStashHints(HintList* pList) {
     } else if (bTarget && tTarget.eKind != kTargetGrid && tTarget.eKind != kTargetCubeGrid) {
         aRow[nRow++] = {Pad::kCmdMenuSelect, "Select"};
     } else {
-        if (!bSharedPages || !IsRowOverTabs()) {  // else the row would cover the page's number
-            aRow[nRow++] = {Pad::kCmdMenuSelect, "Pick up"};
-            aRow[nRow++] = {Pad::kCmdMenuUse, "Use"};
-        }
+        aRow[nRow++] = {Pad::kCmdMenuSelect, "Pick up"};
+        aRow[nRow++] = {Pad::kCmdMenuUse, "Use"};
         aRow[nRow++] = {Pad::kCmdMenuShift, "Move"};
     }
     aRow[nRow++] = {Pad::kCmdMenuPrevTab, ""};
@@ -306,7 +304,7 @@ int ListGameHints(Pad::Hint* pHints, int nMax) {
 void StepHints(bool bPlaying) {
     Pad::Hint aHints[Pad::kMaxHints];
     const int nHints = bPlaying ? ListGameHints(aHints, Pad::kMaxHints) : 0;
-    Pad::SetHints(aHints, nHints, bPlaying && ((UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG)) || IsRowOverTabs()));
+    Pad::SetHints(aHints, nHints, bPlaying && ((UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG)) || IsRowUnderPanels()));
 }
 
 }  // namespace D2Client::Input

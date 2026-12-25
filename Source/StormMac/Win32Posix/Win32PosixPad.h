@@ -677,6 +677,8 @@ void DrawOverlay();
 // slides there from inside may still use them, as SetPointer holds the pointer inside.
 bool GameToWindow(float fX, float fY, float* pfX, float* pfY);
 bool WindowToGame(float fX, float fY, float* pfX, float* pfY);
+// The size GameToWindow takes; false, with nothing written, without a main window. Not the game's own size at 640x480, which it stretches.
+bool GetPictureSize(int* pnWidth, int* pnHeight);
 
 // The main window's layout for SetTouchLayout, with bControls true (the caller clears it); false without a main window.
 bool GetTouchLayout(TouchLayout* pLayout);

@@ -1577,6 +1577,11 @@ static bool Picture(SDL_Rect* pView, int* pnWidth, int* pnHeight) {
     return true;
 }
 
+bool GetPictureSize(int* pnWidth, int* pnHeight) {
+    SDL_Rect tView;
+    return Picture(&tView, pnWidth, pnHeight);
+}
+
 bool GameToWindow(float fX, float fY, float* pfX, float* pfY) {
     SDL_Rect tView;
     int nWidth, nHeight;
