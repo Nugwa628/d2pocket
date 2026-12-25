@@ -60,12 +60,7 @@ public:
         t.nHolders++;
         m_bHeld = true;
     }
-    ~Lock() {
-        const Guard tGuard(Mutex());
-        if (m_bHeld && --Folders()[m_sDir].nHolders == 0) {
-            close(Folders()[m_sDir].nFd);
-        }
-    }
+    ~Lock();
     Lock(const Lock&) = delete;
     Lock& operator=(const Lock&) = delete;
     bool IsHeld() const { return m_bHeld; }
@@ -85,6 +80,13 @@ private:
     bool m_bHeld = false;
     int m_nError = 0;
 };
+// Weak, not inline: ModLibrary.cpp names it from outside, though it never calls it.
+__attribute__((weak)) Lock::~Lock() {
+    const Guard tGuard(Mutex());
+    if (m_bHeld && --Folders()[m_sDir].nHolders == 0) {
+        close(Folders()[m_sDir].nFd);
+    }
+}
 
 using Code = std::array<char, 4>;
 struct Item {
