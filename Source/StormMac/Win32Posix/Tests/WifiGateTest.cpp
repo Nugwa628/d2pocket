@@ -218,7 +218,7 @@ void OneGuest(bool bPin) {
     CHECK(Soon([&] { return tHost.Seated() == 1 && tHost.Got(Event::Left); }) && !tHost.Got(Event::Lost));
     // The host ends it.
     tHost.p->Close(Event::Ended);
-    CHECK(Soon([&] { return tHost.p->IsOver(); }) && tHost.pServer->m_bEnded && tHost.tOwn.HasEnded());
+    CHECK(Soon([&] { return tHost.p->IsOver() && tHost.pServer->m_bEnded; }) && tHost.tOwn.HasEnded());  // the server says so before it notes it
     CHECK(g.nAnswerers == 0 && LastHold() == Device::Need::None && Holds(Device::Need::Ending) == 1);
 }
 
@@ -230,6 +230,7 @@ void TestAsks() {
     const uint16_t nPort = tHost.Show().nPort;
     // No. And from that address not again for a minute.
     Phone tMaira("Maira");
+    tMaira.fnNow = BootNow;
     g.nFixedAddress = 0x7F000101;
     tMaira.Begin(nPort, Entry::HostAsks);
     CHECK(Soon([&] { return tHost.StateOf("Maira") == Seat::Asks; }));
@@ -240,6 +241,7 @@ void TestAsks() {
     std::vector<std::unique_ptr<Phone>> a;
     for (const char* sz : {"Anna", "Cleo", "Dora", "Edda"}) {
         a.push_back(std::make_unique<Phone>(sz));
+        a.back()->fnNow = BootNow;
         a.back()->Begin(nPort, Entry::HostAsks);
         if (a.size() < 4)
             CHECK(Soon([&] { return tHost.StateOf(sz) == Seat::Asks; }));
@@ -258,6 +260,15 @@ void TestAsks() {
     CHECK(Soon([&] { return tHost.StateOf("Maira") == Seat::Asks; }));
     tHost.Jump(milliseconds(60500));
     CHECK(tMaira.Result() == Verdict::HostSaidNo && tMaira.Try(nPort, Entry::HostAsks) == Verdict::WaitAMinute);
+    // The minute is over in the middle of whatever the host does just then: it is the same no.
+    for (int n = 1; n <= 24; n++) {
+        g.nFixedAddress = 0x7F000110 + uint32_t(n);
+        tMaira.Begin(nPort, Entry::HostAsks);
+        CHECK(Soon([&] { return tHost.StateOf("Maira") == Seat::Asks; }));
+        g_nReadings = n;
+        CHECK(Soon([&] { return tHost.p->ClockChanged(), tMaira.p->Result(&tMaira.eResult, &tMaira.sWhy); }));
+        CHECK(g_nReadings == 0 && tMaira.eResult == Verdict::HostSaidNo && tMaira.Try(nPort, Entry::HostAsks) == Verdict::WaitAMinute);
+    }
     g.nFixedAddress = 0;
 }
 
@@ -2187,7 +2198,7 @@ void TestPause() {
             CHECK(tMaira.tClient.Walk(33) && Soon([&] { return tHost.pServer->ValueOf("Maira") == 33; }));
         } else {
             tHost.Jump(seconds(2));
-            CHECK(Soon([&] { return tHost.p->IsOver(); }) && tHost.Got(Event::Ended) && tHost.pServer->m_bEnded);
+            CHECK(Soon([&] { return tHost.p->IsOver() && tHost.pServer->m_bEnded; }) && tHost.Got(Event::Ended));
             CHECK(Soon([&] { return tMaira.Got(Event::Ended); }) && KeptSaves() == 0 && LastHold() == Device::Need::None);
         }
     }
@@ -2508,7 +2519,7 @@ void TestSaving() {
     CHECK(Soon([] { return FileValue("Maira") == 42; }) && tHost.pServer->m_nCommits == nCommits + 1);
     // The note can't be written before a message: it isn't sent, and the game ends.
     With([] { g.nFailSendingAt = g.nBeforeSending + 2; });
-    CHECK(tMaira.tClient.Walk(43) && tMaira.tClient.Walk(44));
+    CHECK(tMaira.tClient.Drop(43) && tMaira.tClient.Drop(44));
     CHECK(Soon([&] { return tMaira.Got(Event::Lost) && tHost.Seated() == 1; }) && tHost.pServer->ValueOf("Maira") == 0);
     CHECK(tMaira.p->LastSave().eState == SaveState::WriteFailed);
     With([] { g.nFailSendingAt = 0; });
@@ -2934,6 +2945,35 @@ void TestAskFlood() {
         t.p.reset();
         CHECK(Soon([&] { return tHost.Seated() == 2; }));
     }
+}
+
+// While the guest's phone writes a save, they go on walking. What moves an item waits for its note, and what comes after it waits too.
+void TestFreeMoves() {
+    Hosting tHost;
+    tHost.Start();
+    tHost.pServer->m_bEcho = true;
+    Phone tMaira("Maira");
+    CHECK(tMaira.Join(tHost) && tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
+    tHost.Jump(seconds(3));
+    const auto Took = [&](uint32_t n) {
+        const Time tStart = BootNow();
+        CHECK(Soon([&] { return tMaira.tClient.Heard(std::to_string(n)); }));
+        return int(std::chrono::duration_cast<milliseconds>(BootNow() - tStart).count());
+    };
+    With([] { g.nWriteMs = 1500; });
+    CHECK(tHost.p->WaitSave(tHost.p->AskSave(), 8000) == SaveState::Written && Soon([&] { const SaveInfo t = tMaira.p->LastSave(); return t.nOnDisk > t.nWritten; }));
+    CHECK(tMaira.tClient.Walk(501));
+    const int nWalk = Took(501);
+    const int nNotes = WithResult([] { return g.nBeforeSending; });
+    CHECK(tMaira.tClient.Drop(502));
+    usleep(50000);  // so that they don't come in one piece
+    CHECK(tMaira.tClient.Walk(503));
+    const int nAfter = Took(503);
+    printf("  a walk took %d ms, one behind an item %d ms\n", nWalk, nAfter);
+    CHECK(nWalk < 500 && nAfter > 500 && WithResult([] { return g.nBeforeSending; }) > nNotes);
+    const auto fnAt = [&](const char* sz) { return std::find(tMaira.tClient.m_aSaid.begin(), tMaira.tClient.m_aSaid.end(), sz) - tMaira.tClient.m_aSaid.begin(); };
+    CHECK(fnAt("501") < fnAt("502") && fnAt("502") < fnAt("503") && tMaira.p->LastSave().eState == SaveState::Written);
+    With([] { g.nWriteMs = 0; });
 }
 
 // The end of the game doesn't wait for one.
@@ -3459,7 +3499,7 @@ int main(int nArgs, char** aszArgs) {
                  {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile}, {"endmeanwhile", TestEndMeanwhile},
                 {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"unconfirmed", TestUnconfirmed}, {"waits", TestWaits}, {"checks", TestChecks}, {"brokenstep", TestBrokenStep}, {"brokenmemory", TestBrokenMemory}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
                  {"forged", TestForged}, {"players", TestManyPlayers}, {"doors", TestManyDoors}, {"pause", TestPause}, {"edges", TestPauseEdges}, {"end", TestEnd}, {"after", TestAfter}, {"order", TestOrder},
-                {"silence", TestSilence}, {"seatstates", TestSeatStates}, {"guestaway", TestGuestAway}, {"askflood", TestAskFlood}, {"saving", TestSaving}, {"largeafter", TestLargeAfter}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cantload", TestCantLoad}, {"strangeends", TestStrangeEnds}, {"floodend", TestFloodEnd}, {"floodgone", TestFloodGone}, {"cut", TestCut},
+                {"silence", TestSilence}, {"seatstates", TestSeatStates}, {"guestaway", TestGuestAway}, {"askflood", TestAskFlood}, {"freemoves", TestFreeMoves}, {"saving", TestSaving}, {"largeafter", TestLargeAfter}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cantload", TestCantLoad}, {"strangeends", TestStrangeEnds}, {"floodend", TestFloodEnd}, {"floodgone", TestFloodGone}, {"cut", TestCut},
                 {"flood", TestFlood}, {"delay", TestDelay}};
     setvbuf(stdout, nullptr, _IOLBF, 0);
     Fog::Src::D2Net::SentPacketLogClear();  // builds the game's tables

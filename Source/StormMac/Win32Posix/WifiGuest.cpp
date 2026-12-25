@@ -43,6 +43,11 @@ uint32_t U32(const Bytes& a, size_t n) { return (uint32_t)a[n] | (uint32_t)a[n +
 
 bool IsPlayMessage(uint8_t n) { return n < 0x66; }
 
+// Walking, skills, words, the belt and the ping can't touch the stash. What isn't sure waits for its note, as does all that comes after it.
+bool NeedsNoNote(const Bytes& a) {
+    return !a.empty() && ((a[0] >= 0x01 && a[0] <= 0x11) || a[0] == 0x14 || a[0] == 0x15 || a[0] == 0x26 || a[0] == 0x3C || a[0] == 0x6D);
+}
+
 }  // namespace
 
 GuestHalf::GuestHalf(Wish tWish, std::function<Time()> fnNow) : Loop(std::move(fnNow)), m_tWish(std::move(tWish)) {
@@ -719,6 +724,10 @@ void GuestHalf::LeaveForClient() {
 void GuestHalf::SendMessages() {
     if (m_bChecking || m_aOutgoing.empty()) {
         return;
+    }
+    if (std::all_of(m_aOutgoing.begin(), m_aOutgoing.end(), [](const Outgoing& t) { return NeedsNoNote(t.aMessage); })) {
+        const std::vector<Outgoing> a = std::exchange(m_aOutgoing, {});
+        return OnChecked(a, a.size());  // now, although the worker may be writing a save
     }
     m_bChecking = true;
     m_tWorker.Do([this, pa = std::make_shared<std::vector<Outgoing>>(std::exchange(m_aOutgoing, {}))] {

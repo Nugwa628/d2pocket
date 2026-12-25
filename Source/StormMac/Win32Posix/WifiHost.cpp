@@ -433,7 +433,7 @@ void HostHalf::StepCaller(const CallerPtr& p) {
     if (p->bReadable) {
         ReadLine(p);
     }
-    StepAlive(p);
+    StepAlive(p, tNow);
 }
 
 void HostHalf::AtDoor(const CallerPtr& p) {
@@ -987,7 +987,8 @@ bool HostHalf::OnPlay(const CallerPtr& p) {
     }
 }
 
-void HostHalf::StepAlive(const CallerPtr& p) {
+// tTurn is the time by which the ask was judged: read again, a jump of the clock would make the one who asks silent instead of refused.
+void HostHalf::StepAlive(const CallerPtr& p, Time tTurn) {
     if (p->bBusy || p->eAt == At::Closing || p->eAt == At::Gone || p->eAt == At::Plain || p->eAt == At::Shake || p->eEntry == Tls::Entry::Collect) {
         return;
     }
@@ -997,7 +998,7 @@ void HostHalf::StepAlive(const CallerPtr& p) {
         p->tLine.Send(Wire::Alive{Ms(tNow), p->nTheirs, p->bTheirs ? Ms(tNow) - Ms(p->tTheirs) : 0, p->bTheirs});
     }
     Until(p->tNextAlive);
-    const auto tSilent = tNow - p->tLine.Heard();
+    const auto tSilent = tTurn - p->tLine.Heard();
     if (tSilent >= kLostAfter) {
         return Drop(p);
     }

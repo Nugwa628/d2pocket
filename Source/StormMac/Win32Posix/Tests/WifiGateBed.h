@@ -39,7 +39,12 @@ int32_t DecompressPacket(char* pBuffer, uint32_t nBufferSize, char* pBytes, uint
 
 namespace Win32Posix::Wifi::Half {
 inline std::atomic<int64_t> g_nJump{0};  // ms
-inline Time TestNow() { return BootNow() + milliseconds(g_nJump); }
+inline std::atomic<int> g_nReadings{0};  // from this many readings on, the clock is a minute further
+inline Time TestNow() {
+    if (g_nReadings > 0 && --g_nReadings == 0)
+        g_nJump += 60500;
+    return BootNow() + milliseconds(g_nJump);
+}
 }  // namespace Win32Posix::Wifi::Half
 
 namespace Win32Posix::Wifi {
@@ -650,7 +655,7 @@ private:
             pt->aIn.insert(pt->aIn.end(), a, a + n);
             while (!pt->aIn.empty()) {
                 const uint8_t nKind = pt->aIn[0];
-                const size_t nSize = nKind == 0x67 ? 46 : nKind == 0x68 ? 37 : nKind == 0x6D ? 13 : nKind == 1 ? 5 : 1;
+                const size_t nSize = nKind == 0x67 ? 46 : nKind == 0x68 ? 37 : nKind == 0x6D ? 13 : nKind == 1 || nKind == 0x17 ? 5 : 1;
                 if (pt->aIn.size() < nSize)
                     break;
                 pt->nMessages++;
@@ -658,7 +663,7 @@ private:
                     Say(pt, Frame(Said("welcome")));
                 if (nKind == 0x6B && !std::exchange(pt->bIn, true))
                     m_nIn++;
-                if (nKind == 1) {
+                if (nKind == 1 || nKind == 0x17) {
                     m_fnPlay(&pt->aCharacter, Number(pt->aIn, 1));
                     if (m_bEcho)
                         Say(pt, Frame(Said(std::to_string(Number(pt->aIn, 1)))));
@@ -757,9 +762,11 @@ public:
         return Send(a);
     }
     bool Enter() { return Send({0x6B}); }
-    bool Walk(uint32_t n) {
+    bool Walk(uint32_t n) { return Say(1, n); }
+    bool Drop(uint32_t n) { return Say(0x17, n); }  // as a walk, but an item moves
+    bool Say(uint8_t nKind, uint32_t n) {
         Bytes a(5);
-        a[0] = 1;
+        a[0] = nKind;
         SetNumber(&a, 1, n);
         return Send(a);
     }

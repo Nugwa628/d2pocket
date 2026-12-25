@@ -157,7 +157,7 @@ private:
     bool OnCollect(const CallerPtr& p);
     void LookForKept(const CallerPtr& p);
     void AnswerCollect(const CallerPtr& p, Wire::CollectAnswer::Has eHas, const Packed& tPacked = {});
-    void StepAlive(const CallerPtr& p);
+    void StepAlive(const CallerPtr& p, Time tTurn);
     void Refuse(const CallerPtr& p, Verdict eVerdict);
     void Close(const CallerPtr& p);
     void CloseNow(const CallerPtr& p);  // nothing that waits is sent
