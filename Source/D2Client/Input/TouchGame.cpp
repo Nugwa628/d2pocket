@@ -13,6 +13,7 @@
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SkillDesc.h"
 #include "Source/D2Client/UI/SpellSel.h"
+#include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
@@ -162,6 +163,72 @@ bool TakeCongratzTap() {
     return nX >= nLeft && nX <= nLeft + 0x60 && nY >= nBottom - 0x20 && nY <= nBottom;
 }
 
+constexpr float kStashTapSlop = 5.0f;
+
+bool IsSmallStashTarget(UI::StashTabs::TargetKind eKind) {
+    using namespace UI::StashTabs;
+    switch (eKind) {
+        case kTargetTab:
+        case kTargetPrevPage:
+        case kTargetNextPage:
+        case kTargetTakeOne:
+        case kTargetTakeThree:
+        case kTargetTakeMax:
+        case kTargetToBag:
+        case kTargetToCube:
+        case kTargetStoreAll:
+        case kTargetClose:
+        case kTargetCube:
+        case kTargetTransmute:
+            return true;
+        case kTargetGrid:
+        case kTargetStack:
+        case kTargetGold:
+        case kTargetCubeGrid:
+            return false;
+    }
+    return false;
+}
+
+bool PointInPadRect(float fX, float fY, const Pad::PadRect& rc) {
+    return fX >= static_cast<float>(rc.nLeft) && fX < static_cast<float>(rc.nRight) &&
+           fY >= static_cast<float>(rc.nTop) && fY < static_cast<float>(rc.nBottom);
+}
+
+void StepStashTap() {
+    if (IsOverlayOpen()) {
+        return;
+    }
+    float fX, fY;
+    if (!Pad::GetTouchTap(&fX, &fY, false)) {
+        return;
+    }
+    UI::StashTabs::Target aTargets[UI::StashTabs::kMaxTargets];
+    const int nTargets = UI::StashTabs::ListTargets(aTargets, UI::StashTabs::kMaxTargets);
+    Pad::PadRect aSmall[UI::StashTabs::kMaxTargets];
+    int nSmall = 0;
+    for (int i = 0; i < nTargets; i++) {
+        if (PointInPadRect(fX, fY, aTargets[i].rc)) {
+            return;
+        }
+        if (IsSmallStashTarget(aTargets[i].eKind)) {
+            aSmall[nSmall++] = aTargets[i].rc;
+        }
+    }
+    const int iPick = Pad::PickTouchTarget(aSmall, nSmall, fX, fY, kStashTapSlop);
+    if (iPick >= 0) {
+        const Pad::PadRect& rc = aSmall[iPick];
+        const float fToX = fX < static_cast<float>(rc.nLeft) ? static_cast<float>(rc.nLeft) + 0.5f
+                           : fX >= static_cast<float>(rc.nRight) ? static_cast<float>(rc.nRight) - 0.5f
+                                                                 : fX;
+        const float fToY = fY < static_cast<float>(rc.nTop) ? static_cast<float>(rc.nTop) + 0.5f
+                           : fY >= static_cast<float>(rc.nBottom) ? static_cast<float>(rc.nBottom) - 0.5f
+                                                                  : fY;
+        Pad::GetTouchTap(&fX, &fY, true);
+        Pad::ClickAt(Pad::kPointerLeft, fToX, fToY);
+    }
+}
+
 }  // namespace
 
 void PublishTouch(bool bPlaying) {
@@ -176,6 +243,8 @@ void PublishTouch(bool bPlaying) {
         tView.bNewStats = IsNewPointsButton(UI_NEWSTATS, &UI::ui::CanAllocStatPoint);
         tView.bNewSkills = IsNewPointsButton(UI_NEWSKILLS, &UI::ui::GetNewSkillPointsForClass);
         tView.bCarrying = IsCarrying();
+        tView.bMove = UI::StashTabs::IsShown();
+        tView.bMoveOn = UI::StashTabs::IsMoveOn();
         if (!tView.bCarrying && GetContext() == Pad::kContextGame) {
             tView.rcUse = BeltRect();
         }
@@ -203,6 +272,17 @@ void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
     }
     if (bPlaying) {
         ForgetNewPoints(*pIntent);
+    }
+    const bool bMoveTapped = Pad::TakeTouchMove();
+    if (bPlaying && UI::StashTabs::IsShown()) {
+        if (bMoveTapped) {
+            UI::StashTabs::SetMove(!UI::StashTabs::IsMoveOn());
+        }
+        // Without fingers there is no button that shows it or turns it off.
+        if (pIntent->eDevice != Pad::kDeviceTouch || Pad::IsDown(*pIntent, Pad::kCmdMenuShift)) {
+            UI::StashTabs::SetMove(false);
+        }
+        StepStashTap();
     }
     s_nPressedEmpty = bPlaying && !bListOpen ? PressedEmptySlot(*pIntent) : -1;
     s_bListOpen = bListOpen;

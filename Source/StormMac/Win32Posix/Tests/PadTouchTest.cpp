@@ -2133,6 +2133,289 @@ static void TestKeepOutAtGameHeight() {
     }
 }
 
+static const TouchControl* FindByLabel(const TouchControl* pCtrls, int nCount, const char* szLabel) {
+    for (int i = 0; i < nCount; ++i) {
+        if (strcmp(pCtrls[i].szLabel, szLabel) == 0) {
+            return &pCtrls[i];
+        }
+    }
+    return nullptr;
+}
+
+static void TestStashMoveLayout() {
+    struct Row {
+        int nW;
+        int nH;
+        PadRect rcSafe;
+        PadRect rcPic;
+        float fPxPerMm;
+    };
+    static const Row kRows[] = {
+        {3120, 1440, {0, 0, 3120, 1440}, {278, 0, 278 + 2563, 1440}, 20.2f},
+        {3120, 1440, {145, 84, 3015, 1328}, {278, 0, 2841, 1440}, 22.05f},
+        {3120, 1440, {105, 84, 2975, 1328}, {278, 0, 2841, 1440}, 22.05f},
+        {3120, 1440, {0, 0, 3120, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
+        {3120, 1440, {140, 0, 3120, 1440}, {600, 0, 600 + 1920, 1440}, 20.2f},
+        {1280, 720, {0, 0, 1280, 720}, {160, 0, 160 + 960, 720}, 10.1f},
+        {2560, 1600, {0, 0, 2560, 1600}, {213, 0, 213 + 2134, 1600}, 10.4f},
+        {800, 600, {0, 0, 800, 600}, {0, 0, 800, 600}, 3.78f},
+        {640, 480, {0, 0, 640, 480}, {0, 0, 640, 480}, 3.78f},
+    };
+    static const float kScales[3] = {0.7f, 1.0f, 1.5f};
+
+    for (const Row& tRow : kRows) {
+        for (float fScale : kScales) {
+            TouchLayout tL = {};
+            tL.nWindowWidth = tRow.nW;
+            tL.nWindowHeight = tRow.nH;
+            tL.rcSafe = tRow.rcSafe;
+            tL.rcPicture = tRow.rcPic;
+            tL.fPixelsPerMm = tRow.fPxPerMm;
+            tL.fScale = fScale;
+            tL.bControls = true;
+            tL.bGear = true;
+            tL.nGameHeight = tRow.nH == 480 ? 480 : 600;
+
+            // Bigger stash off: no Move button.
+            Rig t(tL, kContextMenu);
+            PAD_CHECK(t.nCtrls == 3 && FindByLabel(t.aCtrls, t.nCtrls, "Move") == nullptr);
+            const TouchControl* pEscBefore = t.Find(kCmdMenuBack);
+            const TouchControl* pShiftBefore = t.Find(kCmdMenuShift);
+            PAD_CHECK(pEscBefore && pShiftBefore);
+            if (!pEscBefore || !pShiftBefore) {
+                continue;
+            }
+            const TouchControl tEsc0 = *pEscBefore;
+            const TouchControl tShift0 = *pShiftBefore;
+
+            // Bigger stash open: Move button above Shift, same size, clear of everything.
+            tL.bMove = true;
+            t.Layout(tL);
+            PAD_CHECK(t.nCtrls == 4);
+            const TouchControl* pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+            const TouchControl* pShift = t.Find(kCmdMenuShift);
+            const TouchControl* pEsc = t.Find(kCmdMenuBack);
+            PAD_CHECK(pMove != nullptr && pShift != nullptr && pEsc != nullptr);
+            if (!pMove || !pShift || !pEsc) {
+                continue;
+            }
+            PAD_CHECK(pMove->eShape == kTouchBar && pMove->eCommand == kNoCommand);
+            PAD_CHECK(!pMove->bPressed && !pMove->bFinger);
+            PAD_CHECK(Near(pMove->fX, pShift->fX));
+            PAD_CHECK(Near(pMove->fHalfWidth, pShift->fHalfWidth) && Near(pMove->fHalfHeight, pShift->fHalfHeight));
+            PAD_CHECK(pMove->fY + pMove->fHalfHeight < pShift->fY - pShift->fHalfHeight);
+            PAD_CHECK(Near(pEsc->fX, tEsc0.fX) && Near(pEsc->fY, tEsc0.fY));
+            PAD_CHECK(Near(pShift->fX, tShift0.fX) && Near(pShift->fY, tShift0.fY));
+
+            const float fL = pMove->fX - pMove->fHalfWidth;
+            const float fT = pMove->fY - pMove->fHalfHeight;
+            const float fR = pMove->fX + pMove->fHalfWidth;
+            const float fB = pMove->fY + pMove->fHalfHeight;
+            PAD_CHECK(fL >= (float)tL.rcSafe.nLeft - 0.1f && fT >= (float)tL.rcSafe.nTop - 0.1f &&
+                      fR <= (float)tL.rcSafe.nRight + 0.1f && fB <= (float)tL.rcSafe.nBottom + 0.1f);
+            for (int i = 0; i < t.nCtrls; ++i) {
+                PAD_CHECK(&t.aCtrls[i] == pMove || (!ControlsOverlap(t.aCtrls[i], *pMove) && t.aCtrls[i].nId != pMove->nId));
+            }
+
+            // Drawn pressed when bMoveOn is set; gone in game context and when controls are off.
+            tL.bMoveOn = true;
+            t.Layout(tL);
+            pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+            PAD_CHECK(pMove && pMove->bPressed && !pMove->bFinger);
+
+            t.eContext = kContextGame;
+            t.Step();
+            PAD_CHECK(FindByLabel(t.aCtrls, t.nCtrls, "Move") == nullptr);
+
+            t.eContext = kContextMenu;
+            tL.bControls = false;
+            tL.bMenuKeys = true;
+            t.Layout(tL);
+            t.Step();
+            PAD_CHECK(FindByLabel(t.aCtrls, t.nCtrls, "Move") == nullptr);
+        }
+    }
+}
+
+static void TestStashMoveBehavior() {
+    TouchLayout tL = MakePhoneWideLayout();
+    tL.bMove = true;
+    Rig t(tL, kContextMenu);
+
+    const TouchControl* pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+    const TouchControl* pShift = t.Find(kCmdMenuShift);
+    PAD_CHECK(pMove != nullptr && pShift != nullptr);
+    if (!pMove || !pShift) {
+        return;
+    }
+    const float fMx = pMove->fX, fMy = pMove->fY;
+    const float fSx = pShift->fX, fSy = pShift->fY;
+
+    auto SyncGame = [&]() {
+        if (TakeTouchMove(t.pLogic) && tL.bMove) {
+            tL.bMoveOn = !tL.bMoveOn;
+            t.Layout(tL);
+        }
+        if (tL.bMove && IsDown(t.tIntent, kCmdMenuShift)) {
+            tL.bMoveOn = false;
+            t.Layout(tL);
+        }
+    };
+
+    // Tap on, then tap off.
+    PAD_CHECK(!TakeTouchMove(t.pLogic));
+    PAD_CHECK(t.Down(1, fMx, fMy));
+    t.Step();
+    PAD_CHECK(t.NoPointer() && t.tIntent.nDown == 0 && t.tIntent.nPressed == 0);
+    PAD_CHECK(TakeTouchMove(t.pLogic));
+    PAD_CHECK(!TakeTouchMove(t.pLogic));
+    tL.bMoveOn = true;
+    t.Layout(tL);
+    t.Up(1, fMx, fMy);
+    t.Step();
+    pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+    PAD_CHECK(pMove && pMove->bPressed && !pMove->bFinger && !TakeTouchMove(t.pLogic));
+
+    PAD_CHECK(t.Down(2, fMx, fMy));
+    t.Up(2, fMx, fMy);
+    t.Step();
+    PAD_CHECK(TakeTouchMove(t.pLogic));
+    tL.bMoveOn = false;
+    t.Layout(tL);
+    pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+    PAD_CHECK(pMove && !pMove->bPressed);
+
+    // Move against Shift: Move on -> tap Shift -> Move goes off, Shift goes on.
+    t.Down(3, fMx, fMy);
+    t.Up(3, fMx, fMy);
+    t.Step();
+    SyncGame();
+    PAD_CHECK(tL.bMoveOn && !IsDown(t.tIntent, kCmdMenuShift));
+
+    t.Down(4, fSx, fSy);
+    t.Up(4, fSx, fSy);
+    t.Step();
+    PAD_CHECK(IsPressed(t.tIntent, kCmdMenuShift) && IsDown(t.tIntent, kCmdMenuShift) && !TakeTouchMove(t.pLogic));
+    pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+    PAD_CHECK(pMove && !pMove->bPressed);
+    SyncGame();
+    PAD_CHECK(!tL.bMoveOn);
+
+    // Shift on -> tap Move -> Shift goes off, Move goes on.
+    t.Down(5, fMx, fMy);
+    t.Up(5, fMx, fMy);
+    t.Step();
+    PAD_CHECK(IsReleased(t.tIntent, kCmdMenuShift) && !IsDown(t.tIntent, kCmdMenuShift));
+    SyncGame();
+    PAD_CHECK(tL.bMoveOn);
+    pShift = t.Find(kCmdMenuShift);
+    pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+    PAD_CHECK(pShift && !pShift->bPressed && pMove && pMove->bPressed);
+
+    // Stash closes while Move is on: button goes away, pending tap cleared, reopens off.
+    t.Down(6, fMx, fMy);
+    tL.bMove = false;
+    tL.bMoveOn = false;
+    t.Layout(tL);
+    t.Step();
+    PAD_CHECK(FindByLabel(t.aCtrls, t.nCtrls, "Move") == nullptr && !TakeTouchMove(t.pLogic));
+    t.Up(6, fMx, fMy);
+    t.Step();
+    tL.bMove = true;
+    tL.bMoveOn = false;
+    t.Layout(tL);
+    pMove = FindByLabel(t.aCtrls, t.nCtrls, "Move");
+    PAD_CHECK(pMove && !pMove->bPressed && !TakeTouchMove(t.pLogic));
+
+    // Second finger: holding Move while tapping an item in the picture, and two fingers on Move.
+    t.Down(7, fMx, fMy);
+    t.Down(8, fMx + 2.0f, fMy);  // second finger on Move must not double-toggle
+    t.Step();
+    PAD_CHECK(TakeTouchMove(t.pLogic));
+    tL.bMoveOn = true;
+    t.Layout(tL);
+    t.Up(8, fMx + 2.0f, fMy);
+    t.Down(9, 1500.0f, 700.0f);
+    t.Up(9, 1500.0f, 700.0f);
+    t.Step();
+    PAD_CHECK(t.tPtr.bActive && t.tPtr.bClick && !TakeTouchMove(t.pLogic));
+    t.Up(7, fMx, fMy);
+    t.Step();
+    PAD_CHECK(!TakeTouchMove(t.pLogic));
+
+    // Drag in the menu with Move on stays a drag (no click).
+    t.Down(10, 1500.0f, 700.0f);
+    t.Move(10, 1500.0f + 4.0f * tL.fPixelsPerMm, 700.0f);
+    t.Step();
+    PAD_CHECK(t.tPtr.bActive && !t.tPtr.bClick && !t.tPtr.bRightClick);
+    t.Up(10, 1500.0f + 4.0f * tL.fPixelsPerMm, 700.0f);
+    t.Step();
+    PAD_CHECK(!t.tPtr.bClick && !t.tPtr.bRightClick);
+
+    // Same-frame Move then Shift: Shift wins and cancels the Move tap.
+    tL.bMoveOn = true;
+    t.Layout(tL);
+    t.Down(11, fMx, fMy);
+    t.Up(11, fMx, fMy);
+    t.Down(12, fSx, fSy);
+    t.Up(12, fSx, fSy);
+    t.Step();
+    PAD_CHECK(IsDown(t.tIntent, kCmdMenuShift) && !TakeTouchMove(t.pLogic));
+    SyncGame();
+    PAD_CHECK(!tL.bMoveOn);
+
+    // Reset clears any pending Move tap.
+    t.Down(13, fMx, fMy);
+    t.Up(13, fMx, fMy);
+    ResetTouchLogic(t.pLogic);
+    t.Step();
+    PAD_CHECK(!TakeTouchMove(t.pLogic));
+}
+
+static void TestStashTouchTargets() {
+    // Seven tabs of Median XL across 320 game pixels (TabLeft(i, 7) = (i * 640 + 7) / 14).
+    PadRect aTabs[7];
+    for (int i = 0; i < 7; ++i) {
+        const int nLeft = (i * 640 + 7) / 14;
+        const int nRight = ((i + 1) * 640 + 7) / 14;
+        aTabs[i] = {nLeft, 0, nRight, 31};
+    }
+    for (int i = 0; i < 7; ++i) {
+        const float fMidX = 0.5f * (float)(aTabs[i].nLeft + aTabs[i].nRight);
+        PAD_CHECK(PickTouchTarget(aTabs, 7, fMidX, 15.0f, 5.0f) == i);
+    }
+    // Boundary pixels between adjacent tabs belong to the tab that contains them.
+    for (int i = 0; i < 6; ++i) {
+        const float fEdge = (float)aTabs[i].nRight;
+        PAD_CHECK(PickTouchTarget(aTabs, 7, fEdge - 0.1f, 15.0f, 5.0f) == i);
+        PAD_CHECK(PickTouchTarget(aTabs, 7, fEdge, 15.0f, 5.0f) == i + 1);
+        // Tap just below the border between two of seven tabs: the nearer one wins.
+        PAD_CHECK(PickTouchTarget(aTabs, 7, fEdge - 0.5f, 33.0f, 5.0f) == i);
+        PAD_CHECK(PickTouchTarget(aTabs, 7, fEdge + 0.5f, 33.0f, 5.0f) == i + 1);
+    }
+    // Beyond slop: miss.
+    PAD_CHECK(PickTouchTarget(aTabs, 7, 100.0f, 37.0f, 5.0f) == -1);
+    PAD_CHECK(PickTouchTarget(aTabs, 7, -6.0f, 15.0f, 5.0f) == -1);
+
+    // Close buttons (1 / 3 / Max on 10-row stack tab: 2px gaps; on 4-row: 8px gaps).
+    const PadRect aTight[3] = {{14, 385, 46, 417}, {48, 385, 80, 417}, {82, 385, 114, 417}};
+    PAD_CHECK(PickTouchTarget(aTight, 3, 46.4f, 400.0f, 5.0f) == 0);
+    PAD_CHECK(PickTouchTarget(aTight, 3, 47.6f, 400.0f, 5.0f) == 1);
+    PAD_CHECK(PickTouchTarget(aTight, 3, 80.4f, 400.0f, 5.0f) == 1);
+    PAD_CHECK(PickTouchTarget(aTight, 3, 81.6f, 400.0f, 5.0f) == 2);
+
+    const PadRect aWide[3] = {{130, 252, 162, 284}, {170, 252, 202, 284}, {210, 252, 242, 284}};
+    PAD_CHECK(PickTouchTarget(aWide, 3, 165.0f, 268.0f, 5.0f) == 0);
+    PAD_CHECK(PickTouchTarget(aWide, 3, 167.0f, 268.0f, 5.0f) == 1);
+    PAD_CHECK(PickTouchTarget(aWide, 3, 166.0f, 295.0f, 5.0f) == -1);
+
+    // Bad inputs return -1.
+    PAD_CHECK(PickTouchTarget(nullptr, 3, 10.0f, 10.0f, 5.0f) == -1);
+    PAD_CHECK(PickTouchTarget(aTabs, 0, 10.0f, 10.0f, 5.0f) == -1);
+    PAD_CHECK(PickTouchTarget(aTabs, 7, NAN, 10.0f, 5.0f) == -1);
+    PAD_CHECK(PickTouchTarget(aTabs, 7, 10.0f, 10.0f, -1.0f) == -1);
+}
+
 }  // namespace
 
 void TestPadTouch() {
@@ -2159,6 +2442,9 @@ void TestPadTouch() {
     TestLevelUpPlaces();
     TestLevelUpFingers();
     TestKeepOutAtGameHeight();
+    TestStashMoveLayout();
+    TestStashMoveBehavior();
+    TestStashTouchTargets();
 }
 
 #else

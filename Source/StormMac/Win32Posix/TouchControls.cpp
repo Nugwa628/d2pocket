@@ -343,6 +343,8 @@ void ReadTouchIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
         tLayout.bSlots = t.bSlots;
         tLayout.bNewStats = bView && t.tView.bNewStats;
         tLayout.bNewSkills = bView && t.tView.bNewSkills;
+        tLayout.bMove = bView && t.tView.bMove;
+        tLayout.bMoveOn = bView && t.tView.bMove && t.tView.bMoveOn;
         SetTouchLayout(t.pLogic, tLayout);
     }
     TouchPointer tPointer;
@@ -438,6 +440,10 @@ bool GetTouchTap(float* pfX, float* pfY, bool bTake) {
         t.bTap = false;
     }
     return true;
+}
+
+bool TakeTouchMove() {
+    return TakeTouchMove(T().pLogic);
 }
 
 }  // namespace Pad
