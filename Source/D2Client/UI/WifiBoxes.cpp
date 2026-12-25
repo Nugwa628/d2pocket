@@ -35,6 +35,9 @@
 #include "Source/StormMac/Win32Posix/ModLibrary.h"
 #include "Source/StormMac/Win32Posix/Win32PosixPad.h"
 #include "Source/StormMac/Win32Posix/WifiLimits.h"
+#include "Source/StormMac/Win32Posix/WifiSaves.h"
+
+namespace Win32Posix { const std::string& ModId(); }  // its header clashes with d2_platform.h
 
 namespace D2Win::Src::D2WinEditBox {
 BOOL __fastcall SetClipboardText(char* szText);
@@ -193,6 +196,8 @@ struct State {
     time_t nWritten = 0;
     bool bAway = false;
     std::vector<Seat> aSeats;  // the host's, the last ones while there were any
+    std::vector<std::string> asGoneKept;  // whose save waits here, though they had left before the end
+    bool bKeptRead = false;
     uint64_t nGoneMs = 0;      // since when the connection is gone without a reason
 
     // what the player wants
@@ -312,6 +317,9 @@ Box FinalBox() {
                 std::string& sList = t.eState == SaveState::Written ? sSaved : bClosing && IsSaving(t.eState) ? sSaving : bKept ? sKept : sNot;
                 sList += (sList.empty() ? "" : ", ") + Plain(tSeat.sName);
             }
+        }
+        for (const std::string& sName : s.asGoneKept) {
+            sKept += (sKept.empty() ? "" : ", ") + sName;
         }
         t.sTitle = "The game has ended";
         t.aText = {{"The Wi-Fi game was closed because you were away.", kWhite}};
@@ -928,9 +936,9 @@ void NoteSave() {
     }
     if (s.bHost && t.eState == SaveState::WriteFailed) {
         Say("Your phone can't save. Nobody's progress is saved until it can.");
-    } else if (s.bHost && t.eState != SaveState::TooLarge) {
+    } else if (s.bHost && (t.eState == SaveState::HostIsFull || t.eState == SaveState::NoSpace)) {
         Say("Your phone is full. Nobody's progress is saved until there is space.");
-    } else {
+    } else if (!s.bHost || t.eState != SaveState::KeptForLater) {  // the host's own is on its disk
         Say(SaveLine() + (t.eState == SaveState::HostIsFull ? " Trading is off until it can save again." : ""));
     }
 }
@@ -1005,6 +1013,20 @@ void ReadHost() {
             }
             break;
         default: break;
+        }
+    }
+    int nSaved, nAll;
+    if (s.eFinal == Final::Closed && !s.bKeptRead && !Wifi::TheHost().IsClosing(&nSaved, &nAll)) {
+        s.bKeptRead = true;
+        std::vector<Wifi::Undelivered> aKept;
+        const std::string sGame = ::Win32Posix::ModId();
+        Wifi::ListUndelivered(&aKept, &sGame);
+        for (const Wifi::Undelivered& t : aKept) {
+            const std::string sName = Plain(t.sCharacter);
+            if (std::none_of(s.aSeats.begin(), s.aSeats.end(), [&](const Seat& tSeat) { return tSeat.eState != Seat::Free && Plain(tSeat.sName) == sName; }) &&
+                std::find(s.asGoneKept.begin(), s.asGoneKept.end(), sName) == s.asGoneKept.end()) {
+                s.asGoneKept.push_back(sName);
+            }
         }
     }
 }
