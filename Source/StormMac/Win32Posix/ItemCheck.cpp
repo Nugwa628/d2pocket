@@ -27,7 +27,7 @@ enum Type { kGold = 4, kPlayerBodyPart = 7, kCharm = 13, kBook = 18, kScroll = 2
 
 constexpr uint32_t kEarCode = 0x20726165;
 constexpr uint32_t kIdentifyScroll = 0x20637369;  // the game takes the second book for it
-constexpr int kInventoryPages = 5;
+constexpr int kInventoryPages = 6;  // the last is the shared stash's, in whose file it stays on the item; a character has none (GridOf)
 constexpr int kBodySlots = 13;
 constexpr int kNoUnique = 0xFFF;
 constexpr int kMostSockets = 6;         // CalcRunewordByItem has room for six
