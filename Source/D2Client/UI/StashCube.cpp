@@ -271,6 +271,20 @@ bool IsShown() {
 
 Pad::PadRect GridRect() { return ScreenRect(kGridX, kGridY, kGridCols * kCell, kGridRows * kCell); }
 
+D2GridScreenCoordinates Grid() {
+    const Pad::PadRect rc = GridRect();
+    D2GridScreenCoordinates t = {};
+    t.nGridCols = kGridCols;
+    t.nGridRows = kGridRows;
+    t.nPixelLeft = rc.nLeft;
+    t.nRight = rc.nRight;
+    t.nTop = rc.nTop;
+    t.nBottom = rc.nBottom;
+    t.nCellWidth = kCell;
+    t.nCellHeight = kCell;
+    return t;
+}
+
 void Draw() {
     if (!IsShown()) {
         return;

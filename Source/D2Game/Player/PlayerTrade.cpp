@@ -2080,29 +2080,6 @@ static bool sIsUnitInTown(D2UnitStrc * pUnit) {
     return pRoom && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(pRoom);
 }
 
-static bool sIsOwnStashCube(D2UnitStrc * pPlayer, D2UnitStrc * pItem) {
-    if (!pItem || UnitGetType(pItem) != UNIT_ITEM || UnitGetMode(pItem) != eD2ItemAnimMode_ns::Container ||
-        !D2Common::INVENTORY::Inventory::CheckDoItemBelongToInventory(pPlayer->pInventory, pItem) ||
-        D2Common::ITEMS::Items::GetItemsTxtCode(pItem) != 0x20786f62) {
-      return false;
-    }
-
-    const eInventoryPage ePage = D2Common::ITEMS::Items::GetContainingInventoryPage(pItem);
-    return ePage == INVPAGE_INVENTORY || ePage == INVPAGE_STASH;
-}
-
-static D2UnitStrc * sFindOwnStashCube(D2UnitStrc * pPlayer) {
-    for (D2UnitStrc* pNode = D2Common::INVENTORY::Inventory::GetFirstItem(pPlayer->pInventory); pNode;
-         pNode = D2Common::INVENTORY::Inventory::GetNextItem(pNode)) {
-      D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pNode);
-      if (sIsOwnStashCube(pPlayer, pItem)) {
-        return pItem;
-      }
-    }
-
-    return nullptr;
-}
-
 static bool sMayTransmuteAtStash(::SGAMEDATA * pGame, D2UnitStrc * pPlayer, uint32_t dwStashGUID, uint32_t dwParam) {
     if (!pGame || !pGame->bExpansion || !pPlayer || UnitGetType(pPlayer) != UNIT_PLAYER || !pPlayer->pInventory ||
         UNIT::SUnit::CheckForModeZeroDeath(pPlayer) || !StashFile::IsOn(::Win32Posix::ModId())) {
@@ -2111,10 +2088,8 @@ static bool sMayTransmuteAtStash(::SGAMEDATA * pGame, D2UnitStrc * pPlayer, uint
 
     D2GridScreenCoordinates tShared = {};
     D2Common::DATATBLS::TokTbls::GetGridDimensions(INVPAGE_Monster, 0, &tShared);
-    D2GridScreenCoordinates tCube = {};
-    D2Common::DATATBLS::TokTbls::GetGridDimensions(D2Common::Units::GetInventoryRecordId(pPlayer, INVPAGE_CUBE, pGame->bExpansion), 0, &tCube);
     if (tShared.nGridCols != StashFile::kPageSide || tShared.nGridRows != StashFile::kPageSide ||
-        tCube.nGridCols != 3 || tCube.nGridRows != 4) {
+        !SharedStash::HasCubeBelowStacks(pGame, pPlayer)) {
       return false;
     }
 
@@ -2129,11 +2104,7 @@ static bool sMayTransmuteAtStash(::SGAMEDATA * pGame, D2UnitStrc * pPlayer, uint
       return false;
     }
 
-    if (dwParam != 0) {
-      return sIsOwnStashCube(pPlayer, UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, dwParam));
-    }
-
-    return sFindOwnStashCube(pPlayer) != nullptr;
+    return dwParam == 0 || SharedStash::IsOwnCube(pPlayer, UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, dwParam));
 }
 
 static void sFlushPendingInventoryUpdates(::SGAMEDATA * pGame, D2UnitStrc * pPlayer) {

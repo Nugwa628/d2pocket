@@ -71,6 +71,13 @@ bool Leave(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
 // Each frame: Leave for a player who is no longer at the stash, however that came: dead, in another act, out of town.
 void LeaveIfAway(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
 
+// ---- the Horadric Cube below the stacks ----
+
+// The player's own cube, lying in the bag or in Personal.
+bool IsOwnCube(D2UnitStrc* pPlayer, D2UnitStrc* pItem);
+// The player has such a cube, and its grid is the 3x4 one that is drawn there.
+bool HasCubeBelowStacks(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
+
 // ---- commands ----
 
 // A command of StashWire.h with its 32 bits as they were packed. False for one that makes no sense or is not allowed here

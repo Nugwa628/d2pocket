@@ -7,11 +7,14 @@
 
 #include "Source/D2Client/UI/StashTabs.h"
 
+struct D2GridScreenCoordinates;
+
 namespace D2Client::UI::StashCube {
 
 bool HasCube();
 bool IsShown();
 ::Win32Posix::Pad::PadRect GridRect();
+D2GridScreenCoordinates Grid();
 void Draw();
 int ListTargets(StashTabs::Target* pTargets, int nMax);
 bool Click(int nX, int nY, ::Win32Posix::Pad::PointerButton eButton, bool bDown);

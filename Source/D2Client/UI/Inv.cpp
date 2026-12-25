@@ -281,19 +281,6 @@ static bool sIsStashGridHidden() {
                                     (StashTabs::CurrentTab() == StashWire::kTabShared && StashTabs::ClosedReason() != StashWire::kTextNone));
 }
 
-static void sStashCubeGrid(D2GridScreenCoordinates * pt) {
-    const ::Win32Posix::Pad::PadRect rc = StashCube::GridRect();
-    *pt = {};
-    pt->nGridCols = 3;
-    pt->nGridRows = 4;
-    pt->nPixelLeft = rc.nLeft;
-    pt->nRight = rc.nRight;
-    pt->nTop = rc.nTop;
-    pt->nBottom = rc.nBottom;
-    pt->nCellWidth = 29;
-    pt->nCellHeight = 29;
-}
-
 static bool sIsInStashCubeGrid(int32_t nX, int32_t nY) {
     if (!StashCube::IsShown()) {
       return false;
@@ -1127,7 +1114,7 @@ void __stdcall DrawInventoryContent(D2UnitStrc * pUnit) {
           case INVPAGE_CUBE:
 #if !defined(_WIN32) && D2_BACKEND_POSIX
             if (g_nCurrentInventoryPage == 0xc && StashCube::IsShown()) {
-              sStashCubeGrid(&tStashCubeCoords);
+              tStashCubeCoords = StashCube::Grid();
               pCoords = &tStashCubeCoords;
               break;
             }
@@ -3252,8 +3239,7 @@ void __stdcall HandleMouseMove(D2UIMouseMsgStrc * pMsg) {
       } else if (sIsInStashCubeGrid(nX, nY)) {
         CurrentInventoryPage = INVPAGE_CUBE;
         D2UnitStrc* pCursorItem = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory);
-        D2GridScreenCoordinates tCube;
-        sStashCubeGrid(&tCube);
+        D2GridScreenCoordinates tCube = StashCube::Grid();
         sUpdateItemUnderCursor(pPlayer, pInventory, pCursorItem, nX, nY, INVPAGE_CUBE, &tCube);
 #endif
       } else {
@@ -8522,8 +8508,7 @@ void __stdcall ClickItemHandler(D2UIMouseMsgStrc * pMsg) {
         case 0xc: {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
           if (sIsInStashCubeGrid(nMouseX, nMouseY)) {
-            D2GridScreenCoordinates tCube;
-            sStashCubeGrid(&tCube);
+            D2GridScreenCoordinates tCube = StashCube::Grid();
             if (D2UnitStrc* pHand = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory)) {
               sUpdateItemUnderCursor(pUnit, pInventory, pHand, nMouseX, nMouseY, INVPAGE_CUBE, &tCube);
             }

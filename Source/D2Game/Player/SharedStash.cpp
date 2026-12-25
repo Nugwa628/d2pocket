@@ -55,6 +55,7 @@ using StashWire::Text;
 
 constexpr uint32_t kItemFormat = 0x60;
 constexpr uint32_t kCubeCode = 0x20786f62;  // "box "
+constexpr int kCubeColumns = 3, kCubeRows = 4;
 constexpr int kStashObject = 0x10b;
 constexpr int kPlaying = 4;  // D2ClientStrc::ConnectionState
 constexpr size_t kReadAhead = 0x100;       // the item readers look a little past the end
@@ -539,7 +540,8 @@ bool MoveItem(SGAMEDATA* pGame, D2UnitStrc* pPlayer, Held& t, uint32_t nNumber) 
         return !MayLeave(pGame, pPlayer, pItem) || Carry(pGame, pPlayer, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
     }
     const eInventoryPage ePage = It::GetContainingInventoryPage(pItem);
-    if (ePage == INVPAGE_STASH && t.eTab == StashWire::kTabPersonal) {
+    const bool bInCube = ePage == INVPAGE_CUBE && t.eTab >= StashWire::kTabGems && t.eTab <= StashWire::kTabRunes && HasCubeBelowStacks(pGame, pPlayer);
+    if (bInCube || (ePage == INVPAGE_STASH && t.eTab == StashWire::kTabPersonal)) {
         return Carry(pGame, pPlayer, pItem, INVPAGE_INVENTORY, StashWire::kTextBagFull);
     }
     if (ePage != INVPAGE_INVENTORY) {
@@ -787,6 +789,30 @@ void LeaveIfAway(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
     } else if (!pt->bTriedAway) {
         pt->bTriedAway = !Leave(pGame, pPlayer);
     }
+}
+
+// ---- the Horadric Cube below the stacks ----
+
+bool IsOwnCube(D2UnitStrc* pPlayer, D2UnitStrc* pItem) {
+    if (!pItem || UnitGetType(pItem) != UNIT_ITEM || UnitGetMode(pItem) != Container || !IsOwn(pPlayer, pItem) || It::GetItemsTxtCode(pItem) != kCubeCode) {
+        return false;
+    }
+    const eInventoryPage ePage = It::GetContainingInventoryPage(pItem);
+    return ePage == INVPAGE_INVENTORY || ePage == INVPAGE_STASH;
+}
+
+bool HasCubeBelowStacks(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
+    D2GridScreenCoordinates tGrid = {};
+    D2Common::DATATBLS::TokTbls::GetGridDimensions(D2Common::Units::GetInventoryRecordId(pPlayer, INVPAGE_CUBE, pGame->bExpansion), 0, &tGrid);
+    if (tGrid.nGridCols != kCubeColumns || tGrid.nGridRows != kCubeRows) {
+        return false;
+    }
+    for (D2UnitStrc* p = Inv::GetFirstItem(pPlayer->pInventory); p; p = Inv::GetNextItem(p)) {
+        if (IsOwnCube(pPlayer, p)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 // ---- commands ----

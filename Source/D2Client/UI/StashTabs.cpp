@@ -944,6 +944,8 @@ bool MoveAt(int nX, int nY) {
     D2UnitStrc* pItem = ItemAt(Inv::pInventoryGridScreenCoordinated, 0, nX, nY);
     if (!pItem && HasItemGrid()) {
         pItem = ItemAt(Inv::pBigBankPageGridScreenCoordinates, s_pVisit->eTab == StashWire::kTabShared ? kPageShared : kPagePersonal, nX, nY);
+    } else if (!pItem && StashCube::IsShown()) {
+        pItem = ItemAt(StashCube::Grid(), INVPAGE_CUBE, nX, nY);
     }
     if (!pItem) {
         return false;
@@ -1019,6 +1021,9 @@ bool Click(int nX, int nY, Pad::PointerButton eButton, bool bDown) {
         }
         return true;
     }
+    if (eButton == Pad::kPointerLeft && bDown && (bCtrl || s_pVisit->bMove) && !HandItem() && MoveAt(nX, nY)) {
+        return true;
+    }
     if (bHit && (t.eKind == kTargetCubeGrid || t.eKind == kTargetTransmute)) {
         return StashCube::Click(nX, nY, eButton, bDown);
     }
@@ -1039,9 +1044,6 @@ bool Click(int nX, int nY, Pad::PointerButton eButton, bool bDown) {
             Press(t);
         }
         return bWas || (bPanel && !(bHit && t.eKind == kTargetGrid));
-    }
-    if ((bCtrl || s_pVisit->bMove) && !HandItem() && MoveAt(nX, nY)) {
-        return true;
     }
     if (!bPanel || (bHit && t.eKind == kTargetGrid)) {
         return false;

@@ -58656,13 +58656,17 @@ namespace D2Client::UI::EscMenu {
 static D2EscMenuHeaderStrc gaPadMainHeaders[2];
 static D2EscMenuItemStrc gaPadMainTables[2][5];
 
+static D2EscMenuHeaderStrc gStashOptionsHeader;
+static D2EscMenuItemStrc gaStashOptionsTable[6];
+
 static int PadOwnLines() {
     return gpEscMenuCurrentTable == gaPadMainTables[0] ? 1 : gpEscMenuCurrentTable == gaPadMainTables[1] ? 2 : 0;
 }
 
-// Half of our lines higher, so the original ones keep their places.
+// Half of our lines higher: the last line stays where the original page has it, above the row of button hints.
 static int PadCenterY() {
-    return (Inv::ScreenSizeY - 0x50) / 2 - gpEscMenuItemCount->nVerticalSpacing * PadOwnLines() / 2;
+    const int nLines = PadOwnLines() + (gpEscMenuCurrentTable == gaStashOptionsTable ? 1 : 0);
+    return (Inv::ScreenSizeY - 0x50) / 2 - gpEscMenuItemCount->nVerticalSpacing * nLines / 2;
 }
 
 // In the game's large font: the original lines are pictures of their words.
@@ -58676,8 +58680,6 @@ static void PadDrawOwnLine(int nLine, int nBottomY) {
     D2Win::Src::D2WinFont::SetAndReturnLastFont(nLastFont);
 }
 
-static D2EscMenuHeaderStrc gStashOptionsHeader;
-static D2EscMenuItemStrc gaStashOptionsTable[6];
 static bool s_bStashShowOffNote;
 
 static bool StashOptionShown() {
@@ -58747,13 +58749,13 @@ static bool StashDrawOptionLine(const D2EscMenuItemStrc* pItem, int nBottomY, DR
     if (!bEnabled || s_bStashShowOffNote) {
         char szSub[96];
         snprintf(szSub, sizeof(szSub), "%s",
-                 !bEnabled ? "Disabled: this mod's stash grid is not 10x10"
+                 !bEnabled ? "Not available with this mod"
                            : "Shared items and gold stay saved until turned back on");
         uint16_t wszSub[96];
         D2Lang::toUnicode(wszSub, szSub, 96);
         D2Win::Src::D2WinFont::SetAndReturnLastFont(kFont16);
         const int nSubW = D2Win::Src::D2WinFont::DrawText0(wszSub);
-        D2Win::Src::D2WinFont::D2WinFontDrawText(wszSub, (ui::ScreenSizeX - nSubW) / 2, nBottomY + 20, bEnabled ? kGold : kGrey, 0);
+        D2Win::Src::D2WinFont::D2WinFontDrawText(wszSub, (ui::ScreenSizeX - nSubW) / 2, nBottomY + 20, kGold, 0);
     }
     D2Win::Src::D2WinFont::SetAndReturnLastFont(nLastFont);
     return true;
