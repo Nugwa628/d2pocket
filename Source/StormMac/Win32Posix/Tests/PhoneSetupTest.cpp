@@ -2284,6 +2284,22 @@ void TestRestore() {
     const Reply tTwice = t.Get("/api/backup");
     CHECK(tTwice.nCode == 409 && Has(tTwice.sBody, "\"error\":\"twice\"") && Has(tTwice.sBody, "BRAM and Bram"));
     CHECK(t.Get("/api/backup?n=Bram").nCode == 200 && t.Get("/api/backup?n=BRAM").nCode == 200);
+
+    // Which of the two "bram" would replace: refused before any question.
+    const Reply tWhich = t.Send("/api/character?n=bram&r=0", "d2s 384\n\n" + PlayedD2s("bram", 1));
+    CHECK(tWhich.nCode == 409 && Has(tWhich.sBody, "\"error\":\"several\"") && Has(tWhich.sBody, "Your phone has BRAM and Bram, "));
+    unlink((sSave + "/BRAM.d2s").c_str());
+    rename((sSave + "/Bram.d2s").c_str(), (sSave + "/bram.d2s").c_str());
+    WriteFile(sStash, StashFor(1));
+    const std::string sLower = t.Get("/api/backup").sBody;
+    unlink((sSave + "/bram.d2s").c_str());
+    WriteFile(sSave + "/Bram.d2s", PlayedD2s("Bram", 1));
+    WriteFile(sSave + "/BRAM.d2s", PlayedD2s("BRAM", 1));
+    for (const char* sz : {"/api/restore?r=0", "/api/restore?r=1"}) {
+        const Reply r = t.Send(sz, sLower);
+        Check(r.nCode == 422 && Has(r.sBody, "Your phone has BRAM and Bram, ") && Has(r.sBody, "\"characters\":true"), __LINE__, r.sBody);
+    }
+    CHECK(ReadFile(sSave + "/BRAM.d2s") == PlayedD2s("BRAM", 1) && ReadFile(sSave + "/Bram.d2s") == PlayedD2s("Bram", 1));
 }
 
 void InstallMod(ModPhone& t, const std::string& sId, const std::string& sName, const std::string& sSha) {

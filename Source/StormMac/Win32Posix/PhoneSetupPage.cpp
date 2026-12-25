@@ -1363,7 +1363,7 @@ async function sendCharacter(name, body, game, replace) {
         const kind = game.id ? "character of " + game.name : "Diablo II character";
         result(name + " is damaged or not a " + kind + ", so it was refused.");
     } else {
-        result(name + ": your phone did not take it.");
+        result(name + ": " + (answer.text || "your phone did not take it."));
     }
 }
 

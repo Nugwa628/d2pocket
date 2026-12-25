@@ -205,7 +205,7 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
                 const std::string& sOnly = "", std::vector<std::string>* pasTwice = nullptr);
 // Puts a character in the save folder. One that is there already is left alone unless bReplace; then all its
 // files go to a new folder under sBackupDir first. BadSave for one that goes beyond the limits. With a mod's folders its
-// own limits and its id have to be given: the defaults are Diablo II's. Finishes first what was cut off (OpenSaves); while
+// own limits and its id have to be given: the defaults are Diablo II's. Failed when it is not clear which one it replaces. Finishes first what was cut off (OpenSaves); while
 // that can't be done for its kind, it is NoSpace or Failed.
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
                              const std::vector<SaveFile>& aFiles, bool bReplace,

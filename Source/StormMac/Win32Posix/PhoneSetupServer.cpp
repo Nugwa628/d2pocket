@@ -1355,6 +1355,9 @@ struct Server::Impl {
         if (!bStash) {
             return {200, "{\"nothing\":true}"};
         }
+        if (!tBeside.asSeveral.empty()) {
+            return {422, "{\"error\":\"backup\"" + Field("text", SeveralText(tBeside.asSeveral)) + ",\"characters\":true}"};
+        }
         if (!bDo) {
             const RestoreWords t = AskRestore(tBackup, tBeside, time(nullptr));
             return {200, "{\"whole\":" + Json(t.sWhole) + ",\"only\":" + Json(t.sOnly) + ",\"notes\":" + JsonList(t.asNotes) + "}"};
@@ -1427,6 +1430,10 @@ struct Server::Impl {
         }
         if (!tGame.bHasLimits) {
             return PlayFirst();
+        }
+        const std::string sSeveral = SeveralText(SeveralHere(tGame.sSaveDir, sName));
+        if (!sSeveral.empty()) {
+            return {409, "{\"error\":\"several\"" + Field("text", sSeveral) + "}"};
         }
         ImportResult eResult;
         if (sId.empty()) {

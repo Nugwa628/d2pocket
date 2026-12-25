@@ -105,6 +105,47 @@ std::string PathOfFd(int nFd) {
 }
 std::string PathAt(int nDir, const char* szPath) { return nDir == AT_FDCWD || szPath[0] == '/' ? szPath : PathOfFd(nDir) + "/" + szPath; }
 
+// A file system that takes any spelling of a name, as a phone's shared storage: a new file gets the spelling it is made with, and
+// one that is renamed over another keeps the other's.
+bool g_bAnySpelling = false;
+bool g_bRespells = false;  // renaming a file to another spelling of itself does that; else it does nothing, and says that it worked
+
+std::string InItsSpelling(int nDir, const char* szPath) {
+    const std::string sPath = PathAt(nDir, szPath);
+    const size_t nSlash = sPath.rfind('/');
+    if (!g_bAnySpelling || nSlash == std::string::npos || sPath.compare(0, g_sRoot.size() + 1, g_sRoot + "/") != 0) {
+        return sPath;
+    }
+    static const auto s_pfnOpen = (DIR * (*)(const char*)) dlsym(RTLD_NEXT, "opendir");
+    static const auto s_pfnRead = (struct dirent * (*)(DIR*)) dlsym(RTLD_NEXT, "readdir");
+    const std::string sDir = sPath.substr(0, nSlash), sFile = sPath.substr(nSlash + 1);
+    std::string sFound = sFile;
+    const int nError = errno;
+    if (DIR* const pDir = s_pfnOpen(sDir.c_str())) {
+        while (const struct dirent* p = s_pfnRead(pDir)) {
+            sFound = strcasecmp(p->d_name, sFile.c_str()) == 0 ? p->d_name : sFound;
+        }
+        closedir(pDir);
+    }
+    errno = nError;
+    return sDir + "/" + sFound;
+}
+int SysOpen(int nDir, const char* szPath, int nFlags, mode_t nMode) {
+    return g_bAnySpelling ? (int)syscall(SYS_openat, AT_FDCWD, InItsSpelling(nDir, szPath).c_str(), nFlags, nMode)
+                          : (int)syscall(SYS_openat, nDir, szPath, nFlags, nMode);
+}
+long SysRename(int nOld, const char* szOld, int nNew, const char* szNew) {
+    if (!g_bAnySpelling) {
+        return syscall(SYS_renameat2, nOld, szOld, nNew, szNew, 0);
+    }
+    const std::string sOld = InItsSpelling(nOld, szOld), sNew = InItsSpelling(nNew, szNew);
+    return syscall(SYS_renameat2, AT_FDCWD, sOld.c_str(), AT_FDCWD, (g_bRespells && sOld == sNew ? PathAt(nNew, szNew) : sNew).c_str(), 0);
+}
+long SysUnlink(int nDir, const char* szPath, int nFlags) {
+    return g_bAnySpelling ? syscall(SYS_unlinkat, AT_FDCWD, InItsSpelling(nDir, szPath).c_str(), nFlags)
+                          : syscall(SYS_unlinkat, nDir, szPath, nFlags);
+}
+
 }  // namespace
 
 extern "C" int openat(int nDir, const char* szPath, int nFlags, ...) {
@@ -112,14 +153,14 @@ extern "C" int openat(int nDir, const char* szPath, int nFlags, ...) {
     va_start(tArgs, nFlags);
     const mode_t nMode = nFlags & O_CREAT ? va_arg(tArgs, mode_t) : 0;
     va_end(tArgs);
-    return g_bReadFails && ReadFails("open", PathAt(nDir, szPath)) ? -1 : (int)syscall(SYS_openat, nDir, szPath, nFlags, nMode);
+    return g_bReadFails && ReadFails("open", PathAt(nDir, szPath)) ? -1 : SysOpen(nDir, szPath, nFlags, nMode);
 }
 extern "C" int open(const char* szPath, int nFlags, ...) {
     va_list tArgs;
     va_start(tArgs, nFlags);
     const mode_t nMode = nFlags & O_CREAT ? va_arg(tArgs, mode_t) : 0;
     va_end(tArgs);
-    return ReadFails("open", szPath) ? -1 : (int)syscall(SYS_openat, AT_FDCWD, szPath, nFlags, nMode);
+    return ReadFails("open", szPath) ? -1 : SysOpen(AT_FDCWD, szPath, nFlags, nMode);
 }
 extern "C" ssize_t read(int fd, void* p, size_t n) {
     return g_bReadFails && ReadFails("read", PathOfFd(fd)) ? -1 : syscall(SYS_read, fd, p, n);
@@ -137,7 +178,11 @@ extern "C" struct dirent* readdir(DIR* pDir) {
     return g_bReadFails && ReadFails("list", PathOfFd(dirfd(pDir))) ? nullptr : s_pfn(pDir);
 }
 extern "C" int fstatat(int nDir, const char* szPath, struct stat* p, int nFlags) noexcept {
-    return g_bReadFails && ReadFails("stat", PathAt(nDir, szPath)) ? -1 : (int)syscall(SYS_newfstatat, nDir, szPath, p, nFlags);
+    if (g_bReadFails && ReadFails("stat", PathAt(nDir, szPath))) {
+        return -1;
+    }
+    return g_bAnySpelling ? (int)syscall(SYS_newfstatat, AT_FDCWD, InItsSpelling(nDir, szPath).c_str(), p, nFlags)
+                          : (int)syscall(SYS_newfstatat, nDir, szPath, p, nFlags);
 }
 extern "C" int lstat(const char* szPath, struct stat* p) noexcept { return fstatat(AT_FDCWD, szPath, p, AT_SYMLINK_NOFOLLOW); }
 extern "C" int stat(const char* szPath, struct stat* p) noexcept { return fstatat(AT_FDCWD, szPath, p, 0); }
@@ -162,16 +207,16 @@ extern "C" int fsync(int fd) {
     return (int)Step([=] { return syscall(SYS_fsync, fd); });
 }
 extern "C" int rename(const char* szOld, const char* szNew) noexcept {
-    return (int)Step([=] { return syscall(SYS_renameat2, AT_FDCWD, szOld, AT_FDCWD, szNew, 0); });
+    return (int)Step([=] { return SysRename(AT_FDCWD, szOld, AT_FDCWD, szNew); });
 }
 extern "C" int renameat(int nOld, const char* szOld, int nNew, const char* szNew) noexcept {
-    return (int)Step([=] { return syscall(SYS_renameat2, nOld, szOld, nNew, szNew, 0); });
+    return (int)Step([=] { return SysRename(nOld, szOld, nNew, szNew); });
 }
 extern "C" int unlink(const char* szPath) noexcept {
-    return (int)Step([=] { return syscall(SYS_unlinkat, AT_FDCWD, szPath, 0); });
+    return (int)Step([=] { return SysUnlink(AT_FDCWD, szPath, 0); });
 }
 extern "C" int unlinkat(int nDir, const char* szPath, int nFlags) noexcept {
-    return (int)Step([=] { return syscall(SYS_unlinkat, nDir, szPath, nFlags); });
+    return (int)Step([=] { return SysUnlink(nDir, szPath, nFlags); });
 }
 extern "C" int mkdir(const char* szPath, mode_t nMode) noexcept {
     return (int)Step([=] { return syscall(SYS_mkdirat, AT_FDCWD, szPath, nMode); });
@@ -947,7 +992,15 @@ void TestPutMeanwhile() {
                 const bool bBack = Kept() == std::vector<std::string>{"restore"};
                 // One that the backup has is the backup's; any other is left as it was put there.
                 CHECK(bBack || !Monday().count(sFile) || (tNow == Restored() && Asides().size() == 1));
-                CHECK(bBack || Kept().empty());
+                // It is told under the name of its folder, and nothing else is.
+                const std::vector<std::string> asKept = Kept();
+                if (!bBack && !Asides().empty()) {
+                    CHECK(asKept == Asides() && SaveKeptText(asKept[0]).find("in the folder " + asKept[0] + ".") != std::string::npos);
+                    CHECK(FinishRestore(StashFile::Lock(g_sSave, "")).eIs == RestoreFinish::Is::Nothing && Kept() == asKept);
+                    CHECK(Forget() && Kept().empty());
+                } else {
+                    CHECK(bBack || asKept.empty());
+                }
                 for (Files* p : {&tNow, &tDone, &tBefore}) {
                     p->erase(sFile);
                 }
@@ -982,7 +1035,114 @@ void TestPutMeanwhile() {
     CHECK(FinishRestore(StashFile::Lock(g_sSave, "")).eIs == RestoreFinish::Is::Finished);
     CHECK(All(g_sSave) == Restored() && !Is(g_sStage) && Asides().size() == 1 && Names(g_sRoot + "/" + Asides()[0]).size() == 1);
     CHECK(Restore(t) == RestoreResult::Done && All(g_sSave) == Restored() && Asides().size() == 1);
+
+    // At every moment: when the folder has its new name, the note is there. One that can't be written holds the name back.
+    g_sFor = "the note";
+    for (int n = 0; n < 80; n++) {
+        LeaveList(t, nListAt);
+        Put(g_sSave + "/Dora.d2s", D2s("Dora", 9, true));
+        g_eDo = n % 2 ? Do::Fail : Do::KillAfter;
+        g_nAt = n / 2;
+        (void)Run([&] { return (int)FinishRestore(StashFile::Lock(g_sSave, "")).eIs; });
+        g_eDo = Do::Nothing;
+        CHECK(Asides().empty() || Kept() == Asides());
+    }
+    // It is told with what is there already, in its order, and in the game's box.
+    LeaveList(t, nListAt);
+    Put(g_sSave + "/Dora.d2s", D2s("Dora", 9, true));
+    Put(g_sSave + " set aside", "Name=Bram\nName=\n");
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && Asides().size() == 1);
+    CHECK((KeptSaves(g_sSave) == std::vector<std::string>{"Bram", "", Asides()[0]}) && Kept() == KeptSaves(g_sSave));
+    CHECK(IsKeptFolder(Asides()[0]) && !IsKeptFolder("Bram") && !IsKeptFolder(""));
+    const std::string sText = SaveKeptText(Asides()[0] + "-999");
+    CHECK(sText.size() < 255 && std::all_of(sText.begin(), sText.end(), [](char c) { return c >= ' ' && c <= '~'; }));
+    CHECK(ForgetKeptSaves(g_sSave) && Kept().empty());
+    // No path out of a note.
+    Put(g_sSave + " set aside", "Folder=../x restore aside y\nFolder=x\nName=Cora\n");
+    CHECK(Kept() == std::vector<std::string>{"Cora"});
     g_sFor.clear();
+}
+
+// Importing one that is here under another spelling: whatever step it ends at, a whole character is in Save.
+void TestImportCut() {
+    const std::string sNew = D2s("aldric", 5);
+    const Files tOld = {{"Aldric.d2s", D2s("Aldric", 7)}, {"Aldric.key", kKey}, {kSoft, Stash(2)}};
+    const auto Import = [&] {
+        return ImportCharacter(g_sSave, g_sBackups, "aldric", {{"d2s", sNew}, {"key", "new"}}, true);
+    };
+    const auto Whole = [&] {
+        int n = 0;
+        for (const auto& f : All(g_sSave)) {
+            n += f.first.size() == 10 && strcasecmp(f.first.c_str(), "aldric.d2s") == 0 && (f.second == sNew || f.second == tOld.at("Aldric.d2s"));
+        }
+        return n;
+    };
+    for (const int nWay : {0, 1, 2}) {
+        for (const Do eDo : {Do::KillBefore, Do::KillAfter, Do::Fail, Do::FailOn}) {
+            int n = 0;
+            for (;; n++) {
+                g_sFor = "way " + std::to_string(nWay) + ", " + std::to_string((int)eDo) + " at " + std::to_string(n);
+                Fresh(tOld);
+                g_bAnySpelling = nWay != 0;
+                g_bRespells = nWay == 2;
+                g_eDo = eDo;
+                g_nAt = n;
+                const int nExit = Run([&] {
+                    const ImportResult e = Import();
+                    return g_nCalls <= n ? 100 : (int)e;
+                });
+                g_eDo = Do::Nothing;
+                const Files tNow = All(g_sSave);
+                // Both of them, where the end came between the two, or nothing can be taken back any more.
+                CHECK(Whole() >= 1 && Whole() <= (nWay == 0 && (nExit == -1 || eDo == Do::FailOn) ? 2 : 1));
+                // Not taken: all as it was. That can't be so any more for a file that failed to go away again.
+                if (nExit == (int)ImportResult::Failed || nExit == (int)ImportResult::NoSpace) {
+                    CHECK(tNow.count("Aldric.d2s") && tNow.at("Aldric.d2s") == tOld.at("Aldric.d2s"));
+                }
+                if (nExit != 100) {
+                    // The next try ends well, whatever was left.
+                    const ImportResult e = Import();
+                    CHECK(e == ImportResult::SavedAndKept);
+                }
+                CHECK(ListCharacters(g_sSave).size() >= 1 && Get(InItsSpelling(AT_FDCWD, (g_sSave + "/aldric.d2s").c_str())) == sNew);
+                if (nWay != 0) {
+                    CHECK(ListCharacters(g_sSave).size() == 1 && Whole() == 1);
+                    CHECK(Is(g_sSave + "/aldric.d2s") == (nWay == 2));
+                }
+                g_bAnySpelling = g_bRespells = false;
+                if (nExit == 100) {
+                    break;
+                }
+            }
+            CHECK(n > 8);
+        }
+    }
+    g_sFor.clear();
+}
+
+// Several spellings, and none is the one that comes: nobody can tell which of them is meant.
+void TestSeveral() {
+    const Files tHere = {{"ALDRIC.d2s", D2s("ALDRIC", 3)}, {"Aldric.d2s", D2s("Aldric", 7)}, {"Aldric.key", kKey}, {kSoft, Stash(2)}};
+    Backup t;
+    CHECK(CheckBackup(BackupOf({{"aldric.d2s", D2s("aldric", 1)}, {"Bram.d2s", D2s("Bram", 1)}, {kSoft, Stash(1)}}), Game(), &t) == BackupFault::None);
+    Fresh(tHere);
+    const std::vector<std::string> asAll = {"aldric", "ALDRIC", "Aldric"};
+    const Beside tBeside = Look(t);
+    CHECK(tBeside.asSeveral == asAll);
+    CHECK(Restore(t) == RestoreResult::Failed && All(g_sSave) == tHere && !Is(g_sStage) && !Is(g_sBackups));
+    const std::string sText = SeveralText(tBeside.asSeveral);
+    CHECK(sText.find("Your phone has ALDRIC and Aldric, ") == 0 && sText.find("Nothing was changed.") != std::string::npos);
+    CHECK(SeveralText({}).empty());
+    const std::vector<SaveFile> aNew = {{"d2s", D2s("aldric", 5)}};
+    CHECK(SeveralHere(g_sSave, "aldric") == asAll);
+    CHECK(ImportCharacter(g_sSave, g_sBackups, "aldric", aNew, false) == ImportResult::Exists);
+    CHECK(ImportCharacter(g_sSave, g_sBackups, "aldric", aNew, true) == ImportResult::Failed && All(g_sSave) == tHere && !Is(g_sBackups));
+    // The exact one is among them, or there is only one other: as ever.
+    CHECK(SeveralHere(g_sSave, "Aldric").empty() && SeveralHere(g_sSave, "Bram").empty());
+    CHECK(ImportCharacter(g_sSave, g_sBackups, "ALDRIC", {{"d2s", D2s("ALDRIC", 5)}}, true) == ImportResult::SavedAndKept);
+    CHECK(Get(g_sSave + "/Aldric.d2s") == D2s("Aldric", 7));
+    unlink((g_sSave + "/ALDRIC.d2s").c_str());
+    CHECK(SeveralHere(g_sSave, "aldric").empty() && Look(t).asSeveral.empty());
 }
 
 // "Aldric" beside "aldric" is another character where the file system lets both be there.
@@ -1670,6 +1830,8 @@ int main() {
     TestTakenBack();
     TestPutMeanwhile();
     TestSpellings();
+    TestImportCut();
+    TestSeveral();
     TestForGood();
     TestCut();
     TestReads();

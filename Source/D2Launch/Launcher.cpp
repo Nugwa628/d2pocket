@@ -22,6 +22,7 @@
 #include "Source/D2Headers/D2SaveSize.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/PhoneSetupWords.h"
 #include "Source/StormMac/Win32Posix/StashFile.h"
 #include <errno.h>
 #include <strings.h>
@@ -783,7 +784,7 @@ static SaveFaults sFinishSaves() {
       gbRestoreTold = true;
     }
 
-    const size_t nAsideBefore = sCountAside(tLock.Dir()), nKeptBefore = gnKeptSavesTold;
+    const size_t nAsideBefore = sCountAside(tLock.Dir());
     const PhoneSetup::OpenSaves tSaves(tLock.Dir(), tLock.Game());  // notes what it puts aside, so that a kill can't hide it
     for (StashFile::Kind e : { StashFile::Kind::Softcore, StashFile::Kind::Hardcore }) {
       if (!tSaves.IsWhole(e)) {
@@ -791,7 +792,13 @@ static SaveFaults sFinishSaves() {
       }
     }
     const std::vector<std::string> asKept = PhoneSetup::KeptSaves(tLock.Dir());
-    const auto Tell = [](const std::string& sName) {
+    size_t nSaves = 0;  // of those told now
+    const auto Tell = [&nSaves](const std::string& sName) {
+      if (PhoneSetup::IsKeptFolder(sName)) {
+        gaSaveBoxes.push_back(PhoneSetup::SaveKeptText(sName));
+        return;
+      }
+      nSaves++;
       gaSaveBoxes.push_back("The last save " + (sName.empty() ? std::string() : "of " + sName + " ")
           + "could not be completed, because its files can't be read or were changed outside the game. The files are as you left them. "
             "The unfinished save was kept.");
@@ -800,7 +807,7 @@ static SaveFaults sFinishSaves() {
       Tell(asKept[gnKeptSavesTold]);
     }
     // The note could not be written, as on a full disk, so nobody knows the name.
-    for (size_t n = nAsideBefore + gnKeptSavesTold - nKeptBefore; n < sCountAside(tLock.Dir()); n++) {
+    for (size_t n = nAsideBefore + nSaves; n < sCountAside(tLock.Dir()); n++) {
       Tell("");
     }
     return tFaults;

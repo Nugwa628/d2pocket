@@ -290,6 +290,9 @@ Day DayOf(uint32_t nDos, time_t nNow) {
 }  // namespace
 
 std::string SaveKeptText(const std::string& sName) {
+    if (IsKeptFolder(sName)) {
+        return "A file that was put into the save folder while a restore was waiting was in its way. It was kept in the folder " + sName + ".";
+    }
     return "The last save" + (sName.empty() ? "" : " of " + sName) +
            " could not be completed, because its files can't be read or were changed outside the game. The files are as you left them. "
            "The unfinished save was kept.";
@@ -398,6 +401,14 @@ RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNo
 std::string TwiceText(const std::vector<std::string>& asTwice) {
     return asTwice.empty() ? "" : NameList(asTwice) + " are the same name to a backup, so it can’t hold both. Download them one by one, "
                                   "then delete one of them in the game.";
+}
+
+std::string SeveralText(const std::vector<std::string>& asSeveral) {
+    if (asSeveral.empty()) {
+        return "";
+    }
+    return "Your phone has " + NameList({asSeveral.begin() + 1, asSeveral.end()}) + ", and it is not clear which of them " + asSeveral[0] +
+           " would replace. Nothing was changed. Download them one by one, then delete all but one of them in the game.";
 }
 
 std::string RestoreResultText(RestoreResult eResult, const Backup& tBackup, const Beside& tBeside) {
