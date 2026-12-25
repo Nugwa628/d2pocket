@@ -167,4 +167,9 @@ function(d2_add_layer_tests)
         d2_add_test(d2_bink_test d2_bink_test SKIP_REGULAR_EXPRESSION "SKIP: no \\.bik movies"
             ENV "REDIVIVUS_TEST_BIK_DIR=$ENV{REDIVIVUS_TEST_BIK_DIR}")
     endif()
+    # The tests of playing over Wi-Fi: one file a part, so that parts can be built side by side.
+    file(GLOB _wifi_tests CONFIGURE_DEPENDS LIST_DIRECTORIES false "${CMAKE_SOURCE_DIR}/cmake/wifi/*.cmake")
+    foreach(_t IN LISTS _wifi_tests)
+        include("${_t}")
+    endforeach()
 endfunction()
