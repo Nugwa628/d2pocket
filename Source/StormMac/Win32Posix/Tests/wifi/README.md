@@ -1,4 +1,4 @@
-# Wi-Fi Play Test Bench (`Tests/wifi/`)
+# Wi-Fi Play Test Bench (`Source/StormMac/Win32Posix/Tests/wifi/`)
 
 Headless multiplayer test harness for Diablo II 1.14d and Median XL 2012 on Linux.
 Every run executes inside its own loopback-only network namespace (`unshare -rn`), uses SDL dummy video/audio drivers, copies character saves without modifying the source save folder, enforces at least 12 GiB of available memory, caps live clients at 10, and cleans up only its own spawned processes on exit, error, or `Ctrl-C`.
@@ -17,7 +17,7 @@ Every run executes inside its own loopback-only network namespace (`unshare -rn`
 ### Unit tests (no game data needed)
 
 ```sh
-python3 -m unittest discover -s Tests/wifi -p 'test_*.py' -v
+python3 -m unittest discover -s Source/StormMac/Win32Posix/Tests/wifi -p 'test_*.py' -v
 ```
 
 ### Environment variables (or matching CLI flags)
@@ -40,10 +40,10 @@ export D2BENCH_DATA_D2=/path/to/d2-mpqs
 export D2BENCH_DATA_MEDIAN=/path/to/median-mpqs
 export D2BENCH_SAVES=/path/to/saves
 
-python3 Tests/wifi/scenarios.py d2_two     --out /tmp/out-d2-two
-python3 Tests/wifi/scenarios.py d2_eight   --out /tmp/out-d2-eight
-python3 Tests/wifi/scenarios.py median_two --out /tmp/out-median-two
-python3 Tests/wifi/scenarios.py d2_two_net --out /tmp/out-d2-two-net
+python3 Source/StormMac/Win32Posix/Tests/wifi/scenarios.py d2_two     --out /tmp/out-d2-two
+python3 Source/StormMac/Win32Posix/Tests/wifi/scenarios.py d2_eight   --out /tmp/out-d2-eight
+python3 Source/StormMac/Win32Posix/Tests/wifi/scenarios.py median_two --out /tmp/out-median-two
+python3 Source/StormMac/Win32Posix/Tests/wifi/scenarios.py d2_two_net --out /tmp/out-d2-two-net
 ```
 
 Run scenarios side by side by giving each its own `--out` folder (each creates its own `unshare -rn` namespace; keep total concurrent clients <= 10).
@@ -51,9 +51,9 @@ Run scenarios side by side by giving each its own `--out` folder (each creates i
 Direct `bench.py`, `items.py`, and `net.py` invocations:
 
 ```sh
-python3 Tests/wifi/bench.py -n 2 --game d2 --out /tmp/out-ad-hoc
-python3 Tests/wifi/items.py "$D2BENCH_DATA_D2" /path/to/Char.d2s
-unshare -rn sh -c 'ip link set lo up && python3 Tests/wifi/net.py verify'
+python3 Source/StormMac/Win32Posix/Tests/wifi/bench.py -n 2 --game d2 --out /tmp/out-ad-hoc
+python3 Source/StormMac/Win32Posix/Tests/wifi/items.py "$D2BENCH_DATA_D2" /path/to/Char.d2s
+unshare -rn sh -c 'ip link set lo up && python3 Source/StormMac/Win32Posix/Tests/wifi/net.py verify'
 ```
 
 ## What the item count can't see
@@ -68,6 +68,6 @@ unshare -rn sh -c 'ip link set lo up && python3 Tests/wifi/net.py verify'
 
 ## Adding a Scenario
 
-1. Add a function `run_<name>(cfg: bench.BenchConfig) -> dict` in `Tests/wifi/scenarios.py` using `with bench.Bench(cfg) as b:`.
+1. Add a function `run_<name>(cfg: bench.BenchConfig) -> dict` in `Source/StormMac/Win32Posix/Tests/wifi/scenarios.py` using `with bench.Bench(cfg) as b:`.
 2. Use `b.start(...)`, `b.start_guests_parallel(...)`, `b.say(...)`, `b.shot(...)`, `b.wait_connected(...)`, `b.freeze(...)`/`b.thaw(...)`, `b.kill(...)`, `b.leave(...)`, `b.restart_and_join(...)`, and `net.apply(...)`/`net.slow_guest(...)`/`net.cut(...)` as needed; reset shaping in a `finally:` block.
 3. Register the scenario in `SCENARIOS` in `scenarios.py` with its required game (`"d2"` or `"median"`), write a `result.json` into `cfg.out_dir`, and return the result dict.
