@@ -5,7 +5,8 @@
 //                    Win32Posix_ReplaceSave.
 //   PlayerMsg.cpp    MayEnter, MayLeave, MayChange before anything moves; HandleCommand from ClickButton.
 //   SUnit.cpp        Leave from SetInteractInfo and ClearInteractInfo.
-//   Server.cpp       HasChanged, to cancel Home's skip of a second save in one frame.
+//   Server.cpp       HasChanged, to cancel Home's skip of a second save in one frame. LeaveIfAway each frame, Leave before the save
+//                    of a player who goes.
 //   Player.cpp       End when the player is freed.
 //   SharedStacks     StashOf and NoteChanged, for the counts.
 //   WifiStash        Begin and TakePair (package W).
@@ -67,6 +68,8 @@ bool MayChange(SGAMEDATA* pGame, D2UnitStrc* pPlayer, D2UnitStrc* pItem);
 // The player's visit to the stash ends, whatever ended it: the open page becomes bytes, then its items are freed, then it is saved
 // if something changed. Does nothing when no shared page is open. False: the page could not become bytes and stays open.
 bool Leave(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
+// Each frame: Leave for a player who is no longer at the stash, however that came: dead, in another act, out of town.
+void LeaveIfAway(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
 
 // ---- commands ----
 

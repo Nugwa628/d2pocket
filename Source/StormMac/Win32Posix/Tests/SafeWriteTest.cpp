@@ -35,11 +35,16 @@
 #include "Source/D2Client/D2AutomapLayerStrc.h"
 #include "Source/D2Client/UI/Automap.data.h"
 #include "Source/D2Client/UI/Automap.h"
+#include "Source/D2Common/DataTbls/ItemTbls.h"
+#include "Source/D2Common/Inventory/Inventory.h"
+#include "Source/D2Common/Items/Items.h"
+#include "Source/D2Common/Path/DynamicPath.h"
 #include "Source/D2Game/Game/Clients.h"
 #include "Source/D2Game/Game/Server.data.h"
 #include "Source/D2Game/Items/ItemMode.h"
 #include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Player/PlayerSave2.h"
+#include "Source/D2Game/Player/SharedStash.h"
 #include "Source/D2Game/Unit/SUnit.h"
 #include "Source/D2Headers/D2SaveSize.h"
 #include "Source/D2Hell/D2Hell.h"
@@ -68,7 +73,9 @@ size_t g_nLastWrite = 0;
 bool g_bFastSync = false;       // the loops over every byte do not wait for the disk
 bool g_bFailSync = false;
 int g_nSyncError = EIO;
+bool g_bFailFolderSync = false;
 bool g_bFailRename = false;
+int g_nRenamesLeft = -1;         // renames until the disk is full
 int g_nRenameError = EIO;
 bool g_bChoppyWrite = false;    // every other write is interrupted, the rest take 1000 bytes at most
 int g_nReadsLeft = -1;          // reads until one finds the end of the file
@@ -115,7 +122,7 @@ extern "C" int fsync(int fd) {
     if (g_pfnAtSync) {
         g_pfnAtSync();
     }
-    if (g_bFailSync) {
+    if (g_bFailSync || (bFolder && g_bFailFolderSync)) {
         errno = g_nSyncError;
         return -1;
     }
@@ -125,10 +132,11 @@ extern "C" int fsync(int fd) {
 #undef rename
 extern "C" int rename(const char* szOld, const char* szNew) noexcept {
     g_sLog += 'n';
-    if (g_bFailRename) {
+    if (g_bFailRename || g_nRenamesLeft == 0) {
         errno = g_nRenameError;
         return -1;
     }
+    g_nRenamesLeft -= g_nRenamesLeft > 0;
     return (int)syscall(SYS_renameat2, AT_FDCWD, szOld, AT_FDCWD, szNew, 0);
 }
 
@@ -138,6 +146,7 @@ namespace {
 int g_nAllocs = 0;
 int g_nLogLines = 0;
 std::string g_sGameSave;  // what CreateSaveFile makes
+char g_szCharName[32];    // whose
 }  // namespace
 
 D2BattleNetEventCallbackTable* BattleNetServerService = nullptr;
@@ -182,7 +191,8 @@ int __fastcall AccumulateSaveData(uint32_t, void*, uint32_t, uint32_t, uint32_t,
 void __fastcall CopySafeBuffer(D2ClientStrc*, void*, uint32_t) {}
 void __fastcall DeleteCurrentSave(D2ClientStrc*) {}
 void __fastcall GetAccountName(D2ClientStrc*, char* szText) { *szText = 0; }
-char* __fastcall GetCharName(D2ClientStrc*) { return nullptr; }
+char* __fastcall GetCharName(D2ClientStrc*) { return g_szCharName; }
+uint32_t __fastcall GetCharacterStatus(D2ClientStrc*) { return 0; }
 void __fastcall GetClientContainer(D2ClientStrc*, uint32_t* p) { *p = 0; }
 int32_t __fastcall GetClientNo(D2ClientStrc*) { return 0; }
 void __fastcall GetRealm(D2ClientStrc*, uint32_t* p) { *p = 0; }
@@ -199,6 +209,30 @@ namespace D2Game::UNIT::SUnit {
 D2ClientStrc* __fastcall UnitGetClient(D2UnitStrc*, char*, int32_t) { return nullptr; }
 BOOL __stdcall GetInteractInfo(D2UnitStrc*, eD2UnitType*, uint32_t*) { return FALSE; }
 }  // namespace D2Game::UNIT::SUnit
+// No item is reached: the player has no inventory here.
+namespace D2Common::INVENTORY::Inventory {
+D2UnitStrc* __stdcall GetFirstItem(D2InventoryStrc*) { return nullptr; }
+D2UnitStrc* __stdcall GetNextItem(D2UnitStrc*) { return nullptr; }
+}  // namespace D2Common::INVENTORY::Inventory
+static D2DataTableTxtStrc g_tNoTables;
+namespace D2Common::ITEMS::Items {
+D2DataTableTxtStrc* sgptDataTable = &g_tNoTables;
+eInventoryPage __stdcall GetContainingInventoryPage(D2UnitStrc*) { return INVPAGE_None; }
+uint32_t __stdcall GetItemsTxtCode(D2UnitStrc*) { return 0; }
+void __stdcall GetItemsTxtWidthAndHeight(D2UnitStrc*, char*, char*, char*, int32_t) {}
+int32_t __stdcall SerializeItem(D2UnitStrc*, uint8_t*, size_t, D2StatListExStrc*, BOOL, BOOL) { return 0; }
+}  // namespace D2Common::ITEMS::Items
+namespace D2Common::PATH::DynamicPath {
+int32_t __stdcall GetXPos(D2DynamicPathStrc*) { return 0; }
+int32_t __stdcall GetYPos(D2DynamicPathStrc*) { return 0; }
+}  // namespace D2Common::PATH::DynamicPath
+namespace D2Common::DATATBLS::ItemTbls {
+D2ItemsTableStrc* __stdcall ItemsGetSize() {
+    static D2ItemsTableStrc tNone;
+    return &tNone;
+}
+D2ItemsTxt* __stdcall ItemsGetLine(uint32_t) { return nullptr; }
+}  // namespace D2Common::DATATBLS::ItemTbls
 namespace D2Game::PLAYER::PlayerSave2 {
 int __fastcall CreateSaveFile(::SGAMEDATA*, D2UnitStrc*, uint8_t* pBuffer, int* pnSize, int32_t nBufferSize, int32_t, int32_t) {
     *pnSize = 0;
@@ -458,6 +492,7 @@ void TestSaveToFile() {
     memset((void*)&tUnit, 0, sizeof(tUnit));
     tGame.nGameType = SGAMETYPE_SINGLEPLAYER;
     char szName[] = "Hero";
+    strcpy(g_szCharName, szName);
     auto Save = [&] { PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szName, 0); };
     const std::string sFile = g_sSave + "/Hero.d2s";
     const std::string sFirst = NumberedSave(1), sSecond = NumberedSave(2);
@@ -495,6 +530,7 @@ void TestSaveSizes() {
     memset((void*)&tUnit, 0, sizeof(tUnit));
     tGame.nGameType = SGAMETYPE_SINGLEPLAYER;
     char szName[] = "Size";
+    strcpy(g_szCharName, szName);
     auto Save = [&] { PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szName, 0); };
     const std::string sFile = g_sSave + "/Size.d2s";
     Phone::TakeFailedSave();
@@ -531,6 +567,132 @@ void TestSaveSizes() {
     SetFileLimit(RLIM_INFINITY);
     Save();
     CHECK(ReadAll(sFile) == g_sGameSave && !Phone::TakeFailedSave());
+}
+
+// ---- the character and the shared stash ----
+
+namespace SharedStash = D2Game::PLAYER::SharedStash;
+
+StashFile::Stash StashOn(const std::string& sFile) {
+    const std::string s = ReadAll(sFile);
+    StashFile::Stash t;
+    CHECK(StashFile::Parse(StashFile::Bytes(s.begin(), s.end()), "", StashFile::Kind::Softcore, &t) == StashFile::State::Whole);
+    return t;
+}
+
+std::string StashWithGold(uint32_t nGold) {
+    StashFile::Stash t;
+    t.nGold = nGold;
+    StashFile::Bytes a;
+    CHECK(StashFile::Build(t, "", StashFile::Kind::Softcore, &a));
+    return std::string(a.begin(), a.end());
+}
+
+// The one text there is, or "-".
+std::string Heard() {
+    const char* szText = Phone::TakeFailedSave();
+    return szText ? szText : "-";
+}
+
+void TestSavePair() {
+    static ::SGAMEDATA tGame;
+    static D2UnitStrc tUnit;
+    memset((void*)&tGame, 0, sizeof(tGame));
+    memset((void*)&tUnit, 0, sizeof(tUnit));
+    tGame.nGameType = SGAMETYPE_SINGLEPLAYER;
+    tGame.bExpansion = 1;
+    char szName[] = "Pair";
+    strcpy(g_szCharName, szName);
+    const std::string sFile = g_sSave + "/Pair.d2s", sStash = g_sSave + "/SharedStash-Softcore.d2pstash";
+    const auto Save = [&](uint32_t i) {
+        g_sGameSave = NumberedSave(i);
+        const uint32_t nCount = PlayerSave::GetReplacedSaveCount();
+        PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szName, 0);
+        return PlayerSave::GetReplacedSaveCount() == nCount + 1;
+    };
+    const auto Has = [&](uint32_t i) { return ReadAll(sFile) == NumberedSave(i); };
+    const auto SetGold = [&](uint32_t n) {
+        SharedStash::StashOf(&tUnit)->nGold = n;
+        SharedStash::NoteChanged(&tUnit);
+    };
+
+    // Without a stash: the character alone, and the bytes on the disk are the game's.
+    CHECK(!SharedStash::StashOf(&tUnit) && !SharedStash::HasChanged(&tUnit) && Save(1) && Has(1) && !Exists(sStash));
+    // A file system that can't sync a folder saves as well.
+    g_bFailFolderSync = true;
+    g_nSyncError = EINVAL;
+    CHECK(Save(2) && Has(2) && Heard() == "-");
+    g_bFailFolderSync = false;
+    g_nSyncError = EIO;
+
+    // Both.
+    CHECK(SharedStash::Begin(&tGame, &tUnit, StashFile::State::Missing, {}, {}));
+    CHECK(Save(3) && Has(3) && !Exists(sStash));
+    SetGold(100);
+    CHECK(SharedStash::HasChanged(&tUnit) && Save(4) && Has(4) && StashOn(sStash).nGold == 100 && !SharedStash::HasChanged(&tUnit));
+    // Unchanged: the stash is not touched, whoever wrote it.
+    WriteRaw(sStash, StashWithGold(7));
+    CHECK(Save(5) && Has(5) && StashOn(sStash).nGold == 7 && Heard() == "-");
+
+    // Changed outside: a copy of that is kept, ours is written in the same save, and the player hears it.
+    SetGold(200);
+    CHECK(Save(6) && Has(6) && StashOn(sStash).nGold == 200 && !SharedStash::HasChanged(&tUnit));
+    CHECK(Heard() == StashWire::Words(StashWire::kTextStashKept) && Heard() == "-");
+    CHECK(system(("grep -qF \"$(printf '\\007')\" '" + g_sSave + "'/SharedStash-Changed-Softcore-*").c_str()) == 0);
+    // At the title menu it is told once more.
+    Phone::NoteMenu();
+    CHECK(Heard() == StashWire::Words(StashWire::kTextStashKept) && Heard() == "-");
+    Phone::NoteOpened();
+    CHECK(Save(7) && Has(7) && Heard() == "-");
+
+    // A failed pair: both old, told, and still to be saved.
+    SetGold(300);
+    g_bFailSync = true;
+    g_nSyncError = ENOSPC;
+    CHECK(!Save(8));
+    g_bFailSync = false;
+    g_nSyncError = EIO;
+    CHECK(Has(7) && StashOn(sStash).nGold == 200 && SharedStash::HasChanged(&tUnit) && Told("no free space"));
+    CHECK(Save(9) && Has(9) && StashOn(sStash).nGold == 300 && !SharedStash::HasChanged(&tUnit));
+
+    // Safe but not finished: it counts, and the full phone is told once.
+    g_nRenameError = ENOSPC;
+    for (uint32_t i : {10u, 11u}) {
+        SetGold(300 + i);
+        bool bSafe = false;
+        for (int nLeft = 1; nLeft < 20 && !bSafe; ++nLeft) {  // the first that is enough for the save, but not to finish it
+            g_nRenamesLeft = nLeft;
+            bSafe = Save(i);
+        }
+        g_nRenamesLeft = -1;
+        CHECK_AT(bSafe && !SharedStash::HasChanged(&tUnit) && Exists(g_sSave + "/SharedStash-Pending-Softcore.d2pstash"), i);
+        CHECK_AT(Heard() == (i == 10 ? "Phone is full. The last save is kept and finished when there is space." : "-"), i);
+    }
+    g_nRenameError = EIO;
+    // That unfinished save is of this character, whose file somebody changes: kept as well.
+    WriteRaw(sFile, "somebody else's");
+    SetGold(400);
+    CHECK(Save(12) && Has(12) && StashOn(sStash).nGold == 400 && !SharedStash::HasChanged(&tUnit));
+    CHECK(Heard() == "Pair was changed outside the game. A copy was kept." && Heard() == "-");
+
+    // Too large: refused before anything is written.
+    g_sGameSave = std::string(D2_SAVE_FILE_MAX + 1, 'x');
+    SetGold(500);
+    PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szName, 0);
+    CHECK(Has(12) && StashOn(sStash).nGold == 400 && SharedStash::HasChanged(&tUnit) && Told("too many items"));
+
+    // Closed tabs never write the stash.
+    for (StashFile::State e : {StashFile::State::Damaged, StashFile::State::TooNew, StashFile::State::NotNow}) {
+        CHECK(SharedStash::Begin(&tGame, &tUnit, e, {}, {}) && !SharedStash::StashOf(&tUnit));
+        SharedStash::NoteChanged(&tUnit);
+        CHECK(Save(13) && Has(13) && StashOn(sStash).nGold == 400);
+    }
+    SharedStash::End(&tUnit);
+    CHECK(!SharedStash::HasChanged(&tUnit) && Save(14) && Has(14) && StashOn(sStash).nGold == 400);
+    Phone::NoteMenu();
+    while (Phone::TakeFailedSave()) {
+    }
+    Phone::NoteOpened();
 }
 
 void TestSaveCharacter() {
@@ -570,6 +732,7 @@ bool SaveAs(const char* szName, size_t nSize) {
     g_sGameSave = std::string(nSize, 's');
     char szCopy[32];
     snprintf(szCopy, sizeof(szCopy), "%s", szName);
+    strcpy(g_szCharName, szCopy);
     const uint32_t nCount = PlayerSave::GetReplacedSaveCount();
     PlayerSave::SaveGameAllGameTypes(&tGame, &tUnit, szCopy, 0);
     return PlayerSave::GetReplacedSaveCount() != nCount;
@@ -1068,6 +1231,7 @@ int main(int argc, char** argv) {
     TestKillReplace();
     TestSaveToFile();
     TestSaveSizes();
+    TestSavePair();
     TestSaveCharacter();
     TestToldAtNextStart();
     TestKeyFile();

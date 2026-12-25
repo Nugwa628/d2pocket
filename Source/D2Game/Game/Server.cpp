@@ -39,6 +39,9 @@
 #include "Source/D2Game/Game/Server.data.h"
 #include "Source/D2Game/Objects/Objects.data.h"
 #include "Source/D2Headers/D2UnitAccess.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Game/Player/SharedStash.h"
+#endif
 
 using ::D2Common::Units::GetTypeInline;
 
@@ -882,6 +885,9 @@ void __fastcall SavePlayerOnCleanUp(D2ClientStrc * pClient, ::SGAMEDATA * pGame)
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    PLAYER::SharedStash::Leave(pGame, pPlayer);
+#endif
     BOOL bSaveSuccess = PLAYER::PlayerSave::SaveGameAllGameTypes(pGame, pPlayer, Clients::GetCharName(pClient), 1);
     if (!bSaveSuccess) {
       return;
@@ -962,7 +968,7 @@ static eSinglePlayerSave sSaveSinglePlayer(::SGAMEDATA * pGame, D2ClientStrc * p
     if (eMode == eD2PlayerAnimMode_ns::Dead) {
       return SP_SAVE_DEAD;
     }
-    if (*pnFrame == pGame->dwGameFrame) {
+    if (*pnFrame == pGame->dwGameFrame && !PLAYER::SharedStash::HasChanged(Clients::ClientGetControlUnit(pClient, 0))) {
       return SP_SAVE_SAME_FRAME;
     }
 
@@ -1532,6 +1538,11 @@ void __fastcall ServerGameLoop(::SGAMEDATA * pGame) {
     sUpdatePerformanceMetrics(pGame);
     sInitNewRooms(pGame);
     Event::DispatchAllTimers(pGame);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    for (D2ClientStrc* pClient = pGame->pClient; pClient; pClient = pClient->pNext) {
+      PLAYER::SharedStash::LeaveIfAway(pGame, Clients::ClientGetControlUnit(pClient, 0));
+    }
+#endif
     sUpdateClients(pGame);
     Level::ProcessUnitUpdateFlags(pGame);
     Clients::FreePendingDrlgDeletes(pGame);
@@ -2192,6 +2203,9 @@ void __stdcall QServerShutdownAllGames() {
           pNextClient = pClient->pNext;
           ServerCmd::SendConnectionTerminated(pClient->nClientNo);
           pUnit = Clients::ClientGetControlUnit(pClient, 0);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          PLAYER::SharedStash::Leave(pGame, pUnit);
+#endif
           PLAYER::PlayerSave::SaveGameAllGameTypes(pGame, pUnit, Clients::GetCharName(pClient), 1);
           SendPendingSaveFile(pGame, pClient);
 

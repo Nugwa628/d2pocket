@@ -150,6 +150,9 @@
 #include "Source/D2Game/Skills/SkillAss.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2MaxPlayers.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Game/Player/SharedStash.h"
+#endif
 
 using ::D2Common::Units::GetTypeInline;
 
@@ -1253,6 +1256,9 @@ void __stdcall SetInteractInfo(D2UnitStrc * pUnit, eD2UnitType eInteractUnitType
         }
       }
     } else {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      PLAYER::SharedStash::Leave(GetGamePointer(pUnit), pUnit);
+#endif
       pUnit->uSideData.pServerSide.dwInteractGUID = dwInteractGUID;
       pUnit->uSideData.pServerSide.dwInteractType = eInteractUnitType;
       pUnit->uSideData.pServerSide.bInteracting = 1;
@@ -1263,6 +1269,9 @@ void __stdcall SetInteractInfo(D2UnitStrc * pUnit, eD2UnitType eInteractUnitType
 // Provenance: asm 00554190..005541a9 (RET 4).
 // 1.14d mac: 0027ae63
 void __stdcall ClearInteractInfo(D2UnitStrc * pUnit) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    PLAYER::SharedStash::Leave(GetGamePointer(pUnit), pUnit);
+#endif
     pUnit->uSideData.pServerSide.dwInteractGUID = -1;
     pUnit->uSideData.pServerSide.dwInteractType = UNIT_COUNT;
     pUnit->uSideData.pServerSide.bInteracting = 0;

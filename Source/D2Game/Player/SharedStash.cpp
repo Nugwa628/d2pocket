@@ -71,6 +71,7 @@ struct Held {
     StashWire::Tab eTab = StashWire::kTabPersonal;
     int nPage = -1;               // the open shared page
     bool bPageChanged = false;    // since it was opened
+    bool bTriedAway = false;      // LeaveIfAway could not put it away
     std::vector<Item> aOpened;    // the page as it was opened
     std::vector<Item> aNotShown;  // of those, the ones that are not on page 5
 };
@@ -164,7 +165,7 @@ bool IsAtStash(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
         return false;
     }
     D2UnitStrc* pStash = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_OBJECT, nNumber);
-    return pStash && UnitGetClass(pStash) == kStashObject && InTown(pStash) && InTown(pPlayer);
+    return pStash && UnitGetClass(pStash) == kStashObject && pStash->nAct == pPlayer->nAct && InTown(pStash) && InTown(pPlayer);
 }
 
 // "Off for this mod" when its row 5 is not a shared page.
@@ -756,6 +757,18 @@ bool Leave(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
         PlayerSave::SaveGameAllGameTypes(pGame, pPlayer, GAME::Clients::GetCharName(pClient), 0);
     }
     return bClosed;
+}
+
+void LeaveIfAway(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
+    Held* pt = Of(pPlayer);
+    if (!pt || pt->nPage < 0) {
+        return;
+    }
+    if (IsAtStash(pGame, pPlayer)) {
+        pt->bTriedAway = false;
+    } else if (!pt->bTriedAway) {
+        pt->bTriedAway = !Leave(pGame, pPlayer);
+    }
 }
 
 // ---- commands ----

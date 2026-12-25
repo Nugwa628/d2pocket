@@ -151,8 +151,13 @@
 #endif
 #include "Source/D2Headers/D2SaveSize.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Game/Player/SharedStash.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
+#include "Source/StormMac/Win32Posix/PhoneSetup.h"
+#include <errno.h>
 #include <vector>
+
+namespace Win32Posix { const std::string& ModId(); }  // its header clashes with d2_platform.h
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -526,7 +531,7 @@ int32_t __fastcall SaveSerializeItemIfValid(::SGAMEDATA * pGame, D2UnitStrc * pU
     return nSerializeResult;
 }
 
-static uint16_t sGetCarriedItemsCount(D2InventoryStrc * pInventory) {
+static uint16_t sGetCarriedItemsCount(D2UnitStrc * pUnit, D2InventoryStrc * pInventory) {
     uint16_t nCount = 0;
     if (!pInventory) {
       return 0;
@@ -540,6 +545,11 @@ static uint16_t sGetCarriedItemsCount(D2InventoryStrc * pInventory) {
     while (pItem) {
       D2UnitStrc* pCarriedItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pItem);
       pItem = D2Common::INVENTORY::Inventory::GetNextItem(pItem);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (SharedStash::IsOnSharedPage(pUnit, pCarriedItem)) {
+        continue;
+      }
+#endif
       if (pCarriedItem) {
         nCount++;
       }
@@ -564,7 +574,7 @@ int __fastcall SaveSerializeInventoryItems(::SGAMEDATA * pGame, D2UnitStrc * pUn
 
     *(uint16_t*)pData = 0x4d4a;
     pData += sizeof(uint16_t);
-    uint16_t nItemCount = sGetCarriedItemsCount(pInventory);
+    uint16_t nItemCount = sGetCarriedItemsCount(pUnit, pInventory);
     if (nBufSize < pData - pStart + (int)sizeof(uint16_t)) {
       return pData - pStart;
     }
@@ -607,6 +617,11 @@ int __fastcall SaveSerializeInventoryItems(::SGAMEDATA * pGame, D2UnitStrc * pUn
 
       for (D2UnitStrc* pNode = D2Common::INVENTORY::Inventory::GetFirstItem(pInventory); pNode; pNode = D2Common::INVENTORY::Inventory::GetNextItem(pNode)) {
         D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetCarriedItem(pNode);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (SharedStash::IsOnSharedPage(pUnit, pItem)) {
+          continue;
+        }
+#endif
         const eD2BodyLoc eBodyLoc = D2Common::ITEMS::Items::GetBodyLocation(pItem);
         if (D2Common::INVENTORY::Inventory::ItemGetItemDataD2InventoryGridType(pNode) != INVENTORY_GRID_TYPE_BODYLOC || eBodyLoc != BODYLOC_R_ARM && eBodyLoc != BODYLOC_L_ARM) {
           const int32_t nSize = SaveSerializeItemIfValid(pGame, pUnit, pItem, (char*)pData, nBufSize - (pData - pStart), bUseTradeCopy, bCheckCanSave, bSizingPass);
@@ -987,6 +1002,12 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
     uint32_t nSecurityCookie;
     uint32_t nBytesWritten;
     if (gbSaveFileWritingEnabled) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (!gpfnSaveFileHook) {
+        gnReplacedSaves += SharedStash::Save(pGame, pUnit).bSafe;
+        return;
+      }
+#endif
       FILE* pFile;
       Fog::Source::SFile::GetAndCreateSavePath(szSaveDir, 0x400);
       sprintf(szFilePath, "%s%s.d2s", szSaveDir, pCharName);
@@ -1000,31 +1021,15 @@ static void __fastcall SaveToFile(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int n
       }
 #endif
       if ((int)nSize > 0) {
-#if !defined(_WIN32) && D2_BACKEND_POSIX
-        // The system can kill the game at any moment: the old save stays until the new one is whole.
-        const BOOL bSaved = Win32Posix_ReplaceSave(szFilePath, saveFileBuffer, nBytesWritten);
-        Phone::NoteSaved(bSaved, pCharName);
-        if (bSaved) {
-          gnReplacedSaves++;
-          return;
-        }
-#else
         pFile = fopen(szFilePath, "wb");
         if (pFile) {
           fwrite(saveFileBuffer, nBytesWritten, 1, pFile);
           fclose(pFile);
           return;
         }
-#endif
 
         Fog::Src::LogManager::LogFileWriteStringToFile("Unable to open player save file %s", szFilePath);
       }
-#if !defined(_WIN32) && D2_BACKEND_POSIX
-      else {
-        Phone::NoteTooLarge(pCharName);
-        Fog::Src::LogManager::LogFileWriteStringToFile("Player save file %s would be too large", szFilePath);
-      }
-#endif
     }
 }
 
@@ -2396,6 +2401,63 @@ int32_t __fastcall LoadPlayerFromSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pC
     return nResult;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static const char * sWhyNotFinished(int nError) {
+    switch (nError) {
+      case ENOSPC:
+      case EDQUOT:
+        return "The last save needs more free space. Free some and try again. Nothing is lost.";
+      case EWOULDBLOCK:
+        return "Another program is using these characters. Close it and try again.";
+      default:
+        return "The last save could not be finished, because writing failed. Try again.";
+    }
+}
+
+// Finishes what was cut off. Why a character of the kind may not be loaded now goes to aszWhyNot, else null.
+static void sFinishSaves(const StashFile::Lock & tLock, const char * (&aszWhyNot)[2]) {
+    aszWhyNot[0] = aszWhyNot[1] = nullptr;
+    const PhoneSetup::RestoreFinish tRestore = PhoneSetup::FinishRestore(tLock);
+    if (!tRestore.MayLoad()) {
+      aszWhyNot[0] = aszWhyNot[1] = sWhyNotFinished(tRestore.nError);
+      return;
+    }
+
+    for (StashFile::Kind eKind : { StashFile::Kind::Softcore, StashFile::Kind::Hardcore }) {
+      const StashFile::Recovered t = StashFile::Recover(tLock, eKind);
+      if (!t.sFile.empty()) {
+        Fog::Src::LogManager::LogFileWriteStringToFile("The unfinished save of %s was kept as %s", t.sName.c_str(), t.sFile.c_str());
+        char szText[128];
+        snprintf(szText, sizeof(szText), "The last save%s%s was not used: its files were changed outside the game. It was kept.", t.sName.empty() ? "" : " of ", t.sName.c_str());
+        Phone::NoteWords(szText);
+      }
+      if (!t.MayLoad()) {
+        aszWhyNot[eKind == StashFile::Kind::Hardcore] = t.eAnswer == StashFile::Recovery::TooNew ? "Please update D2Pocket." : sWhyNotFinished(t.nError);
+      }
+    }
+}
+
+static BOOL sIsHardcoreSave(const uint8_t * pSave) {
+    uint32_t dwVersion, dwStatus;
+    memcpy(&dwVersion, pSave + 4, sizeof(dwVersion));
+    memcpy(&dwStatus, pSave + (dwVersion <= 0x5b ? 0x18 : 0x24), sizeof(dwStatus));
+    return (dwStatus & PLAYERSTATUS_Hardcore) != 0;
+}
+
+static void sBeginSharedStash(::SGAMEDATA * pGame, D2UnitStrc * pUnit, const StashFile::Lock & tLock, StashFile::Kind eKind, const char * szName) {
+    if (!StashFile::IsOn(Win32Posix::ModId())) {
+      return;
+    }
+
+    StashFile::Fingerprint tBase;
+    StashFile::Bytes aBytes;
+    const StashFile::State eState = StashFile::Read(tLock, eKind, nullptr, &tBase, &aBytes);
+    if (SharedStash::Begin(pGame, pUnit, eState, aBytes, tBase) && StashFile::Seen::Compare(tLock, eKind, szName)) {
+      SharedStash::TellAtStash(pUnit, StashWire::kTextChanged);
+    }
+}
+#endif
+
 static int32_t __fastcall sReadAndLoadSaveFile(::SGAMEDATA * pGame, D2ClientStrc * pClient, char * charName, D2UnitStrc * * ppUnit, D2RoomStrc * pRoom, uint32_t nX, uint32_t nY) {
     char saveDirectory[1024];
     char saveFile[500];
@@ -2411,6 +2473,11 @@ static int32_t __fastcall sReadAndLoadSaveFile(::SGAMEDATA * pGame, D2ClientStrc
     *ppUnit = nullptr;
     Fog::Source::SFile::GetAndCreateSavePath(saveDirectory, sizeof(saveDirectory));
     sprintf(saveFile, "%s%s.d2s", saveDirectory, charName);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    const StashFile::Lock tLock(saveDirectory, Win32Posix::ModId());
+    const char* aszWhyNot[2];
+    sFinishSaves(tLock, aszWhyNot);
+#endif
     FILE* pFile = fopen(saveFile, "rb");
     if (pFile) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
@@ -2423,6 +2490,11 @@ static int32_t __fastcall sReadAndLoadSaveFile(::SGAMEDATA * pGame, D2ClientStrc
       if (nBytesRead > D2_SAVE_FILE_MAX) {
         return 0xe;
       }
+      const StashFile::Kind eKind = sIsHardcoreSave(saveBuffer) ? StashFile::Kind::Hardcore : StashFile::Kind::Softcore;
+      if (const char* szWhyNot = aszWhyNot[eKind == StashFile::Kind::Hardcore]) {
+        Phone::NoteNotLoaded(szWhyNot);
+        return 0xe;
+      }
       Phone::NoteLoading(charName, saveBuffer, nBytesRead);
 #endif
       if (nBytesRead) {
@@ -2430,6 +2502,11 @@ static int32_t __fastcall sReadAndLoadSaveFile(::SGAMEDATA * pGame, D2ClientStrc
         if (nLoadResult) {
           return nLoadResult;
         }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (pLoadedUnit) {
+          sBeginSharedStash(pGame, pLoadedUnit, tLock, eKind, charName);
+        }
+#endif
       }
     }
 

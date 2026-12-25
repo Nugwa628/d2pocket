@@ -367,6 +367,7 @@ add_executable(d2_safe_write_test EXCLUDE_FROM_ALL
     "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix/Tests/SafeWriteTest.cpp"
     "${CMAKE_SOURCE_DIR}/Source/D2Client/UI/Automap.cpp"
     "${CMAKE_SOURCE_DIR}/Source/D2Game/Player/PlayerSave.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/D2Game/Player/SharedStash.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Fog/Source/SFile.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Storm/Source/SSTR.cpp"
     "${CMAKE_SOURCE_DIR}/Source/globals/D2Client.cpp"

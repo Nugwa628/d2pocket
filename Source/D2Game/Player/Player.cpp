@@ -32,6 +32,9 @@
 #include "Source/D2Game/Ai/AiGeneral.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2MaxPlayers.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Game/Player/SharedStash.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -163,6 +166,9 @@ static void sFreeAllCorpseUnits(D2UnitStrc * pPlayer, ::SGAMEDATA * pGame) {
 // Tears down all server-side state for a departing player unit: frees pets, removes from party, frees combat/player-list data, destroys all corpse units in the player's inventory, frees inventory items and inventory struct, releases arena slot, frees interaction state, player data, hover-text, and all event timers.
 // 1.14d mac: 001f6fbd
 void __fastcall FreeAllResources(::SGAMEDATA * pGame, D2UnitStrc * pUnit) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    SharedStash::End(pUnit);
+#endif
     PlayerPets::FreePets(pGame, pUnit);
     UNIT::Party::RemoveUnitFromParty(pGame, pUnit);
     UNIT::PlayerList::PlayerDataFreePlayerList(pGame, pUnit);
