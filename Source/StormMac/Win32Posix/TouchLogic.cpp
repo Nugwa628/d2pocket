@@ -1707,6 +1707,10 @@ int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMa
         tOut.bPressed = tOut.bFinger || (tOut.nId == kIdSecondBar && pLogic->bSecondBarLatched) ||
                         (tOut.nId == kIdMenuShift && pLogic->bMenuShiftLatched) ||
                         (IsSlotControl(tOut.nId) && pLogic->nArmedSlot == tOut.nId - kIdSlot1);
+        if (tOut.nId == kIdItemLabels && AreAllLabelsShown()) {
+            tOut.bPressed = true;
+            CopyLabel(tOut.szLabel, "All");
+        }
         tOut.fKnobX = 0.0f;
         tOut.fKnobY = 0.0f;
         pControls[nWritten++] = tOut;

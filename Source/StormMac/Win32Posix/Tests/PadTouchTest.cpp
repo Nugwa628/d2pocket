@@ -654,6 +654,32 @@ static void TestCancelResetContextAndControlsOff() {
     DestroyTouchLogic(pLogic);
 }
 
+// The Item button while every item is shown for a moment: lit and "All", without a finger on it. Nothing else changes.
+static void TestAllLabelsButton() {
+    TouchLogic* pLogic = CreateTouchLogic();
+    SetTouchLayout(pLogic, MakePhoneWideLayout());
+    Intent tIntent = {};
+    TouchPointer tPtr = {};
+    StepTouchLogic(pLogic, kContextGame, 0, &tIntent, &tPtr);
+    TouchControl aRest[kMaxTouchControls], aAll[kMaxTouchControls];
+    const int nRest = ListTouchControls(pLogic, aRest, kMaxTouchControls);
+    SetLabelsState(kLabelsAll);
+    const int nAll = ListTouchControls(pLogic, aAll, kMaxTouchControls);
+    PAD_CHECK(nAll == nRest);
+    for (int i = 0; i < nAll && i < nRest; i++) {
+        const bool bItem = aAll[i].eCommand == kCmdItemLabels;
+        PAD_CHECK(!strcmp(aAll[i].szLabel, bItem ? "All" : aRest[i].szLabel) && !aAll[i].bFinger);
+        PAD_CHECK(aAll[i].bPressed == (bItem || aRest[i].bPressed));
+        PAD_CHECK(aAll[i].nId == aRest[i].nId && Near(aAll[i].fX, aRest[i].fX) && Near(aAll[i].fHalfWidth, aRest[i].fHalfWidth));
+    }
+    for (const LabelsState eState : {kLabelsOff, kLabelsFiltered}) {
+        SetLabelsState(eState);
+        const TouchControl* pItem = FindByCmd(aAll, ListTouchControls(pLogic, aAll, kMaxTouchControls), kCmdItemLabels);
+        PAD_CHECK(pItem && !strcmp(pItem->szLabel, "Item") && !pItem->bPressed);
+    }
+    DestroyTouchLogic(pLogic);
+}
+
 // nCancelled: the releases nobody made, each reported once and together with its release.
 static void TestCancelledReleases() {
     TouchLogic* pLogic = CreateTouchLogic();
@@ -2143,6 +2169,7 @@ void TestPadTouch() {
     TestStickAndMultiFinger();
     TestSlideToAimAndSecondBarLatch();
     TestCancelResetContextAndControlsOff();
+    TestAllLabelsButton();
     TestCancelledReleases();
     TestStickStops();
     TestMenuKeysOnly();

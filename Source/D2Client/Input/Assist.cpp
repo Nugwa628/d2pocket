@@ -9,6 +9,9 @@
 #include "Source/D2Client/UI/CmdTbl.data.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/ui.h"
+#include "Source/D2Client/Unit/Player.h"
+#include "Source/D2Common/D2UnitStrc.h"
+#include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/d2_enums.h"
 
 namespace D2Client::Input {
@@ -20,10 +23,19 @@ constexpr BOOL kShownAlways = 2;
 
 LabelButton s_tLabelButton;
 LabelKey s_tLabelKey;
-bool s_bWasHoldMode = false;
+LabelSteps s_tLabelSteps;
+
+// Without a filter a held key is the game's own.
+bool IsKeyOurs() {
+    return Pad::GetSettings().bLabelToggle || Pad::GetSettings().eLootFilter != kFilterOff;
+}
+
+bool IsDying(const D2UnitStrc* pPlayer) {
+    return UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Death || UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Dead;
+}
 
 void __stdcall OnLabelKeyDown() {
-    if (AreLabelsAlways()) {
+    if (IsKeyOurs()) {
         s_tLabelKey.Down();
     } else {
         CmdSetHoldAlt();
@@ -31,7 +43,7 @@ void __stdcall OnLabelKeyDown() {
 }
 
 void __stdcall OnLabelKeyUp() {
-    if (AreLabelsAlways()) {
+    if (IsKeyOurs()) {
         s_tLabelKey.Up();
     } else {
         CmdReleaseHoldAltAndClearSelection();
@@ -53,16 +65,31 @@ void HookLabelKey() {
 }  // namespace
 
 bool AreLabelsAlways() {
-    return Pad::GetSettings().bLabelToggle;
+    return Pad::GetSettings().bLabelToggle || UI::Draw::GFX_bShowUIFlag.AltShowItems == kShownAlways;
 }
 
 void StepLabels(const Pad::Intent& tIntent, bool bPlaying) {
     HookLabelKey();
     BOOL& bFlag = UI::Draw::GFX_bShowUIFlag.AltShowItems;
-    bool bFlip = s_tLabelButton.Step(tIntent);
-    if (!AreLabelsAlways()) {
-        s_bWasHoldMode = true;
-        const bool bDown = Pad::IsDown(tIntent, Pad::kCmdItemLabels);
+    Pad::Settings tSettings = Pad::GetSettings();
+    const bool bAlways = tSettings.bLabelToggle, bWasShown = tSettings.bLabelsShown;
+    const bool bButton = s_tLabelButton.Step(tIntent), bDown = Pad::IsDown(tIntent, Pad::kCmdItemLabels);
+    if (!IsKeyOurs()) {
+        s_tLabelKey = {};
+    } else if (!bAlways && IsOverlayOpen()) {
+        s_tLabelKey.bHeld = false;  // the game doesn't tell of a key let go there
+    }
+    const bool bKey = s_tLabelKey.Step(GetFocus() != nullptr);
+    const bool bHeld = bDown || s_tLabelKey.bHeld;
+    const bool bAlive = bPlaying && !IsDying(UNIT::Player::GetPlayerUnitUI());
+    const Pad::LabelsState eState = s_tLabelSteps.Step(
+        {bKey != bButton, bHeld, bAlways, tSettings.eLootFilter != kFilterOff, bAlive, Pad::NowMs()}, &tSettings.bLabelsShown);
+    Pad::SetLabelsState(eState);
+    if (tSettings.bLabelsShown != bWasShown) {
+        Pad::SaveSettings(tSettings);
+    }
+
+    if (!IsKeyOurs()) {
         if (bFlag == kShownAlways || (Pad::IsReleased(tIntent, Pad::kCmdItemLabels) && !bDown)) {
             CmdReleaseHoldAltAndClearSelection();
         }
@@ -72,22 +99,17 @@ void StepLabels(const Pad::Intent& tIntent, bool bPlaying) {
         return;
     }
 
-    bFlip = s_tLabelKey.Step(GetFocus() != nullptr) != bFlip;
-    Pad::Settings tSettings = Pad::GetSettings();
-    if (bFlip || (s_bWasHoldMode && !tSettings.bLabelsShown)) {  // chosen in the options again, the names come back
-        tSettings.bLabelsShown = !tSettings.bLabelsShown;
-        Pad::SaveSettings(tSettings);
-    }
-    s_bWasHoldMode = false;
-
-    const bool bShow = bPlaying && tSettings.bLabelsShown && !IsOverlayOpen() && UI::Path::DrawGetTypeOfBorder() != 3;
+    const bool bShow = bPlaying && eState != Pad::kLabelsOff && !IsOverlayOpen() && UI::Path::DrawGetTypeOfBorder() != 3;
+    const BOOL bWanted = !bAlways && bHeld ? TRUE : kShownAlways;
     if (!bShow) {
         if (AreLabelsShown()) {
             CmdReleaseHoldAltAndClearSelection();
         }
-    } else if (bFlag != kShownAlways) {
-        CmdSetHoldAlt();
-        bFlag = bFlag ? kShownAlways : 0;  // the game refuses it to the dead
+    } else if (bFlag != bWanted) {
+        if (!bFlag || bAlways) {
+            CmdSetHoldAlt();
+        }
+        bFlag = bFlag ? bWanted : 0;  // the game refuses it to the dead
     }
 }
 
