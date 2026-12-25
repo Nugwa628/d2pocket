@@ -1266,7 +1266,7 @@ void TestStash() {
     CHECK_IS(LossText(0, CountStash(OpenSaves(sSave, "left"))), "a shared stash with 112 items");
 
     // A restore that can't be finished.
-    WriteFile(sSave + " restore/list", "nonsense");
+    WriteFile(sSave + " restore/list", "Version=2\nSum=bcf7f35b\n");
     FinishSaves(t.t);
     const std::string sBefore = t.Tree();
     CHECK(!RemoveMod(t.t, "left") && t.Tree() == sBefore);
@@ -1274,9 +1274,17 @@ void TestStash() {
 
     // What was set aside is told until somebody has seen it.
     WriteFile(sSave + " set aside", "Name=Bram\nName=\n");
-    CHECK((AllKeptSaves(t.t) == std::vector<std::string>{"Bram", ""}) && AllKeptSaves(t.t).size() == 2);
-    CHECK(ForgetAllKeptSaves(t.t) && AllKeptSaves(t.t).empty());
+    CHECK((AllKeptSaves(t.t).asNames == std::vector<std::string>{"Bram", ""}) && !AllKeptSaves(t.t).bRestore);
+    // What comes after it was read is not forgotten with it.
+    WriteFile(sSave + " set aside", "Restore\nName=Bram\nName=\nName=Cora\n");
+    CHECK(ForgetAllKeptSaves(t.t));
+    CHECK(AllKeptSaves(t.t).asNames == std::vector<std::string>{"Cora"} && AllKeptSaves(t.t).bRestore);
+    CHECK(ForgetAllKeptSaves(t.t) && AllKeptSaves(t.t).asNames.empty() && !AllKeptSaves(t.t).bRestore);
+    // Its note of the last save goes with it, or the next one of that id would be told it.
+    WriteFile(t.t.sSharedDir + "/Mods/lastsave.left", "note");
+    WriteFile(t.t.sSharedDir + "/Mods/lastsave.other", "note");
     CHECK(RemoveMod(t.t, "left") && !fs::exists(t.t.sSharedDir + "/Mods/left") && ListGames(t.t).size() == 1);
+    CHECK(!fs::exists(t.t.sSharedDir + "/Mods/lastsave.left") && fs::exists(t.t.sSharedDir + "/Mods/lastsave.other"));
     // Diablo II's own folder is not made by looking.
     FinishSaves(t.t);
     CHECK(!fs::exists(GameSaveDir(t.t, "")));

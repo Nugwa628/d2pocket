@@ -98,7 +98,8 @@ struct GameInfo {
 // a state.ini, a character or a shared stash. Any other folder in Mods is left out and left alone. Opens each archive (CheckArchive),
 // so it takes some milliseconds: for a worker, or once when a page opens, not for each drawing.
 std::vector<GameInfo> ListGames(const ModPlace& tPlace);
-// The number of .d2s files, whether ListCharacters knows them or not. 0 for a folder that is not there.
+// The number of .d2s files, whether ListCharacters knows them or not. 0 for a folder that is not there, -1 where it can't be
+// read.
 int CountCharacters(const std::string& sSaveDir);
 // mod.ini reads, and every archive in it is whole and of the size it says. False for "" and for what is no id.
 bool IsInstalled(const ModPlace& tPlace, const std::string& sId);
@@ -268,8 +269,9 @@ ModResult AddMod(const ModPlace& tPlace, const std::string& sName, std::string* 
 bool RemoveMod(const ModPlace& tPlace, const std::string& sId);
 // WRITES. After TidyMods: finishes in every game what was cut off, a restore or a last save. What can't be finished waits.
 void FinishSaves(const ModPlace& tPlace);
-// For message 1 (KeptSaves), of all games, and that the player has seen it.
-std::vector<std::string> AllKeptSaves(const ModPlace& tPlace);
+// What KeptSaves has of all games. Forget: the player has seen what the last AllKeptSaves of this process gave.
+struct KeptNote;
+KeptNote AllKeptSaves(const ModPlace& tPlace);
 bool ForgetAllKeptSaves(const ModPlace& tPlace);
 // WRITES. Once when the setup starts, before anything is listed and before the server or a folder job starts: finishes
 // an adding that was cut off, then deletes .gone-* and a .new that nothing came into for 7 days. Does nothing without a

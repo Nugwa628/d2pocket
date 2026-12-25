@@ -22,6 +22,7 @@
 
 #include <algorithm>
 #include <map>
+#include <mutex>
 #include <set>
 #include <utility>
 
@@ -50,6 +51,9 @@ bool ReadSmallFile(const std::string& sPath, std::string* psText) {
         bOk = ReadAt(nFd, 0, &(*psText)[0], psText->size());
     }
     close(nFd);
+    if (!bOk) {
+        errno = EIO;  // never ENOENT, which says that there is none
+    }
     return bOk;
 }
 
@@ -117,22 +121,38 @@ bool Exists(const std::string& sPath) {
     return lstat(sPath.c_str(), &tStat) == 0;
 }
 
+// Exists, or can't be told: for a step that would lose something if it were there.
+bool MayExist(const std::string& sPath) { return Exists(sPath) || (errno != ENOENT && errno != ENOTDIR); }
+
 bool IsFolder(const std::string& sPath) {
     struct stat tStat;
     return stat(sPath.c_str(), &tStat) == 0 && S_ISDIR(tStat.st_mode);
 }
 
+// False, with errno, when it can't be listed to its end.
+bool ListFolder(const std::string& sDir, std::vector<std::string>* pasNames) {
+    DIR* pDir = opendir(sDir.c_str());
+    if (!pDir) {
+        return false;
+    }
+    errno = 0;
+    while (const dirent* pEntry = readdir(pDir)) {
+        if (strcmp(pEntry->d_name, ".") != 0 && strcmp(pEntry->d_name, "..") != 0) {
+            pasNames->push_back(pEntry->d_name);
+        }
+        errno = 0;
+    }
+    const int nError = errno;
+    closedir(pDir);
+    std::sort(pasNames->begin(), pasNames->end());
+    errno = nError;
+    return nError == 0;
+}
+
+// Where nothing is lost by what is not seen.
 std::vector<std::string> ListFolder(const std::string& sDir) {
     std::vector<std::string> asNames;
-    if (DIR* pDir = opendir(sDir.c_str())) {
-        while (const dirent* pEntry = readdir(pDir)) {
-            if (strcmp(pEntry->d_name, ".") != 0 && strcmp(pEntry->d_name, "..") != 0) {
-                asNames.push_back(pEntry->d_name);
-            }
-        }
-        closedir(pDir);
-    }
-    std::sort(asNames.begin(), asNames.end());
+    (void)ListFolder(sDir, &asNames);
     return asNames;
 }
 
@@ -524,15 +544,13 @@ std::vector<GameInfo> ListGames(const ModPlace& tPlace) {
 }
 
 int CountCharacters(const std::string& sSaveDir) {
-    int nCount = 0;
-    if (DIR* pDir = opendir(sSaveDir.c_str())) {
-        while (const dirent* pEntry = readdir(pDir)) {
-            const size_t nLength = strlen(pEntry->d_name);
-            nCount += nLength > 4 && strcasecmp(pEntry->d_name + nLength - 4, ".d2s") == 0;
-        }
-        closedir(pDir);
+    std::vector<std::string> asFiles;
+    if (!ListFolder(sSaveDir, &asFiles)) {
+        return errno == ENOENT ? 0 : -1;
     }
-    return nCount;
+    return static_cast<int>(std::count_if(asFiles.begin(), asFiles.end(), [](const std::string& s) {
+        return s.size() > 4 && SameText(s.substr(s.size() - 4), ".d2s");
+    }));
 }
 
 bool IsInstalled(const ModPlace& tPlace, const std::string& sId) {
@@ -997,8 +1015,9 @@ bool IsThere(const std::string& sDir, int nFile) { return CheckFile(sDir, nFile)
 
 // Under every spelling.
 bool RemoveArchive(const std::string& sDir, int nFile) {
-    bool bGone = true;
-    for (const std::string& sName : ListFolder(sDir)) {
+    std::vector<std::string> asNames;
+    bool bGone = ListFolder(sDir, &asNames) || errno == ENOENT;
+    for (const std::string& sName : asNames) {
         if (SameText(sName, kFiles[nFile].szFile)) {
             bGone = RemoveTree(sDir + "/" + sName) && bGone;
         }
@@ -1403,7 +1422,7 @@ ModResult AddMod(const ModPlace& tPlace, const std::string& sName, std::string* 
         }
         sId = sId.empty() ? MakeModId(tPlace, tIni.sName) : sId;
         // A folder with characters in it is never moved, wherever it is.
-        if (!IsOneFolder(tPlace) && !Exists(GameDataDir(tPlace, sId) + "/Save")) {
+        if (!IsOneFolder(tPlace) && !MayExist(GameDataDir(tPlace, sId) + "/Save")) {
             eResult = AddApart(tPlace, sId, tIni);
         } else if (!WriteSmallFile(IncomingDir(tPlace) + "/commit", "Id=" + sId + "\n" + ModIniText(tIni))) {
             eResult = ErrorOf(errno);
@@ -1427,12 +1446,16 @@ bool RemoveMod(const ModPlace& tPlace, const std::string& sId) {
     if (!tSaves.IsWhole()) {
         return false;
     }
+    // The game's note of the last save (Phone.cpp): the next mod of this id would be told it.
+    if (!MayChange() || (unlink((SharedMods(tPlace) + "/lastsave." + sId).c_str()) != 0 && errno != ENOENT && errno != ENOTDIR)) {
+        return false;
+    }
     // The archives first: a break after them leaves the characters where they are, and the list shows them.
     std::vector<std::string> asGone;
     bool bOk = true;
     for (const std::string& sMods : {DataMods(tPlace), SharedMods(tPlace)}) {
         std::string sGone;
-        if (bOk && Exists(sMods + "/" + sId)) {
+        if (bOk && MayExist(sMods + "/" + sId)) {
             bOk = MoveAway(sMods, sId, sId, &sGone);
             if (bOk) {
                 asGone.push_back(sGone);
@@ -1449,7 +1472,7 @@ bool RemoveMod(const ModPlace& tPlace, const std::string& sId) {
 static std::vector<std::string> GamesWithSaves(const ModPlace& tPlace) {
     std::vector<std::string> asIds = {""};
     for (const std::string& sId : ModFolders(tPlace)) {
-        if (IsFolder(GameSaveDir(tPlace, sId)) || Exists(GameSaveDir(tPlace, sId) + " restore")) {
+        if (MayExist(GameSaveDir(tPlace, sId)) || MayExist(GameSaveDir(tPlace, sId) + " restore")) {
             asIds.push_back(sId);
         }
     }
@@ -1462,20 +1485,36 @@ void FinishSaves(const ModPlace& tPlace) {
     }
 }
 
-std::vector<std::string> AllKeptSaves(const ModPlace& tPlace) {
-    std::vector<std::string> as;
+// What AllKeptSaves gave, by Save folder.
+static std::mutex g_tToldLock;
+static std::map<std::string, KeptNote> g_aTold;
+
+KeptNote AllKeptSaves(const ModPlace& tPlace) {
+    const std::lock_guard<std::mutex> tGuard(g_tToldLock);
+    KeptNote tAll;
+    g_aTold.clear();
     for (const std::string& sId : GamesWithSaves(tPlace)) {
-        for (const std::string& sName : KeptSaves(GameSaveDir(tPlace, sId))) {
-            as.push_back(sName);
+        const std::string sDir = GameSaveDir(tPlace, sId);
+        KeptNote t;
+        if (KeptSaves(sDir, &t)) {
+            tAll.asNames.insert(tAll.asNames.end(), t.asNames.begin(), t.asNames.end());
+            tAll.bRestore = tAll.bRestore || t.bRestore;
+            g_aTold[sDir] = t;
         }
     }
-    return as;
+    return tAll;
 }
 
 bool ForgetAllKeptSaves(const ModPlace& tPlace) {
+    const std::lock_guard<std::mutex> tGuard(g_tToldLock);
     bool bOk = true;
     for (const std::string& sId : GamesWithSaves(tPlace)) {
-        bOk = ForgetKeptSaves(GameSaveDir(tPlace, sId)) && bOk;
+        const auto it = g_aTold.find(GameSaveDir(tPlace, sId));
+        if (it != g_aTold.end() && ForgetKeptSaves(it->first, it->second)) {
+            g_aTold.erase(it);
+        } else {
+            bOk = bOk && it == g_aTold.end();
+        }
     }
     return bOk;
 }
@@ -1529,12 +1568,15 @@ static bool WriteMoved(const ModPlace& tPlace, const std::string& sId, const std
     return WriteSmallFile(MovedPath(tPlace, sId), s);
 }
 
-// A line that makes no sense is left out: its character then counts as never brought over, and is offered again.
-std::vector<MovedCharacter> ReadMoved(const ModPlace& tPlace, const std::string& sId) {
-    std::vector<MovedCharacter> aMoved;
+// False when it is there and can't be read now: what is written then would lose its lines.
+static bool LoadMoved(const ModPlace& tPlace, const std::string& sId, std::vector<MovedCharacter>* paMoved) {
+    std::vector<MovedCharacter>& aMoved = *paMoved;
     std::string sText, sKey, sValue;
-    if (!IsModId(sId) || !ReadSmallFile(MovedPath(tPlace, sId), &sText)) {
-        return aMoved;
+    if (!IsModId(sId)) {
+        return true;
+    }
+    if (!ReadSmallFile(MovedPath(tPlace, sId), &sText)) {
+        return errno == ENOENT || errno == ENOTDIR;
     }
     for (size_t nAt = 0; NextValue(sText, &nAt, &sKey, &sValue);) {
         const std::string sHow = sValue.size() > 11 ? sValue.substr(11) : "";
@@ -1551,6 +1593,13 @@ std::vector<MovedCharacter> ReadMoved(const ModPlace& tPlace, const std::string&
         t.eHow = static_cast<MovedHow>(pHow - std::begin(kMovedHow));
         aMoved.push_back(t);
     }
+    return true;
+}
+
+// A line that makes no sense is left out: its character then counts as never brought over, and is offered again.
+std::vector<MovedCharacter> ReadMoved(const ModPlace& tPlace, const std::string& sId) {
+    std::vector<MovedCharacter> aMoved;
+    (void)LoadMoved(tPlace, sId, &aMoved);
     return aMoved;
 }
 
@@ -1559,7 +1608,10 @@ bool MergeMoved(const ModPlace& tPlace, const std::string& sId, const std::vecto
                                       [](const MovedCharacter& t) { return IsCharacterName(t.sName); })) {
         return false;
     }
-    std::vector<MovedCharacter> aAll = ReadMoved(tPlace, sId);
+    std::vector<MovedCharacter> aAll;
+    if (!LoadMoved(tPlace, sId, &aAll)) {
+        return false;
+    }
     for (const MovedCharacter& t : aMoved) {
         const auto it = FindMoved(&aAll, t.sName);
         if (it == aAll.end()) {
@@ -1572,7 +1624,10 @@ bool MergeMoved(const ModPlace& tPlace, const std::string& sId, const std::vecto
 }
 
 bool MarkOpened(const ModPlace& tPlace, const std::string& sId, const std::string& sName, uint32_t nCrc) {
-    std::vector<MovedCharacter> aAll = ReadMoved(tPlace, sId);
+    std::vector<MovedCharacter> aAll;
+    if (!LoadMoved(tPlace, sId, &aAll)) {
+        return false;
+    }
     const auto it = FindMoved(&aAll, sName);
     if (it == aAll.end() || it->nCrc != nCrc || it->bOpened) {
         return true;
@@ -1582,11 +1637,10 @@ bool MarkOpened(const ModPlace& tPlace, const std::string& sId, const std::strin
 }
 
 bool ForgetOpened(const ModPlace& tPlace, const std::string& sId, const std::string& sName, uint32_t nCrc) {
-    std::string sText;
-    if (IsModId(sId) && !ReadSmallFile(MovedPath(tPlace, sId), &sText) && Exists(MovedPath(tPlace, sId))) {
+    std::vector<MovedCharacter> aAll;
+    if (!LoadMoved(tPlace, sId, &aAll)) {
         return false;  // one that can't be read now may be read later
     }
-    std::vector<MovedCharacter> aAll = ReadMoved(tPlace, sId);
     const auto it = FindMoved(&aAll, sName);
     if (it == aAll.end() || it->nCrc == nCrc || !it->bOpened) {
         return true;
@@ -1606,17 +1660,10 @@ bool DropMoved(const ModPlace& tPlace, const std::string& sId) {
     return errno == ENOENT;
 }
 
-static bool HasCharacter(const std::string& sSaveDir, const std::string& sName) {
-    for (const std::string& sFile : ListFolder(sSaveDir)) {
-        if (SameText(sFile, sName + ".d2s")) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// What is under this name, by file name. False when that can't be told.
-static bool ReadCharacter(const std::string& sSaveDir, const std::string& sName, std::map<std::string, std::string>* paFiles) {
+// What is under this name, by file name. False when that can't be told. *pbThere is right also when only the listing worked.
+static bool ReadCharacter(const std::string& sSaveDir, const std::string& sName, std::map<std::string, std::string>* paFiles,
+                          bool* pbThere) {
+    *pbThere = false;
     DIR* pDir = opendir(sSaveDir.c_str());
     if (!pDir) {
         return errno == ENOENT;
@@ -1626,6 +1673,7 @@ static bool ReadCharacter(const std::string& sSaveDir, const std::string& sName,
     while (const dirent* pEntry = readdir(pDir)) {
         const std::string sFile = pEntry->d_name;
         if (SameText(sFile, sName + ".d2s")) {
+            *pbThere = true;
             bOk = ReadSmallFile(sSaveDir + "/" + sFile, &(*paFiles)[sFile]) && bOk;
         }
         errno = 0;
@@ -1643,9 +1691,13 @@ ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, cons
     }
     const std::vector<MovedCharacter> aMoved = ReadMoved(tPlace, sId);
     std::map<std::string, std::string> aBefore, aAfter;
-    const bool bKnown = ReadCharacter(sSaveDir, sName, &aBefore);
+    bool bThere = false;
+    const bool bKnown = ReadCharacter(sSaveDir, sName, &aBefore, &bThere);
+    if (!bKnown && !bThere) {
+        return ImportResult::Failed;
+    }
     // One that is there and not to be replaced stays: nothing is written then.
-    if (!sId.empty() && (bReplace || !HasCharacter(sSaveDir, sName))) {
+    if (!sId.empty() && (bReplace || !bThere)) {
         for (const SaveFile& t : aFiles) {
             if (t.sType == "d2s" && !ForgetOpened(tPlace, sId, sName, Crc32(0, t.sData.data(), t.sData.size()))) {
                 return errno == ENOSPC || errno == EDQUOT ? ImportResult::NoSpace : ImportResult::Failed;
@@ -1654,7 +1706,7 @@ ImportResult ImportIntoGame(const ModPlace& tPlace, const std::string& sId, cons
     }
     const ImportResult eResult = ImportCharacter(sSaveDir, GameBackupDir(tPlace, sId), sName, aFiles, bReplace, tLimits, sId);
     if (eResult != ImportResult::Saved && eResult != ImportResult::SavedAndKept && bKnown &&
-        ReadCharacter(sSaveDir, sName, &aAfter) && aAfter == aBefore) {
+        ReadCharacter(sSaveDir, sName, &aAfter, &bThere) && aAfter == aBefore) {
         for (const MovedCharacter& t : aMoved) {
             if (t.bOpened && SameText(t.sName, sName)) {
                 (void)MarkOpened(tPlace, sId, t.sName, t.nCrc);  // where that fails it only has to be opened again
@@ -1672,7 +1724,11 @@ RestoreResult RestoreIntoGame(const ModPlace& tPlace, const RequestedGame& tGame
         }
     };
     if (!tGame.sId.empty()) {
-        for (const MovedCharacter& t : ReadMoved(tPlace, tGame.sId)) {
+        std::vector<MovedCharacter> aMoved;
+        if (!LoadMoved(tPlace, tGame.sId, &aMoved)) {
+            return RestoreResult::Failed;
+        }
+        for (const MovedCharacter& t : aMoved) {
             const auto it = std::find_if(tBackup.aFiles.begin(), tBackup.aFiles.end(),
                                          [&](const auto& tFile) { return SameText(tFile.first, t.sName + ".d2s"); });
             if (!t.bOpened || it == tBackup.aFiles.end()) {

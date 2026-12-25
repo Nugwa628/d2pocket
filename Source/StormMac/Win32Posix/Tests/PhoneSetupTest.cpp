@@ -2262,16 +2262,26 @@ void TestRestore() {
 
     // While something can't be finished: the list still shows all, one at a time can be fetched, nothing is taken.
     mkdir((sSave + " restore").c_str(), 0755);
-    WriteFile(sSave + " restore/list", "nonsense");
+    WriteFile(sSave + " restore/list", "Version=2\nSum=bcf7f35b\n");
     const Reply tList = t.Get("/api/characters");
-    CHECK(Has(tList.sBody, "\"problem\":\"The last save could not be finished") && Has(tList.sBody, "\"Bram\""));
+    CHECK(Has(tList.sBody, "\"problem\":\"Please update D2Pocket") && Has(tList.sBody, "\"Bram\""));
     const std::string sFour = "d2s 384\n\n" + PlayedD2s("Dora", 1);
     for (const Reply& r : {t.Get("/api/backup"), t.Send("/api/character?n=Dora&r=0", sFour), t.Send("/api/restore?r=0", tBackup.sBody),
                            t.Send("/api/restore?r=1", tBackup.sBody)}) {
-        Check(r.nCode == 409 && Has(r.sBody, "\"error\":\"unfinished\"") && Has(r.sBody, "\"text\":\"The last save"), __LINE__, r.sBody);
+        Check(r.nCode == 409 && Has(r.sBody, "\"error\":\"unfinished\"") && Has(r.sBody, "\"text\":\"Please update"), __LINE__, r.sBody);
     }
     CHECK_IS(t.Get("/api/backup?n=Bram").nCode, 200);
     CHECK(ReadFile(sSave + "/Dora.d2s").empty());
+
+    // A damaged list holds nothing up.
+    WriteFile(sSave + " restore/list", "damaged");
+    CHECK(t.Get("/api/backup").nCode == 200 && ReadFile(sSave + " set aside") == "Restore\n");
+
+    // Two of a name: no zip that could not be restored.
+    WriteFile(sSave + "/BRAM.d2s", PlayedD2s("BRAM", 1));
+    const Reply tTwice = t.Get("/api/backup");
+    CHECK(tTwice.nCode == 409 && Has(tTwice.sBody, "\"error\":\"twice\"") && Has(tTwice.sBody, "BRAM and Bram"));
+    CHECK(t.Get("/api/backup?n=Bram").nCode == 200 && t.Get("/api/backup?n=BRAM").nCode == 200);
 }
 
 void InstallMod(ModPhone& t, const std::string& sId, const std::string& sName, const std::string& sSha) {

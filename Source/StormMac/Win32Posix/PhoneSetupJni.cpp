@@ -501,7 +501,11 @@ JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_modTidy(JNIEnv* pEnv, jc
 JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_keptSavesBytes(JNIEnv* pEnv, jclass, jstring sDataDir,
                                                                             jstring sSharedDir) {
     std::string s;
-    for (const std::string& sName : AllKeptSaves(ToPlace(pEnv, sDataDir, sSharedDir))) {
+    const KeptNote tNote = AllKeptSaves(ToPlace(pEnv, sDataDir, sSharedDir));
+    if (tNote.bRestore) {
+        s = kRestoreSetAside;
+    }
+    for (const std::string& sName : tNote.asNames) {
         s += (s.empty() ? "" : "\n\n") + SaveKeptText(sName);
     }
     return ToBytes(pEnv, s);
@@ -511,6 +515,17 @@ JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_keptSavesSeen(JNIEnv* pE
                                                                      jstring sSharedDir) {
     const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
     (void)ForgetAllKeptSaves(ToPlace(pEnv, sDataDir, sSharedDir));  // where that fails it is told again
+}
+
+JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_savesProblemBytes(JNIEnv* pEnv, jclass, jstring sSaveDir,
+                                                                                jstring sId) {
+    const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
+    return ToBytes(pEnv, UnfinishedText(OpenSaves(ToString(pEnv, sSaveDir), ToString(pEnv, sId))));
+}
+
+JNIEXPORT jstring JNICALL Java_com_d2pocket_app_PhoneSetup_gameSaveDir(JNIEnv* pEnv, jclass, jstring sDataDir, jstring sSharedDir,
+                                                                       jstring sId) {
+    return pEnv->NewStringUTF(GameSaveDir(ToPlace(pEnv, sDataDir, sSharedDir), ToString(pEnv, sId)).c_str());
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_modLossJson(JNIEnv* pEnv, jclass, jstring sDataDir,
@@ -607,11 +622,13 @@ JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_backUpJson(JNIEnv*
     if (!tSaves.IsWhole()) {
         return ToBytes(pEnv, "{\"problem\":" + Quote(UnfinishedText(tSaves)) + "}");
     }
+    std::vector<std::string> asTwice;
+    const int nCharacters = CountCharacters(sSaveDir);
     // A name that the backup leaves out still is a character the player was told of.
-    if (sSaveDir.empty() || !MakeBackup(sSaveDir, kMaxBackup, &sZip, &tLabel) ||
-        CharactersIn(sZip) < CountCharacters(sSaveDir) || !WriteAll(nFd, sZip) ||
+    if (sSaveDir.empty() || nCharacters < 0 || !MakeBackup(sSaveDir, kMaxBackup, &sZip, &tLabel, "", &asTwice) ||
+        CharactersIn(sZip) < nCharacters || !WriteAll(nFd, sZip) ||
         (fsync(nFd) != 0 && errno != EINVAL && errno != EROFS)) {
-        return ToBytes(pEnv, "{\"problem\":\"\"}");
+        return ToBytes(pEnv, "{\"problem\":" + Quote(TwiceText(asTwice)) + "}");
     }
     return ToBytes(pEnv, "{\"size\":" + std::to_string(sZip.size()) + ",\"crc\":" + std::to_string(Crc32(0, sZip.data(), sZip.size())) +
                              ",\"stashDamaged\":" + Bool(!CountStash(tSaves).bRead) + "}");

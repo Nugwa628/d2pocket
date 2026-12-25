@@ -1,6 +1,6 @@
 // A backup restored as a whole (RestoreBackup and FinishRestore in PhoneSetupSaves.cpp) and what the setup finishes first
 // (OpenSaves). Each write, sync, rename, delete and new folder goes through the functions here, which count it, and can make it
-// fail or end the process at it.
+// fail or end the process at it. Each open, read, listing and look too, counted apart: these can only fail.
 //
 //   ninja -C <modern build> d2_restore_test && <modern build>/d2_restore_test
 #if !defined(_WIN32) && D2_BACKEND_POSIX
@@ -8,7 +8,9 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <dlfcn.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +36,7 @@ std::string g_sFor;
 
 void Check(bool bOk, const char* szWhat, int nLine) {
     ++g_nChecks;
-    if (!bOk && ++g_nFailures <= 40) {
+    if (!bOk && ++g_nFailures <= 400) {
         fprintf(stderr, "FAIL line %d: %s%s%s\n", nLine, szWhat, g_sFor.empty() ? "" : " for ", g_sFor.c_str());
     }
 }
@@ -73,7 +75,73 @@ long Step(const std::function<long()>& pfnCall, const std::function<void()>& pfn
     Die();
 }
 
+// ---- the calls that only look ----
+
+std::string g_sRoot, g_sSave, g_sBackups, g_sStage;
+bool g_bReadFails = false;
+bool g_bReadStays = false;  // all after it fail too
+int g_nReadAt = 0;
+int g_nReadCalls = 0;
+int g_nReadError = EIO;
+const char* g_szReadOnly = nullptr;  // only calls of this name count
+
+bool ReadFails(const char* szCall, const std::string& sPath) {
+    if (!g_bReadFails || sPath.compare(0, g_sRoot.size(), g_sRoot) != 0 || (g_szReadOnly && strcmp(g_szReadOnly, szCall) != 0)) {
+        return false;
+    }
+    const int n = g_nReadCalls++;
+    if (n != g_nReadAt && !(g_bReadStays && n > g_nReadAt)) {
+        return false;
+    }
+    errno = g_nReadError;
+    return true;
+}
+std::string PathOfFd(int nFd) {
+    char sz[1024];
+    const ssize_t n = readlink(("/proc/self/fd/" + std::to_string(nFd)).c_str(), sz, sizeof(sz));
+    return std::string(sz, n > 0 ? (size_t)n : 0);
+}
+std::string PathAt(int nDir, const char* szPath) { return nDir == AT_FDCWD || szPath[0] == '/' ? szPath : PathOfFd(nDir) + "/" + szPath; }
+
 }  // namespace
+
+extern "C" int openat(int nDir, const char* szPath, int nFlags, ...) {
+    va_list tArgs;
+    va_start(tArgs, nFlags);
+    const mode_t nMode = nFlags & O_CREAT ? va_arg(tArgs, mode_t) : 0;
+    va_end(tArgs);
+    return g_bReadFails && ReadFails("open", PathAt(nDir, szPath)) ? -1 : (int)syscall(SYS_openat, nDir, szPath, nFlags, nMode);
+}
+extern "C" int open(const char* szPath, int nFlags, ...) {
+    va_list tArgs;
+    va_start(tArgs, nFlags);
+    const mode_t nMode = nFlags & O_CREAT ? va_arg(tArgs, mode_t) : 0;
+    va_end(tArgs);
+    return ReadFails("open", szPath) ? -1 : (int)syscall(SYS_openat, AT_FDCWD, szPath, nFlags, nMode);
+}
+extern "C" ssize_t read(int fd, void* p, size_t n) {
+    return g_bReadFails && ReadFails("read", PathOfFd(fd)) ? -1 : syscall(SYS_read, fd, p, n);
+}
+extern "C" DIR* opendir(const char* szPath) {
+    static const auto s_pfn = (DIR * (*)(const char*)) dlsym(RTLD_NEXT, "opendir");
+    return ReadFails("list", szPath) ? nullptr : s_pfn(szPath);
+}
+extern "C" DIR* fdopendir(int fd) {
+    static const auto s_pfn = (DIR * (*)(int)) dlsym(RTLD_NEXT, "fdopendir");
+    return g_bReadFails && ReadFails("list", PathOfFd(fd)) ? nullptr : s_pfn(fd);
+}
+extern "C" struct dirent* readdir(DIR* pDir) {
+    static const auto s_pfn = (struct dirent * (*)(DIR*)) dlsym(RTLD_NEXT, "readdir");
+    return g_bReadFails && ReadFails("list", PathOfFd(dirfd(pDir))) ? nullptr : s_pfn(pDir);
+}
+extern "C" int fstatat(int nDir, const char* szPath, struct stat* p, int nFlags) noexcept {
+    return g_bReadFails && ReadFails("stat", PathAt(nDir, szPath)) ? -1 : (int)syscall(SYS_newfstatat, nDir, szPath, p, nFlags);
+}
+extern "C" int lstat(const char* szPath, struct stat* p) noexcept { return fstatat(AT_FDCWD, szPath, p, AT_SYMLINK_NOFOLLOW); }
+extern "C" int stat(const char* szPath, struct stat* p) noexcept { return fstatat(AT_FDCWD, szPath, p, 0); }
+extern "C" int fstat(int fd, struct stat* p) noexcept {
+    return g_bReadFails && ReadFails("stat", PathOfFd(fd)) ? -1 : (int)syscall(SYS_fstat, fd, p);
+}
 
 extern "C" ssize_t write(int fd, const void* p, size_t n) {
     if (g_bFull) {
@@ -118,8 +186,6 @@ const char* const kSeen = "SharedStash-Seen";
 const char* const kLock = "SharedStash.lock";
 
 using Files = std::map<std::string, std::string>;
-
-std::string g_sRoot, g_sSave, g_sBackups, g_sStage;
 
 std::string Get(const std::string& sPath) {
     std::string s;
@@ -247,6 +313,24 @@ BackupFault FaultOf(const std::string& sZip, const RequestedGame& tGame = Game()
 RestoreResult Restore(const Backup& t, const std::string& sGame = "") {
     return RestoreBackup(OpenSaves(g_sSave, sGame, true), g_sBackups, t);
 }
+Beside Look(const Backup& tBackup) {
+    Beside t;
+    CHECK(LookBeside(g_sSave, tBackup, &t));
+    return t;
+}
+// What has to be told now, in one list: "restore" for a restore that was put aside.
+std::vector<std::string> Kept() {
+    KeptNote t;
+    CHECK(KeptSaves(g_sSave, &t));
+    if (t.bRestore) {
+        t.asNames.push_back("restore");
+    }
+    return t.asNames;
+}
+bool Forget() {
+    KeptNote t;
+    return KeptSaves(g_sSave, &t) && ForgetKeptSaves(g_sSave, t);
+}
 std::string Replaced(std::string s, const std::string& sFrom, const std::string& sTo) {
     CHECK(s.find(sFrom) != std::string::npos && sFrom.size() == sTo.size());
     for (size_t n = 0; (n = s.find(sFrom, n)) != std::string::npos; n += sTo.size()) {
@@ -261,6 +345,8 @@ bool Warns(const std::string& sName, Kind eKind = Kind::Softcore) {
 }
 
 // ---- the state before and after ----
+
+const char* const kNewerList = "Version=2\nSum=bcf7f35b\n";
 
 const char* const kKey = "123456789";
 
@@ -297,7 +383,7 @@ void TestWhole() {
     CHECK((t.asNames == std::vector<std::string>{"Bram", "Dora"}) && t.asLeftOut.empty());
     CHECK(t.aeStash[0] == StashThen::File && t.aeStash[1] == StashThen::None);
     SetToday();
-    const Beside tBeside = LookBeside(g_sSave, t);
+    const Beside tBeside = Look(t);
     CHECK(tBeside.asNewer == std::vector<std::string>{"Cora"} && tBeside.asLeftOut.empty());
     CHECK(tBeside.abStash[0] && tBeside.abStash[1]);
     CHECK(All(g_sSave) == Today());
@@ -318,7 +404,7 @@ void TestKinds() {
     CHECK(CheckBackup(BackupOf({{"Bram.d2s", D2s("Bram", 1)}, {kSoft, Stash(1)}}), Game(), &t) == BackupFault::None);
     CHECK(t.aeStash[1] == StashThen::Unknown);
     SetToday();
-    CHECK(LookBeside(g_sSave, t).asNewer == std::vector<std::string>{"Cora"});  // not Dora: nothing of hers changes
+    CHECK(Look(t).asNewer == std::vector<std::string>{"Cora"});  // not Dora: nothing of hers changes
     CHECK(Restore(t) == RestoreResult::Done && Get(g_sSave + "/" + kHard) == Stash(3, Kind::Hardcore));
     CHECK(Get(g_sSave + "/Dora.d2s") == D2s("Dora", 2, true));
 
@@ -345,7 +431,7 @@ void TestKinds() {
     CHECK(CheckBackup(BackupOf(tBad), Game(), &t) == BackupFault::None);
     CHECK(t.asLeftOut == std::vector<std::string>{"Bram"} && t.asNames == std::vector<std::string>{"Dora"});
     SetToday();
-    const Beside tBeside = LookBeside(g_sSave, t);
+    const Beside tBeside = Look(t);
     CHECK(tBeside.asLeftOut == std::vector<std::string>{"BRAM"} && tBeside.asNewer == std::vector<std::string>{"Cora"});
     CHECK(Restore(t) == RestoreResult::Done && Get(g_sSave + "/BRAM.d2s") == D2s("BRAM", 2) && Get(g_sSave + "/" + kSoft) == Stash(1));
     CHECK(FaultOf(BackupOf({{"Bram.d2s", "damaged"}, {kSoft, Stash(1)}})) == BackupFault::NoCharacters);
@@ -421,7 +507,7 @@ int Run(const std::function<int()>& pfn) {
     fflush(nullptr);
     const pid_t nChild = fork();
     if (nChild == 0) {
-        g_nCalls = 0;
+        g_nCalls = g_nReadCalls = 0;
         _exit(pfn());
     }
     int nStatus = 0;
@@ -430,7 +516,8 @@ int Run(const std::function<int()>& pfn) {
 }
 
 // The next start, by the setup or by the game: then it is all old or all new, and what was replaced is kept.
-bool NextStart(bool bGame) {
+// bSeen: false where a read may have failed in Seen::MakeNew, which can't say so; then there may be a warning too many.
+bool NextStart(bool bGame, bool bSeen = true) {
     if (bGame) {
         const StashFile::Lock tLock(g_sSave, "");
         CHECK(FinishRestore(tLock).MayLoad() && StashFile::Recover(tLock, Kind::Softcore).MayLoad());
@@ -443,7 +530,7 @@ bool NextStart(bool bGame) {
     CHECK(bNew || tNow == Today());
     CHECK(!bNew || IsKept(Today()));
     CHECK(!Is(g_sStage) && Is(g_sSave + "/" + kLock));
-    CHECK(!Warns(bNew ? "Bram" : "BRAM") && !Warns("Dora", Kind::Hardcore) && !Warns("Cora"));
+    CHECK(!bSeen || (!Warns(bNew ? "Bram" : "BRAM") && !Warns("Dora", Kind::Hardcore) && !Warns("Cora")));
     return bNew;
 }
 
@@ -527,27 +614,486 @@ void TestCut() {
     g_sFor.clear();
 }
 
+// A save under way of Bram's, from day 1 to day 2, as the game leaves it when it is ended in between.
+void LeavePending(bool bChanged = false) {
+    Fresh({{"Bram.d2s", D2s("Bram", 1)}, {kSoft, Stash(1)}});
+    for (int n = 0; n < 40 && !Is(g_sSave + "/" + kPending); n++) {
+        g_eDo = Do::KillAfter;
+        g_nAt = n;
+        Run([] {
+            const StashFile::Lock tLock(g_sSave, "");
+            const std::string sNew = Stash(2), sOld = Stash(1), sCharacter = D2s("Bram", 2);
+            const StashFile::Bytes aStash(sNew.begin(), sNew.end());
+            (void)StashFile::WritePair(tLock, Kind::Softcore, "Bram", StashFile::Bytes(sCharacter.begin(), sCharacter.end()), &aStash,
+                                       StashFile::FingerprintOf(sOld.data(), sOld.size()));
+            return 0;
+        });
+        g_eDo = Do::Nothing;
+    }
+    CHECK(Is(g_sSave + "/" + kPending) && Get(g_sSave + "/Bram.d2s") == D2s("Bram", 1));
+    if (bChanged) {
+        Put(g_sSave + "/Bram.d2s", D2s("Bram", 7));
+        Put(g_sSave + "/" + kSoft, Stash(7));
+    }
+}
+
+// The steps of a restore up to the one that makes it count; -1 for none.
+int ListAt(const Backup& tBackup) {
+    for (int n = 0; n < 400; n++) {
+        SetToday();
+        g_eDo = Do::KillAfter;
+        g_nAt = n;
+        Run([&] { return (int)Restore(tBackup); });
+        g_eDo = Do::Nothing;
+        if (Is(g_sStage + "/list")) {
+            return n;
+        }
+    }
+    return -1;
+}
+// A restore that counts, with nothing of it done.
+void LeaveList(const Backup& tBackup, int nListAt) {
+    SetToday();
+    g_eDo = Do::KillAfter;
+    g_nAt = nListAt;
+    Run([&] { return (int)Restore(tBackup); });
+    g_eDo = Do::Nothing;
+    CHECK(Is(g_sStage + "/list"));
+}
+// The folders beside Save that a restore was put into.
+std::vector<std::string> Asides() {
+    std::vector<std::string> as;
+    for (const std::string& s : Names(g_sRoot)) {
+        if (s.compare(0, 14, "Save restore a") == 0) {
+            as.push_back(s);
+        }
+    }
+    return as;
+}
+
 // While the list can't be finished nobody may load, make or delete, and nothing is touched.
 void TestNotNow() {
     Backup t;
     CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
-    for (const char* szList : {"", "Version=1\nPut=../x\nSum=00000000\n", "Version=2\nSum=5afa8b4a\n"}) {
-        SetToday();
-        mkdir(g_sStage.c_str(), 0755);
-        Put(g_sStage + "/list", szList);
-        {
-            const OpenSaves tSaves(g_sSave, "");
-            CHECK(!tSaves.IsWhole() && !tSaves.IsWhole(Kind::Softcore) && !tSaves.IsWhole(Kind::Hardcore) && tSaves.Error() != 0);
-            CHECK(RestoreBackup(tSaves, g_sBackups, t) == RestoreResult::Failed);
-        }
-        CHECK(ImportCharacter(g_sSave, g_sBackups, "Ezra", {{"d2s", D2s("Ezra", 1)}}, false) == ImportResult::Failed);
-        CHECK(All(g_sSave) == Today() && Is(g_sStage + "/list"));
+    // Of a newer version.
+    SetToday();
+    mkdir(g_sStage.c_str(), 0755);
+    Put(g_sStage + "/list", kNewerList);
+    for (int i = 0; i < 2; i++) {
+        const OpenSaves tSaves(g_sSave, "");
+        CHECK(!tSaves.IsWhole() && !tSaves.IsWhole(Kind::Softcore) && !tSaves.IsWhole(Kind::Hardcore) && tSaves.Error() == ENOTSUP);
+        CHECK(UnfinishedText(tSaves).find("Please update D2Pocket.") == 0);
+        CHECK(RestoreBackup(tSaves, g_sBackups, t) == RestoreResult::Failed);
     }
+    CHECK(ImportCharacter(g_sSave, g_sBackups, "Ezra", {{"d2s", D2s("Ezra", 1)}}, false) == ImportResult::Failed);
+    CHECK(All(g_sSave) == Today() && Get(g_sStage + "/list") == kNewerList && Asides().empty() && Kept().empty());
     // A leftover without a list is nothing.
     SetToday();
     mkdir(g_sStage.c_str(), 0755);
     Put(g_sStage + "/Bram.d2s", D2s("Bram", 1));
     CHECK(OpenSaves(g_sSave, "").IsWhole() && !Is(g_sStage) && All(g_sSave) == Today());
+}
+
+// A list that can never be finished is put aside with all its files, and told once. The game goes on.
+void TestSetAside() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const int nListAt = ListAt(t);
+    const std::string sStaged = g_sStage + "/";
+    const std::vector<std::pair<std::string, std::function<void()>>> aWays = {
+        {"an empty list", [&] { Put(sStaged + "list", ""); }},
+        {"a damaged list", [&] { Put(sStaged + "list", Get(sStaged + "list").substr(1)); }},
+        {"a line that is none", [&] {
+             const std::string s = "Version=1\nPut=../x 1 00000000\n";
+             char sz[16];
+             snprintf(sz, sizeof(sz), "%08x", Crc32(0, s.data(), s.size()));
+             Put(sStaged + "list", s + "Sum=" + sz + "\n");
+         }},
+        {"a staged character gone, and none in Save", [&] { unlink((sStaged + "Dora.d2s").c_str()); unlink((g_sSave + "/Dora.d2s").c_str()); }},
+        {"a staged character gone, and the old one in Save", [&] { unlink((sStaged + "Dora.d2s").c_str()); }},
+        {"a staged stash gone", [&] { unlink((sStaged + kSoft).c_str()); }},
+        {"a staged character changed", [&] { Put(sStaged + "Bram.d2s", D2s("Bram", 5)); }},
+        {"a folder in the way", [&] { unlink((g_sSave + "/" + kSoft).c_str()); mkdir((g_sSave + "/" + kSoft).c_str(), 0755); }},
+    };
+    for (const auto& tWay : aWays) {
+        g_sFor = tWay.first;
+        LeaveList(t, nListAt);
+        tWay.second();
+        const Files tStage = All(g_sStage), tSave = All(g_sSave);
+        {
+            const StashFile::Lock tLock(g_sSave, "");
+            const RestoreFinish tFirst = FinishRestore(tLock), tSecond = FinishRestore(tLock);
+            CHECK(tFirst.eIs == RestoreFinish::Is::SetAside && tFirst.MayLoad() && tSecond.eIs == RestoreFinish::Is::Nothing);
+        }
+        CHECK(!Is(g_sStage) && All(g_sSave) == tSave);
+        const std::vector<std::string> as = Asides();
+        CHECK(as.size() == 1 && All(g_sRoot + "/" + as[0]) == tStage);
+        CHECK(Kept() == std::vector<std::string>{"restore"} && Kept() == std::vector<std::string>{"restore"});
+        if (tWay.first == "a folder in the way") {
+            rmdir((g_sSave + "/" + kSoft).c_str());
+        }
+        CHECK(OpenSaves(g_sSave, "").IsWhole() && Forget() && Kept().empty());
+        CHECK(OpenSaves(g_sSave, "").IsWhole() && Kept().empty());
+        CHECK(Restore(t) == RestoreResult::Done && Kept().empty());  // "Restore the backup again."
+    }
+    // A stash that came after the list was made is not the one to delete, also when it has the same size.
+    g_sFor = "another stash";
+    LeaveList(t, nListAt);
+    CHECK(Stash(4, Kind::Hardcore).size() == Stash(3, Kind::Hardcore).size());
+    Put(g_sSave + "/" + kHard, Stash(4, Kind::Hardcore));
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && Get(g_sSave + "/" + kHard) == Stash(4, Kind::Hardcore) && Get(g_sSave + "/" + kSoft) == Stash(1));
+    // The game has told it: the setup does not tell it again, but still what else there is.
+    g_sFor = "told by the game";
+    LeaveList(t, nListAt);
+    Put(sStaged + "list", "damaged");
+    Put(g_sSave + " set aside", "Name=Bram\n");
+    {
+        const StashFile::Lock tLock(g_sSave, "");
+        CHECK(FinishRestore(tLock).eIs == RestoreFinish::Is::SetAside && ForgetSetAside(tLock));
+    }
+    CHECK(Kept() == std::vector<std::string>{"Bram"});
+    Put(g_sSave + " set aside", "Restore\nName=Bram\n");
+    CHECK(KeptSaves(g_sSave) == std::vector<std::string>{"Bram"} && ForgetKeptSaves(g_sSave) && Kept() == std::vector<std::string>{"restore"});
+    Put(g_sSave + " set aside", "Name=Bram\n");
+    // One set aside before does not hold the next one up.
+    mkdir(g_sStage.c_str(), 0755);
+    Put(sStaged + "list", "damaged");
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && Asides().size() == 2 && (Kept() == std::vector<std::string>{"Bram", "restore"}));
+
+    // Killed at each step, or a call fails: it is told once, and nothing of it is gone.
+    for (const Do eDo : {Do::KillBefore, Do::KillHalf, Do::KillAfter, Do::Fail, Do::FailOn}) {
+        for (int n = 0, nMade = 1; n < nMade; n++) {
+            g_sFor = "set aside, way " + std::to_string((int)eDo) + " at " + std::to_string(n);
+            LeaveList(t, nListAt);
+            Put(sStaged + "list", "damaged");
+            const Files tStage = All(g_sStage);
+            g_eDo = eDo;
+            g_nAt = n;
+            const int nExit = Run([&] {
+                const bool bWhole = OpenSaves(g_sSave, "").IsWhole();
+                return (g_nCalls > n ? 2 : 0) + bWhole;
+            });
+            g_eDo = Do::Nothing;
+            nMade += nExit == -1 || nExit >= 2;
+            CHECK(nExit == -1 || nExit % 2 == 0 || (!Is(g_sStage) && Kept() == std::vector<std::string>{"restore"}));
+            CHECK(OpenSaves(g_sSave, "").IsWhole() && !Is(g_sStage) && All(g_sSave) == Today());
+            CHECK(Kept() == std::vector<std::string>{"restore"} && Forget() && OpenSaves(g_sSave, "").IsWhole() && Kept().empty());
+            CHECK(Asides().size() == 1 && All(g_sRoot + "/" + Asides()[0]) == tStage);
+            CHECK(n < 60);
+        }
+    }
+    g_sFor.clear();
+}
+
+// ---- an open, a read, a listing or a look that fails ----
+
+// Calls pfn(n) with each of them failing, once and from there on, until none is left to fail.
+void EachRead(const char* szWhat, const std::function<void()>& pfnBefore, const std::function<int()>& pfn,
+              const std::function<void(int)>& pfnAfter) {
+    for (const bool bStays : {false, true}) {
+        int n = 0;
+        for (bool bMore = true; bMore && n < 3000; n++) {
+            pfnBefore();
+            g_sFor = std::string(szWhat) + (bStays ? ", all looks from " : ", look ") + std::to_string(n);
+            g_bReadStays = bStays;
+            g_nReadAt = n;
+            const int nExit = Run([&] {
+                g_bReadFails = true;
+                const int nResult = pfn();
+                return nResult << 1 | (g_nReadCalls > n);
+            });
+            CHECK(nExit >= 0);
+            bMore = nExit & 1;
+            pfnAfter(nExit >> 1);
+        }
+        CHECK(n > 1);
+    }
+    g_sFor.clear();
+}
+
+void TestReads() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    int nTurn = 0;
+    EachRead("restore", SetToday, [&] { return (int)Restore(t); }, [&](int nResult) {
+        const bool bCounts = nResult == (int)RestoreResult::Done || nResult == (int)RestoreResult::Later;
+        CHECK(nResult != (int)RestoreResult::NoSpace);
+        CHECK(nResult != (int)RestoreResult::Done || All(g_sSave) == Restored());
+        CHECK(bCounts || All(g_sSave) == Today());
+        CHECK(Asides().empty() && NextStart(nTurn++ % 2 != 0, false) == bCounts && Kept().empty());
+    });
+
+    // The next start: it goes on only with all of it in place, and never puts a good list aside.
+    const int nListAt = ListAt(t);
+    LeaveList(t, nListAt);
+    EachRead("the next start", [&] { LeaveList(t, nListAt); },
+             [] {
+                 const StashFile::Lock tLock(g_sSave, "");
+                 const RestoreFinish e = FinishRestore(tLock);
+                 return (int)e.eIs << 1 | (e.eIs == RestoreFinish::Is::NotNow && e.nError == 0);
+             },
+             [&](int nResult) {
+                 const auto eIs = static_cast<RestoreFinish::Is>(nResult >> 1);
+                 CHECK(!(nResult & 1) && (eIs == RestoreFinish::Is::NotNow || eIs == RestoreFinish::Is::Finished));
+                 CHECK(eIs != RestoreFinish::Is::Finished || All(g_sSave) == Restored());
+                 CHECK(Asides().empty() && NextStart(false, false) && Kept().empty());
+             });
+    // The same through the setup, and with a damaged list: that is told, however it goes.
+    EachRead("a damaged list", [&] { LeaveList(t, nListAt); Put(g_sStage + "/list", "damaged"); Put(g_sSave + " set aside", "Name=Ezra\n"); },
+             [] { return (int)OpenSaves(g_sSave, "").IsWhole(); },
+             [&](int nWhole) {
+                 CHECK(!nWhole || !Is(g_sStage));
+                 CHECK(OpenSaves(g_sSave, "").IsWhole() && (Kept() == std::vector<std::string>{"Ezra", "restore"}));
+                 CHECK(Asides().size() == 1 && All(g_sSave) == Today());
+             });
+
+    // What stays beside a backup: all of it, or no answer.
+    SetToday();
+    const Beside tTrue = Look(t);
+    CHECK(tTrue.asNewer.size() == 1 && tTrue.abStash[0] && tTrue.abStash[1]);
+    EachRead("beside", [] {},
+             [&] {
+                 Beside tNow;
+                 const bool bOk = LookBeside(g_sSave, t, &tNow);
+                 return !bOk || (tNow.asNewer == tTrue.asNewer && tNow.abStash == tTrue.abStash && tNow.asLeftOut == tTrue.asLeftOut &&
+                                 tNow.abNoAccess == tTrue.abNoAccess);
+             },
+             [](int nOk) { CHECK(nOk); });
+
+    // A save that has to be set aside: never whole before that, and told once.
+    EachRead("a last save", [] { LeavePending(true); }, [] { return (int)OpenSaves(g_sSave, "").IsWhole(); }, [](int nWhole) {
+        CHECK(!nWhole || !Is(g_sSave + "/" + kPending));
+        CHECK(OpenSaves(g_sSave, "").IsWhole() && OpenSaves(g_sSave, "").IsWhole());
+        const std::vector<std::string> as = Kept();
+        CHECK(as.size() == 1 && (as[0].empty() || as[0] == "Bram"));
+        CHECK(Forget() && OpenSaves(g_sSave, "").IsWhole() && Kept().empty());
+    });
+    // The note can't be read: it stays for later.
+    EachRead("forgetting", [] { Fresh(Today()); Put(g_sSave + " set aside", "Restore\nName=Bram\nName=Cora\n"); },
+             [] {
+                 KeptNote tNote;
+                 return KeptSaves(g_sSave, &tNote) && tNote.asNames.size() == 2 && tNote.bRestore ? 1 + ForgetKeptSaves(g_sSave, tNote)
+                        : KeptSaves(g_sSave, &tNote) && tNote.asNames.empty()                      ? 3
+                                                                                                  : 0;
+             },
+             [](int n) { CHECK(n != 3 && (n == 2) == Kept().empty()); });
+    {
+        Fresh(Today());
+        Put(g_sSave + " set aside", "Name=Bram\n");
+        const StashFile::Lock tLock(g_sSave, "");
+        g_bReadFails = g_bReadStays = true;
+        g_nReadAt = g_nReadCalls = 0;
+        KeptNote tNote;
+        const bool bTold = KeptSaves(g_sSave, &tNote), bForgot = ForgetSetAside(tLock);
+        g_bReadFails = false;
+        CHECK(!bTold && !bForgot && Kept() == std::vector<std::string>{"Bram"});
+    }
+
+    // A backup, the lists and the counts.
+    Files tMore = Today();
+    tMore["Bram.key"] = kKey;
+    Fresh(tMore);
+    const BackupLabel tLabel = Game().tLabel;
+    std::string sZip;
+    CHECK(MakeBackup(g_sSave, kMaxBackup, &sZip, &tLabel));
+    EachRead("a backup", [] {},
+             [&] {
+                 std::string s;
+                 return !MakeBackup(g_sSave, kMaxBackup, &s, &tLabel) || s.size() == sZip.size();
+             },
+             [](int nOk) { CHECK(nOk); });
+    EachRead("the characters", [] {},
+             [] {
+                 bool bRead = false;
+                 const size_t n = ListCharacters(g_sSave, SaveLimits(), &bRead).size();
+                 return !bRead || n == 3;
+             },
+             [](int nOk) { CHECK(nOk); });
+    EachRead("the number", [] {}, [] { const int n = CountCharacters(g_sSave); return n == -1 || n == 3; }, [](int nOk) { CHECK(nOk); });
+    EachRead("the stash", [] {}, [] { return (int)HasStash(g_sSave); }, [](int nOk) { CHECK(nOk); });
+    EachRead("the items", [] {},
+             [] {
+                 const OpenSaves tSaves(g_sSave, "");
+                 const StashCount tCount = CountStash(tSaves);
+                 return !tSaves.IsWhole() || (tCount.bThere && (!tCount.bRead || tCount.nItems == 12));
+             },
+             [](int nOk) { CHECK(nOk); });
+
+    // An import over one that is here.
+    EachRead("an import", [] { Fresh(Today()); },
+             [] { return (int)ImportCharacter(g_sSave, g_sBackups, "Cora", {{"d2s", D2s("Cora", 9)}}, true); },
+             [](int nResult) {
+                 const bool bDone = nResult == (int)ImportResult::SavedAndKept;
+                 Files tNow = Today();
+                 if (bDone) {
+                     tNow["Cora.d2s"] = D2s("Cora", 9);
+                 }
+                 CHECK((bDone || nResult == (int)ImportResult::Failed) && All(g_sSave) == tNow);
+                 CHECK(!bDone || IsKept({{"Cora.d2s", D2s("Cora", 2)}}));
+             });
+    EachRead("an import without a yes", [] { Fresh(Today()); },
+             [] { return (int)ImportCharacter(g_sSave, g_sBackups, "Cora", {{"d2s", D2s("Cora", 9)}}, false); },
+             [](int nResult) {
+                 CHECK((nResult == (int)ImportResult::Exists || nResult == (int)ImportResult::Failed) && All(g_sSave) == Today());
+             });
+}
+
+// The mods' part: a mod is removed only when all of it is gone, and a line of moved.ini never claims too much.
+void TestModReads() {
+    const ModPlace tPlace{g_sRoot + "/data", g_sRoot + "/shared"};
+    const std::string sMod = g_sRoot + "/shared/Mods/amod", sNote = g_sRoot + "/shared/Mods/lastsave.amod";
+    const std::string sMoved = sMod + "/moved.ini";
+    const auto Make = [&] {
+        Fresh({});
+        for (const char* sz : {"/data", "/data/Mods", "/data/Mods/amod", "/shared", "/shared/Mods", "/shared/Mods/amod", "/shared/Mods/amod/Save"}) {
+            mkdir((g_sRoot + sz).c_str(), 0755);
+        }
+        Put(g_sRoot + "/data/Mods/amod/mod.ini", "Name=A mod\n");
+        Put(sMod + "/state.ini", "Name=A mod\n");
+        Put(sMod + "/Save/Bram.d2s", D2s("Bram", 1));
+        Put(sMoved, "Bram=00000001 1 brought\n");
+        Put(sNote, "note");
+    };
+    const auto AllGone = [&] { return !Is(sMod) && !Is(g_sRoot + "/data/Mods/amod") && !Is(sNote); };
+    Make();
+    CHECK(GameSaveDir(tPlace, "amod") == sMod + "/Save" && RemoveMod(tPlace, "amod") && AllGone());
+    EachRead("removing a mod", Make, [&] { return (int)RemoveMod(tPlace, "amod"); }, [&](int nGone) { CHECK(!nGone || AllGone()); });
+
+    Make();
+    CHECK(ReadMoved(tPlace, "amod").size() == 1);
+    const auto IsTrue = [&](bool bNew) { return !bNew || Get(sMoved).find("Bram=00000001 0") == 0; };
+    EachRead("an import into a mod", Make,
+             [&] { return (int)ImportIntoGame(tPlace, "amod", "Bram", {{"d2s", D2s("Bram", 9)}}, true, SaveLimits()); },
+             [&](int nResult) {
+                 const bool bNew = Get(sMod + "/Save/Bram.d2s") == D2s("Bram", 9);
+                 CHECK(bNew == (nResult == (int)ImportResult::SavedAndKept) && IsTrue(bNew));
+             });
+    RequestedGame tGame = Game("amod");
+    tGame.sSaveDir = sMod + "/Save";
+    tGame.sBackupDir = sMod + "/Save backup";
+    Backup tBackup;
+    tBackup.asNames = {"Bram"};
+    tBackup.aFiles = {{"Bram.d2s", D2s("Bram", 9)}};
+    EachRead("a restore into a mod", Make,
+             [&] { return (int)RestoreIntoGame(tPlace, tGame, OpenSaves(tGame.sSaveDir, "amod"), tBackup); },
+             [&](int nResult) {
+                 CHECK(OpenSaves(tGame.sSaveDir, "amod").IsWhole());
+                 const bool bNew = Get(sMod + "/Save/Bram.d2s") == D2s("Bram", 9);
+                 CHECK(bNew == (nResult == (int)RestoreResult::Done || nResult == (int)RestoreResult::Later) && IsTrue(bNew));
+             });
+}
+
+// ---- a stash without access, a double, and the words after a restore ----
+
+void TestNoAccess() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const auto Unread = [](const char* sz) { CHECK(chmod((g_sSave + "/" + sz).c_str(), 0) == 0); };
+    // The file that was put aside, as it was.
+    const auto Aside = [](const std::string& sData) {
+        int nFound = 0;
+        for (const std::string& s : Names(g_sSave)) {
+            if (s.find("Unreadable") != std::string::npos) {
+                chmod((g_sSave + "/" + s).c_str(), 0644);
+                nFound += Get(g_sSave + "/" + s) == sData;
+                unlink((g_sSave + "/" + s).c_str());
+            }
+        }
+        return nFound == 1;
+    };
+    SetToday();
+    Unread(kSoft);
+    const Beside tBeside = Look(t);
+    CHECK(tBeside.abStash[0] && tBeside.abNoAccess[0] && !tBeside.abNoAccess[1]);
+    CHECK(Restore(t) == RestoreResult::Done && Aside(Stash(2)) && All(g_sSave) == Restored());
+    SetToday();
+    Unread(kHard);  // it is put away: the backup says there was none
+    CHECK(Restore(t) == RestoreResult::Done && Aside(Stash(3, Kind::Hardcore)) && All(g_sSave) == Restored());
+    // One that the backup does not change stays.
+    Backup tSoft;
+    CHECK(CheckBackup(BackupOf({{"Bram.d2s", D2s("Bram", 1)}, {kSoft, Stash(1)}}), Game(), &tSoft) == BackupFault::None);
+    SetToday();
+    Unread(kHard);
+    CHECK(Restore(tSoft) == RestoreResult::Done && Is(g_sSave + "/" + kHard) && Get(g_sSave + "/" + kSoft) == Stash(1));
+    // Killed at each step.
+    for (int n = 0;; n++) {
+        g_sFor = "no access, killed at " + std::to_string(n);
+        SetToday();
+        Unread(kSoft);
+        g_eDo = Do::KillAfter;
+        g_nAt = n;
+        const bool bKilled = Run([&] { return (int)Restore(t); }) == -1;
+        g_eDo = Do::Nothing;
+        CHECK(OpenSaves(g_sSave, "").IsWhole());
+        const bool bNew = Get(g_sSave + "/" + kSoft) == Stash(1);
+        CHECK(bNew ? Aside(Stash(2)) && All(g_sSave) == Restored() : Is(g_sSave + "/BRAM.d2s"));
+        if (!bNew) {
+            chmod((g_sSave + "/" + kSoft).c_str(), 0644);
+            CHECK(All(g_sSave) == Today());
+        }
+        if (!bKilled) {
+            CHECK(bNew);
+            break;
+        }
+    }
+    g_sFor.clear();
+}
+
+void TestTwice() {
+    Files t = Monday();
+    t["BRAM.d2s"] = D2s("BRAM", 4);
+    Fresh(t);
+    std::string sZip;
+    const BackupLabel tLabel = Game().tLabel;
+    std::vector<std::string> asTwice;
+    CHECK(!MakeBackup(g_sSave, kMaxBackup, &sZip, &tLabel, "", &asTwice) && sZip.empty());
+    CHECK((asTwice == std::vector<std::string>{"BRAM", "Bram"}));
+    const std::string sText = TwiceText(asTwice);
+    CHECK(sText.find("BRAM and Bram") == 0 && sText.find("one by one") != std::string::npos);
+    // One by one each comes alone, with its own files.
+    CHECK(MakeBackup(g_sSave, kMaxBackup, &sZip, &tLabel, "BRAM", &asTwice) && sZip.find("Bram.d2s") == std::string::npos &&
+          sZip.find("Bram.key") == std::string::npos);
+    CHECK(MakeBackup(g_sSave, kMaxBackup, &sZip, &tLabel, "Bram", &asTwice) && sZip.find("BRAM.d2s") == std::string::npos &&
+          sZip.find("Bram.key") != std::string::npos);
+    // Only a small file is there twice: the character's own goes in.
+    Backup tBackup;
+    t = Monday();
+    t["BRAM.key"] = "987654321";
+    CHECK(CheckBackup(BackupOf(t), Game(), &tBackup) == BackupFault::None);
+    Fresh({});
+    CHECK(Restore(tBackup) == RestoreResult::Done && All(g_sSave) == Monday());
+}
+
+void TestResultWords() {
+    Backup t;
+    Beside tBeside;
+    const auto Text = [&] { return RestoreResultText(RestoreResult::Done, t, tBeside); };
+    t.asNames = {"Bram"};
+    t.aeStash = {{StashThen::File, StashThen::Unknown}};
+    CHECK(Text() == "The characters and the shared stash are back.");
+    t.aeStash = {{StashThen::File, StashThen::None}};
+    CHECK(Text() == "The characters and the shared stash are back.");
+    tBeside.abStash = {{true, true}};
+    CHECK(Text() == "The characters and the shared stash are back. There was no shared stash for hardcore characters then, so the one on "
+                    "your phone was removed.");
+    t.aeStash = {{StashThen::None, StashThen::Unknown}};
+    CHECK(Text() == "The characters are back. There was no shared stash for softcore characters then, so the one on your phone was removed.");
+    t.asNames.clear();
+    t.aeStash = {{StashThen::File, StashThen::Unknown}};
+    CHECK(Text() == "The shared stash is back.");
+
+    // No place that the player can't reach.
+    t.asNames = {"Bram"};
+    t.aeStash = {{StashThen::File, StashThen::None}};
+    tBeside.abNoAccess = {{true, false}};
+    const RestoreWords tWords = AskRestore(t, tBeside, time(nullptr));
+    std::string sAll = tWords.sWhole + tWords.sOnly;
+    for (const std::string& s : tWords.asNotes) {
+        sAll += s;
+    }
+    CHECK(sAll.find("Save backup") == std::string::npos && sAll.find("kept") == std::string::npos && sAll.find("copy") == std::string::npos);
+    CHECK(sAll.find("The shared stash on your phone for softcore characters can’t be read.") != std::string::npos);
+    CHECK(LossText(-1, StashCount()) == "characters that can’t be counted");
 }
 
 // A character may be called as the stash's files begin: only its own files go with it.
@@ -578,32 +1124,9 @@ void TestSharedStash() {
 
 // ---- the last save first ----
 
-// A save under way of Bram's, from day 1 to day 2, as the game leaves it when it is ended in between.
-void LeavePending(bool bChanged = false) {
-    Fresh({{"Bram.d2s", D2s("Bram", 1)}, {kSoft, Stash(1)}});
-    for (int n = 0; n < 40 && !Is(g_sSave + "/" + kPending); n++) {
-        g_eDo = Do::KillAfter;
-        g_nAt = n;
-        Run([] {
-            const StashFile::Lock tLock(g_sSave, "");
-            const std::string sNew = Stash(2), sOld = Stash(1), sCharacter = D2s("Bram", 2);
-            const StashFile::Bytes aStash(sNew.begin(), sNew.end());
-            (void)StashFile::WritePair(tLock, Kind::Softcore, "Bram", StashFile::Bytes(sCharacter.begin(), sCharacter.end()), &aStash,
-                                       StashFile::FingerprintOf(sOld.data(), sOld.size()));
-            return 0;
-        });
-        g_eDo = Do::Nothing;
-    }
-    CHECK(Is(g_sSave + "/" + kPending) && Get(g_sSave + "/Bram.d2s") == D2s("Bram", 1));
-    if (bChanged) {
-        Put(g_sSave + "/Bram.d2s", D2s("Bram", 7));
-        Put(g_sSave + "/" + kSoft, Stash(7));
-    }
-}
-
 void TestRecoveryFirst() {
     LeavePending();
-    CHECK(OpenSaves(g_sSave, "").IsWhole() && KeptSaves(g_sSave).empty());
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && Kept().empty());
     CHECK(Names(g_sRoot) == std::vector<std::string>{"Save"});
     CHECK(All(g_sSave) == (Files{{"Bram.d2s", D2s("Bram", 2)}, {kSoft, Stash(2)}}));
 
@@ -617,9 +1140,9 @@ void TestRecoveryFirst() {
     CHECK(OpenSaves(g_sSave, "").IsWhole());
     CHECK(OpenSaves(g_sSave, "").IsWhole());
     CHECK(Get(g_sSave + "/Bram.d2s") == D2s("Bram", 7) && Get(g_sSave + "/" + kSoft) == Stash(7));
-    CHECK(KeptSaves(g_sSave) == std::vector<std::string>{"Bram"});
-    CHECK(ForgetKeptSaves(g_sSave) && KeptSaves(g_sSave).empty() && Names(g_sRoot) == std::vector<std::string>{"Save"});
-    CHECK(OpenSaves(g_sSave, "").IsWhole() && KeptSaves(g_sSave).empty());
+    CHECK(Kept() == std::vector<std::string>{"Bram"});
+    CHECK(Forget() && Kept().empty() && Names(g_sRoot) == std::vector<std::string>{"Save"});
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && Kept().empty());
     // Killed at any step of it: it is told all the same, and once.
     for (const Do eDo : {Do::KillBefore, Do::KillAfter}) {
         for (int n = 0;; n++) {
@@ -630,9 +1153,9 @@ void TestRecoveryFirst() {
             const bool bKilled = Run([] { return OpenSaves(g_sSave, "").IsWhole() ? 0 : 1; }) == -1;
             g_eDo = Do::Nothing;
             CHECK(OpenSaves(g_sSave, "").IsWhole() && OpenSaves(g_sSave, "").IsWhole());
-            const std::vector<std::string> as = KeptSaves(g_sSave);
+            const std::vector<std::string> as = Kept();
             CHECK(as.size() == 1 && (as[0].empty() || as[0] == "Bram"));
-            CHECK(ForgetKeptSaves(g_sSave) && OpenSaves(g_sSave, "").IsWhole() && KeptSaves(g_sSave).empty());
+            CHECK(Forget() && OpenSaves(g_sSave, "").IsWhole() && Kept().empty());
             if (!bKilled) {
                 CHECK(n > 3);
                 break;
@@ -710,7 +1233,7 @@ void TestWords() {
     RestoreWords tWords = AskRestore(t, tBeside, nNow);
     CHECK(tWords.asNotes.empty());
     CHECK(tWords.sWhole == "The characters in this backup and the shared stash are as on Monday. What you put into the shared stash since "
-                           "Monday is replaced; the old one is kept.");
+                           "Monday is replaced.");
     CHECK(tWords.sOnly == "The shared stash stays as it is now. Items you moved between a character and the shared stash since Monday may "
                           "then exist twice or be missing.");
     for (const auto& tCase : std::vector<std::pair<uint32_t, std::string>>{{Dos(2026, 12, 24), "are as at 14:05 today."},
@@ -766,7 +1289,13 @@ int main() {
     TestHostile();
     TestSharedStash();
     TestNotNow();
+    TestSetAside();
     TestCut();
+    TestReads();
+    TestModReads();
+    TestNoAccess();
+    TestTwice();
+    TestResultWords();
     TestCount();
     TestWords();
     RemoveTree(g_sRoot);

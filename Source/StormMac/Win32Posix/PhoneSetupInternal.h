@@ -184,13 +184,22 @@ private:
     bool m_bTooNew = false;
     int m_nError = 0;
 };
-// Whose saves an OpenSaves had to set aside, once each: message 1 is due (SaveKeptText). "" where it is not known. They are in a
-// small file beside Save, also when the program ends right after it, until the player has seen it and somebody says so.
+// What the player has to be told. It is in a small file beside Save, also when the program ends right after it, until the player
+// has seen it and somebody says so.
+struct KeptNote {
+    std::vector<std::string> asNames;  // whose saves were set aside, once each (SaveKeptText); "" where it is not known
+    bool bRestore = false;             // a restore was put aside (kRestoreSetAside)
+};
+// False when it can't be read now: it is told later.
+bool KeptSaves(const std::string& sSaveDir, KeptNote* ptNote);
+// tTold: what KeptSaves gave; what came after it stays. False when it could not be written: then it is told again.
+bool ForgetKeptSaves(const std::string& sSaveDir, const KeptNote& tTold);
+// For the game, which holds the lock: the names alone, none while they can't be read, and that all of them were told.
 std::vector<std::string> KeptSaves(const std::string& sSaveDir);
-// False when it could not be written: then it is told again.
 bool ForgetKeptSaves(const std::string& sSaveDir);
 
 extern const char* const kStashFiles[2];  // by StashFile::Kind
+// True as well where that can't be told.
 bool HasStash(const std::string& sSaveDir);
 struct StashCount {
     bool bThere = false;  // there is something in it, or it can't be read
@@ -245,8 +254,10 @@ struct Beside {
     std::vector<std::string> asNewer;    // characters that are not in the backup
     std::vector<std::string> asLeftOut;  // of Backup::asLeftOut those that are on the phone
     std::array<bool, 2> abStash = {{false, false}};
+    std::array<bool, 2> abNoAccess = {{false, false}};  // it is there, and the phone does not let anybody read it
 };
-Beside LookBeside(const std::string& sSaveDir, const Backup& tBackup);
+// False when the folder can't be read: nothing is known then.
+bool LookBeside(const std::string& sSaveDir, const Backup& tBackup, Beside* ptBeside);
 enum class RestoreResult {
     Done,
     Later,    // it counts, and FinishRestore puts the rest in place

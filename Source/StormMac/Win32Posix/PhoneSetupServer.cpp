@@ -1247,13 +1247,19 @@ struct Server::Impl {
         }
         const OpenSaves tSaves(tGame.sSaveDir, tGame.sId);
         std::string sList;
-        for (const Character& tOne : ListCharacters(tGame.sSaveDir, tGame.tLimits)) {
+        bool bRead = false;
+        const std::vector<Character> aCharacters = ListCharacters(tGame.sSaveDir, tGame.tLimits, &bRead);
+        const int nFiles = CountCharacters(tGame.sSaveDir);
+        if ((!bRead || nFiles < 0) && tSaves.IsWhole()) {
+            return {500, JsonError("read")};
+        }
+        for (const Character& tOne : aCharacters) {
             sList += (sList.empty() ? "" : ",") + ("{\"name\":" + Json(tOne.sName)) +
                      ",\"class\":" + Json(tOne.sClass) + ",\"level\":" + std::to_string(tOne.nLevel) +
                      ",\"hardcore\":" + (tOne.bHardcore ? "true" : "false") +
                      ",\"modified\":" + std::to_string(tOne.nModifiedMs) + Field("note", PcSizeText(tOne.nSize)) + "}";
         }
-        const std::string sFiles = std::to_string(CountCharacters(tGame.sSaveDir));
+        const std::string sFiles = std::to_string(std::max(0, nFiles));
         return {200, "{\"characters\":[" + sList + "],\"files\":" + sFiles +
                          (HasStash(tGame.sSaveDir) ? ",\"stash\":true" : "") + Field("problem", UnfinishedText(tSaves)) + "}"};
     }
@@ -1288,14 +1294,22 @@ struct Server::Impl {
         }
         const OpenSaves tSaves(tGame.sSaveDir, tGame.sId);
         if (!sOnly.empty()) {
-            const std::vector<Character> aThere = ListCharacters(tGame.sSaveDir, tGame.tLimits);
+            bool bRead = false;
+            const std::vector<Character> aThere = ListCharacters(tGame.sSaveDir, tGame.tLimits, &bRead);
+            if (!bRead) {
+                return {500, JsonError("backup")};
+            }
             if (std::none_of(aThere.begin(), aThere.end(), [&](const Character& t) { return t.sName == sOnly; })) {
                 return {404, JsonError("character")};
             }
         } else if (!tSaves.IsWhole()) {
             return Unfinished(tSaves);
         }
-        if (!MakeBackup(tGame.sSaveDir, kMaxBackup, &tAnswer.sBody, &tGame.tLabel, sOnly)) {
+        std::vector<std::string> asTwice;
+        if (!MakeBackup(tGame.sSaveDir, kMaxBackup, &tAnswer.sBody, &tGame.tLabel, sOnly, &asTwice)) {
+            if (!asTwice.empty()) {
+                return {409, "{\"error\":\"twice\"" + Field("text", TwiceText(asTwice)) + "}"};
+            }
             return {500, JsonError("backup")};
         }
         tAnswer.szType = "application/zip";
@@ -1330,7 +1344,10 @@ struct Server::Impl {
             return {422, "{\"error\":\"backup\"" + Field("text", BackupFaultText(eFault, tGame.tLabel.sGame)) +
                              ",\"characters\":" + (bCharacters ? "true}" : "false}")};
         }
-        const Beside tBeside = LookBeside(tGame.sSaveDir, tBackup);
+        Beside tBeside;
+        if (!LookBeside(tGame.sSaveDir, tBackup, &tBeside)) {
+            return {500, "{\"error\":\"read\"" + Field("text", RestoreResultText(RestoreResult::Failed, tBackup, tBeside)) + "}"};
+        }
         bool bStash = false;
         for (size_t i = 0; i < 2; i++) {
             bStash = bStash || tBackup.aeStash[i] == StashThen::File || (tBackup.aeStash[i] == StashThen::None && tBeside.abStash[i]);
@@ -1343,7 +1360,7 @@ struct Server::Impl {
             return {200, "{\"whole\":" + Json(t.sWhole) + ",\"only\":" + Json(t.sOnly) + ",\"notes\":" + JsonList(t.asNotes) + "}"};
         }
         const RestoreResult eResult = RestoreIntoGame(Place(), tGame, tSaves, tBackup);
-        const std::string sText = Field("text", RestoreResultText(eResult)) + "}";
+        const std::string sText = Field("text", RestoreResultText(eResult, tBackup, tBeside)) + "}";
         switch (eResult) {
             case RestoreResult::Done:
             case RestoreResult::Later: sGames = GamesJson(tConfig); return {200, "{" + sText.substr(1)};

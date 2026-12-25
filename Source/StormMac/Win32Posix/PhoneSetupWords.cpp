@@ -332,8 +332,9 @@ std::string BackupFaultText(BackupFault eFault, const std::string& sGame) {
     return "";
 }
 
+static const char* const kKinds[] = {"softcore", "hardcore"};
+
 RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNow) {
-    static const char* const kKinds[] = {"softcore", "hardcore"};
     const Day tDay = DayOf(tBackup.nTime, nNow);
     RestoreWords t;
     bool bStash = false, bReplaced = false;
@@ -346,11 +347,14 @@ RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNo
             case StashThen::File:
                 bStash = true;
                 bReplaced = bReplaced || bThere;
+                if (tBeside.abNoAccess[static_cast<size_t>(i)]) {
+                    t.asNotes.push_back("The shared stash on your phone for " + sKind + " characters can’t be read. It is replaced.");
+                }
                 break;
             case StashThen::None:
                 if (bThere) {
                     t.asNotes.push_back("There was no shared stash for " + sKind + " characters " + tDay.sOn +
-                                        ". The one on your phone is put away, with all its items; a copy is kept in “Save backup”.");
+                                        ". The one on your phone is removed, with all its items.");
                 }
                 break;
             case StashThen::Unsaid:
@@ -362,7 +366,7 @@ RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNo
         }
     }
     t.sWhole = std::string("The characters in this backup") + (bStash ? " and the shared stash are as " : " are as ") + tDay.sOn + "." +
-               (bReplaced ? " What you put into the shared stash since " + tDay.sSince + " is replaced; the old one is kept." : "");
+               (bReplaced ? " What you put into the shared stash since " + tDay.sSince + " is replaced." : "");
     t.sOnly = "The shared stash stays as it is now. Items you moved between a character and the shared stash since " + tDay.sSince +
               " may then exist twice or be missing.";
     const auto Warning = [](const std::vector<std::string>& as) {
@@ -391,20 +395,36 @@ RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNo
     return t;
 }
 
-std::string RestoreResultText(RestoreResult eResult) {
+std::string TwiceText(const std::vector<std::string>& asTwice) {
+    return asTwice.empty() ? "" : NameList(asTwice) + " are the same name to a backup, so it can’t hold both. Download them one by one, "
+                                  "then delete one of them in the game.";
+}
+
+std::string RestoreResultText(RestoreResult eResult, const Backup& tBackup, const Beside& tBeside) {
     switch (eResult) {
-        case RestoreResult::Done: return "The characters and the shared stash are back. What was on your phone before is kept there.";
+        case RestoreResult::Done: {
+            const bool bStash = tBackup.aeStash[0] == StashThen::File || tBackup.aeStash[1] == StashThen::File;
+            std::string s = tBackup.asNames.empty() ? "The shared stash is back."
+                            : bStash                ? "The characters and the shared stash are back."
+                                                    : "The characters are back.";
+            for (size_t i = 0; i < 2; i++) {
+                if (tBackup.aeStash[i] == StashThen::None && tBeside.abStash[i]) {
+                    s += std::string(" There was no shared stash for ") + kKinds[i] + " characters then, so the one on your phone was removed.";
+                }
+            }
+            return s;
+        }
         case RestoreResult::Later:
             return "The backup is on your phone, but not everything could be put in place yet. That is done when you next open D2Pocket. "
                    "Until then no character can be played.";
         case RestoreResult::NoSpace: return "There is not enough room on your phone, so nothing was changed.";
-        case RestoreResult::Failed: return "Your phone could not write the files, so nothing was changed.";
+        case RestoreResult::Failed: return "Your phone could not read or write the files, so nothing was changed.";
     }
     return "";
 }
 
 std::string LossText(int nCharacters, const StashCount& tStash) {
-    std::string s = nCharacters == 0 ? "" : Number(nCharacters) + (nCharacters == 1 ? " character" : " characters");
+    std::string s = nCharacters < 0 ? "characters that can’t be counted" : nCharacters == 0 ? "" : Number(nCharacters) + (nCharacters == 1 ? " character" : " characters");
     if (!tStash.bThere) {
         return s;
     }

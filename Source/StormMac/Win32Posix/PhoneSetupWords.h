@@ -60,7 +60,9 @@ struct RestoreWords {
 };
 // nNow: for the day, which is a weekday's name for the last six.
 RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNow);
-std::string RestoreResultText(RestoreResult eResult);
+std::string RestoreResultText(RestoreResult eResult, const Backup& tBackup, const Beside& tBeside);
+// Of two characters that no backup can hold together (MakeBackup).
+std::string TwiceText(const std::vector<std::string>& asTwice);
 // What goes with a mod: "3 characters and a shared stash with 212 items". "" for nothing.
 std::string LossText(int nCharacters, const StashCount& tStash);
 

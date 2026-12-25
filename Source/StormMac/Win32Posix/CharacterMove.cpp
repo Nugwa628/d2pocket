@@ -149,7 +149,13 @@ CharacterMove::Here CharacterMove::LookHere(const std::string& sName) const {
         tHere.bRead = errno == ENOENT;
         return tHere;
     }
-    while (const dirent* pEntry = readdir(pDir)) {
+    for (;;) {
+        errno = 0;
+        const dirent* pEntry = readdir(pDir);
+        if (!pEntry) {
+            tHere.bRead = errno == 0 && tHere.bRead;
+            break;
+        }
         std::string sOwn, sType, sData;
         if (!SplitSaveName(pEntry->d_name, &sOwn, &sType) || !SameText(sOwn, sName)) {
             continue;
@@ -380,6 +386,9 @@ CharacterMove::Brought CharacterMove::Bring(const std::string& sName, bool bRepl
         return Not(ImportResult::BadSave);
     }
     const Here tHere = LookHere(sName);
+    if (!tHere.bRead && tHere.nD2s == 0 && !bReplace) {
+        return Not(ImportResult::Failed);  // there may be one, which would go without a question
+    }
     if (tHere.nD2s > 0 && !bReplace) {
         // Nothing is written with one here: no question for what can't come anyway.
         const bool bCanCome = TryImport(t, true, false) == ImportResult::Exists || TryImport(t, false, false) == ImportResult::Exists;

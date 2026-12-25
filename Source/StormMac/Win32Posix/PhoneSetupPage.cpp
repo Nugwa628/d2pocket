@@ -1056,7 +1056,8 @@ $("game").onchange = () => {
     loadCharacters();
 };
 
-async function loadCharacters() {
+// each: with a download for every one, as while there is a problem.
+async function loadCharacters(each = false) {
     const { id } = chosenGame();
     try {
         const { status, answer } = await request("GET", "/api/characters" + (id ? "?g=" + id : ""));
@@ -1072,7 +1073,7 @@ async function loadCharacters() {
                 part.textContent = word;
                 return part;
             }));
-            if (answer.problem) {
+            if (answer.problem || each === true) {
                 const button = document.createElement("button");
                 button.type = "button";
                 button.textContent = "Download";
@@ -1120,6 +1121,11 @@ async function download(button, character = "") {
             button.disabled = false;
             return await loadCharacters();
         }
+        if (status === 409 && answer.text) {
+            put("backup-note", answer.text);
+            button.disabled = false;
+            return await loadCharacters(true);
+        }
         if (status !== 200) throw new Failure("refused");
         if (stash === "damaged") put("backup-note", "The shared stash on your phone is damaged or can’t be read. It is in the backup as it is, and can’t be restored from it.");
         const day = new Date();
@@ -1156,14 +1162,16 @@ function readLabel(text) {
 }
 
 // What to do with a backup that goes into this game: "" (take it), or {no: why not} or {ask: the question}.
-function judgeZip(label, game, hasMods) {
-    if (!label) return hasMods ? { ask: "Bring these into " + game.name + "?" } : "";
+// hasStash: there is one in it, which only a backup of the same version can bring back.
+function judgeZip(label, game, hasMods, hasStash) {
+    const without = hasStash ? " The shared stash in it is left out." : "";
+    if (!label) return hasMods ? { ask: "Bring these into " + game.name + "?" + without } : "";
     if (label.patch ? label.patch === game.patch : !game.patch && label.game === game.name) return "";
     const from = label.game || "another game";
     const isMods = label.patch || label.game !== "Diablo II";
     // Its mod may have been removed and added again in another version, and this may be the only copy.
     if (game.id && label.app === kThisApp && isMods) {
-        return { ask: "This backup is from " + from + ", perhaps another version. Bring them into " + game.name + "?" };
+        return { ask: "This backup is from " + from + ", perhaps another version. Bring its characters into " + game.name + "?" + without };
     }
     return { no: "is from " + from + ", not from " + game.name + ", so nothing was taken from it." };
 }
@@ -1179,7 +1187,7 @@ function readZip(bytes) {
     const count = zip.getUint16(end + 10, true);
     let at = zip.getUint32(end + 16, true);
     const found = [];
-    let label = null, hasStash = false;
+    let label = null, holdsStash = false;
     for (let i = 0; i < count; i++) {
         if (at + 46 > end || zip.getUint32(at, true) !== 0x02014B50) throw damaged;
         const flags = zip.getUint16(at + 8, true), method = zip.getUint16(at + 10, true);
@@ -1192,7 +1200,7 @@ function readZip(bytes) {
         at += 46 + nameSize + more;
         const name = path.pop();
         const isLabel = name === kLabelFile && !path.length;
-        hasStash ||= kStashNames.includes(name);
+        holdsStash ||= kStashNames.includes(name);
         if (!isSave(name) && !isLabel) continue;
         if (method !== 0 || flags & 1 || packed !== size) {
             throw "is compressed. Unzip it first, then drag in the files.";
@@ -1206,7 +1214,7 @@ function readZip(bytes) {
         else found.push({ dir: path.join("/"), name, open: async () => new Blob([data]) });
     }
     // One that says "none" can still put a stash away; the phone knows.
-    return { entries: found, label, hasStash: hasStash || Boolean(label && label.stash) };
+    return { entries: found, label, holdsStash, hasStash: holdsStash || Boolean(label && label.stash) };
 }
 
 let saveBusy = false;
@@ -1225,9 +1233,9 @@ async function takeSaves(source) {
             try {
                 const file = await zip.open();
                 if (file.size > kMaxForeignZip) throw "is too large for a zip from this page.";
-                const { entries, label, hasStash } = readZip(new Uint8Array(await file.arrayBuffer()));
+                const { entries, label, holdsStash, hasStash } = readZip(new Uint8Array(await file.arrayBuffer()));
                 if (!entries.length && !hasStash) throw "has no characters in it.";
-                const verdict = judgeZip(label, game, games.length > 1);
+                const verdict = judgeZip(label, game, games.length > 1, holdsStash);
                 if (verdict.no) throw verdict.no;
                 const known = Boolean(label) && label.app === kThisApp;
                 if (verdict.ask) question(zip.name, zip.name + ": " + verdict.ask, "Bring them in", "Leave them out",
@@ -1271,7 +1279,8 @@ async function askRestore(name, file, entries, game) {
             result(done.answer.text || "Your phone did not take the backup.");
             await loadCharacters();
         } };
-        choices(name, [name + ": what do you want to bring back?"], [whole, ...(entries.length ? [{ ...only, text: answer.only }] : [leave])]);
+        choices(name, [name + ": what do you want to bring back?",
+            "Use “Download all” first if you want to keep what is on your phone now."], [whole, ...(entries.length ? [{ ...only, text: answer.only }] : [leave])]);
     } else if (status === 422 && answer.characters && entries.length) {
         choices(name, [answer.text, "Its characters can still go in one by one. The shared stash on your phone stays as it is."], [only, leave]);
     } else if (status === 404) {

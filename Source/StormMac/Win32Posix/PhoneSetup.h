@@ -91,13 +91,15 @@
 // GET  /api/characters  has also, only when there is something to say: "stash":true, there is a shared stash;
 //                   "problem":"<text>": a last save or a restore can't be finished now, and only the list and the backup of
 //                   one character work; and for a character "note":"<text>".
-// GET  /api/backup  409 {"error":"unfinished","text":""} while there is a problem. X-D2P-Stash: damaged when the stash in it is.
+// GET  /api/characters  500 {"error":"read"}: the folder can't be read.
+// GET  /api/backup  409 {"error":"unfinished","text":""} while there is a problem, "twice" for two characters whose names
+//                   differ only in upper and lower case. X-D2P-Stash: damaged when the stash in it is.
 // GET  /api/backup?n=<name>  One listed character's files, also while there is a problem. 404 {"error":"character"}.
 // POST /api/character  409 {"error":"unfinished","text":""} as well.
 // POST /api/restore?r=<0|1>  The body is a zip from /api/backup. r=0 changes nothing: 200 {"whole":"","only":"","notes":[""]},
 //                   the texts for the question, or {"nothing":true} when only its characters matter. r=1 restores all of
 //                   it: 200 {"text":""}. 422 {"error":"backup","text":"","characters":true}: not as a whole; characters: its
-//                   characters can still go in one by one. 409 "unfinished" and "playfirst", 507 "space", 500 "write".
+//                   characters can still go in one by one. 409 "unfinished" and "playfirst", 507 "space", 500 "write" or "read", with a "text": nothing was changed.
 // Every string from the disk goes out as JSON, and no path from a request is ever used on the phone.
 #pragma once
 
@@ -192,13 +194,15 @@ enum class ImportResult { Saved, SavedAndKept, Exists, BadSave, NoSpace, Failed 
 // Letters, digits, - and _, at most 15, a letter or digit first: every name the game makes, and safe in a path.
 bool IsCharacterName(const std::string& sName);
 // The characters that the game with these limits can open; one it can't is left out.
-std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLimits& tLimits = SaveLimits());
+// *pbRead: false when the folder can't be read; the empty list then says nothing.
+std::vector<Character> ListCharacters(const std::string& sSaveDir, const SaveLimits& tLimits = SaveLimits(), bool* pbRead = nullptr);
 // All the characters' files as one zip, also of those that ListCharacters leaves out, and the shared stashes as they are, also
 // damaged ones. False when they can't be read or come to more than nMaxBytes. ptLabel: goes in as kBackupLabelFile and counts
 // too; without one the zip has no label. sOnly: this character alone, without a stash. The caller has the folder open
-// (OpenSaves in PhoneSetupInternal.h) and whole; for a single character it need not be whole.
+// (OpenSaves in PhoneSetupInternal.h) and whole; for a single character it need not be whole. *pasTwice: two characters whose
+// names differ only in upper and lower case; no backup can hold both, so there is none.
 bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZip, const BackupLabel* ptLabel = nullptr,
-                const std::string& sOnly = "");
+                const std::string& sOnly = "", std::vector<std::string>* pasTwice = nullptr);
 // Puts a character in the save folder. One that is there already is left alone unless bReplace; then all its
 // files go to a new folder under sBackupDir first. BadSave for one that goes beyond the limits. With a mod's folders its
 // own limits and its id have to be given: the defaults are Diablo II's. Finishes first what was cut off (OpenSaves); while
