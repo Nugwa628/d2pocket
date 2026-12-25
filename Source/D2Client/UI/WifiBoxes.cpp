@@ -170,13 +170,17 @@ struct Notice {
 };
 constexpr int64_t kNoticeMs = 8000;
 
-// A seat can go to somebody else from one frame to the next: only with the name is it still the same player.
+// A seat can go to somebody else from one frame to the next: only with the name is it still the same player,
+// and only with its number the same question.
 struct Who {
     int nSeat = -1;
     std::string sName;
+    uint32_t nAsk = 0;
 };
 
-bool IsWho(const Seat& t, const Who& tWho) { return t.nSeat == tWho.nSeat && t.eState != Seat::Free && t.sName == tWho.sName; }
+bool IsWho(const Seat& t, const Who& tWho) {
+    return t.nSeat == tWho.nSeat && t.eState != Seat::Free && t.sName == tWho.sName && (t.eState != Seat::Asks || t.nAsk == tWho.nAsk);
+}
 
 struct State {
     bool bOurs = false;
@@ -298,10 +302,14 @@ Box FinalBox() {
         t.aText = {{s.sHost + " did not come back.", kWhite}, {SaveLine(), kWhite}};
         break;
     case Final::Closed: {
-        std::string sSaved, sNot;
+        std::string sSaved, sSaving, sKept, sNot;
+        int nSaved, nAll;
+        const bool bClosing = Wifi::TheHost().IsClosing(&nSaved, &nAll);
         for (const Seat& tSeat : s.aSeats) {
             if (tSeat.eState != Seat::Free && tSeat.eState != Seat::You && tSeat.eState != Seat::Asks) {
-                std::string& sList = tSeat.tSave.eState == SaveState::Written ? sSaved : sNot;
+                const SaveInfo& t = tSeat.tSave;
+                const bool bKept = t.nNumber != 0 && t.nOnDisk == t.nNumber;
+                std::string& sList = t.eState == SaveState::Written ? sSaved : bClosing && IsSaving(t.eState) ? sSaving : bKept ? sKept : sNot;
                 sList += (sList.empty() ? "" : ", ") + Plain(tSeat.sName);
             }
         }
@@ -310,8 +318,14 @@ Box FinalBox() {
         if (!sSaved.empty()) {
             t.aText.push_back({"Saved on their own phones: " + sSaved + ".", kWhite});
         }
+        if (!sSaving.empty()) {
+            t.aText.push_back({"Still being saved: " + sSaving + ".", kTan});
+        }
+        if (!sKept.empty()) {
+            t.aText.push_back({"Kept on this phone until they fetch it: " + sKept + ".", kTan});
+        }
         if (!sNot.empty()) {
-            t.aText.push_back({"Kept on this phone until they fetch it: " + sNot + ".", kTan});
+            t.aText.push_back({"The end of the game could not be saved for " + sNot + ".", kTan});
         }
         break;
     }
@@ -763,7 +777,7 @@ bool DrawStrip() {
 Who NextAsker() {
     for (const Seat& t : Wifi::TheHost().Seats()) {
         if (t.eState == Seat::Asks) {
-            return {t.nSeat, t.sName};
+            return {t.nSeat, t.sName, t.nAsk};
         }
     }
     return {};
@@ -818,7 +832,7 @@ void Admit(bool bYes) {
     const Who& tWho = s.nShown == kShownStrip ? s.tShown : s.tChosen;
     const std::vector<Seat> aSeats = Wifi::TheHost().Seats();
     if (std::any_of(aSeats.begin(), aSeats.end(), [&tWho](const Seat& t) { return t.eState == Seat::Asks && IsWho(t, tWho); })) {
-        Wifi::TheHost().Admit(tWho.nSeat, bYes);
+        Wifi::TheHost().Admit(tWho.nSeat, bYes, tWho.nAsk);
     }
 }
 
@@ -838,7 +852,7 @@ void Do(const Place& t) {
     case Act::None:
         for (const Seat& tSeat : tHost.Seats()) {
             if (tSeat.nSeat == t.nSeat) {
-                s.tChosen = {tSeat.nSeat, tSeat.sName};
+                s.tChosen = {tSeat.nSeat, tSeat.sName, tSeat.nAsk};
             }
         }
         break;
@@ -1019,7 +1033,7 @@ void ReadNews() {
             s.bLate = eState != SaveState::None && !IsSaving(eState);
             return;
         }
-        s.bAnswered |= eState == SaveState::Written || eState == SaveState::None;
+        s.bAnswered |= eState == SaveState::Written;  // None too is news: nothing of this game was saved
         s.bGaveUp = IsSaving(eState) && Pad::NowMs() - s.nLeftMs >= static_cast<uint64_t>(std::chrono::milliseconds(Wifi::kEndWaitsForSaves).count());
     }
 }
@@ -1088,7 +1102,7 @@ void Listen(bool bOn);
 void DrawShown() {
     const int nShown = WhatToShow();
     const Who tWho = nShown == kShownStrip || nShown == kShownPanel ? NextAsker() : Who{};
-    const bool bOther = nShown == kShownStrip && (tWho.nSeat != s.tShown.nSeat || tWho.sName != s.tShown.sName);
+    const bool bOther = nShown == kShownStrip && (tWho.nSeat != s.tShown.nSeat || tWho.sName != s.tShown.sName || tWho.nAsk != s.tShown.nAsk);
     if (nShown != s.nShown || bOther) {
         s.nShown = nShown;
         s.tShown = tWho;
@@ -1221,6 +1235,10 @@ void __stdcall OnUp(D2UIMouseMsgStrc* pMsg) { OnTap(pMsg, pMsg->nWParam & Pad::k
 
 void __stdcall OnRight(D2UIMouseMsgStrc* pMsg) {
     if (TakesTap(pMsg->uLParam.sMousePos.nMouseX, pMsg->uLParam.sMousePos.nMouseY)) {
+        if (Pad::ActiveDevice() == Pad::kDeviceTouch) {  // a finger's long press is a tap here
+            Tap(kTapDown, pMsg->uLParam.sMousePos.nMouseX, pMsg->uLParam.sMousePos.nMouseY);
+            Tap(kTapUp, pMsg->uLParam.sMousePos.nMouseX, pMsg->uLParam.sMousePos.nMouseY);
+        }
         Take(pMsg);
     }
 }

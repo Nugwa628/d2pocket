@@ -34,6 +34,7 @@
 #include "Source/D2Client/Input/PadGame.h"
 #include "Source/D2Common/D2Common.h"
 #include "Source/D2Client/UI/StashTabs.h"
+#include "Source/D2Client/UI/WifiBoxes.h"
 #include "Source/StormMac/Win32Posix/StashFile.h"
 #include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #endif
@@ -58653,15 +58654,29 @@ static int SizeCurrentSelectedEscMenuItem = 0; D2_STATIC_GUARD(SizeCurrentSelect
 
 namespace D2Client::UI::EscMenu {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-// The main page with one or two lines of ours on top: copies of the original table, which stays as it is.
-static D2EscMenuHeaderStrc gaPadMainHeaders[2];
-static D2EscMenuItemStrc gaPadMainTables[2][5];
+// The main page with one to three lines of ours on top: copies of the original table, which stays as it is.
+static D2EscMenuHeaderStrc gaPadMainHeaders[3];
+static D2EscMenuItemStrc gaPadMainTables[3][6];
 
 static D2EscMenuHeaderStrc gStashOptionsHeader;
 static D2EscMenuItemStrc gaStashOptionsTable[6];
 
 static int PadOwnLines() {
-    return gpEscMenuCurrentTable == gaPadMainTables[0] ? 1 : gpEscMenuCurrentTable == gaPadMainTables[1] ? 2 : 0;
+    for (int i = 0; i < 3; i++) {
+        if (gpEscMenuCurrentTable == gaPadMainTables[i]) {
+            return i + 1;
+        }
+    }
+    return 0;
+}
+
+// A Wi-Fi game has its line above the ones for the controls.
+static int WifiLines() {
+#if D2_WIFI_PLAY
+    return WifiBoxes::IsOurs() ? 1 : 0;
+#else
+    return 0;
+#endif
 }
 
 // Half of our lines higher: the last line stays where the original page has it, above the row of button hints.
@@ -58673,9 +58688,10 @@ static int PadCenterY() {
 // In the game's large font: the original lines are pictures of their words.
 static void PadDrawOwnLine(int nLine, int nBottomY) {
     constexpr int kFont42 = 3, kLower = 6;  // its letters end that far above the ones of the pictures
-    static uint16_t s_awszLines[2][16] = {{'C', 'O', 'N', 'T', 'R', 'O', 'L', 'S'},
+    static uint16_t s_awszLines[3][16] = {{'W', 'I', '-', 'F', 'I', ' ', 'G', 'A', 'M', 'E'},
+                                          {'C', 'O', 'N', 'T', 'R', 'O', 'L', 'S'},
                                           {'C', 'H', 'A', 'N', 'G', 'E', ' ', 'B', 'U', 'T', 'T', 'O', 'N', 'S'}};
-    uint16_t* wszLine = s_awszLines[nLine];
+    uint16_t* wszLine = s_awszLines[nLine + 1 - WifiLines()];
     const int nLastFont = D2Win::Src::D2WinFont::SetAndReturnLastFont(kFont42);
     D2Win::Src::D2WinFont::D2WinFontDrawText(wszLine, (ui::ScreenSizeX - D2Win::Src::D2WinFont::DrawText0(wszLine)) / 2, nBottomY + kLower, 0, 0);
     D2Win::Src::D2WinFont::SetAndReturnLastFont(nLastFont);
@@ -59944,10 +59960,19 @@ void __fastcall ESCMENU_CancelQuitToDesktop(D2EscMenuItemStrc * pItem, D2UIMouse
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 static void __fastcall PadClickOwnLine(D2EscMenuItemStrc * pItem, D2UIMouseMsgStrc * pMsg) {
-    Input::AskForControls(pItem != gpEscMenuCurrentTable);
+    const int nLine = static_cast<int>(pItem - gpEscMenuCurrentTable) - WifiLines();
+#if D2_WIFI_PLAY
+    if (nLine < 0) {
+      RestoreUIState(1);
+      WifiBoxes::OpenPanel();
+      return;
+    }
+#endif
+    Input::AskForControls(nLine != 0);
 }
 
-void PadSetOwnLines(int nLines) {
+void PadSetOwnLines(int nControlLines) {
+    const int nLines = nControlLines + WifiLines();
     const int nOwn = PadOwnLines();
     if (nLines == nOwn || (!nOwn && gpEscMenuCurrentTable != gaEscMenuMainTable) || !ui::GetUIFlag(UI_ESCMENU)) {
       return;

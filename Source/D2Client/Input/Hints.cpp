@@ -14,6 +14,7 @@
 #include "Source/D2Client/UI/StashCube.h"
 #include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/WifiBoxes.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Common/D2Common.globals.h"
 #include "Source/D2Common/Skills/Skills.h"
@@ -132,9 +133,18 @@ int RowWidth(const RowHint& tHint) {
     return LabelRoom(tHint) + kLetterWidth * (int)strlen(tHint.szText);
 }
 
+// A Wi-Fi box covers the panels that are still open behind it.
+bool IsBoxOverPanels() {
+#if D2_WIFI_PLAY
+    return UI::WifiBoxes::IsOpen();
+#else
+    return false;
+#endif
+}
+
 // At 640x480 there is no room above the panels, and the stash fills them: the only strip without a text or an item is under them.
 bool IsRowUnderPanels() {
-    return UI::StashTabs::IsShown() && UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 < kRowAbovePanel;
+    return !IsBoxOverPanels() && UI::StashTabs::IsShown() && UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 < kRowAbovePanel;
 }
 
 void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
@@ -157,7 +167,7 @@ void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
         nWidth = Measure(nGap);
     }
     int nX = (nScreenX - nWidth) / 2, nY = UI::Inv::ScreenSizeY - kRowAboveBottom;
-    if (const uint32_t nBorder = UI::Path::DrawGetTypeOfBorder()) {  // 1: a panel on the right, 2: on the left, 3: on both
+    if (const uint32_t nBorder = IsBoxOverPanels() ? 0 : UI::Path::DrawGetTypeOfBorder()) {  // 1: a panel on the right, 2: on the left, 3: on both
         if (nBorder != 3 || !UI::StashTabs::IsShown()) {
             nX += nBorder & 1 ? 160 : -160;
         }
@@ -246,6 +256,10 @@ void ListMenuHints(HintList* pList) {
     static constexpr RowHint kGive[] = {{Pad::kCmdMenuSelect, "Give"}, {Pad::kCmdMenuClose, "Close"}};
     static constexpr RowHint kGiveDrop[] = {{Pad::kCmdMenuSelect, "Give"}, {Pad::kCmdMenuSellDrop, "Drop"}, {Pad::kCmdMenuClose, "Close"}};
     static constexpr RowHint kEsc[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuRemap, "Controls"}, {Pad::kCmdMenuBack, "Back"}};
+    if (IsBoxOverPanels()) {
+        ListRow(pList, kPlain, 2);
+        return;
+    }
     const auto IsOpen = [](eD2UIvars eScreen) { return UI::ui::GetUIFlag(eScreen) != 0; };
     if (IsOpen(UI_SKILLSELECT)) {
         ListRow(pList, kSkills, 5);

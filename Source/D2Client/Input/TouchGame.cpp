@@ -14,6 +14,7 @@
 #include "Source/D2Client/UI/SkillDesc.h"
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/StashTabs.h"
+#include "Source/D2Client/UI/WifiBoxes.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
 #include "Source/D2Client/Unit/UnitSnd.h"
@@ -243,7 +244,12 @@ void PublishTouch(bool bPlaying) {
         tView.bNewStats = IsNewPointsButton(UI_NEWSTATS, &UI::ui::CanAllocStatPoint);
         tView.bNewSkills = IsNewPointsButton(UI_NEWSKILLS, &UI::ui::GetNewSkillPointsForClass);
         tView.bCarrying = IsCarrying();
-        tView.bMove = UI::StashTabs::IsShown();
+#if D2_WIFI_PLAY
+        const uint64_t nWifiBox = UI::WifiBoxes::ScreenNumber();
+#else
+        const uint64_t nWifiBox = 0;
+#endif
+        tView.bMove = UI::StashTabs::IsShown() && !nWifiBox;
         tView.bMoveOn = UI::StashTabs::IsMoveOn();
         if (!tView.bCarrying && GetContext() == Pad::kContextGame) {
             tView.rcUse = BeltRect();
@@ -255,7 +261,7 @@ void PublishTouch(bool bPlaying) {
             SlotName(i, tView.aszSlots[i]);
         }
         // The remapping and Controls screens lie over the game, which does not know of them.
-        Pad::SetTouchScreen(ScreenKey(false) ^ (Pad::IsRemapScreenOpen() ? 1 : 0) ^ (Pad::IsControlsScreenOpen() ? 2 : 0));
+        Pad::SetTouchScreen(ScreenKey(false) ^ (Pad::IsRemapScreenOpen() ? 1 : 0) ^ (Pad::IsControlsScreenOpen() ? 2 : 0) ^ nWifiBox);
     }
     Pad::SetTouchView(tView);
     s_bPublished = true;

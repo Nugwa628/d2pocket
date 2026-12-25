@@ -14,6 +14,7 @@
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/UI/WifiBoxes.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -179,6 +180,12 @@ void Frame() {
         tIntent.fMoveX = 0.0f;
         tIntent.fMoveY = 0.0f;
     }
+#if D2_WIFI_PLAY
+    if (UI::WifiBoxes::StepPad(tIntent, nNowMs)) {
+        LeavePanels();
+        return;
+    }
+#endif
     GuardPanels(&tIntent, nNowMs);
     if (AssignSlotByTouch(tIntent) || AssignSlot(tIntent)) {
         tIntent.nPressed = 0;
@@ -190,6 +197,11 @@ bool IsOverlayOpen() {
     if (Pad::IsRemapScreenOpen() || Pad::IsControlsScreenOpen()) {
         return true;
     }
+#if D2_WIFI_PLAY
+    if (UI::WifiBoxes::IsOpen()) {
+        return true;
+    }
+#endif
     static const eD2UIvars kMenus[] = {UI_ESCMENU, UI_CONFIG, UI_SKILLSELECT, UI_CHATBOX, UI_MSGLOG, UI_HELPSCREEN, UI_QUESTSCROLL, UI_NPCMENU, UI_MPTRADE};
     for (const eD2UIvars eFlag : kMenus) {
         if (UI::ui::GetUIFlag(eFlag)) {
