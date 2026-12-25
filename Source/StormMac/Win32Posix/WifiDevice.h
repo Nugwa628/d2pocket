@@ -1,0 +1,33 @@
+// Wi-Fi play: what differs between Android (WifiAndroid.cpp) and the other systems (WifiDevice.cpp).
+#pragma once
+
+#if D2_WIFI_PLAY
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace Win32Posix::Wifi {
+
+struct Interface {
+    std::string sName;
+    uint32_t nAddress = 0, nMask = 0;  // as numbers, like Game::nAddress
+    bool bHotspot = false;
+    uint64_t nNetwork = 0;  // Android's handle; 0: none
+};
+
+namespace Device {
+
+std::vector<Interface> Interfaces();  // empty: no Wi-Fi
+bool Bind(int nSocket, const Interface& tInterface);  // a guest's socket, before it connects
+
+enum class Need { None, Looking, Hosting, Waiting, Ending };
+void Hold(Need eNeed, int nSecondsLeft);  // locks, service, notification
+bool AskNotifications();
+std::string PrivateFolder();  // never in a backup; "": there is none, so nothing may be kept
+
+}  // namespace Device
+
+}  // namespace Win32Posix::Wifi
+
+#endif
