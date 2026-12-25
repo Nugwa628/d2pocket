@@ -50,8 +50,10 @@ constexpr minutes kRefusedWait{1};
 // ---- the connection ----
 constexpr size_t kMostQueued = 0x100000;  // a guest, each direction, bundles not counted
 constexpr seconds kQueueFullTime{10};
-constexpr size_t kBundlePiece = 0x2000;
+constexpr size_t kBundlePiece = 0x2000;  // never to be changed: Collect takes only pieces of this size
 constexpr size_t kMostGameMessage = 0x204;
+constexpr size_t kMostGamePacket = 0xFFF;  // towards a guest, packed: its head has twelve bits for the size
+constexpr size_t kMostCollect = 1024;      // a Collect message, never to be changed: room for what later versions add
 constexpr seconds kAliveEvery{2};
 constexpr seconds kWeakAfter{10};
 constexpr seconds kLostAfter{20};
@@ -71,7 +73,9 @@ constexpr int kSearchAnswersPerSecond = 20;
 constexpr int kMostGames = 32;
 constexpr int kMostGamesPerAddress = 2;
 constexpr size_t kMostCharacterName = 15;
-constexpr size_t kMostGameName = 31;
+constexpr size_t kMostGameName = 31;                       // characters
+constexpr size_t kMostGameNameBytes = 4 * kMostGameName;  // as UTF-8
+constexpr size_t kMostAppVersion = 31;
 
 // ---- leaving and ending ----
 constexpr minutes kHostAwayTime{2};
