@@ -240,7 +240,10 @@
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2PacketIds.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/UI/StashTabs.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
+#include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -484,10 +487,11 @@ static D2NET_CLIENT_D2GS_ServerToClient NET_D2GS_CLIENT_INCOMING[] = {
         /* .fpIncomingHandlerUnit = */ nullptr
     },
     /* [0x2B] */ {
-        /* .fpIncomingHandler = */ &D2Client::GAME::SCmd::ReceiveIgnoreShared3,
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-        /* .nExpectedSize = */ 0x10,  // StashWire.h
+        /* .fpIncomingHandler = */ [](char* pBytes) { D2Client::UI::StashTabs::HandlePacket((const uint8_t*)pBytes); },
+        /* .nExpectedSize = */ StashWire::kPacketSize,
 #else
+        /* .fpIncomingHandler = */ &D2Client::GAME::SCmd::ReceiveIgnoreShared3,
         /* .nExpectedSize = */ 0x0,
 #endif
         /* .fpIncomingHandlerUnit = */ nullptr
@@ -1238,6 +1242,8 @@ void __stdcall SaveCharacter() {
     Fog::Source::SFile::GetAndCreateSavePath(szFilePath, 0x400);
     sprintf(szFullPath, "%s%s.d2s", szFilePath, D2Game::Save::szSaveCharacterName);
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+    StashFile::Seen::NoteWrite(StashFile::Lock(szFilePath, Win32Posix::ModId()), D2Game::Save::szSaveCharacterName,
+                               StashFile::Bytes(D2Game::Save::pRawSaveBuffer, D2Game::Save::pRawSaveBuffer + D2Game::Save::nRawSaveBufferSize));
     Phone::NoteSaved(Win32Posix_ReplaceSave(szFullPath, D2Game::Save::pRawSaveBuffer, D2Game::Save::nRawSaveBufferSize), D2Game::Save::szSaveCharacterName);
 #else
     FILE* pFile = fopen(szFullPath, "wb");

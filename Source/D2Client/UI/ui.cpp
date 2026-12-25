@@ -53,6 +53,10 @@
 #include "Source/D2Client/UI/UseItem.h"
 #include "Source/D2Client/UI/Waypoint.h"
 #include "Source/D2Client/UI/WideLayout.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/D2Client/UI/StashTabs.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
+#endif
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Monster.h"
@@ -4303,6 +4307,21 @@ int GoldInputOnEnterCallback() {
     return 0;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// The gold dialog was opened for the shared gold, on the Shared tab. A change of the tab closes it.
+static bool s_bSharedGoldDialog;
+
+// As much as goes in (type 3) or out (type 4) of the shared gold now.
+static int32_t sSharedGoldRoom(int32_t nTransactionType) {
+    D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
+    const int32_t nCarried = D2Common::Stats::StatsEx::StatsGetCurrentStat(pPlayer, UNITSTAT_gold, 0);
+    const int32_t nShared = (int32_t)StashTabs::SharedGold();
+    const int32_t nFrom = nTransactionType == 3 ? nCarried : nShared;
+    const int32_t nRoom = nTransactionType == 3 ? (int32_t)StashFile::kMaxGold - nShared : D2Common::Units::GetInventoryGoldLimit(pPlayer) - nCarried;
+    return nRoom < 0 ? 0 : nFrom < nRoom ? nFrom : nRoom;
+}
+#endif
+
 // 1.14d mac: 000f96b2
 int __stdcall GoldDialogScrollCallback() {
     uint32_t uMaxGoldAvailable;
@@ -4319,6 +4338,11 @@ int __stdcall GoldDialogScrollCallback() {
     } else {
       uMaxGoldAvailable = D2Common::Stats::StatsEx::StatsGetCurrentStat(UNIT::Player::GetPlayerUnitUI(), UNITSTAT_gold, nLayer);
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (s_bSharedGoldDialog) {
+      uMaxGoldAvailable = sSharedGoldRoom(gnGoldDialogTransactionType);
+    }
+#endif
     if (nScrollDirection == 1) {
       uGoldAmount += uScrollDelta;
       if (uGoldAmount > uMaxGoldAvailable) {
@@ -4355,6 +4379,17 @@ int GoldDialogConfirmCallback() {
       return 1;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (s_bSharedGoldDialog) {
+      const int32_t nRoom = sSharedGoldRoom(gnGoldDialogTransactionType);
+      const uint32_t nGold = (uint32_t)(gnGoldDialogTransactionMode < nRoom ? gnGoldDialogTransactionMode : nRoom);
+      if (nGold) {
+        GAME::Msg::D2GSSendShortShortShort(0x4f, gnGoldDialogTransactionType == 3 ? StashWire::kCmdGoldIn : StashWire::kCmdGoldOut, StashWire::HighHalf(nGold), StashWire::LowHalf(nGold));
+        Sound::SoundPlaySound(SOUND_ITEM_METALSHIELD, nullptr, 0, 0, 0);
+      }
+      return 1;
+    }
+#endif
     switch (gnGoldDialogTransactionType) {
       case 0:
 
@@ -4415,6 +4450,12 @@ void __fastcall ShowGoldTransactionDialog(int32_t nTransactionType) {
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    s_bSharedGoldDialog = (nTransactionType == 3 || nTransactionType == 4) && StashTabs::IsShown() && StashTabs::CurrentTab() == StashWire::kTabShared;
+    if (s_bSharedGoldDialog && StashTabs::ClosedReason() != StashWire::kTextNone) {
+      return;
+    }
+#endif
     if (!gbKeyConfigModeActiveInDialog) {
       CmdTbl::ToggleKeyConfigMode(0, 1);
       gbKeyConfigModeActiveInDialog = 1;
@@ -4452,6 +4493,11 @@ void __fastcall ShowGoldTransactionDialog(int32_t nTransactionType) {
         return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (s_bSharedGoldDialog) {
+      pnCurrentGold = sSharedGoldRoom(nTransactionType);
+    }
+#endif
     gnGoldDialogTransactionType = nTransactionType;
     Dialog::gpDialog = Dialog::AllocDialogStrcWithBackground(215 + WideArtOffsetX(), 140, DialogCloseCallback, nullptr, 0, 1);
     Dialog::SetHighlightStyle(Dialog::gpDialog, 1);
