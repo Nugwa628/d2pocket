@@ -41,15 +41,15 @@ bool HostSaves::Check(const Bundle&, Owner*, Verdict* peVerdict) { *peVerdict = 
 void HostSaves::Joined(int, const Owner&, const Bundle&, const Secret&) {}
 uint32_t HostSaves::Frame(std::vector<Taken>) { return 0; }
 void HostSaves::Leaves(int) {}
-std::shared_ptr<const Bundle> HostSaves::ToSend(int) { return nullptr; }
+Packed HostSaves::ToSend(int) { return {}; }
 void HostSaves::Confirmed(int, uint32_t) {}
 void HostSaves::Failed(int, uint32_t, SaveState) {}
 SaveInfo HostSaves::StateOf(int) { return {}; }
 bool HostSaves::IsFull() { return false; }
 bool HostSaves::AllConfirmed(int) { return false; }
 bool HostSaves::FindKey(const std::array<uint8_t, 16>&, std::array<uint8_t, 32>*) { return false; }
-Keeps HostSaves::Kept(const std::array<uint8_t, 16>&, uint32_t, std::shared_ptr<const Bundle>* pptBundle) {  // nobody has looked: the note stays
-    pptBundle->reset();
+Keeps HostSaves::Kept(const std::array<uint8_t, 16>&, uint32_t, Packed* ptPacked) {  // nobody has looked: the note stays
+    *ptPacked = {};
     return Keeps::Later;
 }
 void HostSaves::KeptDone(const std::array<uint8_t, 16>&, uint32_t, bool) {}
@@ -69,7 +69,7 @@ bool GuestSaves::Open(uint64_t, Secret*, uint32_t*, Print*, Print*) { return fal
 Collected GuestSaves::Weigh(const Bundle&, uint64_t) { return NotCollected(); }
 Collected GuestSaves::Decide(Choice) { return NotCollected(); }
 void GuestSaves::KeepLonger(uint64_t) {}
-void GuestSaves::AllConfirmed() {}
+void GuestSaves::AllConfirmed(uint32_t) {}
 void GuestSaves::End() {}
 
 std::vector<Undelivered> ListUndelivered() { return {}; }  // true today: nothing is kept yet

@@ -221,6 +221,8 @@ public:
     State Start();
     State Current();  // cheap enough for every frame
     void Stop();
+    void Pause();   // the app is in the background: nothing is sent and no lock held. Any thread, never waits; so does Resume
+    void Resume();  // looks again at once. Neither does anything to a stopped one
     std::vector<Game> List();
     void Ask(const std::string& sAddress);
     bool Asked(Verdict* peVerdict, Game* ptGame);  // false: no answer yet; Welcome with the game, Silent after 5 s, NotLocal

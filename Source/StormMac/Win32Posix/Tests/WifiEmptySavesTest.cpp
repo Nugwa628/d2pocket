@@ -18,14 +18,15 @@ void TestSaves() {
     eVerdict = Verdict::Welcome;
     CHECK(!tHost.Check(tBundle, &tOwner, &eVerdict) && eVerdict == Verdict::Failed);
     CHECK(tHost.Frame({}) == 0);
-    CHECK(tHost.ToSend(1) == nullptr);
+    CHECK(tHost.ToSend(1).pa == nullptr);
     CHECK(tHost.StateOf(1).eState == SaveState::None);
     CHECK(!tHost.AllConfirmed(1));
     CHECK(!tHost.IsFull());
     Secret tSecret;
     CHECK(!tHost.FindKey(tSecret.aId, &tSecret.aKey));
-    std::shared_ptr<const Bundle> ptKept;
-    CHECK(tHost.Kept(tSecret.aId, 0, &ptKept) == Keeps::Later && ptKept == nullptr);
+    Packed tKept;
+    tKept.nNumber = 1;
+    CHECK(tHost.Kept(tSecret.aId, 0, &tKept) == Keeps::Later && tKept.nNumber == 0 && tKept.pa == nullptr);
     CHECK(tHost.HasNewer(tOwner));
 
     GuestSaves tGuest;
