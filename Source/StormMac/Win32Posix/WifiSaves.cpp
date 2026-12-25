@@ -190,8 +190,9 @@ constexpr char kStashAlone[] = "The character was deleted before this copy of th
 
 std::string CopiesFolder(const StashFile::Lock& tLock) { return tLock.Dir().substr(0, tLock.Dir().rfind('/')) + "/Save backup"; }
 
-// The stash last: what a stop leaves must not look like a copy without one.
-void DropCopy(const std::string& sFolder) {
+// The stash last: what a stop leaves must not look like a copy without one. bGone: an earlier run may have begun to delete it, and that
+// isn't on the disk for sure.
+void DropCopy(const std::string& sFolder, bool bGone) {
     int nError;
     const std::vector<std::string> as = ListFolder(sFolder, &nError);
     for (const bool bCharacter : {false, true}) {  // keep.txt goes first: beside a character it only says that the copy stays
@@ -202,10 +203,11 @@ void DropCopy(const std::string& sFolder) {
             if (unlink((sFolder + "/" + s).c_str()) != 0) {
                 return;
             }
+            bGone = true;
         }
     }
-    if (nError || OnDisk::SyncFolderOf(sFolder + "/" + kKeepFile) != 0) {
-        return;  // synced even if an earlier run deleted them; what is left counts as never finished, and the next copy of this character cleans it up
+    if (nError || (bGone && OnDisk::SyncFolderOf(sFolder + "/" + kKeepFile) != 0)) {
+        return;  // what is left counts as never finished, and the next copy of this character cleans it up
     }
     for (const std::string& s : as) {
         if (EndsWith(s, ".d2pstash") || EndsWith(s, ".d2pnew")) {
@@ -274,7 +276,7 @@ int CopyPair(const StashFile::Lock& tLock, Kind eKind, const std::string& sName,
     nError = nError ? nError : OnDisk::SyncFolderOf(sFolder);
     nError = nError ? nError : OnDisk::SyncFolderOf(sAll);
     if (nError) {
-        DropCopy(sFolder);
+        DropCopy(sFolder, false);
         return nError;
     }
     *psCopy = sFolder;
@@ -287,11 +289,11 @@ int CopyPair(const StashFile::Lock& tLock, Kind eKind, const std::string& sName,
         if (access((sOne + "/" + sName + ".d2s").c_str(), F_OK) == 0) {
             asPlain.push_back(sOne);
         } else if (errno == ENOENT) {
-            DropCopy(sOne);
+            DropCopy(sOne, true);
         }
     }
     for (size_t i = 0; i + kCopiesKept - 1 < asPlain.size(); i++) {
-        DropCopy(asPlain[i]);
+        DropCopy(asPlain[i], false);
     }
     return 0;
 }
