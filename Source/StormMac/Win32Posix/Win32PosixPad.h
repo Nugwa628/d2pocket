@@ -247,6 +247,9 @@ struct Intent {
     uint64_t nCancelled;  // the part of nReleased that was taken away, not let go: 0 when nReleased is. To end a press or a walk both are the
                           // same; a toggle that acts on the release ignores a cancelled one
     uint64_t nPressedOther;  // commands of the other context whose button went down, by that context's own layers: the skill list assigns by these
+    uint64_t nSecondDown;    // CommandBit masks: held on the menu's second layer (kCmdMenuSecond)
+    uint64_t nSecondPressed;
+    uint64_t nSecondReleased;
 };
 
 constexpr bool IsDown(const Intent& tIntent, Command eCommand) {
@@ -257,6 +260,15 @@ constexpr bool IsPressed(const Intent& tIntent, Command eCommand) {
 }
 constexpr bool IsReleased(const Intent& tIntent, Command eCommand) {
     return (tIntent.nReleased & CommandBit(eCommand)) != 0;
+}
+constexpr bool IsSecondDown(const Intent& tIntent, Command eCommand) {
+    return (tIntent.nSecondDown & CommandBit(eCommand)) != 0;
+}
+constexpr bool IsSecondPressed(const Intent& tIntent, Command eCommand) {
+    return (tIntent.nSecondPressed & CommandBit(eCommand)) != 0;
+}
+constexpr bool IsSecondReleased(const Intent& tIntent, Command eCommand) {
+    return (tIntent.nSecondReleased & CommandBit(eCommand)) != 0;
 }
 
 // ---- pad logic (PadLogic.cpp: pure, the time comes in as an argument) ----
@@ -270,9 +282,10 @@ void DestroyPadLogic(PadLogic* pLogic);
 // nWas: what was down before. Such a stick or trigger lets go below 0.8 of its press point (never at rest) and resists a small turn.
 void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pState, uint32_t nWas = 0);
 // One step. A button down when the context changes must be released first; a command stays down until its button is up, whatever the layer.
-// bSwapSticks takes effect here, on fMove and fAim only.
+// bSwapSticks takes effect here, on fMove and fAim only. bMenuSecond: whether the held kCmdMenuSecond gives buttons pressed now their second
+// meaning; without it they keep the first.
 void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSettings, Context eContext, uint64_t nNowMs,
-                  Intent* pIntent);
+                  Intent* pIntent, bool bMenuSecond = false);
 // Lets go of everything: the next step reports it in nReleased, and buttons still down must be released first.
 void ResetPadLogic(PadLogic* pLogic);
 
@@ -316,6 +329,8 @@ void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
 // A step where the device changes gives the old one's releases together with the new one's first press; eDevice is the new one. When the
 // context or the device changed since the last call, it calls ReleasePointer first, before ReadTouchIntent.
 bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);
+// bMenuSecond of the next ReadIntent only.
+void UseMenuSecond();
 // Lets go of everything the pad holds: called on focus loss, and by whoever opens a modal screen.
 void ResetPad();
 
@@ -387,6 +402,8 @@ constexpr int kMaxSnapItems = 512;
 int FindSnap(const SnapItem* pItems, int nItems, float fX, float fY, Direction eDirection);
 // The item under fX,fY; -1 for none. The first in the list wins where two overlap.
 int SnapItemAt(const SnapItem* pItems, int nItems, float fX, float fY);
+// The item under fX,fY, else the one nearest to it; -1 without valid items.
+int NearestSnap(const SnapItem* pItems, int nItems, float fX, float fY);
 // The tab before (nStep -1) or after (1) nCurrent (a kSnapTab nId) in the list, wrapping, as an index; -1 without tabs.
 int FindTab(const SnapItem* pItems, int nItems, int nCurrent, int nStep);
 
@@ -559,6 +576,10 @@ int ListTouchControls(const TouchLogic* pLogic, TouchControl* pControls, int nMa
 // The slot the next skill tapped goes to: a tap on a slot arms it, one more disarms it. -1 for none, and always without bSlots.
 void ArmTouchSlot(TouchLogic* pLogic, int nSlot);
 int ArmedTouchSlot(const TouchLogic* pLogic);
+// True once after a tap on the Move button; clears the flag.
+bool TakeTouchMove(TouchLogic* pLogic);
+// Nearest rectangle reaching fX,fY within fSlop; -1 for none. A point inside any rectangle wins at distance 0.
+int PickTouchTarget(const PadRect* pTargets, int nTargets, float fX, float fY, float fSlop);
 
 // ---- touch (TouchControls.cpp) ----
 
@@ -641,6 +662,7 @@ struct Hint {
     int nX;            // the label's centre, game pixels
     int nY;
     char szText[24];   // UTF-8, right of the label; may be empty
+    Command eBefore = kNoCommand;  // optional button drawn before eCommand; if unbound, the hint is skipped
 };
 
 constexpr int kMaxHints = 48;

@@ -11,6 +11,7 @@
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
+#include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Common/D2Common.globals.h"
@@ -29,6 +30,7 @@ constexpr int kRowHeight = 24;
 // A row: over a panel, on the plain strip above its 320 by 480 pixels, else in the middle above the control panel. The room for a label, a letter
 // and what is between two hints.
 constexpr int kRowAbovePanel = 11;
+constexpr int kRowUnderTabs = 47;
 constexpr int kRowAboveBottom = 78;
 constexpr int kLabelWidth = 30;
 constexpr int kMenuLabelWidth = 54;  // a word in a frame
@@ -112,35 +114,116 @@ void ListWorldHints(HintList* pList) {
 struct RowHint {
     Pad::Command eCommand;
     const char* szText;
+    Pad::Command eBefore = Pad::kNoCommand;
 };
 
+int CommandRoom(Pad::Command eCommand) {
+    const bool bBar = eCommand == Pad::kCmdMenuPrevTab || eCommand == Pad::kCmdMenuNextTab ||
+                      eCommand == Pad::kCmdMenuSellDrop || eCommand == Pad::kCmdMenuSecond;
+    return eCommand == Pad::kCmdMenuClose ? kMenuLabelWidth : bBar ? kBarLabelWidth : kLabelWidth;
+}
+
 int LabelRoom(const RowHint& tHint) {
-    const bool bBar = tHint.eCommand == Pad::kCmdMenuPrevTab || tHint.eCommand == Pad::kCmdMenuNextTab || tHint.eCommand == Pad::kCmdMenuSellDrop;
-    return tHint.eCommand == Pad::kCmdMenuClose ? kMenuLabelWidth : bBar ? kBarLabelWidth : kLabelWidth;
+    return CommandRoom(tHint.eCommand) + (tHint.eBefore < Pad::kCommandCount ? CommandRoom(tHint.eBefore) : 0);
 }
 
 int RowWidth(const RowHint& tHint) {
     return LabelRoom(tHint) + kLetterWidth * (int)strlen(tHint.szText);
 }
 
+// At 640x480 there is no room above the panels: the row would hide the names of the stash's tabs.
+bool IsRowOverTabs() {
+    return UI::StashTabs::IsShown() && UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 < kRowAbovePanel;
+}
+
 void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
-    const int nGap = pRow[nRow - 1].eCommand == Pad::kCmdMenuNextTab ? kLongRowGap : kRowGap;
-    int nWidth = 0;
-    for (int i = 0; i < nRow; i++) {
-        nWidth += RowWidth(pRow[i]) + (i + 1 == nRow ? 0 : *pRow[i].szText ? nGap : 0);
+    const bool bStash = UI::StashTabs::IsShown();
+    int nGap = !bStash && pRow[nRow - 1].eCommand == Pad::kCmdMenuNextTab ? kLongRowGap : kRowGap;
+    if (IsRowOverTabs()) {
+        nGap = 8;
+    }
+    const auto Measure = [&](int nTryGap) {
+        int nW = 0;
+        for (int i = 0; i < nRow; i++) {
+            nW += RowWidth(pRow[i]) + (i + 1 == nRow ? 0 : *pRow[i].szText ? nTryGap : 0);
+        }
+        return nW;
+    };
+    int nWidth = Measure(nGap);
+    while (bStash && nWidth > UI::ui::ScreenSizeX - 16 && nGap > 6) {
+        nGap -= 2;
+        nWidth = Measure(nGap);
     }
     int nX = (UI::ui::ScreenSizeX - nWidth) / 2, nY = UI::Inv::ScreenSizeY - kRowAboveBottom;
     if (const uint32_t nBorder = UI::Path::DrawGetTypeOfBorder()) {  // 1: a panel on the right, 2: on the left, 3: on both
-        nX += nBorder & 1 ? 160 : -160;
+        if (nBorder != 3 || !UI::StashTabs::IsShown()) {
+            nX += nBorder & 1 ? 160 : -160;
+        }
         nY = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 - kRowAbovePanel;
         nY = nY < kRowAbovePanel ? kRowAbovePanel : nY;
+        if (nBorder == 3 && IsRowOverTabs()) {  // between the tabs and the squares
+            nX = UI::ui::ScreenSizeX - 8 - nWidth;
+            nY = kRowUnderTabs;
+        }
     }
     for (int i = 0; i < nRow; i++) {
-        if (Pad::Hint* pHint = AddHint(pList, pRow[i].eCommand, nX + LabelRoom(pRow[i]) / 2, nY)) {
+        const int nBefore = pRow[i].eBefore < Pad::kCommandCount ? CommandRoom(pRow[i].eBefore) : 0;
+        if (Pad::Hint* pHint = AddHint(pList, pRow[i].eCommand, nX + nBefore + CommandRoom(pRow[i].eCommand) / 2, nY)) {
+            pHint->eBefore = pRow[i].eBefore;
             SetText(pHint, pRow[i].szText);
         }
         nX += RowWidth(pRow[i]) + (*pRow[i].szText ? nGap : 0);
     }
+}
+
+bool HasCommandBound(Pad::Command eCommand) {
+    const auto& a = Pad::GetSettings().aaBindings[eCommand];
+    return a[0].eButton != Pad::kPadNone || a[1].eButton != Pad::kPadNone;
+}
+
+void ListStashHints(HintList* pList) {
+    using namespace UI::StashTabs;
+    RowHint aRow[10];
+    int nRow = 0;
+    const bool bSecond = HasCommandBound(Pad::kCmdMenuSecond);
+    const bool bSharedPages = CurrentTab() == StashWire::kTabShared && ClosedReason() == StashWire::kTextNone;
+    Target tTarget;
+    uint16_t nStack = 0;
+    const bool bTarget = StashTargetAtPointer(&tTarget), bStack = StashStackAtPointer(&nStack);
+    const bool bHolds = Cursor::GetCursorItem() != nullptr;
+    bool bPages = bSharedPages && bSecond;
+    if (bHolds) {
+        aRow[nRow++] = {Pad::kCmdMenuSelect, "Place"};
+    } else if (bStack) {
+        bPages = false;
+        if (CountOf(nStack)) {
+            aRow[nRow++] = {Pad::kCmdMenuSelect, tTarget.eKind == kTargetStack ? "Take" : "Select"};
+            aRow[nRow++] = {Pad::kCmdMenuShift, "Bag"};
+            if (bSecond) {
+                aRow[nRow++] = {Pad::kCmdMenuShift, "3 bag", Pad::kCmdMenuSecond};
+            }
+            aRow[nRow++] = {Pad::kCmdMenuUse, "Cube"};
+            if (bSecond) {
+                aRow[nRow++] = {Pad::kCmdMenuUse, "3 cube", Pad::kCmdMenuSecond};
+            }
+        }
+    } else if (bTarget && tTarget.eKind != kTargetGrid && tTarget.eKind != kTargetCubeGrid) {
+        aRow[nRow++] = {Pad::kCmdMenuSelect, "Select"};
+    } else {
+        if (!bSharedPages || !IsRowOverTabs()) {  // else the row would cover the page's number
+            aRow[nRow++] = {Pad::kCmdMenuSelect, "Pick up"};
+            aRow[nRow++] = {Pad::kCmdMenuUse, "Use"};
+        }
+        aRow[nRow++] = {Pad::kCmdMenuShift, "Move"};
+    }
+    aRow[nRow++] = {Pad::kCmdMenuPrevTab, ""};
+    aRow[nRow++] = {Pad::kCmdMenuNextTab, "Tab"};
+    if (bPages) {
+        aRow[nRow++] = {Pad::kCmdMenuPrevTab, "", Pad::kCmdMenuSecond};
+        aRow[nRow++] = {Pad::kCmdMenuNextTab, "Page"};
+    }
+    aRow[nRow++] = {bHolds ? Pad::kCmdMenuClose : Pad::kCmdMenuBack, "Close"};
+    ListRow(pList, aRow, nRow);
 }
 
 // Panels, boxes and the Esc menu. LB and RB come last: they walk the four panels of the ring and their tabs, and the waypoint's tabs.
@@ -182,6 +265,10 @@ void ListMenuHints(HintList* pList) {
         ListRow(pList, bRefuses ? pGive + 1 : bGives ? pGive : kPortrait, bRefuses ? nGive - 1 : bGives ? nGive : 2);
         return;
     }
+    if (bAlone && UI::StashTabs::IsShown()) {
+        ListStashHints(pList);
+        return;
+    }
     const bool bChest = IsOpen(UI_STASH) || IsOpen(UI_CUBE);
     if (bAlone && (bChest || IsOpen(UI_INVENTORY))) {
         const bool bDrop = eSellDrop == kSellDropDrop;
@@ -215,7 +302,7 @@ int ListGameHints(Pad::Hint* pHints, int nMax) {
 void StepHints(bool bPlaying) {
     Pad::Hint aHints[Pad::kMaxHints];
     const int nHints = bPlaying ? ListGameHints(aHints, Pad::kMaxHints) : 0;
-    Pad::SetHints(aHints, nHints, bPlaying && UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG));
+    Pad::SetHints(aHints, nHints, bPlaying && ((UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG)) || IsRowOverTabs()));
 }
 
 }  // namespace D2Client::Input

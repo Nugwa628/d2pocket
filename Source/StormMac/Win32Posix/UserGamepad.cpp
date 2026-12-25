@@ -75,6 +75,8 @@ uint32_t s_nWas;                                     // the active pad's buttons
 uint32_t s_nSeen;                                    // of those the ones the step gave: the blocked and the pressed again left out
 uint32_t s_nLifted;                                  // of those and the blocked ones: let go since that step
 
+bool s_bMenuSecond;
+
 Pad::CaptureResult s_eCapture = Pad::kCaptureOff;  // kCaptureCancelled: not yet reported
 Pad::CaptureState s_tCapture;
 Pad::Context s_eCaptureContext;
@@ -351,7 +353,12 @@ void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     if (s_eCapture != kCaptureWaiting) {
         tState = TakeState();
     }
-    StepPadLogic(Logic(), tState, GetSettings(), eContext, nNowMs, pIntent);
+    StepPadLogic(Logic(), tState, GetSettings(), eContext, nNowMs, pIntent, s_bMenuSecond);
+    s_bMenuSecond = false;
+}
+
+void UseMenuSecond() {
+    s_bMenuSecond = true;
 }
 
 bool ReadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {

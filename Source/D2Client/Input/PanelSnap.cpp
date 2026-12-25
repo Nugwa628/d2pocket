@@ -17,6 +17,7 @@
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Panel.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/UIWidgetClasses.h"
 #include "Source/D2Client/UI/UseItem.data.h"
@@ -71,6 +72,8 @@ int s_anListed[Pad::kMaxSnapItems];
 SocketWait s_tSocket = {-1};
 bool s_bEscStart;           // the Esc menu's page has to start on its last row, once that is drawn
 uint64_t s_nFollowUntilMs;  // the pointer goes along with the D-pad's choice in the Esc menu
+bool s_bStashShown;
+uint64_t s_nStashKey;
 
 constexpr uint64_t kFollowMs = 200;
 
@@ -94,6 +97,15 @@ uint64_t ShopKey() {
     return static_cast<uint64_t>(UI::Inv::PadGetShopTab()) << 1 | static_cast<uint64_t>(bGoods);
 }
 
+uint64_t StashKey() {
+    if (!UI::StashTabs::IsShown()) {
+        return 0;
+    }
+    return 1ull | static_cast<uint64_t>(UI::StashTabs::CurrentTab()) << 1 |
+           static_cast<uint64_t>(UI::StashTabs::CurrentPage()) << 5 |
+           static_cast<uint64_t>(UI::StashTabs::ClosedReason()) << 9;
+}
+
 }  // namespace
 
 uint64_t ScreenKey(bool bTabs) {
@@ -106,7 +118,7 @@ uint64_t ScreenKey(bool bTabs) {
                                pDialog ? (uint64_t)(uint32_t)pDialog->nSubCounter : 0,
                                pDialog ? (uint64_t)(uintptr_t)pDialog->aStringData[0].fpOnClick : 0,
                                (uint64_t)UI::Text::IsScrollingTextActive(), (uint64_t)(uintptr_t)pPage, PageKey(bTabs),
-                               bTabs ? ShopKey() : 0, (uint64_t)UI::ui::gnPlayerCashDisplay};
+                               bTabs ? ShopKey() : 0, bTabs ? StashKey() : 0, (uint64_t)UI::ui::gnPlayerCashDisplay};
     for (const uint64_t nMore : anMore) {
         nKey = (nKey ^ nMore) * 1099511628211u;
     }
@@ -257,6 +269,48 @@ void AddInventory(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
 }
 
 void AddStash(PanelList* pList, D2UnitStrc* pPlayer, D2UnitStrc* pHand) {
+    if (UI::StashTabs::IsShown()) {
+        UI::StashTabs::Target aTargets[UI::StashTabs::kMaxTargets];
+        const int nTargets = UI::StashTabs::ListTargets(aTargets, UI::StashTabs::kMaxTargets);
+        int nButton = 100;
+        for (int i = 0; i < nTargets; i++) {
+            const UI::StashTabs::Target& t = aTargets[i];
+            switch (t.eKind) {
+                case UI::StashTabs::kTargetGrid:
+                    AddGrid(pList, UI::Inv::pBigBankPageGridScreenCoordinates, pPlayer, static_cast<eInventoryPage>(t.nCode), pHand);
+                    break;
+                case UI::StashTabs::kTargetCubeGrid: {
+                    D2GridScreenCoordinates tCube = UI::Inv::pTransmogrifyBoxGridScreenCoordinates;
+                    tCube.nPixelLeft = t.rc.nLeft;
+                    tCube.nTop = t.rc.nTop;
+                    tCube.nRight = t.rc.nRight;
+                    tCube.nBottom = t.rc.nBottom;
+                    tCube.nCellWidth = tCube.nCellWidth ? tCube.nCellWidth : 29;
+                    tCube.nCellHeight = tCube.nCellHeight ? tCube.nCellHeight : 29;
+                    tCube.nGridCols = (t.rc.nRight - t.rc.nLeft) / tCube.nCellWidth;
+                    tCube.nGridRows = (t.rc.nBottom - t.rc.nTop) / tCube.nCellHeight;
+                    AddGrid(pList, tCube, pPlayer, INVPAGE_CUBE, pHand);
+                    break;
+                }
+                case UI::StashTabs::kTargetTab:
+                    Add(pList, t.rc, Pad::kSnapTab, static_cast<int>(t.nCode));
+                    break;
+                case UI::StashTabs::kTargetStack:
+                    Add(pList, t.rc, Pad::kSnapOther, static_cast<int>(t.nCode));
+                    break;
+                case UI::StashTabs::kTargetPrevPage:
+                case UI::StashTabs::kTargetNextPage:
+                    Add(pList, t.rc, Pad::kSnapOther, nButton++);
+                    break;
+                default:
+                    if (!pHand) {
+                        Add(pList, t.rc, Pad::kSnapButton, nButton++);
+                    }
+                    break;
+            }
+        }
+        return;
+    }
     const int nLeft = UI::Inv::gnPanelOffsetX, nBottom = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY;
     AddGrid(pList, IsExpansion() ? UI::Inv::pBigBankPageGridScreenCoordinates : UI::Inv::pBankPageGridScreenCoordinates, pPlayer, INVPAGE_STASH, pHand);
     if (pHand) {
@@ -835,6 +889,34 @@ SellDrop SellDropOffered() {
     return ChooseFrom(tList, Pad::NowMs()).eDoes;
 }
 
+bool StashTargetAtPointer(UI::StashTabs::Target* ptTarget) {
+    float fX, fY;
+    Pad::GetPointer(&fX, &fY);
+    const int nX = static_cast<int>(fX), nY = static_cast<int>(fY);
+    UI::StashTabs::Target aTargets[UI::StashTabs::kMaxTargets];
+    const int nTargets = UI::StashTabs::ListTargets(aTargets, UI::StashTabs::kMaxTargets);
+    for (int i = 0; i < nTargets; i++) {
+        const Pad::PadRect& rc = aTargets[i].rc;
+        if (nX >= rc.nLeft && nX < rc.nRight && nY >= rc.nTop && nY < rc.nBottom) {
+            *ptTarget = aTargets[i];
+            return true;
+        }
+    }
+    return false;
+}
+
+bool StashStackAtPointer(uint16_t* pnItem) {
+    UI::StashTabs::Target t;
+    if (!StashTargetAtPointer(&t)) {
+        return false;
+    }
+    if (t.eKind == UI::StashTabs::kTargetStack) {
+        *pnItem = static_cast<uint16_t>(t.nCode);
+        return true;
+    }
+    return t.eKind >= UI::StashTabs::kTargetTakeOne && t.eKind <= UI::StashTabs::kTargetToCube && UI::StashTabs::ChosenStack(pnItem);
+}
+
 void LeavePanels() {
     s_tGuard = {};
     s_tLift = {};
@@ -845,11 +927,17 @@ void LeavePanels() {
     s_tPlace = {};
     s_bInBox = false;
     s_bEscStart = false;
+    s_bStashShown = false;
+    s_nStashKey = 0;
     LeavePages();
 }
 
 void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
     const bool bInBox = UI::Dialog::GetDialogCounter() || IsItemInBox();
+    const bool bStash = UI::StashTabs::IsShown();
+    const uint64_t nStashKey = StashKey();
+    const bool bTabChanged = !bInBox && !s_bInBox && bStash && s_bStashShown && nStashKey != s_nStashKey &&
+                             s_tPlace.nOpen == OpenScreens();
     if (StepGuard(&s_tGuard, ScreenKey(), IsSpendingBox(), nNowMs, pIntent)) {
         s_tLift = {};
         s_nFollowUntilMs = 0;
@@ -859,10 +947,27 @@ void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
             if (IsSpendingBox()) {
                 Pad::ReleasePointer();  // a button held since before is no answer
             }
-            PlacePointer(s_bInBox && !bInBox);
+            if (bTabChanged) {
+                PanelList tList;
+                ListPanels(&tList);
+                float fX, fY;
+                Pad::GetPointer(&fX, &fY);
+                const int iAt = Pad::NearestSnap(tList.aItems, tList.nItems, fX, fY);
+                if (iAt >= 0) {
+                    PointAt(tList, iAt);
+                }
+            } else {
+                PlacePointer(s_bInBox && !bInBox);
+            }
         }
     }
+    if (bStash && nNowMs < s_tGuard.nHoldUntilMs) {
+        pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuShift);
+        pIntent->nSecondPressed &= ~(Pad::CommandBit(Pad::kCmdMenuShift) | Pad::CommandBit(Pad::kCmdMenuUse));
+    }
     s_bInBox = bInBox;
+    s_bStashShown = bStash;
+    s_nStashKey = nStashKey;
     if (!bInBox) {
         s_tPlace.nOpen = OpenScreens();
         Pad::GetPointer(&s_tPlace.fX, &s_tPlace.fY);
@@ -903,6 +1008,12 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     // The pointer moves first: a click counts by the point it lands on.
     constexpr uint64_t kPresses = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse) | Pad::CommandBit(Pad::kCmdMenuBack) |
                                   Pad::CommandBit(Pad::kCmdMenuClose);
+    const bool bStashPad = UI::StashTabs::IsShown() && tIntent.eDevice == Pad::kDevicePad && !IsTextOnTop();
+    const bool bMovePressed = bStashPad && Pad::IsPressed(tStep, Pad::kCmdMenuShift);
+    if (bStashPad) {
+        tStep.nPressed &= ~Pad::CommandBit(Pad::kCmdMenuShift);
+        Pad::SetKey(Pad::kKeyShift, false);
+    }
     Pad::Intent tPress = tStep;
     tStep.nPressed &= ~kPresses;
     Pad::StepMenu(tStep, tView, nNowMs);
@@ -911,6 +1022,26 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     tPress.nCancelled = 0;
     tPress.fMoveX = 0.0f;
     tPress.fMoveY = 0.0f;
+    if (bStashPad && !bBusy) {
+        uint16_t nStack = 0;
+        if (bMovePressed) {
+            float fX, fY;
+            Pad::GetPointer(&fX, &fY);
+            if (!UI::StashTabs::MoveAt(static_cast<int>(fX), static_cast<int>(fY)) && StashStackAtPointer(&nStack)) {
+                UI::StashTabs::TakeFrom(nStack, 1, StashWire::kToBag);
+            }
+        }
+        if (Pad::IsSecondPressed(tStep, Pad::kCmdMenuShift) && StashStackAtPointer(&nStack)) {
+            UI::StashTabs::TakeFrom(nStack, 3, StashWire::kToBag);
+        }
+        if (Pad::IsSecondPressed(tStep, Pad::kCmdMenuUse) && StashStackAtPointer(&nStack)) {
+            UI::StashTabs::TakeFrom(nStack, 3, StashWire::kToCube);
+        }
+        if (Pad::IsPressed(tPress, Pad::kCmdMenuUse) && StashStackAtPointer(&nStack)) {
+            tPress.nPressed &= ~Pad::CommandBit(Pad::kCmdMenuUse);
+            UI::StashTabs::TakeFrom(nStack, 1, StashWire::kToCube);
+        }
+    }
     if (tIntent.eDevice != Pad::kDeviceMouse) {
         CheckClicks(&tPress, tList, bBusy);
         CheckSocket(&tPress, tIntent, tList, nNowMs);
@@ -927,7 +1058,8 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     if (tPress.nPressed) {
         Pad::StepMenu(tPress, tView, nNowMs);
     }
-    if (!bWaits && tIntent.eDevice == Pad::kDevicePad && Pad::IsPressed(tIntent, Pad::kCmdMenuSellDrop) && !(tIntent.nPressed & kPresses)) {
+    if (!bWaits && tIntent.eDevice == Pad::kDevicePad && Pad::IsPressed(tIntent, Pad::kCmdMenuSellDrop) && !(tIntent.nPressed & kPresses) &&
+        !UI::StashTabs::IsShown()) {
         StepSellDrop(tList, nNowMs);
     }
 }

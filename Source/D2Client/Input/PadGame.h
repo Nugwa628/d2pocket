@@ -58,6 +58,10 @@ PadPressResult PadInteract(PadPhase ePhase, D2UnitStrc* pTarget, BOOL bRun);
 
 }  // namespace D2Client::UNIT::Player
 
+namespace D2Client::UI::StashTabs {
+struct Target;
+}
+
 namespace D2Client::Input {
 
 namespace Pad = ::Win32Posix::Pad;
@@ -153,6 +157,9 @@ uint64_t ScreenKey(bool bTabs = true);
 // Whether the pointer is on the mercenary's portrait beside an open panel. *pbGives: A gives the mercenary the item in the hand now; without one in the
 // hand A and X open the mercenary's inventory.
 bool IsOnMercenary(bool* pbGives);
+// The bigger stash: what is under the pointer, and the stack that X and Y take from: that one, or the chosen one on its buttons.
+bool StashTargetAtPointer(UI::StashTabs::Target* ptTarget);
+bool StashStackAtPointer(uint16_t* pnItem);
 // What kCmdMenuSellDrop would do now, for the button and its hint.
 SellDrop SellDropOffered();
 // One frame of the menu context in a game: picks the open panel's view and runs Pad::StepMenu, or the remapping screen.

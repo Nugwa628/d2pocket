@@ -11,6 +11,7 @@
 #include "Source/D2Client/UI/Inv.data.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/QuestLog.h"
+#include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
@@ -198,6 +199,7 @@ void HoldClick(Pad::Intent* pIntent) {
     }
     if ((nHeld | pIntent->nReleased) & kClicks) {
         pIntent->nPressed &= ~kShoulders;
+        pIntent->nSecondPressed &= ~kShoulders;
     }
     if (IsOpen(UI_STATSCREEN) && pIntent->eDevice == Pad::kDevicePad) {
         pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuShift);
@@ -288,7 +290,25 @@ bool IsRingLocked() {
 
 // LB and RB walk the tabs of the panel on the pointer's side, then the ring.
 void StepShoulders(Pad::Intent* pIntent, bool bHandBusy, const Pad::MenuView& tView) {
-    if (!(pIntent->nPressed & kShoulders) || tView.nCurrentTab != -1 || IsCoveredByAnother()) {
+    if (tView.nCurrentTab != -1 || IsCoveredByAnother()) {
+        return;
+    }
+    // The bigger stash allows carrying an item across tabs and shared pages.
+    if (UI::StashTabs::IsShown()) {
+        if (pIntent->nSecondPressed & kShoulders) {
+            const int nStep = Pad::IsSecondPressed(*pIntent, Pad::kCmdMenuNextTab) ? 1 : -1;
+            pIntent->nSecondPressed &= ~kShoulders;
+            Pad::ReleasePointer();
+            UI::StashTabs::StepPage(nStep);
+        } else if (pIntent->nPressed & kShoulders) {
+            const int nStep = Pad::IsPressed(*pIntent, Pad::kCmdMenuNextTab) ? 1 : -1;
+            pIntent->nPressed &= ~kShoulders;
+            Pad::ReleasePointer();
+            UI::StashTabs::StepTab(nStep);
+        }
+        return;
+    }
+    if (!(pIntent->nPressed & kShoulders)) {
         return;
     }
     if (bHandBusy) {

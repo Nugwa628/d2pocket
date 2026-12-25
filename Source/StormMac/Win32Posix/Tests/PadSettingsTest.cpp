@@ -160,6 +160,7 @@ void TestDefaults() {
     CheckDefaultBind(tSettings, kCmdMenuRight, kPadRight, kLayerBase);
     CheckDefaultBind(tSettings, kCmdMenuRemap, kPadView, kLayerBase);
     CheckDefaultBind(tSettings, kCmdMenuSellDrop, kPadRT, kLayerBase);
+    CheckDefaultBind(tSettings, kCmdMenuSecond, kPadLT, kLayerBase);
 
     PAD_CHECK(FindBinding(tSettings, kContextGame, Binding{kPadNone, kLayerBase}) == kNoCommand);
     PAD_CHECK(FindBinding(tSettings, kContextGame, Binding{kPadA, kLayerLabels}) == kNoCommand);
@@ -579,6 +580,63 @@ void TestSellDropFromOldIni() {
     }
 }
 
+void TestMenuSecondFromOldIni() {
+    const Binding tLT{kPadLT, kLayerBase};
+    const Binding tNone{};
+    const auto Write021 = [](const TempIni& tIni, const Settings& tSettings) {
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tSettings));
+        PAD_CHECK(WritePrivateProfileStringA("PadMenu", "MenuSecond", nullptr, tIni.szPath) != 0);
+        PAD_CHECK(ReadAll(Win32Posix::Path_ToPosix(tIni.szPath)).find("MenuSecond") == std::string::npos);
+    };
+
+    // 0.2.1 with defaults: LT is free in menus, so MenuSecond gets LT.
+    {
+        TempIni tIni;
+        Settings tOld;
+        DefaultSettings(&tOld);
+        Write021(tIni, tOld);
+        PAD_CHECK(UpgradeSettingsFile(tIni.szPath));
+        Settings tIn;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSecond][0], tLT));
+        PAD_CHECK(tIn.aaBindings[kCmdMenuSecond][1].eButton == kPadNone);
+        PAD_CHECK(FindBinding(tIn, kContextGame, tLT) == kCmdSecondBar);
+    }
+
+    // 0.2.1 with LT already bound to another menu command (slot 0 or 1): MenuSecond starts unbound.
+    for (int nSlot = 0; nSlot < kBindingsPerCommand; ++nSlot) {
+        TempIni tIni;
+        Settings tOld;
+        DefaultSettings(&tOld);
+        SetBinding(&tOld, kCmdMenuPrevTab, nSlot, tLT);
+        Write021(tIni, tOld);
+        Settings tIn;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 0);
+        PAD_CHECK(FindBinding(tIn, kContextMenu, tLT) == kCmdMenuPrevTab);
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSecond][0], tNone));
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSecond][1], tNone));
+    }
+
+    // Damaged MenuSecond line: counted as an error; gets LT if free, or unbound if LT is taken.
+    {
+        TempIni tIni;
+        Settings tOld;
+        DefaultSettings(&tOld);
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tOld));
+        PAD_CHECK(WritePrivateProfileStringA("PadMenu", "MenuSecond", "NotAButton", tIni.szPath) != 0);
+        Settings tIn;
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 1);
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSecond][0], tLT));
+
+        SetBinding(&tOld, kCmdMenuShift, 0, tLT);
+        PAD_CHECK(WriteSettingsFile(tIni.szPath, tOld));
+        PAD_CHECK(WritePrivateProfileStringA("PadMenu", "MenuSecond", "Second+LT", tIni.szPath) != 0);
+        PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn) == 1);
+        PAD_CHECK(FindBinding(tIn, kContextMenu, tLT) == kCmdMenuShift);
+        PAD_CHECK(SameBinding(tIn.aaBindings[kCmdMenuSecond][0], tNone));
+    }
+}
+
 // Whether the pad logic gives eCommand for one of its buttons, alone or pressed while any other one is held.
 bool CanPress(const Settings& tSettings, Command eCommand) {
     for (const Binding& tBinding : tSettings.aaBindings[eCommand]) {
@@ -763,6 +821,7 @@ void TestPadSettings() {
     TestBadValuesAndDuplicates();
     TestMissingFileAndPartialIni();
     TestSellDropFromOldIni();
+    TestMenuSecondFromOldIni();
     TestNeededCommands();
     TestNeededAtRandom();
     TestLocaleIndependence();

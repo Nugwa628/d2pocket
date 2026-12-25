@@ -12,6 +12,7 @@
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SpellSel.h"
+#include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
@@ -109,6 +110,9 @@ void Frame() {
     const bool bPlaying = pPlayer && GAME::Game::ServerLoadingComplete && !GAME::Game::GetExitFlag3();
     PublishTouch(bPlaying);
     Pad::Intent tIntent;
+    if (bPlaying && UI::StashTabs::IsShown()) {
+        Pad::UseMenuSecond();
+    }
     Pad::ReadIntent(eContext, nNowMs, &tIntent);
     StepLabels(tIntent, bPlaying);
 

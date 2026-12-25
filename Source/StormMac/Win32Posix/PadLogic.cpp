@@ -112,6 +112,10 @@ Command ResolveOnLayer(const Settings& tSettings, Context eContext, Layer eLayer
     return FindContextBinding(tSettings, eContext, {eButton, kLayerBase});
 }
 
+bool HasMenuSecond(Command eCmd) {
+    return eCmd == kCmdMenuPrevTab || eCmd == kCmdMenuNextTab || eCmd == kCmdMenuUse || eCmd == kCmdMenuShift;
+}
+
 Layer LayerOfButton(const Settings& tSettings, Context eContext, PadButton eButton) {
     if (eContext != kContextGame) {
         return kLayerBase;
@@ -158,27 +162,52 @@ PadButton FirstButtonInMask(uint32_t nMask) {
 // Resolves newly pressed buttons under the active layer while keeping held buttons on their latched command.
 // nHeldLayers: buttons that give no command but still count as layer buttons.
 uint64_t UpdateButtonBindings(const Settings& tSettings, Context eContext, uint32_t nActiveNow, uint32_t nActivePrev,
-                              uint32_t nHeldLayers, Command aeButtonCmd[kPadButtonCount]) {
+                              uint32_t nHeldLayers, Command aeButtonCmd[kPadButtonCount],
+                              bool abButtonSecond[kPadButtonCount] = nullptr, bool bSecondCounts = false) {
     const uint32_t nNewlyDown = nActiveNow & ~nActivePrev;
     const Layer eHeldLayer = LayerFromMask(tSettings, eContext, nHeldLayers);
     uint32_t nAssigned = 0u;
     bool bSecond = eHeldLayer == kLayerSecond;
     bool bLabels = eHeldLayer == kLayerLabels;
+    bool bMenuSecond = false;
 
     for (int i = 0; i < kPadButtonCount; ++i) {
         const uint32_t nBit = 1u << i;
         if ((nActiveNow & nBit) == 0u) {
             aeButtonCmd[i] = kNoCommand;
-        } else if ((nActivePrev & nBit) != 0u && eContext == kContextGame) {
-            if (aeButtonCmd[i] == kCmdSecondBar) {
-                bSecond = true;
-            } else if (aeButtonCmd[i] == kCmdItemLabels) {
-                bLabels = true;
+            if (abButtonSecond) {
+                abButtonSecond[i] = false;
+            }
+        } else if ((nActivePrev & nBit) != 0u) {
+            if (eContext == kContextGame) {
+                if (aeButtonCmd[i] == kCmdSecondBar) {
+                    bSecond = true;
+                } else if (aeButtonCmd[i] == kCmdItemLabels) {
+                    bLabels = true;
+                }
+            } else if (aeButtonCmd[i] == kCmdMenuSecond) {
+                bMenuSecond = true;
             }
         }
     }
 
     // Resolve newly pressed layer buttons first so a layer + action pressed in the same step uses the layer.
+    if (eContext == kContextMenu && nNewlyDown != 0u) {
+        for (int i = 0; i < kPadButtonCount; ++i) {
+            const uint32_t nBit = 1u << i;
+            if ((nNewlyDown & nBit) == 0u) {
+                continue;
+            }
+            if (FindContextBinding(tSettings, kContextMenu, {static_cast<PadButton>(i), kLayerBase}) == kCmdMenuSecond) {
+                aeButtonCmd[i] = kCmdMenuSecond;
+                if (abButtonSecond) {
+                    abButtonSecond[i] = false;
+                }
+                nAssigned |= nBit;
+                bMenuSecond = true;
+            }
+        }
+    }
     if (eContext == kContextGame && nNewlyDown != 0u) {
         for (int i = 0; i < kPadButtonCount; ++i) {
             const uint32_t nBit = 1u << i;
@@ -225,6 +254,9 @@ uint64_t UpdateButtonBindings(const Settings& tSettings, Context eContext, uint3
         }
         if ((nAssigned & nBit) == 0u) {
             aeButtonCmd[i] = ResolveOnLayer(tSettings, eContext, eLayer, static_cast<PadButton>(i));
+            if (abButtonSecond) {
+                abButtonSecond[i] = bSecondCounts && eContext == kContextMenu && bMenuSecond && HasMenuSecond(aeButtonCmd[i]);
+            }
         }
         if (aeButtonCmd[i] != kNoCommand) {
             nPressedByButton |= CommandBit(aeButtonCmd[i]);
@@ -246,9 +278,12 @@ struct PadLogic {
     uint32_t nActiveButtons = 0u;
     uint32_t nBlockedButtons = 0u;
     Command aeButtonCmd[kPadButtonCount];
+    bool abButtonSecond[kPadButtonCount];
     Command aeOtherButtonCmd[kPadButtonCount];
     uint64_t nDown = 0u;
     uint64_t nPendingRelease = 0u;
+    uint64_t nSecondDown = 0u;
+    uint64_t nPendingSecondRelease = 0u;
     RepeatState atRepeats[4];
 
     PadLogic() {
@@ -258,6 +293,7 @@ struct PadLogic {
     void ClearButtonCommands() {
         for (int i = 0; i < kPadButtonCount; ++i) {
             aeButtonCmd[i] = kNoCommand;
+            abButtonSecond[i] = false;
             aeOtherButtonCmd[i] = kNoCommand;
         }
     }
@@ -313,7 +349,7 @@ void NormalizePad(const PadRaw& tRaw, const Settings& tSettings, PadState* pStat
 }
 
 void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSettings, Context eContext, uint64_t nNowMs,
-                  Intent* pIntent) {
+                  Intent* pIntent, bool bMenuSecond) {
     if (!pIntent) {
         return;
     }
@@ -327,8 +363,11 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     if (!tState.bConnected) {
         pIntent->nReleased = pLogic->nPendingRelease | pLogic->nDown;
         pIntent->nCancelled = pIntent->nReleased;
+        pIntent->nSecondReleased = pLogic->nPendingSecondRelease | pLogic->nSecondDown;
         pLogic->nPendingRelease = 0u;
         pLogic->nDown = 0u;
+        pLogic->nPendingSecondRelease = 0u;
+        pLogic->nSecondDown = 0u;
         pLogic->nPrevButtons = 0u;
         pLogic->nActiveButtons = 0u;
         pLogic->nBlockedButtons = 0u;
@@ -345,6 +384,8 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     } else if (pLogic->eContext != eContext) {
         pLogic->nPendingRelease |= pLogic->nDown;
         pLogic->nDown = 0u;
+        pLogic->nPendingSecondRelease |= pLogic->nSecondDown;
+        pLogic->nSecondDown = 0u;
         pLogic->nBlockedButtons |= pLogic->nPrevButtons;
         pLogic->nActiveButtons = 0u;
         pLogic->ClearButtonCommands();
@@ -358,7 +399,7 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     const uint32_t nActiveNow = nButtons & ~pLogic->nBlockedButtons;
     const uint32_t nActivePrev = pLogic->nActiveButtons;
 
-    UpdateButtonBindings(tSettings, eContext, nActiveNow, nActivePrev, 0u, pLogic->aeButtonCmd);
+    UpdateButtonBindings(tSettings, eContext, nActiveNow, nActivePrev, 0u, pLogic->aeButtonCmd, pLogic->abButtonSecond, bMenuSecond);
 
     const Context eOther = (eContext == kContextGame) ? kContextMenu : kContextGame;
     // LT+View opens the skill list; with LT still down since then, a skill button must assign the second bar's slot.
@@ -366,9 +407,14 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
                                                         pLogic->aeOtherButtonCmd);
 
     uint64_t nDown = 0u;
+    uint64_t nSecondDown = 0u;
     for (int i = 0; i < kPadButtonCount; ++i) {
         if (pLogic->aeButtonCmd[i] != kNoCommand) {
-            nDown |= CommandBit(pLogic->aeButtonCmd[i]);
+            if (pLogic->abButtonSecond[i]) {
+                nSecondDown |= CommandBit(pLogic->aeButtonCmd[i]);
+            } else {
+                nDown |= CommandBit(pLogic->aeButtonCmd[i]);
+            }
         }
     }
 
@@ -377,6 +423,11 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     const uint64_t nCancelled = pLogic->nPendingRelease;
     const uint64_t nReleased = nCancelled | (nPrevDown & ~nDown);
     pLogic->nPendingRelease = 0u;
+
+    const uint64_t nPrevSecondDown = pLogic->nSecondDown;
+    const uint64_t nSecondPressed = nSecondDown & ~nPrevSecondDown;
+    const uint64_t nSecondReleased = pLogic->nPendingSecondRelease | (nPrevSecondDown & ~nSecondDown);
+    pLogic->nPendingSecondRelease = 0u;
 
     const uint64_t nDelayMs = tSettings.nRepeatDelayMs;
     const uint64_t nIntervalMs = tSettings.nRepeatIntervalMs;
@@ -410,6 +461,7 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     pLogic->nPrevButtons = nButtons;
     pLogic->nActiveButtons = nActiveNow;
     pLogic->nDown = nDown;
+    pLogic->nSecondDown = nSecondDown;
 
     const float fLeftX = FiniteAxis(tState.fLeftX);
     const float fLeftY = FiniteAxis(tState.fLeftY);
@@ -431,6 +483,9 @@ void StepPadLogic(PadLogic* pLogic, const PadState& tState, const Settings& tSet
     pIntent->nReleased = nReleased;
     pIntent->nCancelled = nCancelled;
     pIntent->nPressedOther = nPressedOther;
+    pIntent->nSecondDown = nSecondDown;
+    pIntent->nSecondPressed = nSecondPressed;
+    pIntent->nSecondReleased = nSecondReleased;
 }
 
 void ResetPadLogic(PadLogic* pLogic) {
@@ -439,6 +494,8 @@ void ResetPadLogic(PadLogic* pLogic) {
     }
     pLogic->nPendingRelease |= pLogic->nDown;
     pLogic->nDown = 0u;
+    pLogic->nPendingSecondRelease |= pLogic->nSecondDown;
+    pLogic->nSecondDown = 0u;
     pLogic->nBlockedButtons |= pLogic->nPrevButtons;
     pLogic->nActiveButtons = 0u;
     pLogic->ClearButtonCommands();

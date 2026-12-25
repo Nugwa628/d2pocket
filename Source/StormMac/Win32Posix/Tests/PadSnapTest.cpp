@@ -948,9 +948,148 @@ void TestPanelGuard() {
     PAD_CHECK(t.nPressed == kRight);
 }
 
+void TestNearestSnap() {
+    const SnapItem aItems[4] = {
+        MakeItem(0, 0, 64, 31, kSnapTab, 0),
+        MakeItem(74, 81, 103, 110, kSnapGrid, 0),
+        MakeItem(219, 284, 248, 313, kSnapGrid, 47),
+        MakeItem(220, 385, 252, 417, kSnapButton, 10),
+    };
+    PAD_CHECK(NearestSnap(nullptr, 4, 10.0f, 10.0f) == -1);
+    PAD_CHECK(NearestSnap(aItems, 0, 10.0f, 10.0f) == -1);
+    PAD_CHECK(NearestSnap(aItems, 4, NAN, 10.0f) == -1);
+    // Inside an item returns that exact item.
+    PAD_CHECK(NearestSnap(aItems, 4, 30.0f, 15.0f) == 0);
+    PAD_CHECK(NearestSnap(aItems, 4, 90.0f, 95.0f) == 1);
+    PAD_CHECK(NearestSnap(aItems, 4, 230.0f, 300.0f) == 2);
+    // Outside all items picks the nearest rectangle.
+    PAD_CHECK(NearestSnap(aItems, 4, 290.0f, 330.0f) == 2);
+    PAD_CHECK(NearestSnap(aItems, 4, 290.0f, 400.0f) == 3);
+    PAD_CHECK(NearestSnap(aItems, 4, 20.0f, 50.0f) == 0);
+}
+
+// Bigger stash layouts: 5 and 7 tabs, grid/stack/chosen/cube/closed views, at 800x600 and 640x480.
+void TestLayoutBiggerStash() {
+    constexpr int kCell = 29;
+    const auto TabLeft = [](int i, int nTabs) { return (i * 320 * 2 + nTabs) / (nTabs * 2); };
+
+    const struct {
+        int nPanelX, nPanelY, nInvX, nInvY;
+    } kScreens[] = {
+        {80, 61, 419, 315},  // 800x600
+        {0, 1, 339, 255},    // 640x480
+    };
+
+    for (const auto& tScreen : kScreens) {
+        const auto Rect = [&](int x, int y, int w, int h) {
+            return PadRect{tScreen.nPanelX + x, tScreen.nPanelY + y, tScreen.nPanelX + x + w, tScreen.nPanelY + y + h};
+        };
+        const int anTabCounts[] = {5, 7};
+        for (int nTabs : anTabCounts) {
+            // 1. Personal (6x8 for 5 tabs, 10x10 for 7 tabs) + Gold + StoreAll + Close + 10x4 Inventory.
+            {
+                SnapItem aItems[kMaxSnapItems];
+                int n = 0;
+                for (int i = 0; i < nTabs; ++i) {
+                    aItems[n++] = {Rect(TabLeft(i, nTabs), 0, TabLeft(i + 1, nTabs) - TabLeft(i, nTabs), 31), kSnapTab, i};
+                }
+                const int nCols = nTabs == 5 ? 6 : 10, nRows = nTabs == 5 ? 8 : 10;
+                const int nGx = nTabs == 5 ? 74 : 16, nGy = nTabs == 5 ? 81 : 63;
+                for (int r = 0; r < nRows; ++r) {
+                    for (int c = 0; c < nCols; ++c) {
+                        aItems[n++] = {Rect(nGx + c * kCell, nGy + r * kCell, kCell, kCell), kSnapGrid, r * nCols + c};
+                    }
+                }
+                aItems[n++] = {Rect(14, 359, 188, 20), kSnapButton, 1};    // Gold
+                aItems[n++] = {Rect(220, 385, 32, 32), kSnapButton, 2};    // Store all
+                aItems[n++] = {Rect(272, 385, 32, 32), kSnapButton, 3};    // Close
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 10; ++c) {
+                        aItems[n++] = MakeItem(tScreen.nInvX + c * kCell, tScreen.nInvY + r * kCell,
+                                               tScreen.nInvX + (c + 1) * kCell, tScreen.nInvY + (r + 1) * kCell, kSnapGrid, 200 + r * 10 + c);
+                    }
+                }
+                CheckAllPairsReachable(aItems, n);
+                // Down from a tab lands straight below: grid under tabs 1..3 (or all 7 in 10x10), Gold/Close under 5-tab outer tabs.
+                PAD_CHECK(aItems[Snap(aItems, n, 1, kDirDown)].eGroup == kSnapGrid);
+                PAD_CHECK(aItems[Snap(aItems, n, 0, kDirDown)].eGroup == (nTabs == 5 ? kSnapButton : kSnapGrid));
+                PAD_CHECK(aItems[Snap(aItems, n, nTabs - 1, kDirDown)].eGroup == (nTabs == 5 ? kSnapButton : kSnapGrid));
+            }
+
+            // 2. Shared (10x10) + Prev/Next page arrows + Gold + StoreAll + Close.
+            {
+                SnapItem aItems[kMaxSnapItems];
+                int n = 0;
+                for (int i = 0; i < nTabs; ++i) {
+                    aItems[n++] = {Rect(TabLeft(i, nTabs), 0, TabLeft(i + 1, nTabs) - TabLeft(i, nTabs), 31), kSnapTab, i};
+                }
+                for (int r = 0; r < 10; ++r) {
+                    for (int c = 0; c < 10; ++c) {
+                        aItems[n++] = {Rect(16 + c * kCell, 63 + r * kCell, kCell, kCell), kSnapGrid, r * 10 + c};
+                    }
+                }
+                aItems[n++] = {Rect(14, 359, 188, 20), kSnapButton, 1};
+                aItems[n++] = {Rect(116, 385, 32, 32), kSnapOther, 2};   // Prev page
+                aItems[n++] = {Rect(168, 385, 32, 32), kSnapOther, 3};   // Next page
+                aItems[n++] = {Rect(220, 385, 32, 32), kSnapButton, 4};  // Store all
+                aItems[n++] = {Rect(272, 385, 32, 32), kSnapButton, 5};  // Close
+                CheckAllPairsReachable(aItems, n);
+            }
+
+            // 3. Stack tab (4 rows of stacks + chosen stack row + Cube button or 3x4 Cube grid + Transmute + StoreAll + Close).
+            {
+                SnapItem aItems[kMaxSnapItems];
+                int n = 0;
+                for (int i = 0; i < nTabs; ++i) {
+                    aItems[n++] = {Rect(TabLeft(i, nTabs), 0, TabLeft(i + 1, nTabs) - TabLeft(i, nTabs), 31), kSnapTab, i};
+                }
+                for (int r = 0; r < 4; ++r) {
+                    for (int c = 0; c < 10; ++c) {
+                        aItems[n++] = {Rect(16 + c * kCell, 63 + r * kCell, kCell, kCell), kSnapOther, 100 + r * 10 + c};
+                    }
+                }
+                // Chosen stack buttons (ChosenAt(4)).
+                aItems[n++] = {Rect(130, 252, 32, 32), kSnapButton, 10};  // 1
+                aItems[n++] = {Rect(170, 252, 32, 32), kSnapButton, 11};  // 3
+                aItems[n++] = {Rect(210, 252, 32, 32), kSnapButton, 12};  // Max
+                aItems[n++] = {Rect(130, 298, 32, 32), kSnapButton, 13};  // To cube
+                aItems[n++] = {Rect(210, 298, 32, 32), kSnapButton, 14};  // To bag
+                if (nTabs == 5) {
+                    // 3x4 Cube grid + Transmute.
+                    for (int r = 0; r < 4; ++r) {
+                        for (int c = 0; c < 3; ++c) {
+                            aItems[n++] = {Rect(18 + c * kCell, 210 + r * kCell, kCell, kCell), kSnapGrid, 300 + r * 3 + c};
+                        }
+                    }
+                    aItems[n++] = {Rect(45, 336, 32, 32), kSnapButton, 15};  // Transmute
+                } else {
+                    aItems[n++] = {Rect(50, 252, 32, 32), kSnapButton, 16};  // Median Cube button
+                }
+                aItems[n++] = {Rect(220, 385, 32, 32), kSnapButton, 2};  // Store all
+                aItems[n++] = {Rect(272, 385, 32, 32), kSnapButton, 3};  // Close
+                CheckAllPairsReachable(aItems, n);
+            }
+
+            // 4. Closed shared tab (tabs + StoreAll + Close).
+            {
+                SnapItem aItems[16];
+                int n = 0;
+                for (int i = 0; i < nTabs; ++i) {
+                    aItems[n++] = {Rect(TabLeft(i, nTabs), 0, TabLeft(i + 1, nTabs) - TabLeft(i, nTabs), 31), kSnapTab, i};
+                }
+                aItems[n++] = {Rect(220, 385, 32, 32), kSnapButton, 2};
+                aItems[n++] = {Rect(272, 385, 32, 32), kSnapButton, 3};
+                CheckAllPairsReachable(aItems, n);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 void TestPadSnap() {
+    TestNearestSnap();
+    TestLayoutBiggerStash();
     TestInvalidAndEdgeInputs();
     TestDirectionAndScoring();
     TestRegularGrid();

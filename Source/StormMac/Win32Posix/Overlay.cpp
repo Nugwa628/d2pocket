@@ -1640,10 +1640,16 @@ static Binding FirstBinding(const Settings& tSettings, Command eCommand) {
 
 // A label centred on fX, the layer's button before it, the text after it. ePictured: View or Menu, drawn as on the pad.
 static void HintAt(const ButtonLabel& tLabel, const ButtonLabel* pLayer, const char* szText, float fX, float fY,
-                   float fHeight, PadButton ePictured = kPadNone) {
+                   float fHeight, PadButton ePictured = kPadNone, PadButton eLayerPictured = kPadNone) {
     float fHalf = (IsPictured(ePictured) ? fHeight : LabelWidth(tLabel, fHeight)) / 2.0f;
     if (pLayer) {
-        Label(*pLayer, fX - fHalf - fHeight * 0.1f - LabelWidth(*pLayer, fHeight) / 2.0f, fY, fHeight);
+        float fLayerWidth = IsPictured(eLayerPictured) ? fHeight : LabelWidth(*pLayer, fHeight);
+        float fLayerX = fX - fHalf - fHeight * 0.1f - fLayerWidth / 2.0f;
+        if (IsPictured(eLayerPictured)) {
+            ButtonFace(eLayerPictured, fLayerX, fY, fHeight);
+        } else {
+            Label(*pLayer, fLayerX, fY, fHeight);
+        }
     }
     if (IsPictured(ePictured)) {
         ButtonFace(ePictured, fX, fY, fHeight);
@@ -1706,7 +1712,7 @@ static void DrawHints(SDL_Renderer* pRenderer, bool bForced) {
         const Hint& tLast = s_aHints[s_nHints - 1];
         float fLeft, fRight, fY;
         if (GameToWindow((float)s_aHints[0].nX, (float)s_aHints[0].nY, &fLeft, &fY) && GameToWindow((float)tLast.nX, (float)tLast.nY, &fRight, &fY)) {
-            fLeft -= fHeight * 0.95f;
+            fLeft -= fHeight * (s_aHints[0].eBefore < kCommandCount ? 2.55f : 0.95f);
             fRight += fHeight * 1.2f + TextWidth(tLast.szText, fHeight * 0.52f);
             Box(0.5f * (fLeft + fRight), fY, fRight - fLeft, fHeight * 1.5f, fHeight * 0.4f, Fade(kInk, 0.55f));
         }
@@ -1719,15 +1725,24 @@ static void DrawHints(SDL_Renderer* pRenderer, bool bForced) {
             continue;
         }
         ButtonLabel tLabel, tLayer = {};
+        PadButton eLayerButton = kPadNone;
         GetButtonLabel(tBinding.eButton, &tLabel);
-        if (tBinding.eLayer != kLayerBase) {
+        if (tHint.eBefore < kCommandCount) {
+            Binding tBefore = FirstBinding(tSettings, tHint.eBefore);
+            if (tBefore.eButton == kPadNone) {
+                continue;
+            }
+            eLayerButton = tBefore.eButton;
+            GetButtonLabel(eLayerButton, &tLayer);
+        } else if (tBinding.eLayer != kLayerBase) {
             Command eHolds = tBinding.eLayer == kLayerSecond ? kCmdSecondBar : kCmdItemLabels;
             Binding tHeld = FirstBinding(tSettings, eHolds);
             if (tHeld.eButton != kPadNone) {
-                GetButtonLabel(tHeld.eButton, &tLayer);
+                eLayerButton = tHeld.eButton;
+                GetButtonLabel(eLayerButton, &tLayer);
             }
         }
-        HintAt(tLabel, tLayer.eShape != kLabelNone ? &tLayer : nullptr, tHint.szText, fX, fY, fHeight, tBinding.eButton);
+        HintAt(tLabel, tLayer.eShape != kLabelNone ? &tLayer : nullptr, tHint.szText, fX, fY, fHeight, tBinding.eButton, eLayerButton);
     }
     Flush();
 }

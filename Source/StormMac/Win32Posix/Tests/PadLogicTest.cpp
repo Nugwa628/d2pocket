@@ -51,11 +51,12 @@ PadRaw ConnectedRaw() {
     return tRaw;
 }
 
-Intent StepRaw(PadLogic* pLogic, const PadRaw& tRaw, const Settings& tSettings, Context eContext, uint64_t nNowMs) {
+Intent StepRaw(PadLogic* pLogic, const PadRaw& tRaw, const Settings& tSettings, Context eContext, uint64_t nNowMs,
+               bool bMenuSecond = false) {
     PadState tState = {};
     NormalizePad(tRaw, tSettings, &tState);
     Intent tIntent = {};
-    StepPadLogic(pLogic, tState, tSettings, eContext, nNowMs, &tIntent);
+    StepPadLogic(pLogic, tState, tSettings, eContext, nNowMs, &tIntent, bMenuSecond);
     return tIntent;
 }
 
@@ -981,9 +982,179 @@ void TestLabelKeyFlips() {
     PAD_CHECK(!tKey.Step(true));
 }
 
+void TestMenuSecondLayer() {
+    Settings tSettings;
+    DefaultSettings(&tSettings);
+    // Ensure LT is bound to MenuSecond even before DefaultSettings adds it, so this test specifically tests PadLogic.
+    tSettings.aaBindings[kCmdMenuSecond][0] = {kPadLT, kLayerBase};
+
+    struct Pair {
+        PadButton eButton;
+        Command eCommand;
+    };
+    static constexpr Pair kSecondPairs[] = {
+        {kPadLB, kCmdMenuPrevTab},
+        {kPadRB, kCmdMenuNextTab},
+        {kPadX, kCmdMenuUse},
+        {kPadY, kCmdMenuShift},
+    };
+    const uint64_t nSecond = CommandBit(kCmdMenuSecond);
+
+    for (const Pair& tPair : kSecondPairs) {
+        const uint32_t nBtn = ButtonBit(tPair.eButton);
+        const uint64_t nCmd = CommandBit(tPair.eCommand);
+        PadLogic* pLogic = CreatePadLogic();
+        uint64_t nNow = 1000;
+        const auto Step = [&](bool bLT, uint32_t nButtons, Context eContext = kContextMenu) {
+            PadRaw tRaw = ConnectedRaw();
+            tRaw.afAxes[kAxisLeftTrigger] = bLT ? 1.0f : 0.0f;
+            tRaw.nButtons = nButtons;
+            return StepRaw(pLogic, tRaw, tSettings, eContext, nNow += 16, true);
+        };
+
+        // 1. LT down -> B down -> B up -> LT up.
+        Intent t = Step(true, 0);
+        PAD_CHECK(t.nPressed == nSecond && t.nDown == nSecond && t.nSecondPressed == 0u && t.nSecondDown == 0u);
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nPressed == 0u && t.nDown == nSecond && t.nSecondPressed == nCmd && t.nSecondDown == nCmd);
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nPressed == 0u && t.nSecondPressed == 0u && t.nDown == nSecond && t.nSecondDown == nCmd);
+        t = Step(true, 0);
+        PAD_CHECK(t.nReleased == 0u && t.nSecondReleased == nCmd && t.nDown == nSecond && t.nSecondDown == 0u);
+        t = Step(false, 0);
+        PAD_CHECK(t.nReleased == nSecond && t.nSecondReleased == 0u && t.nDown == 0u && t.nSecondDown == 0u);
+
+        // 2. LT down -> B down -> LT up -> B up: letting go of LT first must not fire B's first meaning.
+        Step(true, 0);
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nPressed == 0u && t.nSecondPressed == nCmd);
+        t = Step(false, nBtn);
+        PAD_CHECK(t.nPressed == 0u && t.nDown == 0u && t.nReleased == nSecond);
+        PAD_CHECK(t.nSecondPressed == 0u && t.nSecondDown == nCmd && t.nSecondReleased == 0u);
+        t = Step(false, nBtn);
+        PAD_CHECK(t.nPressed == 0u && t.nDown == 0u && t.nSecondDown == nCmd);
+        t = Step(false, 0);
+        PAD_CHECK(t.nPressed == 0u && t.nReleased == 0u && t.nSecondReleased == nCmd && t.nSecondDown == 0u);
+        // Pressing B alone afterwards gives its first meaning again.
+        t = Step(false, nBtn);
+        PAD_CHECK(t.nPressed == nCmd && t.nDown == nCmd && t.nSecondPressed == 0u && t.nSecondDown == 0u);
+        Step(false, 0);
+
+        // 3. LT and B down in the same step -> LT up -> B up.
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nPressed == nSecond && t.nDown == nSecond && t.nSecondPressed == nCmd && t.nSecondDown == nCmd);
+        t = Step(false, nBtn);
+        PAD_CHECK(t.nPressed == 0u && t.nReleased == nSecond && t.nSecondDown == nCmd);
+        t = Step(false, 0);
+        PAD_CHECK(t.nPressed == 0u && t.nReleased == 0u && t.nSecondReleased == nCmd);
+
+        // 4. LT and B down in the same step -> LT and B up in the same step.
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nPressed == nSecond && t.nSecondPressed == nCmd);
+        t = Step(false, 0);
+        PAD_CHECK(t.nPressed == 0u && t.nReleased == nSecond && t.nSecondReleased == nCmd);
+
+        // 5. B down first -> LT down -> B up -> LT up: first meaning stays, second does not fire.
+        t = Step(false, nBtn);
+        PAD_CHECK(t.nPressed == nCmd && t.nSecondPressed == 0u);
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nPressed == nSecond && t.nDown == (nCmd | nSecond) && t.nSecondPressed == 0u && t.nSecondDown == 0u);
+        t = Step(true, 0);
+        PAD_CHECK(t.nReleased == nCmd && t.nDown == nSecond && t.nSecondPressed == 0u && t.nSecondReleased == 0u);
+        // Pressing B again while LT is still held gives its second meaning.
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nPressed == 0u && t.nSecondPressed == nCmd);
+        Step(false, 0);
+
+        // 6. B down first -> LT down -> LT up -> B up.
+        Step(false, nBtn);
+        Step(true, nBtn);
+        t = Step(false, nBtn);
+        PAD_CHECK(t.nReleased == nSecond && t.nDown == nCmd && t.nSecondDown == 0u);
+        t = Step(false, 0);
+        PAD_CHECK(t.nReleased == nCmd && t.nSecondReleased == 0u);
+
+        // 7. Context change and reset release held second-layer commands cleanly.
+        Step(true, nBtn);
+        t = Step(true, nBtn, kContextGame);
+        PAD_CHECK(t.nReleased == nSecond && t.nSecondReleased == nCmd && t.nSecondDown == 0u);
+        Step(false, 0, kContextMenu);
+        Step(true, nBtn);
+        ResetPadLogic(pLogic);
+        t = Step(true, nBtn);
+        PAD_CHECK(t.nReleased == nSecond && t.nSecondReleased == nCmd && t.nSecondDown == 0u && t.nPressed == 0u && t.nSecondPressed == 0u);
+        Step(false, 0);
+
+        DestroyPadLogic(pLogic);
+    }
+
+    // Other menu buttons are unchanged while LT is held.
+    {
+        PadLogic* pLogic = CreatePadLogic();
+        uint64_t nNow = 2000;
+        PadRaw tRaw = ConnectedRaw();
+        tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+        StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow += 16, true);
+        tRaw.nButtons = ButtonBit(kPadA) | ButtonBit(kPadB) | ButtonBit(kPadUp);
+        tRaw.afAxes[kAxisRightTrigger] = 1.0f;
+        Intent t = StepRaw(pLogic, tRaw, tSettings, kContextMenu, nNow += 16, true);
+        const uint64_t nOther = CommandBit(kCmdMenuSelect) | CommandBit(kCmdMenuBack) | CommandBit(kCmdMenuUp) | CommandBit(kCmdMenuSellDrop);
+        PAD_CHECK(t.nPressed == nOther && t.nSecondPressed == 0u && t.nSecondDown == 0u);
+        DestroyPadLogic(pLogic);
+    }
+
+    // Follows tSettings: unbound MenuSecond disables the layer; remapped MenuSecond uses the new button.
+    {
+        Settings tUnbound = tSettings;
+        tUnbound.aaBindings[kCmdMenuSecond][0] = {};
+        PadLogic* pLogic = CreatePadLogic();
+        PadRaw tRaw = ConnectedRaw();
+        tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+        StepRaw(pLogic, tRaw, tUnbound, kContextMenu, 3016, true);
+        tRaw.nButtons = ButtonBit(kPadY);
+        Intent t = StepRaw(pLogic, tRaw, tUnbound, kContextMenu, 3032, true);
+        PAD_CHECK(t.nPressed == CommandBit(kCmdMenuShift) && t.nSecondPressed == 0u);
+        DestroyPadLogic(pLogic);
+
+        Settings tRemapped = tSettings;
+        tRemapped.aaBindings[kCmdMenuSecond][0] = {kPadPaddle1, kLayerBase};
+        pLogic = CreatePadLogic();
+        tRaw = ConnectedRaw();
+        tRaw.nButtons = ButtonBit(kPadPaddle1);
+        StepRaw(pLogic, tRaw, tRemapped, kContextMenu, 4016, true);
+        tRaw.nButtons = ButtonBit(kPadPaddle1) | ButtonBit(kPadX);
+        t = StepRaw(pLogic, tRaw, tRemapped, kContextMenu, 4032, true);
+        PAD_CHECK(t.nPressed == 0u && t.nSecondPressed == CommandBit(kCmdMenuUse));
+        DestroyPadLogic(pLogic);
+    }
+
+    // Where nothing has a second meaning, LT held takes nothing away.
+    for (const Pair& tPair : kSecondPairs) {
+        PadLogic* pLogic = CreatePadLogic();
+        PadRaw tRaw = ConnectedRaw();
+        tRaw.afAxes[kAxisLeftTrigger] = 1.0f;
+        StepRaw(pLogic, tRaw, tSettings, kContextMenu, 5016);
+        tRaw.nButtons = ButtonBit(tPair.eButton);
+        Intent t = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 5032);
+        PAD_CHECK(t.nPressed == CommandBit(tPair.eCommand) && t.nDown == (nSecond | CommandBit(tPair.eCommand)) && t.nSecondPressed == 0u);
+        // Nor does a button that is down get another meaning when the stash opens or closes.
+        t = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 5048, true);
+        PAD_CHECK(t.nPressed == 0u && t.nReleased == 0u && t.nSecondPressed == 0u && t.nSecondDown == 0u);
+        tRaw.nButtons = 0;
+        StepRaw(pLogic, tRaw, tSettings, kContextMenu, 5064, true);
+        tRaw.nButtons = ButtonBit(tPair.eButton);
+        t = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 5080, true);
+        PAD_CHECK(t.nPressed == 0u && t.nSecondPressed == CommandBit(tPair.eCommand));
+        t = StepRaw(pLogic, tRaw, tSettings, kContextMenu, 5096);
+        PAD_CHECK(t.nPressed == 0u && t.nSecondReleased == 0u && t.nSecondDown == CommandBit(tPair.eCommand));
+        DestroyPadLogic(pLogic);
+    }
+}
+
 }  // namespace
 
 void TestPadLogic() {
+    TestMenuSecondLayer();
     TestLabelButtonFlips();
     TestLabelKeyFlips();
     TestStickPressByLength();

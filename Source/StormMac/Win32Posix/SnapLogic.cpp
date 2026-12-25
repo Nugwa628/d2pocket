@@ -159,6 +159,43 @@ int SnapItemAt(const SnapItem* pItems, int nItems, float fX, float fY) {
     return -1;
 }
 
+int NearestSnap(const SnapItem* pItems, int nItems, float fX, float fY) {
+    if (!pItems || nItems <= 0 || !std::isfinite(fX) || !std::isfinite(fY)) {
+        return -1;
+    }
+    const int nAt = SnapItemAt(pItems, nItems, fX, fY);
+    if (nAt >= 0) {
+        return nAt;
+    }
+    const double dX = static_cast<double>(fX);
+    const double dY = static_cast<double>(fY);
+    int nBest = -1;
+    double dBestBox = 0.0;
+    double dBestCenter = 0.0;
+    for (int i = 0; i < nItems; ++i) {
+        const PadRect& rc = pItems[i].rc;
+        if (!IsValidRect(rc)) {
+            continue;
+        }
+        const double dL = static_cast<double>(rc.nLeft);
+        const double dT = static_cast<double>(rc.nTop);
+        const double dR = static_cast<double>(rc.nRight);
+        const double dB = static_cast<double>(rc.nBottom);
+        const double dDx = dX < dL ? dL - dX : dX > dR ? dX - dR : 0.0;
+        const double dDy = dY < dT ? dT - dY : dY > dB ? dY - dB : 0.0;
+        const double dBox = dDx * dDx + dDy * dDy;
+        const double dCx = 0.5 * (dL + dR) - dX;
+        const double dCy = 0.5 * (dT + dB) - dY;
+        const double dCenter = dCx * dCx + dCy * dCy;
+        if (nBest < 0 || dBox < dBestBox || (dBox == dBestBox && dCenter < dBestCenter)) {
+            nBest = i;
+            dBestBox = dBox;
+            dBestCenter = dCenter;
+        }
+    }
+    return nBest;
+}
+
 int FindSnap(const SnapItem* pItems, int nItems, float fX, float fY, Direction eDirection) {
     if (!pItems || nItems <= 0 || !std::isfinite(fX) || !std::isfinite(fY)) {
         return -1;

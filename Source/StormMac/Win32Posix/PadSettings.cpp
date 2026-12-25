@@ -159,6 +159,7 @@ constexpr DefaultBind kDefaultBindings[] = {
     {kCmdMenuRight, kPadRight, kLayerBase},
     {kCmdMenuRemap, kPadView, kLayerBase},
     {kCmdMenuSellDrop, kPadRT, kLayerBase},
+    {kCmdMenuSecond, kPadLT, kLayerBase},
 };
 
 constexpr char kMissingSentinel[] = "\x01";

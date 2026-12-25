@@ -27,8 +27,14 @@
 #include "Source/D2Client/D2ClientRoot.h"
 #include "Source/D2Client/UI/EscMenu.data.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include "Source/D2Client/Input/ControlsGame.h"
 #include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Common/D2Common.h"
+#include "Source/StormMac/Win32Posix/StashFile.h"
+#include "Source/StormMac/Win32Posix/Win32PosixKernelPriv.h"
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -58669,6 +58675,89 @@ static void PadDrawOwnLine(int nLine, int nBottomY) {
     D2Win::Src::D2WinFont::D2WinFontDrawText(wszLine, (ui::ScreenSizeX - D2Win::Src::D2WinFont::DrawText0(wszLine)) / 2, nBottomY + kLower, 0, 0);
     D2Win::Src::D2WinFont::SetAndReturnLastFont(nLastFont);
 }
+
+static D2EscMenuHeaderStrc gStashOptionsHeader;
+static D2EscMenuItemStrc gaStashOptionsTable[6];
+static bool s_bStashShowOffNote;
+
+static bool StashOptionShown() {
+    const char* sz = getenv("D2_STASH_OPTION");
+    return sz && *sz && strcmp(sz, "0") != 0;
+}
+
+static bool StashRow5Supported() {
+    D2GridScreenCoordinates t = {};
+    D2Common::DATATBLS::TokTbls::GetGridDimensions(5, 0, &t);
+    return t.nGridCols == 10 && t.nGridRows == 10;
+}
+
+static BOOL __stdcall StashOptionEnabled() {
+    return StashRow5Supported() ? TRUE : FALSE;
+}
+
+static void __fastcall StashOptionClick(D2EscMenuItemStrc* pItem, D2UIMouseMsgStrc*) {
+    const bool bOn = pItem->nImageIndex != 0;
+    if (!StashFile::SetOn(::Win32Posix::ModId(), bOn)) {
+        pItem->nImageIndex = bOn ? 0 : 1;
+        return;
+    }
+    s_bStashShowOffNote = !bOn;
+}
+
+static void StashUseOptions() {
+    s_bStashShowOffNote = false;
+    if (!StashOptionShown()) {
+        gpEscMenuItemCount = &gaEscMenuHeaderOptions;
+        gpEscMenuCurrentTable = gaEscMenuOptionsTable;
+        return;
+    }
+    gStashOptionsHeader = gaEscMenuHeaderOptions;
+    gStashOptionsHeader.nItemCount = 6;
+    for (int i = 0; i < 4; i++) {
+        gaStashOptionsTable[i] = gaEscMenuOptionsTable[i];
+    }
+    D2EscMenuItemStrc& tStash = gaStashOptionsTable[4];
+    tStash = {};
+    tStash.nMenuItemType = 1;
+    tStash.fpVisibilityCheck = &StashOptionEnabled;
+    tStash.fpClickCallback = &StashOptionClick;
+    tStash.nSubImageCount = 2;
+    tStash.nImageIndex = (StashRow5Supported() && StashFile::IsOn(::Win32Posix::ModId())) ? 1 : 0;
+    gaStashOptionsTable[5] = gaEscMenuOptionsTable[4];
+    gpEscMenuItemCount = &gStashOptionsHeader;
+    gpEscMenuCurrentTable = gaStashOptionsTable;
+}
+
+static bool StashDrawOptionLine(const D2EscMenuItemStrc* pItem, int nBottomY, DRAWMODE eDrawMode) {
+    if (gpEscMenuCurrentTable != gaStashOptionsTable || pItem != &gaStashOptionsTable[4]) {
+        return false;
+    }
+    constexpr int kFont42 = 3, kFont16 = 1, kLower = 6, kWhite = 0, kGold = 4, kGrey = 5;
+    const bool bEnabled = eDrawMode == DRAW_SOLID;
+    const int nColor = bEnabled ? kWhite : kGrey;
+    uint16_t wszLeft[32], wszRight[16];
+    char szLeft[] = "BIGGER STASH";
+    char szRightOn[] = "ON", szRightOff[] = "OFF";
+    D2Lang::toUnicode(wszLeft, szLeft, 32);
+    D2Lang::toUnicode(wszRight, bEnabled && pItem->nImageIndex ? szRightOn : szRightOff, 16);
+    const int nLastFont = D2Win::Src::D2WinFont::SetAndReturnLastFont(kFont42);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszLeft, ui::ScreenSizeX / 2 - 0xe6, nBottomY + kLower, nColor, 0);
+    const int nRightW = D2Win::Src::D2WinFont::DrawText0(wszRight);
+    D2Win::Src::D2WinFont::D2WinFontDrawText(wszRight, ui::ScreenSizeX / 2 + 0xe6 - nRightW, nBottomY + kLower, nColor, 0);
+    if (!bEnabled || s_bStashShowOffNote) {
+        char szSub[96];
+        snprintf(szSub, sizeof(szSub), "%s",
+                 !bEnabled ? "Disabled: this mod's stash grid is not 10x10"
+                           : "Shared items and gold stay saved until turned back on");
+        uint16_t wszSub[96];
+        D2Lang::toUnicode(wszSub, szSub, 96);
+        D2Win::Src::D2WinFont::SetAndReturnLastFont(kFont16);
+        const int nSubW = D2Win::Src::D2WinFont::DrawText0(wszSub);
+        D2Win::Src::D2WinFont::D2WinFontDrawText(wszSub, (ui::ScreenSizeX - nSubW) / 2, nBottomY + 20, bEnabled ? kGold : kGrey, 0);
+    }
+    D2Win::Src::D2WinFont::SetAndReturnLastFont(nLastFont);
+    return true;
+}
 #endif
 
 static int __stdcall sSliderGetValueFromPosition(int32_t nMinPos, int32_t nCurrentPos, D2EscMenuItemStrc * pSliderItem, int32_t nMaxPos) {
@@ -59511,8 +59600,12 @@ void __fastcall ShowMenu(int32_t bHideUI, int32_t nMenuIndex) {
       gpEscMenuCurrentTable = gaEscMenuMainTable;
       break;
       case 1:
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        StashUseOptions();
+#else
         gpEscMenuItemCount = &gaEscMenuHeaderOptions;
       gpEscMenuCurrentTable = gaEscMenuOptionsTable;
+#endif
       break;
       case 2:
         gpEscMenuItemCount = &gaEscMenuHeaderSaveExit;
@@ -59671,6 +59764,11 @@ void __stdcall DrawEscMenu() {
           D2Win::Src::D2WinFont::ImageDrawDC6ImageOnScreen(gpEscMenuCurrentTable[nItemIndex].pDC6Main, ui::ScreenSizeX / 2, nItemBottomY, 1, eDrawMode, -1);
           break;
         case 1:
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          if (StashDrawOptionLine(&gpEscMenuCurrentTable[nItemIndex], nItemBottomY, eDrawMode)) {
+            break;
+          }
+#endif
           D2Win::Src::D2WinFont::ImageDrawDC6ImageOnScreen(gpEscMenuCurrentTable[nItemIndex].pDC6Main, ui::ScreenSizeX / 2 - 0xe6, nItemBottomY, 0, eDrawMode, -1);
           D2Win::Src::D2WinFont::ImageDrawDC6ImageOnScreen(gpEscMenuCurrentTable[nItemIndex].pDC6SubImages[gpEscMenuCurrentTable[nItemIndex].nImageIndex], ui::ScreenSizeX / 2 + 0xe6, nItemBottomY, 2, eDrawMode, -1);
           break;
@@ -59706,9 +59804,14 @@ void __stdcall DrawEscMenu() {
 // 1.14d mac: 000dbe5b
 void __fastcall SwitchToMainMenu(D2EscMenuItemStrc * pItem, D2UIMouseMsgStrc * pMsg) {
     ui::SetUIFlag(UI_ESCMENU, UI_SET, 0);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    StashUseOptions();
+    gnEscMenuSelectedIndex = gpEscMenuItemCount->nItemCount - 1;
+#else
     gpEscMenuItemCount = &gaEscMenuHeaderOptions;
     gpEscMenuCurrentTable = gaEscMenuOptionsTable;
     gnEscMenuSelectedIndex = gaEscMenuHeaderOptions.nItemCount - 1;
+#endif
 }
 
 void __fastcall CloseWindowAndRestoreUI(D2EscMenuItemStrc * pItem, D2UIMouseMsgStrc * pMsg) {
@@ -59777,9 +59880,14 @@ void __fastcall SwitchToMainMenuAlt(D2EscMenuItemStrc * pItem, D2UIMouseMsgStrc 
 // 1.14d mac: 000dc11c
 void __fastcall SwitchToOptionsMenu(D2EscMenuItemStrc * pItem, D2UIMouseMsgStrc * pMsg) {
     ui::SetUIFlag(UI_ESCMENU, UI_SET, 0);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    StashUseOptions();
+    gnEscMenuSelectedIndex = gpEscMenuItemCount->nItemCount - 1;
+#else
     gpEscMenuItemCount = &gaEscMenuHeaderOptions;
     gpEscMenuCurrentTable = gaEscMenuOptionsTable;
     gnEscMenuSelectedIndex = gaEscMenuHeaderOptions.nItemCount - 1;
+#endif
 }
 
 static void * keep_0047d5b0 = (0 ? (SelectItemFromMouseY(*(int32_t *)0), (void *)0) : (void *)0);
