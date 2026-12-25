@@ -760,7 +760,27 @@ bool IsOneOf(int nDir, const std::vector<std::string>& as, const std::string& sH
     return true;
 }
 
+// See SeveralHere. aHere: all of Save.
+std::vector<std::string> Several(const std::vector<Entry>& aHere, const std::string& sName) {
+    std::vector<std::string> as = {sName};
+    for (const Entry& t : aHere) {
+        if (t.nType == kD2s && SameText(t.sName, sName)) {
+            if (t.sName == sName) {
+                return {};
+            }
+            as.push_back(t.sName);
+        }
+    }
+    return as.size() > 2 ? as : std::vector<std::string>();
+}
+
 }  // namespace
+
+std::vector<std::string> SeveralHere(const std::string& sSaveDir, const std::string& sName) {
+    Fd tDir(OpenFolder(sSaveDir));
+    std::vector<Entry> aHere;
+    return tDir.Ok() && ListEntries(tDir.Get(), &aHere) ? Several(aHere, sName) : std::vector<std::string>();
+}
 
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
                              const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits,
@@ -813,6 +833,9 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
     if (!aOld.empty() && !bReplace) {
         return ImportResult::Exists;
     }
+    if (!Several(aHere, sName).empty()) {
+        return ImportResult::Failed;
+    }
     // The one that is replaced can be of the other kind, or not readable.
     if (!tSaves.IsWhole() && !aOld.empty()) {
         for (const Entry& tOld : aOld) {
@@ -851,13 +874,34 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
     for (int i = 0; i < kTypeCount; i++) {
         std::string sFinal = sName + "." + kTypes[i];
         for (const Entry& tOld : aOld) {
-            // The new .d2s replaces one of the same name in a single step, so that the character is always there.
-            if (tOld.nType == i && (i != kD2s || tOld.sFile != sFinal)) {
+            if (tOld.nType == i && i != kD2s) {
                 Swap(tOld.sFile, tOld.sFile + kOldSuffix);
             }
         }
-        if (apNew[i]) {
+        if (apNew[i] && i != kD2s) {
             Swap(sFinal + kNewSuffix, sFinal);
+        }
+    }
+    // The new .d2s replaces the old one in a single step, or comes before that goes, so that a whole one is always there.
+    const std::string sFinal = sName + "." + kTypes[kD2s];
+    const auto itOther = std::find_if(aOld.begin(), aOld.end(), [&](const Entry& t) { return t.nType == kD2s && t.sFile != sFinal; });
+    const bool bExact = std::any_of(aOld.begin(), aOld.end(), [&](const Entry& t) { return t.sFile == sFinal; });
+    struct stat tThere;
+    const bool bAny = bDone && itOther != aOld.end() && !bExact && fstatat(tDir.Get(), sFinal.c_str(), &tThere, AT_SYMLINK_NOFOLLOW) == 0;
+    if (bAny) {
+        // It is there and not in the list: the file system finds the other one by it.
+        Swap(sFinal + kNewSuffix, itOther->sFile);
+        if (bDone) {
+            // Where this does nothing the character keeps the old file name, which the setup and the game take as well.
+            (void)Rename(tDir.Get(), itOther->sFile, sFinal);
+        }
+    } else {
+        bDone = bDone && (itOther == aOld.end() || bExact || errno == ENOENT);
+        Swap(sFinal + kNewSuffix, sFinal);
+        for (const Entry& tOld : aOld) {
+            if (tOld.nType == kD2s && tOld.sFile != sFinal) {
+                Swap(tOld.sFile, tOld.sFile + kOldSuffix);
+            }
         }
     }
     if (!bDone) {
@@ -891,7 +935,7 @@ std::recursive_mutex g_tSaves;
 
 // Beside Save: "Name=<whose>" for each save that was set aside and not told yet. While a last save is being finished also
 // "Watch" and "Had=<aside file>" for each one before: a new one then is of a save that nobody told of. "Restore" for a restore
-// that was put aside (RestoreFinish::Is::SetAside) and not told yet.
+// that was put aside (RestoreFinish::Is::SetAside) and not told yet. "Folder=<name>" for one that a file was kept in.
 const char* const kKeptSuffix = " set aside";
 const char* const kNewKeptSuffix = " set aside.new";
 
@@ -900,11 +944,12 @@ const char* const kRestoreSuffix = " restore";
 const char* const kRestoreList = "list";
 const char* const kNewRestoreList = "list.new";
 const char* const kRestoreMark = "D2Pocket restore";  // the first file in it: the folder is ours, and not one of the player's
+const char* const kAsideStart = " restore aside ";
 const char* const kOldStart = "old ";                 // before the name of a file of Save that is put away there
 const char* const kKeptStart = "kept ";               // of one that somebody put into Save meanwhile
 
 struct KeptList {
-    std::vector<std::string> asNames;
+    std::vector<std::string> asNames;  // as KeptNote has them
     bool bWatch = false;
     std::vector<std::string> asHad;
     bool bRestore = false;
@@ -940,6 +985,8 @@ bool ReadKept(const std::string& sSaveDir, KeptList* pt) {
             t.asHad.push_back(sLine.substr(4));
         } else if (sLine.compare(0, 5, "Name=") == 0 && (sLine.size() == 5 || IsCharacterName(sLine.substr(5)))) {
             t.asNames.push_back(sLine.substr(5));
+        } else if (sLine.compare(0, 7, "Folder=") == 0 && IsKeptFolder(sLine.substr(7))) {
+            t.asNames.push_back(sLine.substr(7));
         }
     }
     return true;
@@ -955,7 +1002,7 @@ bool WriteKept(const std::string& sSaveDir, const KeptList& t) {
         sText += "Had=" + s + "\n";
     }
     for (const std::string& s : t.asNames) {
-        sText += "Name=" + s + "\n";
+        sText += (IsKeptFolder(s) ? "Folder=" : "Name=") + s + "\n";
     }
     (void)unlink(sNew.c_str());
     if (WriteNew(AT_FDCWD, sNew, sText) && Rename(AT_FDCWD, sNew, sPath)) {
@@ -1070,6 +1117,10 @@ OpenSaves::OpenSaves(const std::string& sSaveDir, const std::string& sGame, bool
         tKept.asHad.clear();
         (void)WriteKept(sDir, tKept);  // else the next one finds the aside file, and tells it without the name
     }
+}
+
+bool IsKeptFolder(const std::string& sName) {
+    return sName.find(kAsideStart) != std::string::npos && sName.find('/') == std::string::npos;
 }
 
 bool KeptSaves(const std::string& sSaveDir, KeptNote* ptNote) {
@@ -1391,6 +1442,9 @@ bool LookBeside(const std::string& sSaveDir, const Backup& tBackup, Beside* ptBe
     if (!ListEntries(tDir.Get(), &aEntries)) {
         return false;
     }
+    for (size_t i = 0; i < tBackup.asNames.size() && t.asSeveral.empty(); i++) {
+        t.asSeveral = Several(aEntries, tBackup.asNames[i]);
+    }
     struct stat tStat;
     for (int i = 0; i < 2; i++) {
         t.abStash[i] = fstatat(tDir.Get(), kStashFiles[i], &tStat, AT_SYMLINK_NOFOLLOW) == 0;
@@ -1592,9 +1646,43 @@ std::string FreeName(int nDir, const std::string& sStart, const std::string& sEn
     return "";
 }
 
+// "Save restore" with a file that was in the way gets another name, once it is noted that this has to be told. False: it stays.
+bool NameKeptFolder(const std::string& sSaveDir) {
+    const size_t nName = sSaveDir.rfind('/') + 1;
+    KeptList tKept;
+    if (!ReadKept(sSaveDir, &tKept)) {
+        return false;
+    }
+    // Noted before, and then cut off: that name is still free.
+    const auto it = std::find_if(tKept.asNames.begin(), tKept.asNames.end(), [&](const std::string& s) {
+        return IsKeptFolder(s) && IsThere(AT_FDCWD, sSaveDir.substr(0, nName) + s) == 0;
+    });
+    const bool bNoted = it != tKept.asNames.end();
+    const std::string sAside = bNoted ? sSaveDir.substr(0, nName) + *it : FreeName(AT_FDCWD, sSaveDir + kAsideStart, "");
+    if (sAside.empty()) {
+        return false;
+    }
+    if (!bNoted) {
+        tKept.asNames.push_back(sAside.substr(nName));
+        if (!WriteKept(sSaveDir, tKept)) {
+            return false;
+        }
+    }
+    if (SyncParentOf(sSaveDir) && Rename(AT_FDCWD, sSaveDir + kRestoreSuffix, sAside)) {
+        (void)SyncParentOf(sSaveDir);
+        return true;
+    }
+    if (!bNoted) {
+        tKept.asNames.pop_back();
+        (void)WriteKept(sSaveDir, tKept);  // else the next time takes that name
+    }
+    return false;
+}
+
 // Only of a folder that is ours, and once no list is in it, on the disk too. What stays, or can't be listed, is a leftover, for the
 // next time. A file that we did not put there stays. With a "kept" one in it the folder gets another name.
-void RemoveStaging(int nStage, const std::string& sStage) {
+void RemoveStaging(int nStage, const std::string& sSaveDir) {
+    const std::string sStage = sSaveDir + kRestoreSuffix;
     std::vector<std::string> as;
     if (!FileNames(nStage, &as)) {
         return;
@@ -1607,8 +1695,7 @@ void RemoveStaging(int nStage, const std::string& sStage) {
         }
     }
     if (bAll && bKept) {
-        const std::string sAside = FreeName(AT_FDCWD, sStage + " aside ", "");
-        bAll = !sAside.empty() && Rename(AT_FDCWD, sStage, sAside);
+        bAll = NameKeptFolder(sSaveDir);
     }
     if (bAll && Remove(nStage, kRestoreMark) && MayChange()) {
         (void)rmdir(sStage.c_str());
@@ -1828,7 +1915,7 @@ bool PutStagingAside(const StashFile::Lock& tLock) {
         errno = nError;
         return false;
     }
-    const std::string sAside = FreeName(AT_FDCWD, sDir + kRestoreSuffix + " aside ", "");
+    const std::string sAside = FreeName(AT_FDCWD, sDir + kAsideStart, "");
     if (sAside.empty() || !Rename(AT_FDCWD, sDir + kRestoreSuffix, sAside)) {
         const int nError = errno;
         if (!bNoted) {
@@ -1906,7 +1993,7 @@ RestoreFinish FinishRestore(const StashFile::Lock& tLock) {
             return NotNow(errno);
         }
     }
-    RemoveStaging(tStage.Get(), sStage);
+    RemoveStaging(tStage.Get(), tLock.Dir());
     return Answer(bList ? RestoreFinish::Is::Finished : RestoreFinish::Is::Nothing);
 }
 
@@ -1922,7 +2009,7 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
     const auto Undo = [&](int nError) {
         Fd tStage(bStage ? open(sStage.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1);
         if (tStage.Ok()) {
-            RemoveStaging(tStage.Get(), sStage);
+            RemoveStaging(tStage.Get(), sSaveDir);
         }
         Fd tKept(sKept.empty() ? -1 : OpenFolder(sKept));
         if (tKept.Ok()) {
@@ -1938,6 +2025,9 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
     std::vector<Entry> aHere;
     if (!tSave.Ok() || !ListEntries(tSave.Get(), &aHere)) {
         return Undo(errno);
+    }
+    if (std::any_of(tBackup.asNames.begin(), tBackup.asNames.end(), [&](const std::string& s) { return !Several(aHere, s).empty(); })) {
+        return RestoreResult::Failed;
     }
     RestoreList tList;
     tList.asNames = tBackup.asNames;

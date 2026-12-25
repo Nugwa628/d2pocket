@@ -187,9 +187,11 @@ private:
 // What the player has to be told. It is in a small file beside Save, also when the program ends right after it, until the player
 // has seen it and somebody says so.
 struct KeptNote {
-    std::vector<std::string> asNames;  // whose saves were set aside, once each (SaveKeptText); "" where it is not known
+    std::vector<std::string> asNames;  // whose saves were set aside, once each (SaveKeptText); "" where it is not known. Or the
+                                       // folder with a file that was in a restore's way (IsKeptFolder), for the same text
     bool bRestore = false;             // a restore was put aside (kRestoreSetAside)
 };
+bool IsKeptFolder(const std::string& sName);
 // False when it can't be read now: it is told later.
 bool KeptSaves(const std::string& sSaveDir, KeptNote* ptNote);
 // tTold: what KeptSaves gave; what came after it stays. False when it could not be written: then it is told again.
@@ -253,11 +255,15 @@ BackupFault CheckBackup(const std::string& sZip, const RequestedGame& tGame, Bac
 struct Beside {
     std::vector<std::string> asNewer;    // characters that are not in the backup
     std::vector<std::string> asLeftOut;  // of Backup::asLeftOut those that are on the phone
+    std::vector<std::string> asSeveral;  // SeveralHere for the first of the backup that has any: it can't be restored then
     std::array<bool, 2> abStash = {{false, false}};
     std::array<bool, 2> abNoAccess = {{false, false}};  // it is there, and the phone does not let anybody read it
 };
 // False when the folder can't be read: nothing is known then.
 bool LookBeside(const std::string& sSaveDir, const Backup& tBackup, Beside* ptBeside);
+// sName and its other spellings in Save, when there are more than one and not sName itself: nobody can tell which of them it
+// replaces. Else, and where that can't be told, empty.
+std::vector<std::string> SeveralHere(const std::string& sSaveDir, const std::string& sName);
 enum class RestoreResult {
     Done,
     Later,    // it counts, and FinishRestore puts the rest in place

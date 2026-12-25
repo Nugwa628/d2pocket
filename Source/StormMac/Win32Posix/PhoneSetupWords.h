@@ -65,6 +65,8 @@ RestoreWords AskRestore(const Backup& tBackup, const Beside& tBeside, time_t nNo
 std::string RestoreResultText(RestoreResult eResult, const Backup& tBackup, const Beside& tBeside);
 // Of two characters that no backup can hold together (MakeBackup).
 std::string TwiceText(const std::vector<std::string>& asTwice);
+// Of what SeveralHere gave. "" for nothing.
+std::string SeveralText(const std::vector<std::string>& asSeveral);
 // What goes with a mod: "3 characters and a shared stash with 212 items". "" for nothing.
 std::string LossText(int nCharacters, const StashCount& tStash);
 
