@@ -30,6 +30,8 @@ final class AppSupport {
         setEnvIfPresent("D2POCKET_INTERNAL_DIR", context.getFilesDir());
         setEnvIfPresent("D2POCKET_EXTERNAL_DIR", context.getExternalFilesDir(null));
         setEnvIfPresent("D2POCKET_CACHE_DIR", context.getCacheDir());
+        File wifi = new File(context.getNoBackupFilesDir(), "wifi");
+        setEnvIfPresent("D2POCKET_PRIVATE_DIR", wifi.mkdir() || wifi.isDirectory() ? wifi : null);
     }
 
     private static void setEnvIfPresent(String key, File dir) {
