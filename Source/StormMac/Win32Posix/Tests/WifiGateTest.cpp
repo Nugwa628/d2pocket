@@ -2525,6 +2525,9 @@ void TestSaving() {
     // Asks close together become one.
     tHost.Jump(seconds(3));
     CHECK(tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
+    for (int i = 0; i < kHurriedSaves; i++) {
+        CHECK(tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
+    }
     const int nThen = tHost.pServer->m_nCommits;
     for (int i = 0; i < 5; i++) {
         nAsk = tMaira.p->AskSave();
@@ -2782,6 +2785,8 @@ struct Flooder : Stranger {
         for (int i = 0; i < 1000 && p->Waiting() < 0x10000; i++) {
             if (!aSends.empty())
                 p->SendEngine(Wire::Side::Guest, aSends.data(), aSends.size());
+            else if (bAsks)
+                p->Send(Wire::AskSave{1});
             else if (bAway)
                 p->Send(Wire::Away{}), p->Send(Wire::Back{});
         }
@@ -2804,7 +2809,7 @@ struct Flooder : Stranger {
         }
         return bOpen && e != Line::Got::Over;
     }
-    bool bAway = false;
+    bool bAway = false, bAsks = false;
 };
 const Bytes kPing(13, 0x6D);
 
@@ -2854,6 +2859,83 @@ void TestSeatStates() {
     }
 }
 
+// As D2PocketActivity and SDL do it: an ask in onPause, one in onStop and one in the watch, where only the last two are waited for.
+void TestGuestAway() {
+    Hosting tHost;
+    tHost.Start();
+    Phone tMaira("Maira"), tAnna("Anna");
+    CHECK(tMaira.Join(tHost) && tAnna.Join(tHost));
+    CHECK(tMaira.p->WaitSave(tMaira.p->AskSave(), 8000) == SaveState::Written);
+    tHost.Jump(seconds(3));
+    for (uint32_t i = 0; i < 2; i++) {
+        tAnna.aEvents.clear();
+        CHECK(tMaira.tClient.Walk(70 + i));
+        const Time tStart = BootNow();
+        tMaira.p->AskSave();
+        CHECK(Soon([&] { return FileValue("Maira") == 70 + i; }) && tMaira.tClient.Walk(80 + i));
+        const SaveState eStop = tMaira.p->WaitSave(tMaira.p->AskSave(), 1500);
+        CHECK(eStop == SaveState::Written && FileValue("Maira") == 80 + i && tHost.StateOf("Maira") == Seat::Playing);
+        CHECK(tMaira.tClient.Walk(90 + i));
+        const int nAsk = tMaira.p->AskSave();
+        tMaira.p->SetAway(true);
+        CHECK(tMaira.p->WaitSave(nAsk, 1500) == SaveState::Written && FileValue("Maira") == 90 + i);
+        const int nMs = int(std::chrono::duration_cast<milliseconds>(BootNow() - tStart).count());
+        printf("  leaving the app took %d ms\n", nMs);
+        CHECK(nMs < 1500);
+        CHECK(Soon([&] { return tHost.StateOf("Maira") == Seat::Away && tAnna.Got(Event::LeftApp); }, 1000));
+        CHECK(!tMaira.Got(Event::LeftApp));
+        tMaira.p->SetAway(false);
+        CHECK(Soon([&] { return tHost.StateOf("Maira") == Seat::Playing; }));
+        tHost.Jump(seconds(8));
+    }
+    // Leaving while still on the way in: the host hears it as soon as they play.
+    Phone tCleo("Cleo");
+    const Shown t = tHost.Show();
+    tCleo.Begin(t.nPort, Entry::Pin, t.sPin);
+    tCleo.p->SetAway(true);
+    CHECK(tCleo.Result() == Verdict::Welcome && tCleo.Enter() && Soon([&] { return tHost.StateOf("Cleo") == Seat::Away; }));
+    // Who has left the game has not left the app.
+    CHECK(Soon([&] { return tAnna.Got(Event::LeftApp); }));
+    tAnna.aEvents.clear();
+    tHost.Jump(seconds(8));
+    With([] { g.nWriteMs = 300; });
+    CHECK(tMaira.tClient.Leave() && Soon([&] { return tHost.StateOf("Maira") == Seat::Leaving; }));
+    tMaira.p->SetAway(true);
+    CHECK(Soon([&] { return tAnna.Got(Event::Left); }) && !tAnna.Got(Event::LeftApp));
+    With([] { g.nWriteMs = 0; });
+}
+
+// One that asks and leaves the app without end gets few saves more than the host would make anyway.
+void TestAskFlood() {
+    Hosting tHost;
+    tHost.Start();
+    Phone tMaira("Maira");
+    CHECK(tMaira.Join(tHost));
+    for (int nSeat = 0; nSeat < 2; nSeat++) {  // coming back brings no new ones
+        Flooder t(tHost.Show().nPort);
+        t.In(tHost);
+        tMaira.aEvents.clear();
+        const int nBefore = tHost.pServer->m_nCommits;
+        const Time tStart = BootNow();
+        uint32_t nAsk = 0;
+        while (BootNow() - tStart < seconds(5)) {
+            t.Say(Wire::Away{});
+            t.Say(Wire::AskSave{++nAsk});
+            t.Say(Wire::Back{});
+            CHECK(t.Step());
+            usleep(150000);
+        }
+        tMaira.Got(Event::LeftApp);
+        const int nCommits = tHost.pServer->m_nCommits - nBefore;
+        const auto nTold = std::count(tMaira.aEvents.begin(), tMaira.aEvents.end(), Event::LeftApp);
+        printf("  %u asks, %d saves, told %d times\n", nAsk, nCommits, int(nTold));
+        CHECK(nAsk > 15 && nCommits >= 2 && nCommits <= (nSeat ? 6 : 7) && nTold >= 1 && nTold <= 3);
+        CHECK(tMaira.p->WaitSave(tMaira.p->AskSave(), 1500) == SaveState::Written);  // the others keep their own
+        t.p.reset();
+        CHECK(Soon([&] { return tHost.Seated() == 2; }));
+    }
+}
+
 // The end of the game doesn't wait for one.
 void TestFloodEnd() {
     Hosting tHost;
@@ -2883,14 +2965,16 @@ void TestFloodGone() {
     Phone tMaira("Maira");
     CHECK(tMaira.Join(tHost));
     uint32_t n = 1000;
-    for (const bool bOwn : {false, true}) {
+    for (const int nWhat : {0, 1, 2}) {
+        const bool bOwn = nWhat != 0;
         Flooder t(tHost.Show().nPort);
         t.In(tHost);
         t.bConfirms = false;
         CHECK(t.p->SendEngine(Wire::Side::Guest, Bytes{0x69}.data(), 1) && Soon([&] { return t.Step(), tHost.Got(Event::Left); }));
         tHost.aEvents.clear();
         t.aSends = bOwn ? Bytes{} : kPing;
-        t.bAway = bOwn;
+        t.bAway = nWhat == 1;
+        t.bAsks = nWhat == 2;
         const Time tStart = BootNow();
         std::atomic<bool> bOver{false};
         std::thread tSender([&] {
@@ -2912,7 +2996,7 @@ void TestFloodGone() {
         }
         clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &tAfter);
         tSender.join();
-        printf("  %s: over after %d ms, %d ms of processor time, the others' slowest answer %d ms\n", bOwn ? "the gate's own" : "the engine's", nMs, int((tAfter.tv_sec - tBefore.tv_sec) * 1000 + (tAfter.tv_nsec - tBefore.tv_nsec) / 1000000), nWorst);
+        printf("  %s: over after %d ms, %d ms of processor time, the others' slowest answer %d ms, why %d\n", nWhat == 2 ? "asks" : bOwn ? "the gate's own" : "the engine's", nMs, int((tAfter.tv_sec - tBefore.tv_sec) * 1000 + (tAfter.tv_nsec - tBefore.tv_nsec) / 1000000), nWorst, int(t.eWhy));
         CHECK(t.eWhy == Wire::Ended::TooMany && nMs < (bOwn ? 13000 : 5000) && nWorst < 1000);
         CHECK(Soon([&] { return tHost.Seated() == 2; }) && tHost.StateOf("Maira") == Seat::Playing && KeptSaves() == 1);
         With([] { g.aKept.clear(); });
@@ -3375,7 +3459,7 @@ int main(int nArgs, char** aszArgs) {
                  {"many", TestTooManySaves}, {"between", TestBetween}, {"newpin", TestNewPinMeanwhile}, {"endmeanwhile", TestEndMeanwhile},
                 {"eight", TestEight}, {"back", TestBack}, {"collect", TestCollect}, {"unconfirmed", TestUnconfirmed}, {"waits", TestWaits}, {"checks", TestChecks}, {"brokenstep", TestBrokenStep}, {"brokenmemory", TestBrokenMemory}, {"oneask", TestOneAsk}, {"lasttry", TestLastTry}, {"lasttries", TestLastTries}, {"empty", TestEmpty}, {"endless", TestEndless}, {"late", TestLateListener}, {"oneno", TestOneNo}, {"meanwhile", TestSeatMeanwhile}, {"othergame", TestOtherGame}, {"listens", TestListens}, {"nottaken", TestNotTaken}, {"nomemory", TestNoMemory}, {"commit", TestNoMemoryAtCommit}, {"later", TestTakenLater}, {"refused", TestRefusedWhileSending}, {"again", TestSentAgain}, {"repeats", TestRepeats}, {"report", TestReport},
                  {"forged", TestForged}, {"players", TestManyPlayers}, {"doors", TestManyDoors}, {"pause", TestPause}, {"edges", TestPauseEdges}, {"end", TestEnd}, {"after", TestAfter}, {"order", TestOrder},
-                {"silence", TestSilence}, {"seatstates", TestSeatStates}, {"saving", TestSaving}, {"largeafter", TestLargeAfter}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cantload", TestCantLoad}, {"strangeends", TestStrangeEnds}, {"floodend", TestFloodEnd}, {"floodgone", TestFloodGone}, {"cut", TestCut},
+                {"silence", TestSilence}, {"seatstates", TestSeatStates}, {"guestaway", TestGuestAway}, {"askflood", TestAskFlood}, {"saving", TestSaving}, {"largeafter", TestLargeAfter}, {"dies", TestClientDies}, {"faults", TestFaults}, {"slow", TestSlow}, {"cantload", TestCantLoad}, {"strangeends", TestStrangeEnds}, {"floodend", TestFloodEnd}, {"floodgone", TestFloodGone}, {"cut", TestCut},
                 {"flood", TestFlood}, {"delay", TestDelay}};
     setvbuf(stdout, nullptr, _IOLBF, 0);
     Fog::Src::D2Net::SentPacketLogClear();  // builds the game's tables

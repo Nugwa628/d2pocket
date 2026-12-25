@@ -247,7 +247,7 @@ void ToGuest(int nPlace, Input* ptIn) {
                 tClient.Open(tGuest.TakeClientSocket());
                 CHECK(tClient.Logon("Zoe", false));
                 if (nHow & 4)
-                    tGuest.AskSave();
+                    tGuest.AskSave(), tGuest.SetAway(true);
             }
             if (nPlace == 15) {
                 Bundle b;

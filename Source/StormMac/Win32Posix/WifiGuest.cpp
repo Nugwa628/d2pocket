@@ -515,6 +515,9 @@ void GuestHalf::OnNoted(bool bOk) {
     m_pLine->Send(Wire::Ready{});
     m_pLine->SetStage(Wire::Stage::Play);
     m_eAt = At::Play;
+    if (m_bAway) {
+        SayAway();
+    }
     m_tJoined = m_tWritten = Now();
     m_bIn = m_bAnswered = true;
     m_eVerdict = Verdict::Welcome;
@@ -605,7 +608,7 @@ bool GuestHalf::OnPlay() {
             }
             switch (t.eWhat) {
                 case Wire::Notice::Left: Tell(Event::Left, t.sWho); break;
-                case Wire::Notice::LeftApp: break;
+                case Wire::Notice::LeftApp: Tell(Event::LeftApp, t.sWho); break;
                 case Wire::Notice::HostIsFull:
                     m_tSave.eState = SaveState::HostIsFull;
                     Tell(Event::HostIsFull);
@@ -826,6 +829,25 @@ SaveState GuestHalf::WaitSave(int nAsk, int nMs) {
 Loss GuestHalf::LastLoss() {
     const std::lock_guard<std::mutex> tLock(m_t);
     return m_tLoss;
+}
+
+void GuestHalf::SetAway(bool bAway) {
+    Post([this, bAway] {
+        if (std::exchange(m_bAway, bAway) != bAway) {
+            SayAway();
+        }
+    });
+}
+
+void GuestHalf::SayAway() {
+    if (m_eAt != At::Play) {
+        return;
+    }
+    if (m_bAway) {
+        m_pLine->Send(Wire::Away{});
+    } else {
+        m_pLine->Send(Wire::Back{});
+    }
 }
 
 SaveInfo GuestHalf::LastSave() {

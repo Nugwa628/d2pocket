@@ -972,8 +972,13 @@ bool HostHalf::OnPlay(const CallerPtr& p) {
             if (!Wire::Read(a.data(), a.size(), &tAway)) {
                 return false;
             }
-            if (!std::exchange(t.bAway, true)) {
-                SendAll(Wire::Notice{Wire::Notice::LeftApp, t.tOwner.sName});
+            if (!std::exchange(t.bAway, true) && !t.Leaves() && Now() - m_aSaidAway[p->nSeat] >= kSavesBecomeOne) {
+                m_aSaidAway[p->nSeat] = Now();
+                for (const Slot& tOther : m_aSlots) {
+                    if (&tOther != &t && tOther.pCaller && tOther.pCaller->eAt == At::Play) {
+                        tOther.pCaller->tLine.Send(Wire::Notice{Wire::Notice::LeftApp, t.tOwner.sName});
+                    }
+                }
             }
             return true;
         }
@@ -1304,6 +1309,7 @@ bool HostHalf::SaveWanted() {
     const Time tNow = Now();
     m_nTurn++;
     bool bOwnAsk = false, bAsk = false;
+    std::array<bool, kMostPlayers> aAsks{};
     const auto Ripe = [this](Ask* pt, bool bDrained) {
         if (pt->nDrainedAt == 0 && bDrained) {
             pt->nDrainedAt = m_nTurn;
@@ -1317,7 +1323,9 @@ bool HostHalf::SaveWanted() {
     for (Slot& t : m_aSlots) {
         if (t.eState == Slot::Plays && t.pFromClient->Now() != Phase::Leaving) {
             for (Ask& tAsk : t.aAsks) {
-                bAsk |= Ripe(&tAsk, t.tServer.IsDrained());
+                const bool bRipe = Ripe(&tAsk, t.tServer.IsDrained());
+                bAsk |= bRipe;
+                aAsks[&t - m_aSlots.data()] |= bRipe && tAsk.nNumber == 0;
             }
         }
     }
@@ -1326,7 +1334,14 @@ bool HostHalf::SaveWanted() {
         return bOwnAsk;
     }
     const bool bSettled = !m_bAnyCommit || tNow - m_tCommit >= kSavesBecomeOne;
-    return bOwnAsk || bRetry || ((bAsk || m_bReason) && bSettled) || tNow - m_tCommit >= kSaveEvery;
+    bool bHurry = false;
+    for (int i = 0; i < kMostPlayers && !bSettled; i++) {
+        if (aAsks[i] && m_aHurried[i] <= tNow + (kHurriedSaves - 1) * kSavesBecomeOne) {
+            m_aHurried[i] = std::max(m_aHurried[i], tNow) + kSavesBecomeOne;
+            bHurry = true;
+        }
+    }
+    return bHurry || bOwnAsk || bRetry || ((bAsk || m_bReason) && bSettled) || tNow - m_tCommit >= kSaveEvery;
 }
 
 // On the server's thread. It asks for no memory, so what Frame has taken is always noted here as well.
@@ -1736,8 +1751,7 @@ Seat HostHalf::SeatOf(int nSeat) {
     tSeat.nClass = (uint8_t)t.tOwner.nClass;
     tSeat.nLevel = t.nLevel;
     const bool bPlays = t.eState == Slot::Plays && t.pFromClient->Now() >= Phase::Playing;
-    const bool bLeaves = t.eState == Slot::Delivers || t.bLeaving || (bPlays && t.pFromClient->Now() == Phase::Leaving);
-    tSeat.eState = nSeat == 0 ? Seat::You : t.eState == Slot::Asks ? Seat::Asks : bLeaves ? Seat::Leaving : t.bAway ? Seat::Away
+    tSeat.eState = nSeat == 0 ? Seat::You : t.eState == Slot::Asks ? Seat::Asks : t.Leaves() ? Seat::Leaving : t.bAway ? Seat::Away
                    : !bPlays ? Seat::Joining : t.bWeak ? Seat::Weak : Seat::Playing;
     tSeat.nSecondsLeft = t.eState == Slot::Asks ? SecondsUntil(t.pCaller->tEnd, Now()) : 0;
     tSeat.nAsk = t.eState == Slot::Asks ? t.nOrder : 0;

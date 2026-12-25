@@ -111,6 +111,7 @@ private:
         bool bWeak = false, bAway = false, bSaidEnd = false;
         bool bChecks = false;  // a worker looks at the character: the seat stays taken
         bool bCantLoad = false;  // the server says so, and removes them
+        bool Leaves() const { return eState == Delivers || bLeaving || (eState == Plays && pFromClient->Now() == Phase::Leaving); }
         Wire::Ended::Why Reason(Wire::Ended::Why eElse) const { return bCantLoad ? Wire::Ended::CantLoad : eElse; }
         bool bMissed = false;  // the last frame with this player wasn't taken
         uint32_t nLast = 0;      // of the last frame this player was in
@@ -236,6 +237,7 @@ private:
     bool m_bAsksDone = false;  // set by Commit
     bool m_bReason = false, m_bFull = false, m_bNotTaken = false, m_bAnyCommit = false;
     Time m_tCommit{}, m_tTried{}, m_tLook{};
+    std::array<Time, kMostPlayers> m_aHurried{}, m_aSaidAway{};  // by seat, whoever has it: until when its hurried saves count, and the last notice
     uint32_t m_nSeenOnDisk = 0;
     int m_nSaved = 0, m_nFailed = 0;
 

@@ -966,6 +966,7 @@ void ReadGuest() {
             s.bAway = false;
             Say(s.sHost + " is back.");
             break;
+        case Event::LeftApp: Say(Plain(sWho) + " has left the app."); break;
         case Event::Weak: Say("The connection is weak ...", true); break;
         case Event::Lost: eFinal = Final::Lost; break;
         case Event::Removed: eFinal = Final::Removed; break;

@@ -81,6 +81,8 @@ void Host::Pause() { Note("Hp"); }
 void Host::Resume() { Note("Hr"); }
 int Guest::AskSave() { return NoteAsk("Ga"); }
 SaveState Guest::WaitSave(int nAsk, int nMs) { return NoteWait("Gw", nAsk, nMs); }
+void Guest::Pause() { Note("Gp"); }
+void Guest::Resume() { Note("Gr"); }
 void Finder::Pause() { Note("Fp"); }
 void Finder::Resume() { Note("Fr"); }
 Role Now() { return g_eRole; }
@@ -242,11 +244,11 @@ void TestNoGame() {
     CHECK(!AskWifiSave());
     CHECK(!WaitWifiSaved(3, 0));
     CHECK(Take().empty());
-    // A host's game may be opening, and the search may run: neither goes on. Nothing is asked or waited for.
+    // A host's game may be opening, one be joined, and the search may run: none goes on unnoticed. Nothing is asked or waited for.
     Leave();
-    CHECK(Take() == "FpHp");
+    CHECK(Take() == "FpHpGp");
     ComeBack();
-    CHECK(Take() == "HrFr");
+    CHECK(Take() == "HrGrFr");
     ComeBack();
     StepWifi();
     CHECK(Take().empty());
@@ -283,22 +285,26 @@ void TestGuest() {
     g_eRole = Role::Guest;
     CHECK(AskWifiSave() && Take() == "Ga");
     Leave();
-    CHECK(Take() == "FpGaGw");
+    CHECK(Take() == "FpGaGpGw");  // the host is told before the wait: Android may stop everything after it
     CHECK(WaitWifiSaved(g_nWaitedFor, 10) == true);
     CHECK(Take() == "Gw");
     ComeBack();
-    CHECK(Take() == "Fr");
+    CHECK(Take() == "GrFr");
+    // onPause without leaving, as for a question of Android's: the host hears nothing.
+    CHECK(AskWifiSave() && Take() == "Ga");
+    StepWifi();
+    CHECK(Take().empty());
 }
 
 void TestOpensWhileAway() {
     g_eRole = Role::None;
     Leave();
-    CHECK(Take() == "FpHp");
+    CHECK(Take() == "FpHpGp");
     g_eRole = Role::Host;
     CHECK(AskWifiSave() == 0);  // no frame has run: there is nothing to save
     CHECK(Take().empty());
     ComeBack();
-    CHECK(Take() == "HrFr");
+    CHECK(Take() == "HrGrFr");
     CHECK(*AskWifiSave() > 0 && Take() == "Ha");
 }
 

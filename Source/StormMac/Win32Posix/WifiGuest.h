@@ -41,6 +41,7 @@ public:
     void ClientFault();
     int AskSave();
     SaveState WaitSave(int nAsk, int nMs);
+    void SetAway(bool bAway);  // the app is in the background, or back
     void Leave();
     SaveInfo LastSave();
     Loss LastLoss();
@@ -107,6 +108,7 @@ private:
     void Finish();
     void StepLeaving();
     SaveState StateOfAsk(int nAsk);
+    void SayAway();
     void Trouble(SaveState eState);
     void Tell(Event eEvent, const std::string& sWho = "");
 
@@ -158,6 +160,7 @@ private:
     bool m_bNoted = false;         // the worker's
     Time m_tAwayEnd{};
     bool m_bHostAway = false, m_bEverybody = false;
+    bool m_bAway = false;  // this phone's app
 
     // Collect
     bool m_bCollected = false;

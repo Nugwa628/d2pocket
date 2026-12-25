@@ -29,7 +29,7 @@ if(D2_WIFI_PLAY AND TARGET d2_modern)
         -Wl,--wrap=_ZN10Win32Posix4Wifi4Host6CommitESt6vectorINS0_5TakenESaIS3_EE)
     set_target_properties(d2_wifi_server_test PROPERTIES BUILD_RPATH "$ORIGIN" INSTALL_RPATH "$ORIGIN" ENABLE_EXPORTS ON)
     add_dependencies(d2_tests d2_wifi_server_test)
-    foreach(_part quit killed frozen removed fault end host_killed home no_personal refused refused_host eight host_dies stands again cut early early_all full overlap stray_page deaf away
+    foreach(_part quit killed frozen removed fault end host_killed home no_personal refused refused_host eight host_dies stands again cut early early_all full full_open overlap stray_page deaf away
             too_large leave_dies stands_end flooded flooded_2 refused_frame trades trades_2
             states states_2 states_3 states_4 states_5 states_6 states_hardcore states_classic every_item)
         add_test(NAME d2_wifi_server_test_${_part} COMMAND unshare -rn "$<TARGET_FILE:d2_wifi_server_test>" ${_part}

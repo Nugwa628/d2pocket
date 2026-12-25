@@ -375,6 +375,16 @@ void Guest::Leave() {
         }
     }
 }
+void Guest::Pause() {
+    if (const auto p = m_p->Join()) {
+        p->SetAway(true);
+    }
+}
+void Guest::Resume() {
+    if (const auto p = m_p->Join()) {
+        p->SetAway(false);
+    }
+}
 SaveInfo Guest::LastSave() {
     const auto p = m_p->Join();
     return p ? p->LastSave() : SaveInfo{};

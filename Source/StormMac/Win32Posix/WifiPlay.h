@@ -104,7 +104,7 @@ void DontRemind(uint64_t nNote);
 
 // ---- host ----
 
-enum class Event { Asks, Joined, Left, HostAway, HostBack, Weak, Lost, Ended, Removed, Save, PinIsLonger, PinsUsedUp, HostIsFull, CantLoad };
+enum class Event { Asks, Joined, Left, HostAway, HostBack, Weak, Lost, Ended, Removed, Save, PinIsLonger, PinsUsedUp, HostIsFull, CantLoad, LeftApp };
 
 struct Seat {
     enum State { Free, You, Asks, Joining, Playing, Weak, Away, Leaving };  // Away: their app is; Leaving: out of the game, the last save isn't there yet
@@ -210,6 +210,8 @@ public:
     int AskSave();  // the ask's number; 0: no game to save
     SaveState WaitSave(int nAsk, int nMs);  // waits; never on the server thread
     void Leave();
+    void Pause();  // the app goes to the background: the others hear it
+    void Resume();
     SaveInfo LastSave();
     Loss LastLoss();  // the stash written last, by a game or by Collect, against the one that went out; answers as long as LastSave
     bool Joined(Game* ptGame);  // the game this phone is in; false: in none

@@ -34,17 +34,23 @@ class GuestGate final : public BackgroundGate {
 public:
     int Ask() override { return Wifi::TheGuest().AskSave(); }
     SaveState Wait(int nAsk, int nMs) override { return Wifi::TheGuest().WaitSave(nAsk, nMs); }
-    void Pause() override {}
-    void Resume() override {}
+    void Pause() override { Wifi::TheGuest().Pause(); }
+    void Resume() override { Wifi::TheGuest().Resume(); }
 };
 
-// No game yet, but perhaps one of ours that opens just now: it must not start to run while the player is away.
+// No game yet, but perhaps one that opens or is joined just now: ours must not start to run while the player is away, and the host hears it.
 class OpeningGate final : public BackgroundGate {
 public:
     int Ask() override { return 0; }
     SaveState Wait(int, int) override { return SaveState::None; }
-    void Pause() override { Wifi::TheHost().Pause(); }
-    void Resume() override { Wifi::TheHost().Resume(); }
+    void Pause() override {
+        Wifi::TheHost().Pause();
+        Wifi::TheGuest().Pause();
+    }
+    void Resume() override {
+        Wifi::TheHost().Resume();
+        Wifi::TheGuest().Resume();
+    }
 };
 
 BackgroundGate& TheGate(Wifi::Role eRole) {

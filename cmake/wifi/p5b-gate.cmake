@@ -56,7 +56,7 @@ if(D2_WIFI_PLAY AND D2_LINUX_MODERN AND NOT CMAKE_HOST_WIN32)
     set_tests_properties(d2_wifi_gate_find_test_nothingopen PROPERTIES LABELS unit)
     foreach(_group ready play one asks verdicts rules joins other pin once network ports there many between newpin endmeanwhile eight back collect unconfirmed forged players doors pause edges end after order silence saving largeafter dies faults slow
             waits checks oneask oneno lasttry lasttries listens late nottaken nomemory commit later refused again repeats report empty endless meanwhile othergame
-            cantload strangeends floodend floodgone brokenstep seatstates)
+            cantload strangeends floodend floodgone brokenstep seatstates guestaway askflood)
         _gate_group(d2_wifi_gate_test_${_group} ${_group})
     endforeach()
     _gate_group(d2_wifi_gate_test_brokenmemory brokenmemory 0/197)  # of ten thousand places; without a part it takes them all

@@ -694,6 +694,31 @@ void OpenTrade(const Phones& a, const uint32_t (&anSeeds)[2]) {
     }
     NEED(IsAt(1, 3) && IsAt(2, 3));
 }
+// Open when the disk fills up: both sides close although nobody says anything more.
+void FullOpen() {
+    const Phones a = Some(3);
+    NEED(Sit(a));
+    for (size_t i = 0; i < 3; i++)
+        CHECK(a[0]->OnServer(InBag, kSeed + i, 0, 0, 0, kNames[i]) == 1);
+    a[0]->OnServer(Ask);
+    CHECK(Soon([&] { return Whole(a, 3, false); }));
+    OpenTrade(a, {kSeed + 1, kSeed + 2});
+    a[0]->OnServer(DiskFull, 1);
+    a[0]->OnServer(Ask);
+    CHECK(Soon([&] { return a[0]->OnServer(IsFull) == 1; }));
+    for (size_t i = 1; i <= 2; i++) {
+        CHECK(Soon([&] { return a[0]->OnServer(TradeState, 0, 0, 0, 0, kNames[i]) == 0; }));
+        CHECK(ComesTo(a[0].get(), *a[i], kSeed + uint32_t(i), INVPAGE_INVENTORY) && a[0]->OnServer(Offered, 0, 0, 0, 0, kNames[i]) == 0);
+    }
+    a[0]->OnServer(DiskFull, 0);
+    CHECK(Soon([&] { return a[0]->OnServer(IsFull) == 0; }, 30000));
+    usleep(1500000);  // the guests are told within a second
+    for (size_t i = 1; i <= 2; i++) {
+        CHECK(int(a[i]->Leave()) == int(Wifi::SaveState::Written));
+        CHECK(Own({a[i].get()}) == 1);
+    }
+    CHECK(a[0]->End());
+}
 void Full() {
     const Phones a = Some(3);
     NEED(Sit(a));
@@ -1172,6 +1197,7 @@ const Group kGroups[] = {
     {"early", Early},
     {"early_all", EarlyAll},
     {"full", Full},
+    {"full_open", FullOpen},
     {"too_large", TooLarge},
     {"leave_dies", LeaveThenDies},
     {"stands_end", StandsThenEnds},

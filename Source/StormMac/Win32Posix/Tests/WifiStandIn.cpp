@@ -102,7 +102,7 @@ constexpr Name<Verdict> kVerdicts[] = {N(Welcome), N(WrongPin), N(WaitAMinute), 
 #undef N
 #define N(e) {#e, Event::e}
 constexpr Name<Event> kEvents[] = {N(Asks), N(Joined), N(Left), N(HostAway), N(HostBack), N(Weak), N(Lost), N(Ended), N(Removed), N(Save),
-    N(PinIsLonger), N(PinsUsedUp), N(HostIsFull), N(CantLoad)};
+    N(PinIsLonger), N(PinsUsedUp), N(HostIsFull), N(CantLoad), N(LeftApp)};
 #undef N
 #define N(e) {#e, SaveState::e}
 constexpr Name<SaveState> kSaveStates[] = {N(None), N(Building), N(OnHost), N(Sent), N(Written), N(HostIsFull), N(NoSpace), N(WriteFailed),
@@ -954,6 +954,8 @@ void Guest::Leave() {
     s->eRole = Role::None;
     s->tJoin.bAsked = s->tCollect.bAsked = s->tChoose.bAsked = false;
 }
+void Guest::Pause() { Say("Guest::Pause"); }
+void Guest::Resume() { Say("Guest::Resume"); }
 SaveInfo Guest::LastSave() {
     Here s;
     SaveInfo tSave = s->tSave;

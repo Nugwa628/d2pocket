@@ -95,6 +95,7 @@ constexpr size_t kMostToJoin = 0xC000;  // the rest is room for what is picked u
 constexpr size_t kMostStash = 0x100000;
 constexpr seconds kSaveEvery{60};
 constexpr seconds kSavesBecomeOne{2};
+constexpr int kHurriedSaves = 3;  // of each seat, at once: leaving the app asks three times; each comes back after kSavesBecomeOne
 constexpr seconds kDiskFullRetry{10};
 constexpr hours kKeptFor{30 * 24};
 constexpr hours kKeptAtMost{90 * 24};  // after the save was made, however often Collect was refused
