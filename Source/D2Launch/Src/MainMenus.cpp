@@ -31,6 +31,9 @@
 #endif
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/StormMac/Win32Posix/Phone.h"
+#if D2_WIFI_PLAY
+#include "Source/D2Launch/Src/WifiScreens.h"
+#endif
 #endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
@@ -7165,9 +7168,32 @@ static void sCreatePhoneButton(int nY, const char * szLabel, OnPress pfnOnPress)
     D2Win::Src::D2WinButton::SetTextWithFont(pButton, 10, awLabel, 0);
 }
 
+#if D2_WIFI_PLAY
+static BOOL __stdcall sOnPressMultiplayer(D2ControlMsg * /*pControlMsg*/) {
+    Src::WifiScreens::OpenGames();
+    return 1;
+}
+
+D2ControlStrc* AddScreenForm(FORMS_PredefinedFormStrc* ptForm) {
+    if (FORMS_nListExExCount >= 0x40) {
+      Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x627);
+      exit(-1);
+    }
+
+    D2ControlStrc* pForm = D2Win::Src::D2WinMain::FormsCreateAnyForm(ptForm);
+    FORMS_pListExEx[FORMS_nListExExCount++] = pForm;
+    return pForm;
+}
+#endif
+
 static void sCreatePhoneMenu(BOOL bIsExpansion) {
     FormsCreateAnyFormFromListExEx(bIsExpansion ? 0x10 : 9);
+#if D2_WIFI_PLAY
+    sCreatePhoneButton(bIsExpansion ? 0x175 : 0x111, "MULTIPLAYER", sOnPressMultiplayer);
+    const int nFirstY = bIsExpansion ? 0x1a5 : 0x141;
+#else
     const int nFirstY = bIsExpansion ? 0x175 : 0x111;
+#endif
     sCreatePhoneButton(nFirstY, "MODS", sOnPressMods);
     sCreatePhoneButton(nFirstY + 0x30, "FILES AND CHARACTERS", sOnPressFiles);
 }
@@ -7249,6 +7275,9 @@ void __stdcall UIMenuMainMenu() {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     Phone::NoteMenu();
     sShowCharacterTrouble();
+#if D2_WIFI_PLAY
+    Src::WifiScreens::NoteTitleMenu();
+#endif
 #endif
     int bMusicEnabled = D2Sound::Src::D2SoundFast::GetOptionsMusic();
     if (!bMusicEnabled) {
@@ -8606,6 +8635,9 @@ int32_t __fastcall AppModeLauncherReturnAppModeCaller(D2IniConfigStrc * pD2IniDa
       Launcher::InitNetworkLobbyQueue(D2IniData_launcher);
       OogCurrentCharSelectionMode = CHAR_SELECTION_TCP_IP;
       D2Win::D2GFX::SetVideoMode(1);
+#if D2_WIFI_PLAY && !defined(_WIN32) && D2_BACKEND_POSIX
+      if (!Src::WifiScreens::AfterGame())
+#endif
       UIMenuTCPIPOptions();
     } else {
       Launcher::InitNetworkLobbyQueue(D2IniData_launcher);

@@ -1,0 +1,317 @@
+// What the title screens of Wi-Fi play decide without a game: the number pad, lists, what fits, the stash choice and every sentence.
+#include <cstdio>
+#include <string>
+
+#include "Source/D2Launch/Src/WifiWords.h"
+#include "Source/StormMac/Win32Posix/WifiLimits.h"
+
+using namespace D2Launch::Src::WifiWords;
+using Wifi::Collected;
+using Wifi::Verdict;
+
+static int gnFailed = 0;
+
+static void Check(bool bGood, const char* szWhat, const std::string& sGot = "") {
+    if (!bGood) {
+        printf("FAILED: %s%s%s\n", szWhat, sGot.empty() ? "" : ": ", sGot.c_str());
+        gnFailed++;
+    }
+}
+
+static std::string Typed(NumberPad tPad, const char* szKeys) {
+    for (const char* p = szKeys; *p; p++) {
+        if (*p == '<') {
+            tPad.Delete();
+        } else {
+            tPad.Type(*p);
+        }
+    }
+    return tPad.Text() + (tPad.IsWhole() ? "!" : "");
+}
+
+static void TestPad() {
+    const NumberPad tPin(NumberPad::Pin, 4), tLong(NumberPad::Pin, 8), tAddress(NumberPad::Address);
+    const struct { const NumberPad& tPad; const char* szKeys; const char* szWant; } aCases[] = {
+        {tPin, "", ""},
+        {tPin, "<", ""},
+        {tPin, "407", "407"},
+        {tPin, "4072", "4072!"},
+        {tPin, "40729", "4072!"},
+        {tPin, "0000", "0000!"},
+        {tPin, "4.0:7a2", "4072!"},
+        {tPin, "4072<<9", "409"},
+        {tLong, "4072", "4072"},
+        {tLong, "40729135", "40729135!"},
+        {tAddress, "192.0.2.24", "192.0.2.24!"},
+        {tAddress, "19851.1002", "198.51.100.2!"},  // a point by itself after three digits
+        {tAddress, "192.0.2", "192.0.2"},
+        {tAddress, "192.0.2.", "192.0.2."},
+        {tAddress, "192.0.2.24:41141", "192.0.2.24:41141!"},
+        {tAddress, "192.0.2.24:", "192.0.2.24:"},
+        {tAddress, "192.0.2.24:0", "192.0.2.24:"},
+        {tAddress, "192.0.2.24:65536", "192.0.2.24:6553!"},
+        {tAddress, "192.0.2:", "192.0.2"},
+        {tAddress, "256", "25"},
+        {tAddress, "192.0.2.1", "192.0.2.1!"},
+        {tAddress, "01", "0"},
+        {tAddress, "..1..2", "1.2"},
+        {tAddress, "203.0.113.4.5", "203.0.113.45!"},
+        {tAddress, "203.0.113.255", "203.0.113.255!"},
+        {tAddress, "203.0.113.2556", "203.0.113.255!"},
+    };
+    for (const auto& t : aCases) {
+        const std::string sGot = Typed(t.tPad, t.szKeys);
+        Check(sGot == t.szWant, t.szKeys, sGot + " instead of " + t.szWant);
+    }
+}
+
+static void TestLists() {
+    Window t;
+    t.Move(-1, 32);
+    Check(t.nTop == 0 && !t.IsMoreAbove() && t.IsMoreBelow(32), "the list begins at the top");
+    t.Move(100, 32);
+    Check(t.nTop == 28 && t.IsMoreAbove() && !t.IsMoreBelow(32), "it ends with the last game at the bottom");
+    t.Move(0, 6);
+    Check(t.nTop == 2, "games went: no empty rows below");
+    t.Move(0, 3);
+    Check(t.nTop == 0 && !t.IsMoreAbove() && !t.IsMoreBelow(3), "a short list doesn't move");
+    t.Move(0, 0);
+    Check(t.nTop == 0, "an empty one neither");
+
+    Drag d;
+    d.Press(200, 3);
+    Check(d.Top(195, 82) == 3 && !d.bMoved, "a tap may shake a little");
+    Check(d.Top(110, 82) == 4 && d.bMoved, "up by a row shows the next one");
+    Check(d.Top(200, 82) == 3 && d.bMoved, "back again, but it stays a drag");
+    Check(d.Top(370, 82) == 1, "down shows those above");
+    d.Press(300, 0);
+    Check(!d.bMoved, "the next finger begins anew");
+}
+
+static void TestSameGame() {
+    Wifi::Game tReal, tCopy, tOther;
+    tReal.nSession = tCopy.nSession = 7;
+    tReal.nAddress = 0xC0000218;
+    tCopy.nAddress = 0xC0000219;
+    tOther.nSession = 8;
+    tOther.nAddress = tReal.nAddress;
+    Wifi::Game tLater = tReal;
+    tLater.nPlayers = 5;
+    tLater.nPinDigits = 8;
+    Check(IsSame(tReal, tLater), "a game stays the same when its players and PIN change");
+    Check(!IsSame(tReal, tCopy), "a copied session number from another address is another game");
+    Check(!IsSame(tReal, tOther), "so is another session from the same address");
+
+    Check(Follow({tReal}, 0, {tCopy, tReal}) == 1, "the copy comes in above: the real one is followed");
+    Check(Follow({tCopy, tReal}, 1, {tCopy, tOther, tReal}) == 2, "with both there each keeps its own place");
+    Check(Follow({tCopy, tReal}, 0, {tReal, tCopy}) == 1, "also the copy");
+    Check(Follow({tCopy, tReal}, 1, {tCopy}) == -1, "a game that went is not replaced by its copy");
+    Check(Follow({}, 0, {tReal}) == -1 && Follow({tReal}, 3, {tReal}) == -1 && Follow({tReal}, -1, {tReal}) == -1, "no such row");
+}
+
+static void TestFits() {
+    Wifi::Game tOwn;
+    tOwn.sGame = "Median XL 2012";
+    tOwn.sPatchSha = "a";
+    tOwn.nProtocol = tOwn.nRules = 5;
+    tOwn.tData[3] = 7;
+    Wifi::Game tGame = tOwn;
+    tGame.bExpansion = true;
+    tGame.nPlayers = 1;
+    tGame.nMaxPlayers = 8;
+    Check(Fits(tGame, tOwn, true) == Verdict::Welcome, "the same game fits");
+    Check(Fits(tGame, tOwn, false) == Verdict::NeedsExpansion, "without the expansion it can't be joined");
+    Wifi::Game t = tGame;
+    t.nPlayers = 8;
+    Check(Fits(t, tOwn, true) == Verdict::Full, "eight players are full");
+    t.tData[31] = 1;
+    Check(Fits(t, tOwn, true) == Verdict::OtherData, "other data");
+    t.sPatchSha = "b";
+    Check(Fits(t, tOwn, true) == Verdict::OtherData, "another version of the same mod");
+    t.sGame = "Diablo II";
+    Check(Fits(t, tOwn, true) == Verdict::OtherGame, "another game");
+    t.nRules = 4;
+    Check(Fits(t, tOwn, true) == Verdict::OldHost, "older rules come before the game");
+    t.nRules = 6;
+    Check(Fits(t, tOwn, true) == Verdict::OldGuest, "newer rules");
+    t.nProtocol = 4;
+    Check(Fits(t, tOwn, true) == Verdict::OldHost, "the protocol comes first");
+    for (const Verdict e : {Verdict::Full, Verdict::OtherData, Verdict::OtherGame, Verdict::OldHost, Verdict::OldGuest, Verdict::NeedsExpansion}) {
+        Check(!RowReason(e).empty() && RowReason(e).size() <= 30, "a reason that fits on the row", RowReason(e));
+    }
+    Check(RowReason(Verdict::Welcome).empty(), "no reason when it fits");
+}
+
+static void TestCharacters() {
+    Wifi::Game tGame;
+    tGame.bExpansion = true;
+    Character t;
+    t.bExpansion = true;
+    Check(WhyNot(t, tGame).empty(), "an expansion character fits");
+    Check(KindOf(tGame) == "Expansion characters, not Hardcore", "the kind in words", KindOf(tGame));
+    t.bHardcore = true;
+    Check(!WhyNot(t, tGame).empty(), "no hardcore in a softcore game");
+    tGame.bHardcore = true;
+    Check(WhyNot(t, tGame).empty(), "both hardcore");
+    t.bDead = true;
+    Check(!WhyNot(t, tGame).empty(), "a dead one can't play");
+    t.bDead = t.bExpansion = false;
+    Check(!WhyNot(t, tGame).empty(), "no classic in an expansion game");
+
+    for (const bool bHardcore : {false, true}) {
+        for (const bool bExpansion : {false, true}) {
+            t.bHardcore = bHardcore;
+            t.bExpansion = bExpansion;
+            Check(WhyNot(t, tGame).size() <= 16, "a reason that fits on the row", WhyNot(t, tGame));
+            Wifi::Game tOther;
+            Check(WhyNot(t, tOther).size() <= 16, "also in a classic game", WhyNot(t, tOther));
+        }
+    }
+
+    Check(MostDifficulty(0, true) == 0 && MostDifficulty(4, true) == 0 && MostDifficulty(5, true) == 1 && MostDifficulty(9, true) == 1 &&
+              MostDifficulty(10, true) == 2 && MostDifficulty(15, true) == 2, "difficulties of the expansion: five acts each");
+    Check(MostDifficulty(3, false) == 0 && MostDifficulty(4, false) == 1 && MostDifficulty(8, false) == 2, "of classic: four acts each");
+}
+
+static void TestStash() {
+    Check(FirstStash(true, -1), "with a PIN the first time along");
+    Check(!FirstStash(true, 0) && FirstStash(true, 1), "then the last choice");
+    Check(!FirstStash(false, 1) && !FirstStash(false, -1), "without a PIN always at home first");
+    Check(RememberStash(true, false, -1) == 0 && RememberStash(true, true, 0) == 1, "a choice with a PIN is remembered");
+    Check(RememberStash(false, true, 0) == 0 && RememberStash(false, false, -1) == -1, "one without a PIN never");
+}
+
+static void TestShorten() {
+    const auto Width = [](const std::string& s) { return int(s.size()) * 10; };
+    Check(Shorten("Level 39", 80, Width) == "Level 39", "what fits stays");
+    Check(Shorten("Level 39 Paladin", 120, Width) == "Level 39...", "cut, without a space before the dots", Shorten("Level 39 Paladin", 120, Width));
+    Check(Shorten("ab\xc2\xb7" "cde", 60, Width) == "ab...", "never inside a letter", Shorten("ab\xc2\xb7" "cde", 60, Width));
+    Check(Shorten("abcdef", 20, Width).empty() && Shorten("", 0, Width).empty(), "no room at all");
+}
+
+static std::string All(const Words& t) {
+    std::string sAll = t.sTitle;
+    for (const std::string& sText : t.aText) {
+        sAll += "\n" + sText;
+    }
+    return sAll;
+}
+
+static bool Has(const Words& t, const std::string& sText) { return All(t).find(sText) != std::string::npos; }
+
+static void TestWords() {
+    Names n;
+    n.sHost = "Maira";
+    n.sCharacter = "Bram";
+    n.sAddress = "192.0.2.24";
+    n.sHostGame = n.sOwnGame = "Median XL 2012";
+    const struct { Verdict eVerdict; const char* szText; } aJoin[] = {
+        {Verdict::NoWifi, "You are not on a Wi-Fi. Connect both phones to the same one, or use one phone's hotspot."},
+        {Verdict::Silent, "No game answers at 192.0.2.24. Is it hosting, and on this Wi-Fi?"},
+        {Verdict::WrongPin, "That is not the PIN."},
+        {Verdict::TooManyPins, "Too many wrong PINs. Ask the host for a new one."},
+        {Verdict::WaitAMinute, "Try again in a minute."},
+        {Verdict::EightDigits, "The PIN has 8 digits now."},
+        {Verdict::HostSaidNo, "Maira did not let Bram in."},
+        {Verdict::Full, "Maira's game is full."},
+        {Verdict::Closed, "Maira's game takes no more players."},
+        {Verdict::HostAway, "Maira's game is waiting for Maira. Try again in a moment."},
+        {Verdict::OtherData, "Both have Median XL 2012, but not the same version of it."},
+        {Verdict::NameTaken, "Somebody in this game is already called Bram."},
+        {Verdict::StashUnreadable, "Your shared stash can't be read, so it stays at home. Join with Bram alone?"},
+        {Verdict::BadSave, "Bram could not be checked, so Bram stays here, unchanged."},
+        {Verdict::BadStash, "Your shared stash could not be checked. Join without it?"},
+        {Verdict::CollectFirst, "Maira's phone keeps a newer Bram."},
+        {Verdict::NoSpaceHere, "Your phone has no free space."},
+        {Verdict::HostIsFull, "Maira's phone is full."},
+        {Verdict::OtherGame, "Both phones must play the same game or the same mod."},
+        {Verdict::OldGuest, "The two phones have versions that cannot play together."},
+        {Verdict::OldHost, "The two phones have versions that cannot play together."},
+    };
+    n.sHostGame = "Diablo II";
+    Check(Has(JoinWords(Verdict::OtherGame, n), aJoin[18].szText), "another game");
+    n.sHostGame = n.sOwnGame;
+    for (const auto& t : aJoin) {
+        if (t.eVerdict != Verdict::OtherGame) {
+            Check(Has(JoinWords(t.eVerdict, n), t.szText), t.szText, All(JoinWords(t.eVerdict, n)));
+        }
+    }
+    n.sWhy = "The reason.";
+    for (int i = int(Verdict::WrongPin); i <= int(Verdict::Failed); i++) {
+        const Words t = JoinWords(Verdict(i), n), tHost = HostWords(Verdict(i), n);
+        Check(!t.sTitle.empty() && !t.aText.empty(), "words for every answer to Join", std::to_string(i));
+        Check(!tHost.sTitle.empty() && !tHost.aText.empty(), "words for every answer to Open", std::to_string(i));
+    }
+    Check(Has(JoinWords(Verdict::Failed, n), "The reason."), "the reason is said");
+    Check(Has(HostWords(Verdict::Failed, n), "The game could not be opened on this Wi-Fi.") && Has(HostWords(Verdict::Failed, n), "The reason."),
+          "and to the host");
+
+    Collected c;
+    c.tNote.sHost = "Maira";
+    c.tNote.sCharacter = "Bram";
+    c.eWhat = Collected::AskStash;
+    c.bStash = true;
+    const char* const szTwice = "What your other characters took out of it since then will exist twice; what they put in is only in the backup.";
+    Check(Has(CollectWords(c), "Maira's phone keeps a newer Bram and a newer shared stash. Since then your shared stash was changed here. It belongs to all "
+                               "your characters. Taking them replaces it; the present one goes to the backup.") && Has(CollectWords(c), szTwice), "the stash question, word for word");
+    Check(!Has(CollectWords(c), "Drop"), "Drop it is not spoken of when it isn't offered");
+    c.bMayDrop = true;
+    Check(Has(CollectWords(c), "can then exist twice"), "dropping has its warning");
+    c.eWhat = Collected::AskCharacter;
+    c.bMayDrop = c.bStash = false;
+    Check(Has(CollectWords(c), "Bram was changed here since then.") && !Has(CollectWords(c), "stash"), "the character alone");
+    c.bStash = true;
+    Check(Has(CollectWords(c), "shared stash") && Has(CollectWords(c), szTwice), "with the stash");
+    c.eWhat = Collected::OtherVersion;
+    Check(Has(CollectWords(c), "Maira's phone keeps a newer Bram. Update D2Pocket on both phones to get it."), "the other version");
+    c.eWhat = Collected::Failed;
+    c.sWhy = "The reason.";
+    Check(Has(CollectWords(c), "The reason."), "why it failed");
+
+    using Wifi::NotesState;
+    std::vector<Wifi::NoteInfo> aNotes(1);
+    Wifi::NoteInfo tFound;
+    aNotes[0].nId = 9;
+    aNotes[0].sHost = "Maira";
+    aNotes[0].sCharacter = "Bram";
+    Check(AloneWords(NotesState::Read, aNotes, "Bram", &tFound).aText.empty(), "no warning after Don't remind me");
+    aNotes[0].bRemind = true;
+    Check(Has(AloneWords(NotesState::Read, aNotes, "Bram", &tFound), "Maira's phone may keep a newer Bram. Join Maira's game again to get it.") && tFound.nId == 9,
+          "the warning before playing alone");
+    Check(AloneWords(NotesState::Read, aNotes, "Ylva", &tFound).aText.empty(), "another character is not concerned");
+    aNotes[0].bStash = true;
+    Check(Has(AloneWords(NotesState::Read, aNotes, "Ylva", &tFound), "Maira's phone may keep a newer shared stash."), "unless the stash is");
+    Check(Has(AloneWords(NotesState::Unreadable, {}, "Bram", &tFound), "D2Pocket can't read its note about your last Wi-Fi game. If a friend's phone keeps a "
+              "newer Bram, playing now can double or lose items."), "a note that can't be read");
+
+    aNotes[0].bStash = true;
+    aNotes.push_back({12, "Oskar", "Bram", false, true});
+    std::set<uint64_t> aAll;
+    for (const auto& t : aNotes) {
+        aAll.insert(t.nId);
+    }
+    Check(OpenNotes(aNotes, aAll).empty(), "notes that are settled ask nothing more");
+    Check(OpenNotes(aNotes, {}).size() == aNotes.size(), "a note never asked about still brings the question");
+    aAll.erase(12);
+    Check(OpenNotes(aNotes, aAll).size() == 1 && OpenNotes(aNotes, aAll)[0].sHost == "Oskar", "so does one that failed or that the host didn't know");
+    Check(AloneWords(NotesState::Read, WithoutStash(aNotes), "Ylva", &tFound).aText.empty(), "a stash that stays at home concerns nobody");
+    Check(!AloneWords(NotesState::Read, WithoutStash(aNotes), "Bram", &tFound).aText.empty(), "the character still does");
+    Check(Has(FetchedWords(n, true), "The newest Bram is on this phone now."), "after fetching");
+    Check(!Has(FetchedWords(n, false), "newest"), "dropped is not fetched", All(FetchedWords(n, false)));
+
+    Check(AddressText(0xC0000218, Wifi::kPort) == "192.0.2.24", "the usual port isn't shown");
+    Check(AddressText(0xC0000218, 41141) == "192.0.2.24:41141", "another one is");
+}
+
+int main() {
+    TestPad();
+    TestLists();
+    TestSameGame();
+    TestFits();
+    TestCharacters();
+    TestStash();
+    TestShorten();
+    TestWords();
+    printf("%s, %d failed\n", gnFailed ? "FAILED" : "ok", gnFailed);
+    return gnFailed != 0;
+}
