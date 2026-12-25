@@ -187,41 +187,6 @@ void TestSteps() {
         CHECK(LoadNow(&tNow, &tLast) == State::Whole);
         CHECK(Disk::RunAndCut([&] { return Write(&tLast, MakeNote(i)); }) && WrittenNow() == i);
     }
-    // Three writes came back, and the fourth was killed or could not be synced. A new start, killed in turn or going on to write, then
-    // the power goes, with pages on the disk in any order: never less than what had come back or what Load has told.
-    const std::string sSeen = Disk::The().sRoot + ".seen";
-    for (const bool bFails : {false, true}) {
-        for (const Disk::Do eCut : Disk::kCuts) {
-            for (int nAt = 0; nAt < 5; nAt++) {
-                for (int nTry = 0; nTry < (eCut == Disk::Do::PowerMix ? 40 : 1); nTry++) {
-                    Disk::SetAll({});
-                    Disk::Remove(sSeen);
-                    Place tPlace;
-                    CHECK(Make(File(), MakeNote(0), &tPlace) == 0);
-                    for (uint32_t i = 1; i <= 3; i++) {
-                        CHECK(Write(&tPlace, MakeNote(i)) == 0);
-                    }
-                    CHECK(Disk::RunAndKill(Disk::Do::Nothing, 0, [&]() -> int {
-                        Disk::Arm(bFails ? Disk::Do::Fail : Disk::Do::KillAfter, bFails ? 1 : 0, EIO);
-                        (void)Write(&tPlace, MakeNote(4));
-                        Disk::The().eDo = Disk::Do::KillBefore;
-                        Disk::Die();
-                    }));
-                    (void)Disk::RunAndKill(eCut, nAt, [&]() -> int {
-                        Note t;
-                        if (LoadNow(&t, &tPlace) == State::Whole) {
-                            Disk::Put(sSeen, std::to_string(t.tWritten.nNumber));
-                        }
-                        return Write(&tPlace, MakeNote(5));
-                    }, nullptr, true);
-                    const uint32_t nNow = WrittenNow();
-                    const std::string sTold = Disk::Get(sSeen);
-                    CHECK(nNow >= std::max(3u, (uint32_t)atoi(sTold.c_str())) && nNow <= 5);
-                }
-            }
-        }
-    }
-    Disk::Remove(sSeen);
     // Load gives the place of the older copy: a write that is torn there leaves the newest.
     for (uint32_t i = 0; i < 4; i++) {
         Disk::SetAll({});
@@ -273,6 +238,42 @@ void TestSteps() {
     CHECK(LoadNow(&t, &tPlace) == State::Whole && Write(&tPlace, MakeNote(3)) == 0 && WrittenNow() == 3);  // goes on after a start
     Disk::SetAll({});
     CHECK(Write(&tPlace, MakeNote(4)) == ENOENT && Disk::All().empty());  // a deleted note isn't made again
+}
+
+// Three writes came back, and the fourth was killed (or, bFails, could not be synced). A new start, killed in turn or going on to write,
+// then the power goes, with pages on the disk in any order: never less than what had come back or what Load has told.
+void TestNewStart(bool bFails) {
+    const std::string sSeen = Disk::The().sRoot + ".seen";
+    for (const Disk::Do eCut : Disk::kCuts) {
+        for (int nAt = 0; nAt < 5; nAt++) {
+            for (int nTry = 0; nTry < (eCut == Disk::Do::PowerMix ? 40 : 1); nTry++) {
+                Disk::SetAll({});
+                Disk::Remove(sSeen);
+                Place tPlace;
+                CHECK(Make(File(), MakeNote(0), &tPlace) == 0);
+                for (uint32_t i = 1; i <= 3; i++) {
+                    CHECK(Write(&tPlace, MakeNote(i)) == 0);
+                }
+                CHECK(Disk::RunAndKill(Disk::Do::Nothing, 0, [&]() -> int {
+                    Disk::Arm(bFails ? Disk::Do::Fail : Disk::Do::KillAfter, bFails ? 1 : 0, EIO);
+                    (void)Write(&tPlace, MakeNote(4));
+                    Disk::The().eDo = Disk::Do::KillBefore;
+                    Disk::Die();
+                }));
+                (void)Disk::RunAndKill(eCut, nAt, [&]() -> int {
+                    Note t;
+                    if (LoadNow(&t, &tPlace) == State::Whole) {
+                        Disk::Put(sSeen, std::to_string(t.tWritten.nNumber));
+                    }
+                    return Write(&tPlace, MakeNote(5));
+                }, nullptr, true);
+                const uint32_t nNow = WrittenNow();
+                const std::string sTold = Disk::Get(sSeen);
+                CHECK(nNow >= std::max(3u, (uint32_t)atoi(sTold.c_str())) && nNow <= 5);
+            }
+        }
+    }
+    Disk::Remove(sSeen);
 }
 
 // ---- which command may change what (7.4, and the stash's own table) ----
@@ -500,14 +501,28 @@ void TestOneAtATime() {
 
 }  // namespace
 
-int main() {
+// Without a number all of it; CTest runs the four parts side by side.
+int main(int nArgs, char** aszArgs) {
+    const std::string sPart = nArgs > 1 ? aszArgs[1] : "";
+    const auto Is = [&](const char* sz) { return sPart.empty() || sPart == sz; };
+    CHECK(sPart.empty() || (sPart >= "1" && sPart <= "4" && sPart.size() == 1));
     Disk::Begin("wifi-note-test", {});
-    TestBytes();
-    TestSteps();
-    TestCommands();
-    TestWeigh();
-    TestSettle();
-    TestOneAtATime();
+    if (Is("1")) {
+        TestBytes();
+        TestCommands();
+        TestWeigh();
+        TestSettle();
+        TestOneAtATime();
+    }
+    if (Is("2")) {
+        TestSteps();
+    }
+    if (Is("3")) {
+        TestNewStart(false);
+    }
+    if (Is("4")) {
+        TestNewStart(true);
+    }
     Disk::End();
     return Result();
 }

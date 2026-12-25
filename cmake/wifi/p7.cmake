@@ -1,20 +1,74 @@
-# d2_wifi_frame_file_test, d2_wifi_note_test  the host's frame file and a guest's note, killed, cut and failing at every step, and their rules.
+# Saving in Wi-Fi play. All tests have made characters; without the stash in the tree a stand-in takes its place (Tests/WifiStash.h).
+#   d2_wifi_frame_file_test, d2_wifi_note_test (4 parts)  the two files, killed, cut and failing at every step, and their rules
+#   d2_wifi_saves_test          one phone: every row of the tables, the checks, ages, a full disk
+#   d2_wifi_saves_kill_test     three phones as processes, one ended at every fifth step of each kind (all: "sweep"), and random rounds,
+#                               also with frames that come while others are written
+#   d2_wifi_saves_memory_test, d2_wifi_saves_threads_test  no memory at each allocation; all calls at once, also while a game ends
+#   d2_wifi_kill_points_test    the kill points for the bench. Built into nothing else unless D2_WIFI_KILL_POINTS is on
 if(D2_WIFI_PLAY)
+    option(D2_WIFI_KILL_POINTS "Test builds only: D2_WIFI_KILL ends the game at a named moment of saving" OFF)
+    if(D2_WIFI_KILL_POINTS)
+        add_compile_definitions(D2_WIFI_KILL_POINTS=1)
+    endif()
+
     set(_p7_dir "${CMAKE_SOURCE_DIR}/Source/StormMac/Win32Posix")
-    set(_p7_sources
+    set(_p7_files
         "${_p7_dir}/WifiFrameFile.cpp"
         "${_p7_dir}/WifiNote.cpp"
         "${_p7_dir}/WifiBundle.cpp"
         "${_p7_dir}/PhoneSetupFiles.cpp"
         "${_p7_dir}/ModLibrary.cpp"
         $<TARGET_OBJECTS:d2_win32posix_kernel>)
-    foreach(_p7 "frame_file;WifiFrameFileTest" "note;WifiNoteTest")
-        list(GET _p7 0 _name)
-        list(GET _p7 1 _file)
-        add_executable(d2_wifi_${_name}_test EXCLUDE_FROM_ALL "${_p7_dir}/Tests/${_file}.cpp" ${_p7_sources})
-        d2_win32posix_setup(d2_wifi_${_name}_test)
-        target_compile_options(d2_wifi_${_name}_test PRIVATE -ffunction-sections -fdata-sections)
-        target_link_libraries(d2_wifi_${_name}_test PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
-        d2_add_test(d2_wifi_${_name}_test d2_wifi_${_name}_test)
+    set(_p7_saves
+        "${_p7_dir}/WifiSaves.cpp"
+        "${_p7_dir}/SaveCheck.cpp"
+        "${_p7_dir}/ItemCheck.cpp"
+        "${_p7_dir}/ItemTables.cpp")
+    function(_p7_test _name _file)
+        add_executable(${_name} EXCLUDE_FROM_ALL "${_p7_dir}/Tests/${_file}.cpp" ${_p7_files} ${ARGN})
+        d2_win32posix_setup(${_name})
+        target_compile_options(${_name} PRIVATE -ffunction-sections -fdata-sections)
+        target_compile_definitions(${_name} PRIVATE D2_WIFI_STASH_STAND_IN=1)
+        target_link_libraries(${_name} PRIVATE -Wl,--gc-sections Threads::Threads ${CMAKE_DL_LIBS})
+    endfunction()
+
+    _p7_test(d2_wifi_frame_file_test WifiFrameFileTest)
+    d2_add_test(d2_wifi_frame_file_test d2_wifi_frame_file_test)
+    _p7_test(d2_wifi_note_test WifiNoteTest)
+    foreach(_part 1 2 3 4)
+        d2_add_test(d2_wifi_note_test_${_part} d2_wifi_note_test ARGS ${_part})
     endforeach()
+    _p7_test(d2_wifi_saves_test WifiSavesTest ${_p7_saves})
+    d2_add_test(d2_wifi_saves_test_1 d2_wifi_saves_test ARGS own strange host kept held full uncertain checks refused notes ages begin)
+    d2_add_test(d2_wifi_saves_test_2 d2_wifi_saves_test ARGS ownfails)
+    d2_add_test(d2_wifi_saves_test_3 d2_wifi_saves_test ARGS named collect)
+    d2_add_test(d2_wifi_saves_test_4 d2_wifi_saves_test ARGS failure stays times)
+    d2_add_test(d2_wifi_saves_test_5 d2_wifi_saves_test ARGS seats rejoins pending longfull ownwaits older restored ownpair late heard filepage filename)
+    d2_add_test(d2_wifi_saves_test_6 d2_wifi_saves_test ARGS overlap changed numbers notenumbers clock)
+    d2_add_test(d2_wifi_saves_test_7 d2_wifi_saves_test ARGS othernote foreign deleted)
+    d2_add_test(d2_wifi_saves_test_9 d2_wifi_saves_test ARGS foreigngone)
+    d2_add_test(d2_wifi_saves_test_8 d2_wifi_saves_test ARGS crowd)
+    _p7_test(d2_wifi_saves_kill_test WifiSavesKillTest ${_p7_saves})
+    foreach(_who 0 1 2)
+        foreach(_part RANGE 11)  # the address checker needs parts this small
+            d2_add_test(d2_wifi_saves_kill_test_${_who}_${_part} d2_wifi_saves_kill_test ARGS part ${_who} ${_part} 12)
+        endforeach()
+    endforeach()
+    foreach(_first 1 51 101 151)
+        d2_add_test(d2_wifi_saves_kill_test_random_${_first} d2_wifi_saves_kill_test ARGS random ${_first} 50)
+        d2_add_test(d2_wifi_saves_kill_test_overlap_${_first} d2_wifi_saves_kill_test ARGS overlap ${_first} 50)
+    endforeach()
+    _p7_test(d2_wifi_saves_memory_test WifiSavesMemoryTest ${_p7_saves})
+    foreach(_who guest host lost calls)
+        foreach(_part 0 1 2)
+            d2_add_test(d2_wifi_saves_memory_test_${_who}_${_part} d2_wifi_saves_memory_test ARGS ${_who} ${_part} 3)
+        endforeach()
+    endforeach()
+    _p7_test(d2_wifi_saves_threads_test WifiSavesThreadsTest ${_p7_saves})
+    foreach(_part calls host guest)
+        d2_add_test(d2_wifi_saves_threads_test_${_part} d2_wifi_saves_threads_test ARGS ${_part})
+    endforeach()
+    _p7_test(d2_wifi_kill_points_test WifiKillTest ${_p7_saves})
+    target_compile_definitions(d2_wifi_kill_points_test PRIVATE D2_WIFI_KILL_POINTS=1)
+    d2_add_test(d2_wifi_kill_points_test d2_wifi_kill_points_test)
 endif()

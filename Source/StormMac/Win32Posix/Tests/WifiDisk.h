@@ -41,13 +41,18 @@ struct State {
     std::string sRoot;
     Do eDo = Do::Nothing;
     int nAt = -1, nSteps = 0, nError = ENOSPC;
+    Do eThen = Do::Nothing;  // set after Arm: in place of eDo from step nThen on, as a kill some steps after a failure
+    int nThen = -1;
     bool bWatch = false, bDead = false;
+    std::string sFrom;  // FailAllFrom: not reached yet
+    std::string sPart;  // FailPart
     std::vector<std::string> aLog;
     std::recursive_mutex tLock;
     std::map<ino_t, std::string> tBytes;                         // what is synced of each file
     std::map<std::string, std::map<std::string, ino_t>> tNames;  // and of each folder
     std::map<ino_t, std::set<size_t>> tDirty;                    // the pages that a sync would write
     std::function<void(int)> fnBeforeRead;                       // with the file it is about to read
+    std::function<void(const std::string&)> fnBeforeStep;        // on the thread of the step, with what it touches
     uint32_t nSeed = 1;                                          // for PowerMix
 };
 inline State& The() {
@@ -233,6 +238,9 @@ inline void Arm(Do eDo, int nAt, int nError = ENOSPC, bool bGoOn = false) {
     t.eDo = eDo;
     t.nAt = nAt;
     t.nError = nError;
+    t.eThen = Do::Nothing;
+    t.sFrom.clear();
+    t.sPart.clear();
     t.nSteps = 0;
     t.aLog.clear();
     t.tBytes.clear();
@@ -250,6 +258,22 @@ inline void Arm(Do eDo, int nAt, int nError = ENOSPC, bool bGoOn = false) {
         }
     }
     t.bWatch = true;
+}
+// All fail from the first step on a file with sPart in its name. Not by count: another thread may still be at its last steps.
+inline void FailAllFrom(const std::string& sPart, int nError) {
+    const std::lock_guard<std::recursive_mutex> tGuard(The().tLock);
+    Arm(Do::Nothing, -1, nError);
+    The().sFrom = sPart;
+}
+// Every step with sPart in its name fails, as when only that folder is full.
+inline void FailPart(const std::string& sPart, int nError) {
+    const std::lock_guard<std::recursive_mutex> tGuard(The().tLock);
+    Arm(Do::Nothing, -1, nError);
+    The().sPart = sPart;
+}
+inline void BeforeStep(std::function<void(const std::string&)> fn) {
+    const std::lock_guard<std::recursive_mutex> tGuard(The().tLock);
+    The().fnBeforeStep = std::move(fn);
 }
 inline int Disarm() {
     The().bWatch = false;
@@ -326,7 +350,23 @@ inline long Step(const std::string& sWhat, bool bNeedsRoom, const std::function<
                  const std::function<void()>& fnFail = nullptr) {
     State& t = The();
     const std::lock_guard<std::recursive_mutex> tGuard(t.tLock);
+    if (t.fnBeforeStep) {
+        t.fnBeforeStep(sWhat);
+    }
     const int nStep = t.nSteps++;
+    if (!t.sFrom.empty() && sWhat.find(t.sFrom) != std::string::npos) {
+        t.sFrom.clear();
+        t.eDo = Do::FailAll;
+        t.nAt = nStep;
+    }
+    if (!t.sPart.empty() && sWhat.find(t.sPart) != std::string::npos) {
+        errno = t.nError;
+        return -1;
+    }
+    if (t.eThen != Do::Nothing && nStep == t.nThen) {
+        t.eDo = t.eThen;
+        t.nAt = t.nThen;
+    }
     if (t.eDo == Do::FailOn && nStep >= t.nAt && bNeedsRoom) {
         errno = t.nError;
         return -1;

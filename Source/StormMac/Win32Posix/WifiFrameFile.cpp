@@ -19,6 +19,7 @@
 #include <new>
 
 #include "Source/StormMac/Win32Posix/PhoneSetupInternal.h"
+#include "Source/StormMac/Win32Posix/WifiKill.h"
 
 namespace Win32Posix::Wifi {
 
@@ -114,11 +115,15 @@ State ReadAll(const std::string& sPath, size_t nMost, Bytes* pa, int* pnError) {
 
 namespace {
 
+const char* LeafOf(const std::string& s) {  // of a folder with its '/'. Needs no memory: a file may be open
+    return s.c_str() + (s.size() < 2 ? 0 : s.rfind('/', s.size() - 2) + 1);
+}
+
 int SyncAt(const std::string& sPath, int nFlags) {
     int nError, nTries = 0;
     do {
         const int nFd = open(sPath.c_str(), O_RDONLY | O_NONBLOCK | O_CLOEXEC | nFlags);
-        nError = nFd < 0 || fsync(nFd) != 0 ? errno : 0;
+        nError = nFd < 0 || KillPoint::Moment(KillPoint::Kind::Sync, LeafOf(sPath), [&] { return fsync(nFd); }) != 0 ? errno : 0;
         if (nFd >= 0) {
             close(nFd);
         }
@@ -127,10 +132,11 @@ int SyncAt(const std::string& sPath, int nFlags) {
 }
 
 // All of p at nAt, synced. Closes nFd.
-int WriteAndClose(int nFd, const uint8_t* p, size_t n, size_t nAt) {
+int WriteAndClose(const std::string& sPath, int nFd, const uint8_t* p, size_t n, size_t nAt) {
     int nError = nFd < 0 ? errno : 0, nTries = 0;
     while (n && !nError) {
-        const ssize_t nDone = pwrite(nFd, p, n, (off_t)nAt);
+        const ssize_t nDone = KillPoint::Moment(
+            KillPoint::Kind::Write, LeafOf(sPath), [&] { return pwrite(nFd, p, n, (off_t)nAt); }, [&] { (void)!pwrite(nFd, p, n / 2, (off_t)nAt); });
         if (nDone > 0) {
             p += nDone;
             n -= (size_t)nDone;
@@ -139,7 +145,7 @@ int WriteAndClose(int nFd, const uint8_t* p, size_t n, size_t nAt) {
             nError = nDone < 0 ? errno : EIO;
         }
     }
-    while (!nError && fsync(nFd) != 0) {
+    while (!nError && KillPoint::Moment(KillPoint::Kind::Sync, LeafOf(sPath), [&] { return fsync(nFd); }) != 0) {
         nError = errno == EINTR && ++nTries < kMostTries ? 0 : errno;
     }
     if (nFd >= 0 && close(nFd) != 0 && !nError) {
@@ -173,7 +179,7 @@ int SyncFile(const std::string& sPath) {
 }
 
 int WriteInPlace(const std::string& sPath, const uint8_t* p, size_t n, size_t nAt) {
-    return WriteAndClose(open(sPath.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC), p, n, nAt);
+    return WriteAndClose(sPath, open(sPath.c_str(), O_WRONLY | O_NOFOLLOW | O_CLOEXEC), p, n, nAt);
 }
 
 std::recursive_mutex& OneAtATime() {
@@ -205,9 +211,11 @@ int SyncPair(const std::string& sSaveFolder, const std::string& sName, bool bHar
 
 void Grow(Age* pt, int64_t nNow) {
     constexpr int64_t kDay = seconds(hours(24)).count();
-    const uint32_t n = nNow <= pt->nSeen ? 0 : nNow - pt->nSeen < kDay ? (uint32_t)(nNow - pt->nSeen) : (uint32_t)kDay;
-    pt->nAll += n;
-    pt->nKept += n;
+    // Unsigned: a file may name any time.
+    const uint32_t n = nNow <= pt->nSeen ? 0 : (uint32_t)std::min((uint64_t)nNow - (uint64_t)pt->nSeen, (uint64_t)kDay);
+    for (uint32_t* p : {&pt->nAll, &pt->nKept}) {
+        *p += std::min(n, UINT32_MAX - *p);
+    }
     pt->nSeen = nNow;
 }
 
@@ -287,7 +295,7 @@ bool ReadKept(ByteReader* pr, Kept* pt, bool* pbNewer) {
         pr->Raw(tPair.tStash.data(), tPair.tStash.size());
     }
     const size_t nPacked = pr->U32();
-    if (!bOk || !pr->Ok() || nPacked > pr->Left() || pt->aBase.empty() == pt->bOwn) {
+    if (!bOk || !pr->Ok() || nPacked > pr->Left() || nPacked > kMostPacked || pt->aBase.empty() == pt->bOwn) {
         return false;
     }
     Bytes aPacked(nPacked);
@@ -320,15 +328,26 @@ int AsidePath(const std::string& sPath, int64_t nNow, std::string* psAside) {
 
 }  // namespace
 
-void AddBase(std::vector<PairPrint>* pa, const PairPrint& t) {
+bool AddBase(std::vector<PairPrint>* pa, const PairPrint& t) {
     const auto IsIt = [&](const PairPrint& tPair) { return tPair.tCharacter == t.tCharacter && tPair.tStash == t.tStash; };
     if (std::any_of(pa->begin(), pa->end(), IsIt)) {
-        return;
+        return true;
     }
     if (pa->size() >= kMostBases) {
-        pa->erase(pa->begin() + 1);
+        return false;
     }
     pa->push_back(t);
+    return true;
+}
+
+void AddDone(std::vector<Done>* pa, const Secret& tCollect, int64_t nNow) {
+    Done t;
+    t.tCollect = tCollect;
+    t.tAge.nSeen = nNow;
+    pa->push_back(t);
+    if (pa->size() > kMostDoneSecrets) {
+        pa->erase(pa->begin());
+    }
 }
 
 bool Fill(Kept* pt, Bundle tBundle) {
@@ -349,6 +368,9 @@ std::string PathOf(const std::string& sFolder, const std::string& sGame) {
 }
 
 bool Build(const Frame& t, const std::string& sGame, Bytes* paBuilt) {
+    if (t.aKept.size() > kMostKeptSaves || t.aDone.size() > kMostDoneSecrets) {
+        return false;
+    }
     Bytes a;
     ByteWriter w(&a);
     w.Raw((const uint8_t*)kMark, 8);
@@ -392,6 +414,12 @@ bool Build(const Frame& t, const std::string& sGame, Bytes* paBuilt) {
             return false;
         }
     }
+    w.U32((uint32_t)t.aDone.size());
+    for (const Done& e : t.aDone) {
+        OnDisk::PutSecret(&w, e.tCollect);
+        w.U32(e.tAge.nAll);
+        w.U64((uint64_t)e.tAge.nSeen);
+    }
     if (a.size() + 4 > kMostBytes) {
         return false;
     }
@@ -424,7 +452,9 @@ Loaded Parse(const Bytes& a, const std::string& sGame) {
     t.tFrame.nHosting = r.U64();
     t.tFrame.nFrame = r.U32();
     uint32_t nSeen = 0;
-    for (uint32_t n = r.U32(); n && bOk && r.Ok(); n--) {
+    const uint32_t nKept = r.U32();
+    bOk = bOk && nKept <= kMostKeptSaves;
+    for (uint32_t n = nKept; n && bOk && r.Ok(); n--) {
         Kept tKept;
         bool bNewer = false;
         bOk = ReadKept(&r, &tKept, &bNewer);
@@ -435,6 +465,15 @@ Loaded Parse(const Bytes& a, const std::string& sGame) {
             bTooNew = bTooNew || (tKept.bOwn && bNewer);
             t.tFrame.aKept.push_back(std::move(tKept));
         }
+    }
+    const uint32_t nDone = bOk ? r.U32() : 0;
+    bOk = bOk && nDone <= kMostDoneSecrets;
+    for (uint32_t n = nDone; n && bOk && r.Ok(); n--) {
+        Done e;
+        OnDisk::GetSecret(&r, &e.tCollect);
+        e.tAge.nAll = e.tAge.nKept = r.U32();
+        e.tAge.nSeen = (int64_t)r.U64();
+        t.tFrame.aDone.push_back(e);
     }
     if (bOk && r.Ok() && !r.Left() && nSeen == nKinds) {
         t.eState = bTooNew ? State::TooNew : State::Whole;
@@ -463,7 +502,7 @@ Loaded Load(const std::string& sPath, const std::string& sGame) {
     // Whoever wrote it, or took it away, may have been killed before it was synced.
     if (t.eState == State::Whole && std::any_of(a.begin() + kDoneAt, a.begin() + kHead, [](uint8_t n) { return n != 0; })) {
         for (const size_t nAt : {kDoneAt, kDoneAt + sizeof(kDone)}) {
-            if (a[nAt]) {
+            if (std::any_of(a.begin() + (long)nAt, a.begin() + (long)(nAt + sizeof(kDone)), [](uint8_t n) { return n != 0; })) {
                 t.nError = t.nError ? t.nError : OnDisk::WriteInPlace(sPath, kDone, sizeof(kDone), nAt);
             }
         }
@@ -489,8 +528,8 @@ int Save(const std::string& sPath, const Bytes& aBuilt, bool* pbMayBeThere) {
         unlink(sNew.c_str());
         nFd = Open();
     }
-    int nError = OnDisk::WriteAndClose(nFd, aBuilt.data(), aBuilt.size(), 0);
-    if (!nError && rename(sNew.c_str(), sPath.c_str()) != 0) {
+    int nError = OnDisk::WriteAndClose(sNew, nFd, aBuilt.data(), aBuilt.size(), 0);
+    if (!nError && KillPoint::Moment(KillPoint::Kind::Rename, OnDisk::LeafOf(sPath), [&] { return rename(sNew.c_str(), sPath.c_str()); }) != 0) {
         nError = errno;
     }
     if (nError) {
@@ -532,7 +571,8 @@ int PutAside(const std::string& sPath, int64_t nNow) {
     if (const int nError = AsidePath(sPath, nNow, &sAside)) {
         return nError;
     }
-    return rename(sPath.c_str(), sAside.c_str()) != 0 ? errno : OnDisk::SyncFolderOf(sPath);
+    const auto Rename = [&] { return rename(sPath.c_str(), sAside.c_str()); };
+    return KillPoint::Moment(KillPoint::Kind::Rename, OnDisk::LeafOf(sAside), Rename) != 0 ? errno : OnDisk::SyncFolderOf(sPath);
 }
 
 int PutOwnAside(const std::string& sPath, const std::string& sGame, const Kept& tOwn, int64_t nNow) {
@@ -548,6 +588,70 @@ int PutOwnAside(const std::string& sPath, const std::string& sGame, const Kept& 
     int nError = AsidePath(sPath, nNow, &sAside);
     nError = nError ? nError : Save(sAside, a);
     return nError ? nError : MarkDone(sPath, tOwn.bHardcore);
+}
+
+namespace {
+
+// "WifiFrame[-<game>]-Aside-<seconds>[-<n>].d2pframe"
+bool ReadAsideName(const std::string& s, Aside* pt) {
+    static const std::string sStart = "WifiFrame", sMark = "-Aside-";
+    const size_t nMark = s.rfind(sMark), nEnd = s.size() - strlen(kEnd);
+    if (s.compare(0, sStart.size(), sStart) != 0 || s.size() <= strlen(kEnd) || s.compare(nEnd, std::string::npos, kEnd) != 0 || nMark == std::string::npos ||
+        nMark < sStart.size() || (nMark > sStart.size() && (s[sStart.size()] != '-' || nMark == sStart.size() + 1))) {
+        return false;
+    }
+    pt->sFile = s;
+    pt->sGame = nMark == sStart.size() ? "" : s.substr(sStart.size() + 1, nMark - sStart.size() - 1);
+    const std::string sTime = s.substr(nMark + sMark.size(), nEnd - nMark - sMark.size());
+    pt->nSince = atoll(sTime.c_str());
+    return !sTime.empty() && sTime.find_first_not_of("0123456789-") == std::string::npos;
+}
+bool LoadAside(const std::string& sFolder, Aside* pt, Kept* ptOwn) {
+    Aside tName;
+    const Loaded t = ReadAsideName(pt->sFile, &tName) ? Load(sFolder + "/" + pt->sFile, tName.sGame) : Loaded();
+    const auto it = std::find_if(t.tFrame.aKept.begin(), t.tFrame.aKept.end(), [](const Kept& e) { return e.bOwn && e.pBundle; });
+    if (t.eState != State::Whole || it == t.tFrame.aKept.end()) {
+        return false;
+    }
+    *pt = tName;
+    pt->sCharacter = it->tOwner.sName;
+    pt->bHardcore = it->bHardcore;
+    *ptOwn = *it;
+    return true;
+}
+
+}  // namespace
+
+std::vector<Aside> ListAside(const std::string& sFolder) {
+    std::vector<Aside> a;
+    DIR* pDir = opendir(sFolder.c_str());
+    while (const dirent* p = pDir ? readdir(pDir) : nullptr) {
+        Aside t;
+        Kept tOwn;
+        if (ReadAsideName(p->d_name, &t) && LoadAside(sFolder, &t, &tOwn)) {
+            a.push_back(std::move(t));
+        }
+    }
+    if (pDir) {
+        closedir(pDir);
+    }
+    std::sort(a.begin(), a.end(), [](const Aside& x, const Aside& y) { return x.nSince != y.nSince ? x.nSince < y.nSince : x.sFile < y.sFile; });
+    return a;
+}
+bool ReadAside(const std::string& sFolder, const Aside& tAside, Bundle* ptPair) {
+    Aside t = tAside;
+    Kept tOwn;
+    if (!LoadAside(sFolder, &t, &tOwn)) {
+        return false;
+    }
+    *ptPair = *tOwn.pBundle;
+    return true;
+}
+bool DeleteAside(const std::string& sFolder, const Aside& tAside) {
+    const std::lock_guard<std::recursive_mutex> tGuard(OnDisk::OneAtATime());
+    Aside t;
+    const std::string sPath = sFolder + "/" + tAside.sFile;
+    return ReadAsideName(tAside.sFile, &t) && tAside.sFile.find('/') == std::string::npos && unlink(sPath.c_str()) == 0 && OnDisk::SyncFolderOf(sPath) == 0;
 }
 
 // ---- the host's rules ----

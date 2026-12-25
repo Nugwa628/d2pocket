@@ -98,17 +98,27 @@ struct Kept {
     std::vector<PairPrint> aBase;  // own only: what the last safe WritePair left, then what AddBase added
 };
 
+// A guest of whom nothing is kept any more, and who may not have heard of it: for kKeptFor their note still gets its answer.
+struct Done {
+    Secret tCollect;
+    OnDisk::Age tAge;
+};
+
 struct Frame {
     uint64_t nHosting = 0;
     uint32_t nFrame = 0;
     std::vector<Kept> aKept;
+    std::vector<Done> aDone;  // the oldest first
 };
 
 constexpr size_t kMostBytes = 64 << 20;  // of the file: more than fifty of the largest bundles
 constexpr size_t kMostBases = 32;
 
-// After a WritePair that wasn't safe: a pair it may have left. Each counts once, and the first one always stays.
-void AddBase(std::vector<PairPrint>* pa, const PairPrint& tOnDisk);
+// Before a WritePair: a pair it may leave. Each counts once. False: the list is full. None makes room for another, for the next start
+// may find any of them until the files are known to be safe.
+bool AddBase(std::vector<PairPrint>* pa, const PairPrint& tOnDisk);
+
+void AddDone(std::vector<Done>* pa, const Secret& tCollect, int64_t nNow);  // with kMostDoneSecrets there the oldest goes
 
 // Takes hosting, seat and number over from the bundle and packs it. False: the bundle breaks a limit.
 bool Fill(Kept* ptKept, Bundle tBundle);
@@ -134,6 +144,17 @@ int Save(const std::string& sPath, const Bytes& aBuilt, bool* pbMayBeThere = nul
 int MarkDone(const std::string& sPath, bool bHardcore);   // the own pair is out of the file; in place, so also on a full disk
 int PutAside(const std::string& sPath, int64_t nNow);     // a damaged file
 int PutOwnAside(const std::string& sPath, const std::string& sGame, const Kept& tOwn, int64_t nNow);  // copies it, then MarkDone
+
+// ---- what PutOwnAside has put aside, for the file page. It goes only when the player deletes it. Damaged files aren't among them ----
+struct Aside {
+    std::string sFile;  // names it for the next two
+    std::string sGame, sCharacter;
+    bool bHardcore = false;
+    int64_t nSince = 0;  // seconds since 1970
+};
+std::vector<Aside> ListAside(const std::string& sFolder);
+bool ReadAside(const std::string& sFolder, const Aside& t, Bundle* ptPair);  // its stash is Whole, or the pair is the character alone
+bool DeleteAside(const std::string& sFolder, const Aside& t);  // false: it is still there, or there was none
 
 // ---- the host's rules ----
 

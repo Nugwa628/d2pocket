@@ -33,9 +33,11 @@ constexpr seconds kHandshakeTime{10};
 constexpr size_t kMostHandshakeBytes = 4096;
 constexpr size_t kMostBeforeAdmission = 1024;  // a message
 constexpr milliseconds kReadAfterFailure{300};
+constexpr size_t kMostDrained = 0x4000;  // in that time
 constexpr size_t kMostAddresses = 1024;  // in each of the host's lists by address
 constexpr size_t kMostComeBack = 256;    // characters that may come back without a PIN
 constexpr size_t kMostReported = 32;     // names, and versions, for the report: the newest
+constexpr size_t kMostEvents = 256;      // that wait for the screens: the newest
 
 // ---- PINs ----
 constexpr int kPinDigits = 4;
@@ -47,6 +49,7 @@ constexpr minutes kPinWait{1};
 
 // ---- the host's yes ----
 constexpr int kMostAsks = 3;
+constexpr int kMostAsksPerAddress = 1;
 constexpr seconds kAskTime{60};
 constexpr minutes kRefusedWait{1};
 
@@ -96,6 +99,9 @@ constexpr hours kKeptFor{30 * 24};
 constexpr hours kKeptAtMost{90 * 24};  // after the save was made, however often Collect was refused
 constexpr int kMuchGonePercent = 50;  // more of the items or stacks gone: the copy from before is kept beyond kCopiesKept
 constexpr int kCopiesKept = 3;
+constexpr uint32_t kMostSaveNumber = 10000000;  // of one hosting
+constexpr size_t kMostKeptSaves = 1000;         // in the host's frame file
+constexpr size_t kMostDoneSecrets = 1000;       // there too: whose last save is confirmed
 
 }  // namespace Win32Posix::Wifi
 

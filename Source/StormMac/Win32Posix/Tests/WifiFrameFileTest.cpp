@@ -19,7 +19,7 @@ using OnDisk::State;
 
 namespace {
 
-constexpr int kVersion1 = (int)0x6812621C;
+constexpr int kVersion1 = (int)0x9006A6B1;
 
 Bytes B(const std::string& s) { return Bytes(s.begin(), s.end()); }
 std::string Str(const Bytes& a) { return std::string(a.begin(), a.end()); }
@@ -63,6 +63,10 @@ Frame MakeFrame(uint32_t nNumber) {
     t.nHosting = 0x1122334455667788;
     t.nFrame = 7000 + nNumber;
     t.aKept = {OwnKept(false, nNumber), GuestKept(1, nNumber), GuestKept(2, nNumber, StashKind::Same), GuestKept(3, nNumber, StashKind::None)};
+    t.aDone.resize(2);
+    t.aDone[0].tCollect.aId[0] = 4;
+    t.aDone[1].tCollect.aKey[31] = 5;
+    t.aDone[1].tAge = {300, 300, 1800000002};
     return t;
 }
 Bytes Built(const Frame& t, const std::string& sGame = "") {
@@ -90,6 +94,8 @@ void TestBytes() {
     CHECK(Built(l.tFrame) == a);  // nothing got lost on the way
     CHECK(l.tFrame.aKept[1].tAge.nAll == 200 && l.tFrame.aKept[1].tAge.nKept == 100 && l.tFrame.aKept[1].tAge.nSeen == 1800000001);
     CHECK(l.tFrame.aKept[1].pBundle->aStash == B("S5") && l.tFrame.aKept[1].tOwner.sName == "Bram" && l.tFrame.aKept[1].sHost == "Maira");
+    CHECK(l.tFrame.aDone.size() == 2 && l.tFrame.aDone[0].tCollect.aId[0] == 4 && l.tFrame.aDone[1].tCollect.aKey[31] == 5);
+    CHECK(l.tFrame.aDone[1].tAge.nAll == 300 && l.tFrame.aDone[1].tAge.nKept == 300 && l.tFrame.aDone[1].tAge.nSeen == 1800000002);
     CHECK(Parse(a, "median").eState == State::Damaged);
     CHECK(Parse(Built(t, "median"), "median").eState == State::Whole);
     CHECK(Parse(Built(Frame()), "").eState == State::Whole);
@@ -524,21 +530,71 @@ void TestOwnTable() {
     CHECK(Is(t, "A1", "other") == OwnDo::Aside);
 }
 
-// Any number of failed WritePairs: the first base stays, and the frame can still be built.
+// Any number of failed WritePairs: none pushes another one out, whoever adds is told, and the frame can still be built.
 void TestBases() {
     Frame t;
     t.aKept = {OwnKept(false, 1)};
     std::vector<PairPrint>& a = t.aKept[0].aBase;
-    AddBase(&a, {P("A0"), P("S0")});
-    CHECK(a.size() == 1);
-    AddBase(&a, {P("A0"), P("S1")});
-    AddBase(&a, {P("A0"), P("S1")});
-    CHECK(a.size() == 2);
+    CHECK(AddBase(&a, {P("A0"), P("S0")}) && a.size() == 1);
+    CHECK(AddBase(&a, {P("A0"), P("S1")}) && AddBase(&a, {P("A0"), P("S1")}) && a.size() == 2);
     for (int i = 0; i < 1000; i++) {
-        AddBase(&a, {P("X" + std::to_string(i)), P("S1")});
+        CHECK(AddBase(&a, {P("X" + std::to_string(i)), P("S1")}) == (i + 2 < (int)kMostBases));
     }
-    CHECK(a.size() == kMostBases && a.front().tStash == P("S0") && a.back().tCharacter == P("X999"));
+    CHECK(a.size() == kMostBases && a[0].tStash == P("S0") && a[1].tStash == P("S1") && a[2].tCharacter == P("X0"));
+    CHECK(AddBase(&a, {P("A0"), P("S1")}));  // it is in the list
     CHECK(Parse(Built(t), "").eState == State::Whole);
+}
+
+// What a file may name: so many saves, no larger ones, any time, a mark that was cut anywhere; and only our own names.
+void TestLimits() {
+    Frame t;
+    for (size_t i = 0; i < kMostKeptSaves; i++) {
+        t.aKept.push_back(GuestKept(1, 1, StashKind::None));
+    }
+    Bytes a = Built(t);
+    CHECK(Parse(a, "").eState == State::Whole);
+    t.aKept.push_back(t.aKept[0]);
+    CHECK(!Build(t, "", &a));
+
+    t.aKept = {GuestKept(1, 1)};
+    t.aKept[0].pPacked = std::make_shared<const Bytes>(kMostPacked + 1, 7);
+    CHECK(Build(t, "", &a) && Parse(a, "").eState == State::Damaged);
+
+    t = {};
+    for (size_t i = 0; i <= kMostDoneSecrets; i++) {
+        Secret tSecret;
+        tSecret.aId[0] = (uint8_t)i;
+        tSecret.aId[1] = (uint8_t)(i >> 8);
+        AddDone(&t.aDone, tSecret, 1000);
+    }
+    CHECK(t.aDone.size() == kMostDoneSecrets && t.aDone[0].tCollect.aId[0] == 1 && Parse(Built(t), "").tFrame.aDone.size() == kMostDoneSecrets);
+    t.aDone.push_back(t.aDone[0]);
+    CHECK(!Build(t, "", &a));
+    t = {};
+
+    OnDisk::Age tAge = {UINT32_MAX - 10, UINT32_MAX - 10, 1000};
+    OnDisk::Grow(&tAge, 1000 + 24 * 3600);
+    CHECK(tAge.nAll == UINT32_MAX && OnDisk::IsOver(tAge));
+    tAge = {0, 0, INT64_MIN};
+    OnDisk::Grow(&tAge, INT64_MAX);
+    CHECK(tAge.nAll == 24 * 3600 && tAge.nSeen == INT64_MAX);
+
+    t.aKept = {OwnKept(false, 1), OwnKept(true, 1)};
+    for (size_t i = 0; i < 16; i++) {
+        a = Built(t);
+        a[20 + i] = (uint8_t)"WRITTEN."[i % 8];
+        Disk::Put(File(), std::string(a.begin(), a.end()));
+        const Loaded l = Load(File(), "");
+        CHECK(l.eState == State::Whole && l.tFrame.aKept.size() == 1 && l.tFrame.aKept[0].bHardcore == (i < 8));
+        CHECK(Disk::Get(File()).substr(20 + i / 8 * 8, 8) == "WRITTEN.");
+    }
+    a = Built(t);
+    for (const char* sz : {"WifiFrameX-Aside-123.d2pframe", "WifiFrame--Aside-123.d2pframe"}) {
+        Disk::Put(Disk::The().sRoot + "/" + sz, std::string(a.begin(), a.end()));
+        CHECK(ListAside(Disk::The().sRoot).empty());
+        Disk::Remove(Disk::The().sRoot + "/" + sz);
+    }
+    Disk::Remove(File());
 }
 
 void TestSameOrWhole() {
@@ -601,6 +657,7 @@ int main() {
     TestStrange();
     TestOwnTable();
     TestBases();
+    TestLimits();
     TestSameOrWhole();
     TestIsOver();
     Disk::End();

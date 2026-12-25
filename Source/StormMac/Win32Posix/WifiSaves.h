@@ -37,7 +37,7 @@ public:
     bool Begin(uint64_t nHosting, const std::string& sCharacter, bool bStash, Bundle* ptOwn, Verdict* peVerdict,
                std::string* psWhy);  // lock, copy, check
     bool Check(const Bundle& tZero, Owner* ptOwner, Verdict* peVerdict);  // a guest's bundle 0
-    void Joined(int nSeat, const Owner& tOwner, const Bundle& tZero, const Secret& tCollect);
+    bool Joined(int nSeat, const Owner& tOwner, const Bundle& tZero, const Secret& tCollect);  // false: no memory, and nobody has the seat
     uint32_t Frame(std::vector<Taken> aEverybody);  // decides Same or Whole, gives the number; 0: not taken
     void Leaves(int nSeat);  // its last bundle goes into the next frame that can be written
     Packed ToSend(int nSeat);  // the newest on disk and not yet sent
