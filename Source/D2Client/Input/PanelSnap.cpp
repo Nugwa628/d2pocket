@@ -72,10 +72,12 @@ int s_anListed[Pad::kMaxSnapItems];
 SocketWait s_tSocket = {-1};
 bool s_bEscStart;           // the Esc menu's page has to start on its last row, once that is drawn
 uint64_t s_nFollowUntilMs;  // the pointer goes along with the D-pad's choice in the Esc menu
+int s_nFollowSteps;         // and for so many frames, however long they take
 bool s_bStashShown;
 uint64_t s_nStashKey;
 
 constexpr uint64_t kFollowMs = 200;
+constexpr int kFollowSteps = 3;
 
 // What is open, a bit each.
 uint64_t OpenScreens() {
@@ -786,21 +788,26 @@ void StepEscMenu(Pad::Intent tIntent, uint64_t nNowMs) {
     }
     if (tIntent.fMoveX != 0.0f || tIntent.fMoveY != 0.0f) {
         s_nFollowUntilMs = 0;
+        s_nFollowSteps = 0;
     }
     float fX, fY;
     Pad::GetPointer(&fX, &fY);
     const int iUnder = Pad::SnapItemAt(aRows, nRows, fX, fY);
     const bool bAgree = !s_bEscStart && Cursor::GetMouseY() == static_cast<int>(fY) && (iUnder < 0 || aRows[iUnder].nId == nChosen);
-    for (int i = 0; i < nRows && !bAgree && nNowMs < s_nFollowUntilMs; i++) {
+    for (int i = 0; i < nRows && !bAgree && (nNowMs < s_nFollowUntilMs || s_nFollowSteps > 0); i++) {
         if (aRows[i].nId == nChosen) {
             PointAt(aRows[i].rc);
         }
+    }
+    if (s_nFollowSteps > 0) {
+        s_nFollowSteps--;
     }
     if (!bAgree) {
         tIntent.nPressed &= ~Pad::CommandBit(Pad::kCmdMenuSelect);
     }
     if (Pad::IsPressed(tIntent, Pad::kCmdMenuUp) || Pad::IsPressed(tIntent, Pad::kCmdMenuDown)) {
         s_nFollowUntilMs = nNowMs + kFollowMs;
+        s_nFollowSteps = kFollowSteps;
     }
     Pad::MenuView tView = {};
     tView.szName = "esc";
@@ -941,6 +948,7 @@ void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
     if (StepGuard(&s_tGuard, ScreenKey(), IsSpendingBox(), nNowMs, pIntent)) {
         s_tLift = {};
         s_nFollowUntilMs = 0;
+        s_nFollowSteps = 0;
         s_nAmountSteps = 0;
         s_bEscStart = UI::ui::GetUIFlag(UI_ESCMENU);
         if (pIntent->eDevice == Pad::kDevicePad) {
