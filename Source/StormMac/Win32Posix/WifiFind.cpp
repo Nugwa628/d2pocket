@@ -610,7 +610,7 @@ uint32_t DefaultGatewayFor(const std::string& sIface) {
 
 bool SameIface(const Interface& a, const Interface& b) {
     return a.sName == b.sName && a.nAddress == b.nAddress && a.nMask == b.nMask && a.bHotspot == b.bHotspot &&
-           a.nNetwork == b.nNetwork;
+           a.nNetwork == b.nNetwork && a.nGateway == b.nGateway;
 }
 
 int PollTimeoutMs(TimePoint tNow, TimePoint tNext) {
@@ -896,7 +896,7 @@ private:
                 const uint32_t nNet = nAddr & nMask;
                 const uint32_t nBcast = nNet | ~nMask;
                 const uint32_t nFirstHost = nNet + 1u;
-                const uint32_t nGw = DefaultGatewayFor(tOpen.tIface.sName);
+                const uint32_t nGw = tOpen.tIface.nGateway ? tOpen.tIface.nGateway : DefaultGatewayFor(tOpen.tIface.sName);
 
                 uint32_t aDests[3]{};
                 int nDests = 0;

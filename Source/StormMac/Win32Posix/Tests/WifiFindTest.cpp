@@ -725,6 +725,18 @@ void TestGatewayDirectAndCadence() {
     tClock.AdvanceMs(1000);
     CHECK(WaitForDests(3, 5000).size() >= 3);
 
+    // Android's apps can't read the route table, so there the system names the gateway.
+    RunCmd({"ip", "route", "del", "default"});
+    for (const uint32_t nGateway : {0u, Ip4(192, 0, 2, 50)}) {
+        tFinder.Stop();
+        Interface tNamed = V1Iface();
+        tNamed.nGateway = nGateway;
+        SetIfaces({tNamed});
+        CHECK(tFinder.Start() == Finder::Looking);
+        CHECK(Has(WaitForDests(nGateway ? 3 : 2, 5000), Ip4(192, 0, 2, 50)) == (nGateway != 0));
+    }
+    RunCmd({"ip", "route", "replace", "default", "via", "192.0.2.50", "dev", "v1"});
+
     tFinder.Stop();
     close(nRx);
 }

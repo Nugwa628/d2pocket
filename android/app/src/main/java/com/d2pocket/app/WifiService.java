@@ -20,6 +20,7 @@ import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
+import android.net.RouteInfo;
 import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Handler;
@@ -32,6 +33,8 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.IOException;
+import java.net.Inet4Address;
+import java.nio.ByteBuffer;
 
 /**
  * Android's part in playing over the same Wi-Fi: the locks, the notification and the networks, asked for by
@@ -157,7 +160,7 @@ public class WifiService extends Service {
                 && sContext.getSystemService(ActivityManager.class).isBackgroundRestricted();
     }
 
-    /** One line for each network Android names: 1 for Wi-Fi or 0, its handle, its interface. A hotspot is none of them. */
+    /** One line for each network Android names: 1 for Wi-Fi or 0, its handle, its gateway or 0, its interface. A hotspot is none of them. */
     @SuppressWarnings("deprecation")
     static String networks() {
         ConnectivityManager manager = sContext.getSystemService(ConnectivityManager.class);
@@ -172,9 +175,19 @@ public class WifiService extends Service {
             boolean wifi = can != null && can.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
                     && !can.hasTransport(NetworkCapabilities.TRANSPORT_VPN);
             lines.append(wifi ? 1 : 0).append(' ').append(network.getNetworkHandle()).append(' ')
-                    .append(link.getInterfaceName()).append('\n');
+                    .append(gateway(link)).append(' ').append(link.getInterfaceName()).append('\n');
         }
         return lines.toString();
+    }
+
+    /** As a number, like Interface::nGateway. */
+    private static long gateway(LinkProperties link) {
+        for (RouteInfo route : link.getRoutes()) {
+            if (route.isDefaultRoute() && route.getGateway() instanceof Inet4Address) {
+                return ByteBuffer.wrap(route.getGateway().getAddress()).getInt() & 0xFFFFFFFFL;
+            }
+        }
+        return 0;
     }
 
     // ---- from D2PocketActivity ----

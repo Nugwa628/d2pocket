@@ -86,6 +86,7 @@ bool IsTrue(jmethodID nMethod) {
 struct Named {
     bool bWifi = false;
     uint64_t nNetwork = 0;
+    uint32_t nGateway = 0;
 };
 
 // The interfaces of all networks Android names. False: it did not say.
@@ -104,7 +105,7 @@ bool Networks(std::map<std::string, Named>* paNamed) {
     std::istringstream tText(sText);
     Named tNamed;
     std::string sName;
-    while (tText >> tNamed.bWifi >> tNamed.nNetwork >> sName) {
+    while (tText >> tNamed.bWifi >> tNamed.nNetwork >> tNamed.nGateway >> sName) {
         (*paNamed)[sName] = tNamed;
     }
     return true;
@@ -141,6 +142,7 @@ std::vector<Interface> Interfaces() {
                 continue;
             }
             t.nNetwork = it->second.nNetwork;
+            t.nGateway = it->second.nGateway;
         } else {
             constexpr unsigned kKinds = IFF_BROADCAST | IFF_LOOPBACK | IFF_POINTOPOINT | IFF_NOARP;
             if ((p->ifa_flags & kKinds) != IFF_BROADCAST || !IsPrivate(t.nAddress)) {

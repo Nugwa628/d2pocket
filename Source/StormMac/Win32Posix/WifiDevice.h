@@ -14,6 +14,7 @@ struct Interface {
     uint32_t nAddress = 0, nMask = 0;  // as numbers, like Game::nAddress
     bool bHotspot = false;
     uint64_t nNetwork = 0;  // Android's handle; 0: none
+    uint32_t nGateway = 0;  // where the system names it: Android keeps /proc/net/route from apps
 };
 
 namespace Device {
