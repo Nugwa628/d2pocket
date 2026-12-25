@@ -737,6 +737,31 @@ bool MakeBackup(const std::string& sSaveDir, int64_t nMaxBytes, std::string* psZ
     return true;
 }
 
+namespace {
+
+// *pb: whether the character sHere of Save is one of as. Another spelling is the same one, but not where the file system has both as
+// two files (as StashFile has it). False with errno when that can't be told.
+bool IsOneOf(int nDir, const std::vector<std::string>& as, const std::string& sHere, bool* pb) {
+    *pb = std::find(as.begin(), as.end(), sHere) != as.end();
+    for (size_t i = 0; i < as.size() && !*pb; i++) {
+        if (SameText(as[i], sHere)) {
+            struct stat tA, tB;
+            const bool bA = fstatat(nDir, (as[i] + ".d2s").c_str(), &tA, AT_SYMLINK_NOFOLLOW) == 0;
+            if (!bA && errno != ENOENT) {
+                return false;
+            }
+            const bool bB = fstatat(nDir, (sHere + ".d2s").c_str(), &tB, AT_SYMLINK_NOFOLLOW) == 0;
+            if (!bB && errno != ENOENT) {
+                return false;
+            }
+            *pb = !bA || !bB || (tA.st_ino == tB.st_ino && tA.st_dev == tB.st_dev);
+        }
+    }
+    return true;
+}
+
+}  // namespace
+
 ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBackupDir, const std::string& sName,
                              const std::vector<SaveFile>& aFiles, bool bReplace, const SaveLimits& tLimits,
                              const std::string& sGame) {
@@ -774,9 +799,17 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
     if (!tDir.Ok() || !ListEntries(tDir.Get(), &aOld, &asLeft)) {
         return ResultOf(errno);
     }
-    aOld.erase(std::remove_if(aOld.begin(), aOld.end(),
-                              [&](const Entry& t) { return strcasecmp(t.sName.c_str(), sName.c_str()) != 0; }),
-               aOld.end());
+    std::vector<Entry> aHere;
+    aHere.swap(aOld);
+    for (const Entry& t : aHere) {
+        bool bSame;
+        if (!IsOneOf(tDir.Get(), {sName}, t.sName, &bSame)) {
+            return ResultOf(errno);
+        }
+        if (bSame) {
+            aOld.push_back(t);
+        }
+    }
     if (!aOld.empty() && !bReplace) {
         return ImportResult::Exists;
     }
@@ -868,6 +901,7 @@ const char* const kRestoreList = "list";
 const char* const kNewRestoreList = "list.new";
 const char* const kRestoreMark = "D2Pocket restore";  // the first file in it: the folder is ours, and not one of the player's
 const char* const kOldStart = "old ";                 // before the name of a file of Save that is put away there
+const char* const kKeptStart = "kept ";               // of one that somebody put into Save meanwhile
 
 struct KeptList {
     std::vector<std::string> asNames;
@@ -1365,14 +1399,19 @@ bool LookBeside(const std::string& sSaveDir, const Backup& tBackup, Beside* ptBe
         }
         t.abNoAccess[i] = t.abStash[i] && IsRefused(tDir.Get(), kStashFiles[i]);
     }
-    const auto IsIn = [](const std::vector<std::string>& as, const std::string& sName) {
-        return std::any_of(as.begin(), as.end(), [&](const std::string& s) { return SameText(s, sName); });
-    };
     const auto Changes = [&](int nKind) {
         return tBackup.aeStash[nKind] == StashThen::File || (tBackup.aeStash[nKind] == StashThen::None && t.abStash[nKind]);
     };
     for (const Entry& tEntry : aEntries) {
-        if (tEntry.nType != kD2s || IsIn(tBackup.asNames, tEntry.sName)) {
+        if (tEntry.nType != kD2s) {
+            continue;
+        }
+        bool bReplaced, bLeftOut;
+        if (!IsOneOf(tDir.Get(), tBackup.asNames, tEntry.sName, &bReplaced) ||
+            !IsOneOf(tDir.Get(), tBackup.asLeftOut, tEntry.sName, &bLeftOut)) {
+            return false;
+        }
+        if (bReplaced) {
             continue;
         }
         // Only the kind counts here, which is at one place since 1.09's saves and at another before.
@@ -1382,7 +1421,7 @@ bool LookBeside(const std::string& sSaveDir, const Backup& tBackup, Beside* ptBe
         if (nKind < 0 ? !Changes(0) && !Changes(1) : !Changes(nKind)) {
             continue;
         }
-        (IsIn(tBackup.asLeftOut, tEntry.sName) ? t.asLeftOut : t.asNewer).push_back(tEntry.sName);
+        (bLeftOut ? t.asLeftOut : t.asNewer).push_back(tEntry.sName);
     }
     *ptBeside = t;
     return true;
@@ -1399,8 +1438,11 @@ bool LookBeside(const std::string& sSaveDir, const Backup& tBackup, Beside* ptBe
 //   Delete=<file> <SHA-256>         goes from Save, if it is still that
 //   Put=<file> <SHA-256>            moves from here into Save, over an old one
 //   New=<file>                      a Put of which there was no old one
+//   Old=<file> <SHA-256>            the old one of a Put
 //   Name=<character>                its .d2s is a known one now (StashFile::Seen)
 //   Sum=<CRC-32 of all lines before>
+// Somebody can put another file into Save while the restore waits. One whose place is needed, and that is none of these, becomes
+// "kept <date> <file>" in here, and the folder gets another name at the end instead of going.
 // No CRC for a file: a stash ends with its own, so all of one size have the same.
 // The first line and the last are these in every version, so that an older app knows a newer list from a damaged one.
 
@@ -1428,6 +1470,7 @@ struct RestoreList {
     std::vector<File> aDelete;
     std::vector<File> aPut;
     std::vector<std::string> asNew;
+    std::vector<File> aOld;
     std::vector<std::string> asNames;
 };
 
@@ -1453,6 +1496,9 @@ std::string RestoreListText(const RestoreList& t) {
     }
     for (const std::string& sFile : t.asNew) {
         s += "New=" + sFile + "\n";
+    }
+    for (const auto& tFile : t.aOld) {
+        Add("Old=", tFile);
     }
     for (const std::string& sName : t.asNames) {
         s += "Name=" + sName + "\n";
@@ -1488,7 +1534,7 @@ int ParseRestoreList(const std::string& sText, RestoreList* pt) {
             pt->asNew.push_back(sValue);
         } else if (sKey == "Name" && IsCharacterName(sValue)) {
             pt->asNames.push_back(sValue);
-        } else if (sKey == "Delete" || sKey == "Put") {
+        } else if (sKey == "Delete" || sKey == "Put" || sKey == "Old") {
             RestoreList::File t;
             const size_t nSpace = sValue.find(' ');
             t.sFile = sValue.substr(0, nSpace);
@@ -1496,7 +1542,7 @@ int ParseRestoreList(const std::string& sText, RestoreList* pt) {
             if (!IsSaveFile(t.sFile) || t.sHash.size() != 64 || t.sHash.find_first_not_of("0123456789abcdef") != std::string::npos) {
                 return EBADMSG;
             }
-            (sKey == "Put" ? pt->aPut : pt->aDelete).push_back(t);
+            (sKey == "Put" ? pt->aPut : sKey == "Old" ? pt->aOld : pt->aDelete).push_back(t);
         } else {
             return EBADMSG;
         }
@@ -1522,18 +1568,47 @@ std::string OldFile(const std::string& s) {
     return IsSaveFile(sFile) ? sFile : "";
 }
 
+// 1: it is there. 0: it is not. -1: can't be told.
+int IsThere(int nDir, const std::string& sFile) {
+    struct stat tStat;
+    return fstatat(nDir, sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) == 0 ? 1 : errno == ENOENT ? 0 : -1;
+}
+
+// "<start><date><end>", with a number where that is taken. "" with errno.
+std::string FreeName(int nDir, const std::string& sStart, const std::string& sEnd) {
+    const time_t nNow = time(nullptr);
+    struct tm tNow = {};
+    localtime_r(&nNow, &tNow);
+    char szTime[32];
+    strftime(szTime, sizeof(szTime), "%Y%m%d-%H%M%S", &tNow);
+    for (int i = 1; i < 1000; i++) {
+        const std::string s = sStart + szTime + (i > 1 ? "-" + std::to_string(i) : "") + sEnd;
+        const int nThere = IsThere(nDir, s);
+        if (nThere <= 0) {
+            return nThere == 0 ? s : "";
+        }
+    }
+    errno = EEXIST;
+    return "";
+}
+
 // Only of a folder that is ours, and once no list is in it, on the disk too. What stays, or can't be listed, is a leftover, for the
-// next time. A file that we did not put there stays.
+// next time. A file that we did not put there stays. With a "kept" one in it the folder gets another name.
 void RemoveStaging(int nStage, const std::string& sStage) {
     std::vector<std::string> as;
     if (!FileNames(nStage, &as)) {
         return;
     }
-    bool bAll = true;
+    bool bAll = true, bKept = false;
     for (const std::string& s : as) {
+        bKept = bKept || StartsWith(s, kKeptStart);
         if (IsSaveFile(s) || !OldFile(s).empty() || s == kNewRestoreList) {
             bAll = (Remove(nStage, s) || errno == ENOENT) && bAll;
         }
+    }
+    if (bAll && bKept) {
+        const std::string sAside = FreeName(AT_FDCWD, sStage + " aside ", "");
+        bAll = !sAside.empty() && Rename(AT_FDCWD, sStage, sAside);
     }
     if (bAll && Remove(nStage, kRestoreMark) && MayChange()) {
         (void)rmdir(sStage.c_str());
@@ -1580,12 +1655,6 @@ Worked CanFinish(const RestoreList& tList, int nSave, const std::string& sSave, 
     return Worked::Done;
 }
 
-// 1: it is there. 0: it is not. -1: can't be told.
-int IsThere(int nDir, const std::string& sFile) {
-    struct stat tStat;
-    return fstatat(nDir, sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) == 0 ? 1 : errno == ENOENT ? 0 : -1;
-}
-
 bool Move(int nFrom, const std::string& sFrom, int nTo, const std::string& sTo) {
     return MayChange() && renameat(nFrom, sFrom.c_str(), nTo, sTo.c_str()) == 0;
 }
@@ -1596,22 +1665,33 @@ bool PutAway(int nSave, int nStage, const std::string& sFile) {
     return nAway >= 0 && nHere >= 0 && (nHere == 0 || Move(nSave, sFile, nStage, kOldStart + sFile));
 }
 
-// "<start><date><end>", with a number where that is taken. "" with errno.
-std::string FreeName(int nDir, const std::string& sStart, const std::string& sEnd) {
-    const time_t nNow = time(nullptr);
-    struct tm tNow = {};
-    localtime_r(&nNow, &tNow);
-    char szTime[32];
-    strftime(szTime, sizeof(szTime), "%Y%m%d-%H%M%S", &tNow);
-    for (int i = 1; i < 1000; i++) {
-        const std::string s = sStart + szTime + (i > 1 ? "-" + std::to_string(i) : "") + sEnd;
-        const int nThere = IsThere(nDir, s);
-        if (nThere <= 0) {
-            return nThere == 0 ? s : "";
+// A file of sDir (nDir), the place of sFile in Save or where that was put away: when it is neither the old one nor the new one of the
+// list it becomes a "kept" one. False with errno when that failed, or can't be told now.
+bool KeepOther(const RestoreList& tList, int nDir, const std::string& sDir, const std::string& sName, const std::string& sFile, int nStage) {
+    std::string sData;
+    struct stat tStat;
+    const std::string sPath = sDir + "/" + sName;
+    if (ReadRegular(nDir, sName, kMaxBackup, &sData, &tStat)) {
+        (void)StashFile::FailsForGood(sPath, 0);
+        for (const auto* pa : {&tList.aOld, &tList.aDelete, &tList.aPut}) {
+            // In any spelling: the folder's own can be another one.
+            if (std::any_of(pa->begin(), pa->end(), [&](const auto& t) { return SameText(t.sFile, sFile) && t.Is(sData); })) {
+                return true;
+            }
+        }
+    } else {
+        const int nError = errno;
+        if (nError == ENOENT) {
+            return true;
+        }
+        const bool bRefused = nError == EINVAL || nError == ELOOP || nError == EFBIG || nError == EACCES || nError == EPERM;
+        if (!bRefused && !StashFile::FailsForGood(sPath, nError)) {
+            errno = nError;
+            return false;
         }
     }
-    errno = EEXIST;
-    return "";
+    const std::string sKept = FreeName(nStage, kKeptStart, " " + sFile);
+    return !sKept.empty() && Move(nDir, sName, nStage, sKept);
 }
 
 // Deletes, moves and notes what the list says; each step may have been done before.
@@ -1655,7 +1735,10 @@ Worked WorkOff(const RestoreList& tList, const StashFile::Lock& tLock, int nStag
     }
     for (const auto& t : tList.aPut) {
         const int nStaged = IsThere(nStage, t.sFile);  // not: moved before, as CanFinish saw
-        if (nStaged < 0 || (nStaged > 0 && (!PutAway(tSave.Get(), nStage, t.sFile) || !Move(nStage, t.sFile, tSave.Get(), t.sFile)))) {
+        // One that is still in Save after PutAway came when the old one was away.
+        if (nStaged < 0 || (nStaged > 0 && (!PutAway(tSave.Get(), nStage, t.sFile) ||
+                                            !KeepOther(tList, tSave.Get(), tLock.Dir(), t.sFile, t.sFile, nStage) ||
+                                            !Move(nStage, t.sFile, tSave.Get(), t.sFile)))) {
             return Worked::NotNow;
         }
     }
@@ -1667,7 +1750,19 @@ Worked WorkOff(const RestoreList& tList, const StashFile::Lock& tLock, int nStag
             return Worked::NotNow;
         }
     }
-    return SyncFolderSafely(tSave.Get()) && StashFile::Seen::MakeNew(tLock, tList.asNames) ? Worked::Done : Worked::NotNow;
+    std::vector<std::string> asStage;
+    if (!FileNames(nStage, &asStage)) {
+        return Worked::NotNow;
+    }
+    for (const std::string& s : asStage) {
+        const std::string sFile = OldFile(s);
+        if (!sFile.empty() && !KeepOther(tList, nStage, tLock.Dir() + kRestoreSuffix, s, sFile, nStage)) {
+            return Worked::NotNow;
+        }
+    }
+    // Without the list the old ones go, so the names have to be on the disk before that.
+    return SyncFolderSafely(tSave.Get()) && SyncFolderSafely(nStage) && StashFile::Seen::MakeNew(tLock, tList.asNames) ? Worked::Done
+                                                                                                                       : Worked::NotNow;
 }
 
 // The other way, for a list that can never be finished: the new files go back into "Save restore", then the old ones into Save. A
@@ -1898,7 +1993,10 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
         if (fstatat(tSave.Get(), t.sFile.c_str(), &tStat, AT_SYMLINK_NOFOLLOW) != 0) {
             return Undo(errno);
         }
-        const bool bOurs = std::any_of(tBackup.asNames.begin(), tBackup.asNames.end(), [&](const std::string& s) { return SameText(s, t.sName); });
+        bool bOurs;
+        if (!IsOneOf(tSave.Get(), tBackup.asNames, t.sName, &bOurs)) {
+            return Undo(errno);
+        }
         const bool bOver = std::any_of(tList.aPut.begin(), tList.aPut.end(), [&](const auto& tPut) { return tPut.sFile == t.sFile; });
         if (S_ISREG(tStat.st_mode)) {
             aOld.push_back({t.sFile, bOurs && !bOver});
@@ -1941,6 +2039,8 @@ RestoreResult RestoreBackup(const OpenSaves& tSaves, const std::string& sBackupD
             }
             if (t.bGoes) {
                 tList.aDelete.push_back({t.sFile, HashOf(sHere)});
+            } else if (std::any_of(tList.aPut.begin(), tList.aPut.end(), [&](const auto& tPut) { return tPut.sFile == t.sFile; })) {
+                tList.aOld.push_back({t.sFile, HashOf(sHere)});
             }
         }
         if (!SyncFolderSafely(tKept.Get()) || !SyncParentOf(sKept) || !SyncParentOf(sBackupDir)) {

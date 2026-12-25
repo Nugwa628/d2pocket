@@ -896,6 +896,146 @@ void TestTakenBack() {
     g_sFor.clear();
 }
 
+// Where a file with these contents is, anywhere beside Save and in it.
+bool IsAnywhere(const std::string& sData, const std::string& sDir = g_sRoot) {
+    for (const std::string& s : Names(sDir)) {
+        const std::string sPath = sDir + "/" + s;
+        struct stat t = {};
+        if (lstat(sPath.c_str(), &t) == 0 && (S_ISDIR(t.st_mode) ? IsAnywhere(sData, sPath) : Get(sPath) == sData)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Broken off, and before the next start somebody copies another file into Save: it is never lost, and the rest is all of one day.
+void TestPutMeanwhile() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const int nListAt = ListAt(t);
+    const auto CutAt = [&](int nAt) {
+        LeaveList(t, nListAt);
+        g_eDo = Do::KillAfter;
+        g_nAt = nAt;
+        const bool bCut = Run([&] { return (int)FinishRestore(StashFile::Lock(g_sSave, "")).eIs; }) == -1;
+        g_eDo = Do::Nothing;
+        return bCut && Is(g_sStage + "/list");
+    };
+    // Each 17th step, in turn from another one; all of them with D2_STASH_TEST_FULL=1.
+    const char* const szFull = getenv("D2_STASH_TEST_FULL");
+    const int nBy = szFull && strcmp(szFull, "1") == 0 ? 1 : 17;
+    int nTurn = 0, nFinished = 0, nBack = 0;
+    for (const std::string& sFile : {std::string("Dora.d2s"), std::string("Bram.d2s"), std::string("Bram.key"), std::string("BRAM.d2s"),
+                                     std::string("Cora.d2s"), std::string(kSoft), std::string(kHard)}) {
+        const std::string sMine = sFile == kSoft ? Stash(9) : sFile == kHard ? Stash(9, Kind::Hardcore) : D2s("Mine", 9);
+        for (int nAt = 0; CutAt(nAt); nAt++) {
+            // Then the next start is killed too, at each step.
+            for (int n = -1; n < 80; n = n >= 0 ? n + nBy : nTurn++ % nBy) {
+                g_sFor = sFile + " put there after a cut at " + std::to_string(nAt) + (n < 0 ? "" : ", the next start killed at " + std::to_string(n));
+                CHECK(CutAt(nAt));
+                Put(g_sSave + "/" + sFile, sMine);
+                bool bKilled = false;
+                if (n >= 0) {
+                    g_eDo = n % 2 ? Do::KillAfter : Do::KillBefore;
+                    g_nAt = n;
+                    bKilled = Run([&] { return (int)FinishRestore(StashFile::Lock(g_sSave, "")).eIs; }) == -1;
+                    g_eDo = Do::Nothing;
+                }
+                CHECK(FinishRestore(StashFile::Lock(g_sSave, "")).MayLoad());
+                CHECK(IsAnywhere(sMine) && NoStage());
+                Files tNow = All(g_sSave), tDone = Restored(), tBefore = Today();
+                const bool bBack = Kept() == std::vector<std::string>{"restore"};
+                // One that the backup has is the backup's; any other is left as it was put there.
+                CHECK(bBack || !Monday().count(sFile) || (tNow == Restored() && Asides().size() == 1));
+                CHECK(bBack || Kept().empty());
+                for (Files* p : {&tNow, &tDone, &tBefore}) {
+                    p->erase(sFile);
+                }
+                CHECK(tNow == (bBack ? tBefore : tDone));
+                (bBack ? nBack : nFinished)++;
+                if (n >= 0 && !bKilled) {
+                    break;
+                }
+            }
+        }
+    }
+    CHECK(nFinished > 60 && nBack > 10);
+
+    // The files that the restore knows are no others: they go, and no folder stays for them.
+    for (const auto& tFrom : {Today(), Monday()}) {
+        for (int nAt = 0; CutAt(nAt); nAt++) {
+            g_sFor = "a known one put there after a cut at " + std::to_string(nAt);
+            if (!Is(g_sStage + "/Dora.d2s")) {
+                continue;
+            }
+            Put(g_sSave + "/Dora.d2s", tFrom.at("Dora.d2s"));
+            CHECK(FinishRestore(StashFile::Lock(g_sSave, "")).eIs == RestoreFinish::Is::Finished);
+            CHECK(All(g_sSave) == Restored() && !Is(g_sStage) && Asides().empty() && Kept().empty());
+        }
+    }
+
+    // One that can't be read at all is another one, and nobody waits for it. The next restore is not held up.
+    g_sFor = "one that can't be read";
+    LeaveList(t, nListAt);
+    unlink((g_sSave + "/Dora.d2s").c_str());
+    CHECK(symlink("/nowhere", (g_sSave + "/Dora.d2s").c_str()) == 0);
+    CHECK(FinishRestore(StashFile::Lock(g_sSave, "")).eIs == RestoreFinish::Is::Finished);
+    CHECK(All(g_sSave) == Restored() && !Is(g_sStage) && Asides().size() == 1 && Names(g_sRoot + "/" + Asides()[0]).size() == 1);
+    CHECK(Restore(t) == RestoreResult::Done && All(g_sSave) == Restored() && Asides().size() == 1);
+    g_sFor.clear();
+}
+
+// "Aldric" beside "aldric" is another character where the file system lets both be there.
+void TestSpellings() {
+    const Files tAldric = {{"Aldric.d2s", D2s("Aldric", 7)}, {"Aldric.key", kKey}};
+    Backup t;
+    CHECK(CheckBackup(BackupOf({{"aldric.d2s", D2s("aldric", 1)}, {kSoft, Stash(1)}}), Game(), &t) == BackupFault::None);
+    Files tBoth = tAldric;
+    tBoth["aldric.d2s"] = D2s("aldric", 2);
+    tBoth["aldric.key"] = kKey;
+    tBoth[kSoft] = Stash(2);
+    Fresh(tBoth);
+    StashFile::Seen::MakeNew(StashFile::Lock(g_sSave, ""), {"Aldric", "aldric"});
+    CHECK(Look(t).asNewer == std::vector<std::string>{"Aldric"});
+    CHECK(Restore(t) == RestoreResult::Done);
+    Files tNow = tAldric;
+    tNow["aldric.d2s"] = D2s("aldric", 1);
+    tNow[kSoft] = Stash(1);
+    CHECK(All(g_sSave) == tNow && IsKept(tBoth));
+    CHECK(!Warns("aldric") && !Warns("Aldric"));
+    // The list knows each by its own: an older one put back is noticed for that one.
+    Put(g_sSave + "/Aldric.d2s", D2s("Aldric", 3));
+    CHECK(!Warns("aldric") && Warns("Aldric"));
+
+    // Only the other spelling is there: it is the character, as ever.
+    Files tOther = tAldric;
+    tOther[kSoft] = Stash(2);
+    Fresh(tOther);
+    CHECK(Look(t).asNewer.empty() && Restore(t) == RestoreResult::Done);
+    CHECK((All(g_sSave) == Files{{"aldric.d2s", D2s("aldric", 1)}, {kSoft, Stash(1)}}));
+
+    // One file under both, as on a file system that takes any spelling.
+    Fresh(tOther);
+    CHECK(link((g_sSave + "/Aldric.d2s").c_str(), (g_sSave + "/aldric.d2s").c_str()) == 0);
+    CHECK(Look(t).asNewer.empty() && Restore(t) == RestoreResult::Done);
+    CHECK((All(g_sSave) == Files{{"aldric.d2s", D2s("aldric", 1)}, {kSoft, Stash(1)}}));
+
+    // The one in the backup can't be read, and the other spelling is not that one.
+    CHECK(CheckBackup(BackupOf({{"aldric.d2s", "damaged"}, {"Bram.d2s", D2s("Bram", 1)}, {kSoft, Stash(1)}}), Game(), &t) == BackupFault::None);
+    Fresh(tBoth);
+    CHECK(Look(t).asLeftOut == std::vector<std::string>{"aldric"} && Look(t).asNewer == std::vector<std::string>{"Aldric"});
+
+    // A character alone.
+    Fresh(tBoth);
+    const std::vector<SaveFile> aNew = {{"d2s", D2s("aldric", 5)}};
+    CHECK(ImportCharacter(g_sSave, g_sBackups, "aldric", aNew, false) == ImportResult::Exists && All(g_sSave) == tBoth);
+    CHECK(ImportCharacter(g_sSave, g_sBackups, "aldric", aNew, true) == ImportResult::SavedAndKept);
+    tNow = tAldric;
+    tNow["aldric.d2s"] = D2s("aldric", 5);
+    tNow[kSoft] = Stash(2);
+    CHECK(All(g_sSave) == tNow);
+}
+
 // A file of the restore that fails at every look: not for ever.
 void TestForGood() {
     Backup t;
@@ -1528,6 +1668,8 @@ int main() {
     TestSetAside();
     TestNotOurs();
     TestTakenBack();
+    TestPutMeanwhile();
+    TestSpellings();
     TestForGood();
     TestCut();
     TestReads();
