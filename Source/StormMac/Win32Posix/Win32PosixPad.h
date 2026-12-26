@@ -740,6 +740,8 @@ bool IsRemapScreenOpen();
 void StepRemapScreen(const Intent& tIntent, uint64_t nNowMs);
 // A tap in window pixels, from TouchControls while it is open.
 void TapRemapScreen(float fX, float fY);
+// Whether a tap at A and one at B would hit the same control.
+bool IsSameRemapControl(float fAX, float fAY, float fBX, float fBY);
 
 // ---- text entry (UserWindow.cpp) ----
 

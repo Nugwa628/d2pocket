@@ -1065,19 +1065,32 @@ void StepRemapScreen(const Intent& tIntent, uint64_t nNowMs) {
     }
 }
 
+static const Widget* HitWidget(const Layout& tLayout, float fX, float fY) {
+    SDL_FPoint tPoint = {fX, fY};
+    // The last one added lies on top: a slot over its row.
+    for (int i = tLayout.nWidgets - 1; i >= tLayout.nFirstLive; --i) {
+        if (SDL_PointInRectFloat(&tPoint, &tLayout.aWidgets[i].rc)) {
+            return &tLayout.aWidgets[i];
+        }
+    }
+    return nullptr;
+}
+
+bool IsSameRemapControl(float fAX, float fAY, float fBX, float fBY) {
+    Layout tLayout;
+    if (!s_tScreen.bOpen || !BuildLayout(s_tScreen, &tLayout)) {
+        return false;
+    }
+    const Widget* pHit = HitWidget(tLayout, fAX, fAY);
+    return pHit && pHit == HitWidget(tLayout, fBX, fBY);
+}
+
 void TapRemapScreen(float fX, float fY) {
     Layout tLayout;
     if (!s_tScreen.bOpen || !BuildLayout(s_tScreen, &tLayout)) {
         return;
     }
-    SDL_FPoint tPoint = {fX, fY};
-    const Widget* pHit = nullptr;
-    // The last one added lies on top: a slot over its row.
-    for (int i = tLayout.nWidgets - 1; i >= tLayout.nFirstLive && !pHit; --i) {
-        if (SDL_PointInRectFloat(&tPoint, &tLayout.aWidgets[i].rc)) {
-            pHit = &tLayout.aWidgets[i];
-        }
-    }
+    const Widget* pHit = HitWidget(tLayout, fX, fY);
     if (!pHit) {
         return;
     }

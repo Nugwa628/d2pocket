@@ -131,6 +131,15 @@ void TapControlsScreen(float fX, float fY) {
     }
 }
 
+bool IsSameControlsControl(float fAX, float fAY, float fBX, float fBY) {
+    if (!s_tScreen.bOpen || !BuildPage(&s_tShown)) {
+        return false;
+    }
+    const auto& rcClose = s_tShown.tPage.rcClose;
+    const auto& rcChange = s_tShown.tPage.rcChange;
+    return (IsInRect(rcClose, fAX, fAY) && IsInRect(rcClose, fBX, fBY)) || (IsInRect(rcChange, fAX, fAY) && IsInRect(rcChange, fBX, fBY));
+}
+
 void LeaveControlsScreen() {
     s_tScreen.eAsked = kControlsClose;
 }

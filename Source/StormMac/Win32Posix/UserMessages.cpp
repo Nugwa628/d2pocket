@@ -174,12 +174,25 @@ static void NoteMouseOrKeyUse(const SDL_Event& tEvent) {
     }
 }
 
-// The event is in the window's points, the screen's boxes are in pixels.
-static void ClickControlsScreen(const SDL_MouseButtonEvent& tButton) {
+// A click acts where it is let go, if it was pressed on the same control. The events are in the window's points, the screen's boxes in pixels.
+static void ClickScreen(const SDL_MouseButtonEvent& tButton, SDL_FPoint tPress, bool bControls) {
     SDL_Window* pWindow = SDL_GetWindowFromID(tButton.windowID);
     int nWidth, nHeight, nPixelWidth, nPixelHeight;
     if (SDL_GetWindowSize(pWindow, &nWidth, &nHeight) && SDL_GetWindowSizeInPixels(pWindow, &nPixelWidth, &nPixelHeight) && nWidth > 0 && nHeight > 0) {
-        Pad::TapControlsScreen(tButton.x * nPixelWidth / nWidth, tButton.y * nPixelHeight / nHeight);
+        const float fX = tButton.x * nPixelWidth / nWidth, fY = tButton.y * nPixelHeight / nHeight;
+        const float fPressX = tPress.x * nPixelWidth / nWidth, fPressY = tPress.y * nPixelHeight / nHeight;
+        if ((bControls ? Pad::IsSameControlsControl : Pad::IsSameRemapControl)(fPressX, fPressY, fX, fY)) {
+            (bControls ? Pad::TapControlsScreen : Pad::TapRemapScreen)(fX, fY);
+        }
+    }
+}
+
+static bool s_bCursor;  // the system's pointer is shown: a screen covers the game's
+
+static void HideScreenCursor() {
+    if (s_bCursor && !Pad::IsControlsScreenOpen() && !Pad::IsRemapScreenOpen()) {
+        s_bCursor = false;
+        ApplyCursor();
     }
 }
 
@@ -188,6 +201,8 @@ static void ClickControlsScreen(const SDL_MouseButtonEvent& tButton) {
 static bool ScreenTakes(const SDL_Event& tEvent) {
     static bool s_abKeys[SDL_SCANCODE_COUNT];  // pressed on the screen
     static uint32_t s_nButtons;
+    static bool s_bControlsPress;  // the left button went down on the Controls screen, not on the remapping one
+    static SDL_FPoint s_tPress;    // and where
     static bool s_bText;  // the last key pressed was the screen's: so is what it types, until it is let go
     if (s_bSynthetic) {
         return false;
@@ -199,6 +214,7 @@ static bool ScreenTakes(const SDL_Event& tEvent) {
         SDL_zeroa(s_abKeys);
         s_nButtons = 0;
         s_bText = false;
+        s_bCursor = false;  // getting the focus back hides it: the next motion shows it
         return false;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP: {
@@ -230,14 +246,23 @@ static bool ScreenTakes(const SDL_Event& tEvent) {
         s_nButtons &= ~nBit;
         if (tEvent.type == SDL_EVENT_MOUSE_BUTTON_DOWN && bOpen) {
             s_nButtons |= nBit;
-        } else if (bTaken && bControls && tEvent.button.button == SDL_BUTTON_LEFT) {
-            ClickControlsScreen(tEvent.button);
+            if (tEvent.button.button == SDL_BUTTON_LEFT) {
+                s_bControlsPress = bControls;
+                s_tPress = {tEvent.button.x, tEvent.button.y};
+            }
+        } else if (bTaken && bOpen && s_bControlsPress == bControls && tEvent.button.button == SDL_BUTTON_LEFT) {
+            ClickScreen(tEvent.button, s_tPress, bControls);
         }
         return bTaken;
     }
     case SDL_EVENT_TEXT_INPUT:
         return bOpen || s_bText;
     case SDL_EVENT_MOUSE_MOTION:
+        if (bOpen && !s_bCursor) {
+            s_bCursor = true;
+            SDL_ShowCursor();
+        }
+        return bOpen;
     case SDL_EVENT_MOUSE_WHEEL:
         return bOpen;
     default:
@@ -511,6 +536,7 @@ void PumpSdl() {
     while (SDL_PollEvent(&tEvent)) {
         TranslateSdlEvent(tEvent);
     }
+    HideScreenCursor();
     RunScript();
 }
 

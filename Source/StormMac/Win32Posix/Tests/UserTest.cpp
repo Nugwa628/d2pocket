@@ -2579,20 +2579,119 @@ static void CheckItemsByTap(HWND hWnd, const Pad::Settings& tDefault) {
     }
     Check(nWrong == 0, "no tap changes a preset or My own under it");
 
-    Begin("items: mouse and keyboard do what they do on the other tabs");
+    Begin("items: the mouse clicks, and the keyboard does nothing");
     Open(tDefault, kItemsTab, 0);
     const char* szDefaults = "names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 stick 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1";
     s_nLog = 0;
-    PushButton(SDL_BUTTON_LEFT, true, p.Value(0).x, p.Value(0).y);
-    PushButton(SDL_BUTTON_LEFT, false, p.Value(0).x, p.Value(0).y);
+    const auto Click = [](Uint8 nButton, SDL_FPoint t) {
+        PushButton(nButton, true, t.x, t.y);
+        PushButton(nButton, false, t.x, t.y);
+        Drain();
+    };
     PushKey(SDL_SCANCODE_RIGHT, SDLK_RIGHT, true);
     PushKey(SDL_SCANCODE_RIGHT, SDLK_RIGHT, false);
+    Click(SDL_BUTTON_RIGHT, p.Value(0));
+    Click(SDL_BUTTON_MIDDLE, p.Value(1));
+    PushWheel(1, 0, p.Value(0).x, p.Value(0).y);
+    PushButton(SDL_BUTTON_LEFT, true, p.Value(0).x, p.Value(0).y);
     Drain();
-    Check(IsItemSettings(szDefaults) && CountButtons() == 0 && !Find(0x0100), "a click and a key change nothing, and the game gets neither");
+    Check(IsItemSettings(szDefaults) && !Find(0x0100), "a key, the other buttons, the wheel and a press change nothing");
+    PushButton(SDL_BUTTON_LEFT, false, p.Value(0).x, p.Value(0).y);
+    Drain();
+    Check(!t.bLabelToggle, "the release does");
+    Click(SDL_BUTTON_LEFT, p.Value(0));
+    Click(SDL_BUTTON_LEFT, p.Page(true));
+    Click(SDL_BUTTON_LEFT, p.Value(0));
+    Check(t.bLabelToggle && !t.bStickPicks, "and it turns the page to the right stick's switch");
+    Click(SDL_BUTTON_LEFT, p.Value(0));
+    Check(IsItemSettings(szDefaults) && CountButtons() == 0 && CountMsg(0x020A) == 0, "the game gets none of it");
+    ShowCursor(FALSE);
+    MoveMouse();
+    Check(SDL_CursorVisible(), "the system's pointer shows on the screen");
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    Drain();
+    MoveMouse();
+    MoveMouse();
+    Check(SDL_CursorVisible(), "also after the window lost the focus and got it back");
+    Pad::CloseRemapScreen();
+    Drain();
+    Check(!SDL_CursorVisible(), "and goes with the screen, before the mouse moves again");
+
+    Begin("items: a press on one control let go on another");
+    const auto Drag = [](SDL_FPoint tFrom, SDL_FPoint tTo) {
+        PushButton(SDL_BUTTON_LEFT, true, tFrom.x, tFrom.y);
+        PushMotion(tTo.x, tTo.y);
+        PushButton(SDL_BUTTON_LEFT, false, tTo.x, tTo.y);
+        Drain();
+    };
+    Open(tDefault, kItemsTab, 0);
+    Drag(p.Value(0), p.Value(2));
+    Drag(p.Title(0), p.Value(0));
+    Drag({p.fLeft + p.u * 0.5f, p.fTop + p.u * 0.02f}, p.Value(0));
+    Drag(p.Value(0), {p.fLeft + p.u * 0.5f, p.fTop + p.u * 0.02f});
+    Check(IsItemSettings(szDefaults), "changes neither");
+    Drag(p.Value(0), {p.Value(0).x + p.u * 0.02f, p.Value(0).y});
+    Check(!t.bLabelToggle, "but may move on the same one");
+
+    Begin("items: the click that opens the screen");
+    Open(tDefault, kItemsTab, 0);
+    Pad::CloseRemapScreen();
+    PushButton(SDL_BUTTON_LEFT, true, p.Value(0).x, p.Value(0).y);
+    Drain();
+    Pad::OpenRemapScreen();
+    Tap(p.Tab(kItemsTab));
+    PushButton(SDL_BUTTON_LEFT, false, p.Value(0).x, p.Value(0).y);
+    Drain();
+    Check(IsItemSettings(szDefaults), "hits nothing, pressed in the game");
+    Pad::CloseRemapScreen();
+    Pad::OpenControlsScreen();
+    PushButton(SDL_BUTTON_LEFT, true, p.Value(0).x, p.Value(0).y);
+    Drain();
+    Pad::OpenRemapScreen();
+    Tap(p.Tab(kItemsTab));
+    PushButton(SDL_BUTTON_LEFT, false, p.Value(0).x, p.Value(0).y);
+    Drain();
+    Check(IsItemSettings(szDefaults), "nor pressed on the Controls page");
+    Pad::CloseRemapScreen();
+    Pad::CloseControlsScreen();
+    MoveMouse();
+    Check(!SDL_CursorVisible(), "and not in the game, which draws its own");
+    ShowCursor(TRUE);
+    s_nLog = 0;
+    Open(tDefault, kItemsTab, 0);
     PushKey(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, true);
     PushKey(SDL_SCANCODE_ESCAPE, SDLK_ESCAPE, false);
     Drain();
     Check(!Pad::IsRemapScreenOpen(), "Esc closes it");
+}
+
+// A click while the screen waits for a pad's button.
+static void CheckCaptureClicks(HWND hWnd, const TestPad& tPad, const Pad::Settings& tDefault) {
+    const ScreenPlaces p = FindPlaces(hWnd);
+    const SDL_FPoint tSlot = {p.fRight - p.u * 0.25f, p.Title(0).y}, tCancel = {(p.fLeft + p.fRight) * 0.5f, p.fTop + p.u * 0.615f};
+    const auto Click = [](SDL_FPoint t) {
+        PushButton(SDL_BUTTON_LEFT, true, t.x, t.y);
+        PushButton(SDL_BUTTON_LEFT, false, t.x, t.y);
+        StepScreen();
+    };
+    const Pad::Binding& tBound = Pad::GetSettings().aaBindings[Pad::kCmdInteract][1];
+    Begin("controls: clicks while a button is waited for");
+    OpenTab(tPad, tDefault, kGameTab, 0);
+    Click(tSlot);
+    Click(tSlot);
+    Click(p.Title(0));
+    Click({tCancel.x, p.fTop + p.u * 0.4f});
+    Click(p.Tab(kItemsTab));
+    Check(tBound.eButton == Pad::kPadNone, "set nothing");
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+    Check(tBound.eButton == Pad::kPadX, "and it still waits: the pad's button is taken");
+    OpenTab(tPad, tDefault, kGameTab, 0);
+    Click(tSlot);
+    Click(tCancel);
+    TapPad(tPad, SDL_GAMEPAD_BUTTON_WEST);
+    Check(tBound.eButton == Pad::kPadNone, "only Cancel ends it");
+    Pad::CloseRemapScreen();
 }
 
 static void CheckItemsFinger(HWND hWnd) {
@@ -2758,6 +2857,7 @@ static void CheckItemsTab(HWND hWnd, SDL_Window* pWindow) {
     CheckItemsByTap(hWnd, tDefault);
     TestPad tPad = AttachPad();
     CheckItemsByPad(tPad, tDefault);
+    CheckCaptureClicks(hWnd, tPad, tDefault);
     CheckItemsPictures(hWnd, pWindow, tPad, tDefault);
     Pad::CloseRemapScreen();
     DetachPad(tPad);

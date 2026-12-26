@@ -141,6 +141,8 @@ bool IsControlsScreenOpen();
 ControlsResult StepControlsScreen(const Intent& tIntent);
 // A tap or a click in window pixels; it acts in the next step.
 void TapControlsScreen(float fX, float fY);
+// Whether a tap at A and one at B would hit the same control.
+bool IsSameControlsControl(float fAX, float fAY, float fBX, float fBY);
 // Escape and Android's Back: the next step closes it.
 void LeaveControlsScreen();
 
