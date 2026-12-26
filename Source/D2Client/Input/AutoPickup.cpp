@@ -158,8 +158,10 @@ D2UnitStrc* FindBook(D2InventoryStrc* pInventory, D2UnitStrc* pScroll) {
     return bPair ? pBook : nullptr;
 }
 
+// Arrows, bolts, throwing weapons and keys.
 bool IsAmmo(D2UnitStrc* pItem) {
-    return (D2Common::ITEMS::Items::GetTxtItemTypesQuiver(pItem) || D2Common::ITEMS::Items::GetTxtItemTypesThrowable(pItem)) &&
+    return (D2Common::ITEMS::Items::GetTxtItemTypesQuiver(pItem) || D2Common::ITEMS::Items::GetTxtItemTypesThrowable(pItem) ||
+            D2Common::ITEMS::Items::ITEMSIsA(pItem, ITEMTYPE_Key)) &&
            !D2Common::ITEMS::Items::ITEMSIsA(pItem, ITEMTYPE_MissilePotion) && D2Common::ITEMS::Items::IsStackable(pItem) &&
            D2Common::ITEMS::Items::GetTxtItemTypesAutostack(pItem);
 }

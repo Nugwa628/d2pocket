@@ -57,7 +57,7 @@ constexpr const char* kOptionTitles[kOptFirstKind] = {
     "Loot filter",
     "Pick up gold",
     "Pick up scrolls",
-    "Pick up arrows, throwing weapons",
+    "Pick up arrows, throwables, keys",
     "Pick up belt potions",
 };
 
@@ -718,7 +718,7 @@ Note NoteOf(const Screen& tScreen) {
         return {"Kinds shown and hidden:", "next pages"};
     }
     if (nOption == kOptRefillAmmo) {
-        return {"Throwing weapons fill only", "a stack in the bag"};
+        return {"Throwing weapons and keys fill", "only a stack in the bag"};
     }
     return {};
 }
