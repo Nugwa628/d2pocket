@@ -3,7 +3,7 @@
 **Diablo II: Lord of Destruction on your Android phone.** Not an emulator and not a stream: the 1.14d game itself,
 running natively, in widescreen, with touch and controller play built in.
 
-**[Download the APK](https://github.com/Nugwa628/d2pocket/releases/latest)** · [Install](#install) · [Mods](#mods) · [Stash](#the-bigger-stash) ·
+**[Download the APK](https://github.com/Nugwa628/d2pocket/releases/latest)** · [Install](#install) · [Mods](#mods) · [Stash](#the-bigger-stash) · [Play together](#play-together-over-wi-fi) ·
 [Controls](#controls) · [What to expect](#what-to-expect) · [Build it](#build-it-yourself)
 
 ![A Sorceress casting Chain Lightning at zombies in front of the Den of Evil, with the touch buttons on both sides](docs/images/play-touch.jpg)
@@ -27,6 +27,8 @@ Diablo II with Lord of Destruction, version 1.14d.
   [switch it on](#loot-and-players).
 - **A bigger stash.** Five pages that all your characters share, and tabs where gems, runes and materials stack.
   [More about it](#the-bigger-stash).
+- **Play together over Wi-Fi.** New: up to 8 players, each on their own phone. One hosts, the others join.
+  [How it works](#play-together-over-wi-fi).
 - **Players 1 to 8.** Tougher monsters with more experience and more drops, without typing `/players`.
 - **Shows you the controls.** A picture of what every button does opens the first time you are in town, and any time
   from the game menu.
@@ -34,6 +36,7 @@ Diablo II with Lord of Destruction, version 1.14d.
   cable, no PC program, no account. Files that are on the phone, an SD card or a USB stick already can be copied from there.
 - **Moves your characters too.** Back them up to the PC, or bring your old single-player ones to the phone.
 - **Saves when you leave.** A call, the Home button or another app: the character is saved and the game stands still.
+  In a Wi-Fi game it waits [two minutes for the host](#when-somebody-leaves).
 - **Plays mods made of data files,** such as Median XL 2012, beside the normal game. Each has its own characters.
 
 |Fighting with a controller|The inventory with a controller|
@@ -78,7 +81,8 @@ where a file manager or a cable can't get to it: download it first if you may wa
 [shared stash](#the-bigger-stash) too. Drag it in again and you choose: characters and shared stash as they were that day,
 or only the characters. With a mod installed, the page has a list to pick whose characters you see.
 
-**Uninstalling the app deletes its characters and the shared stash,** those of mods too. Download them first.
+**Uninstalling the app deletes its characters and the shared stash,** those of mods too, and saves it
+keeps for friends from [Wi-Fi games](#your-characters-and-your-shared-stash). Download yours first.
 
 ## Mods
 
@@ -117,7 +121,7 @@ Open the stash in town and it has tabs. It is on from the start.
 
 With Median's seven tabs there is less room, so Personal is called **Own** there and Materials **Mats**.
 
-Softcore and hardcore characters each have their own shared stash, and so does each mod. Quest items and the Horadric Cube
+Hardcore characters have a shared stash of their own, apart from the others, and so does each mod. Quest items and the Horadric Cube
 can't be shared. With the cube in your bag or stash you can also use it on the Gems, Materials and Runes tabs: take what a
 recipe needs from the stacks and press **Transmute**.
 
@@ -134,12 +138,99 @@ The button with the small arrows puts everything that stacks from the bag onto i
 rejuvenation potions.
 
 **Bigger stash** in the game menu under **Options** switches back to the original stash, for Diablo II and for each mod by
-itself. What is in the shared tabs stays stored and is back when you switch it on again. Classic characters and games with
-other players always have the original stash.
+itself. What is in the shared tabs stays stored and is back when you switch it on again. Classic characters
+always have the original stash. In a Wi-Fi game you choose whether your shared stash comes along.
 
 **Taking a character to a PC.** What is in the Personal tab goes along, and the original game opens the character as before.
 The shared tabs stay on the phone, so move items to Personal first. The original opens characters of up to 8,192 bytes. A very
 full one, above all in Median, can be larger: the PC page says so, and moving items to the shared stash makes it smaller.
+
+## Play together over Wi-Fi
+
+Up to 8 players can play in one game, each on their own phone. One phone hosts, the others join. All of them must be on
+the same Wi-Fi. There is no account and no server, and you don't need the internet. It does not work over the internet
+or with Diablo II on a PC.
+
+**This is new and hasn't been tried between real phones yet,** only on Android emulators and a PC. How fast a game with
+eight players runs on a phone was never measured. D2Pocket copies your characters before each Wi-Fi game, and
+[you can bring a copy back](#your-characters-and-your-shared-stash). If something goes wrong, please
+[report it](https://github.com/Nugwa628/d2pocket/issues).
+
+### What every phone needs
+
+- D2Pocket with its own Diablo II files, as in [Install](#install).
+- The same version of D2Pocket.
+- The same game: all play Diablo II, or all play the same version of the same [mod](#mods).
+- A character that fits the host's: both Expansion or both Classic, both Hardcore or both not. Hardcore characters who
+  die in a Wi-Fi game stay dead.
+
+**Before the first game together,** back up your characters once: **Files and Characters** in the title menu, then
+**Download all** on the PC page.
+
+### Host a game
+
+1. Choose **Multiplayer** in the title menu, then **Host a game**.
+2. Pick your character, the difficulty and who can join. **Only with the PIN** is best: only people you tell the PIN get in.
+3. Press **Start the game**.
+4. The game shows the PIN when it opens. Tell it to your friends. You find it again in the game menu, under **Wi-Fi game**.
+
+The PIN is new each time you host. The same page shows who is playing. There you can also remove a player, make a new
+PIN, or let nobody else in.
+
+With **No PIN, ask me** there is no PIN. Your phone asks you about each player instead, and you have a minute to
+answer. The joining phone can't check who is hosting then, so use this only on a Wi-Fi you trust.
+
+### Join a game
+
+1. Choose **Multiplayer** in the title menu. Games on your Wi-Fi appear by themselves.
+2. Choose your friend's game and enter the PIN.
+3. Pick your character, choose whether your shared stash comes along, and press **Join**.
+
+### If the game isn't found
+
+1. Has the host pressed **Start the game**, and are they in the game now?
+2. Are both phones on the same Wi-Fi? Mobile data doesn't work, and a guest network often doesn't either.
+3. Choose **Enter address** and type the address from the host's **Wi-Fi game** page.
+4. Some networks keep phones apart, often in hotels and schools. Let one phone open its hotspot and connect the others
+   to it. Any of the phones can host.
+
+If red words stand beside a game in the list, they say why you can't join, for example an older D2Pocket.
+
+### Your characters and your shared stash
+
+- **They stay yours.** You play with your normal characters. What they win or lose in a Wi-Fi game is saved on your
+  own phone, about once a minute, after each trade and when you leave.
+- **Everyone has their own shared stash.** Nobody else can open yours. Choose **Leave it at home** and it isn't used in
+  that game at all; only the Personal tab opens. For a game without a PIN, that is already chosen for you.
+- **D2Pocket makes a copy first.** Before each Wi-Fi game it copies your character and your shared stash, and keeps
+  the newest three for each character. To go back to one, open **Files and Characters**, look on the PC page under **Copies from before
+  Wi-Fi games** and choose **Bring back**.
+
+**If your phone loses the connection,** the host's phone keeps your newest save for at least 30 days. To get it:
+
+- Choose **Join again** in the box that appears, or
+- later, choose any game that this phone hosts, with the same game or mod. D2Pocket fetches the save before you join.
+
+Get it before you play that character alone, or items can exist twice or be missing. D2Pocket reminds you. The save is
+on the host's phone only, so it is gone if the host uninstalls D2Pocket.
+
+**Are you the host?** **Files and Characters** shows the saves your phone still keeps for others, on the PC page under
+**Saves from Wi-Fi games**. Don't delete one unless its player no longer needs it.
+
+### How safe is it
+
+Wi-Fi games are encrypted. The PIN connection uses a method that its encryption library still calls experimental, so
+use a Wi-Fi you trust.
+
+### When somebody leaves
+
+- **The host leaves the app** (Home button, a call, the screen goes off): the game stands still for everybody and waits
+  two minutes. If the host isn't back by then, the game ends and everybody's progress is saved.
+- **Battery use set to Restricted** for D2Pocket in Android's settings on the host's phone: Android ends the game after
+  about one minute.
+- **The host chooses Save and Exit:** the game ends for everybody. Nobody else can take over as host.
+- **Another player leaves the app:** the others play on. After 20 seconds without contact that player leaves the game
+  and can use **Join again**.
 
 ## Controls
 
@@ -205,21 +296,24 @@ remembered for Diablo II and for each mod. Typing `/players 3` still works too, 
 
 ## What to expect
 
-This is an early version. It is for single player only.
+This is an early version.
 
 |Works|Not yet|
 |-|-|
 |Single player in widescreen|Cutscenes|
-|Touch, controller, mouse and keyboard|Multiplayer|
+|Touch, controller, mouse and keyboard|Playing over the internet|
 |Game files and characters over Wi-Fi, or from a folder on the phone, an SD card or a USB stick|Mods with their own program|
 |Saving by itself when you leave the app|Updating a mod in place|
 |Mods made only of data files|Loot filters from a file|
 |Loot filter, refilling and players 1 to 8||
 |A bigger stash, shared by your characters||
+|New: playing together over one Wi-Fi, up to 8 players||
 
 **How it was tested.** Mostly on the Android 15 emulator at a Pixel 6 Pro's screen size, and on Linux. Version 0.2.0 was
 also tried briefly on a Pixel 6 Pro: updating, saving when you leave, adding a mod, bringing characters over and backing
 them up to the PC. A controller, sound and copying the whole game over Wi-Fi have not been checked on a real phone.
+Playing together was tested on Android emulators and on a PC. Two real phones in one game, a hotspot between phones, and
+the speed with eight players on a phone have not been tried.
 If something goes wrong, or simply works on your phone, please say so in an
 [issue](https://github.com/Nugwa628/d2pocket/issues), with your phone model and Android version. Report Android problems
 here, not to Redivivus.
