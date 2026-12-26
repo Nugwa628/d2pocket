@@ -159,6 +159,13 @@ uint64_t ScreenKey(bool bTabs = true);
 // Whether the pointer is on the mercenary's portrait beside an open panel. *pbGives: A gives the mercenary the item in the hand now; without one in the
 // hand A and X open the mercenary's inventory.
 bool IsOnMercenary(bool* pbGives);
+// What kCmdMenuSecond would do now, for the button and its hint: with only the player's inventory open, the mercenary's beside it, and back.
+enum MercenaryKey {
+    kMercenaryNone,
+    kMercenaryOpen,
+    kMercenaryClose,
+};
+MercenaryKey MercenaryKeyOffered();
 // The bigger stash: what is under the pointer, and the stack that X and Y take from: that one, or the chosen one on its buttons.
 bool StashTargetAtPointer(UI::StashTabs::Target* ptTarget);
 bool StashStackAtPointer(uint16_t* pnItem);
@@ -270,6 +277,10 @@ void PadDropItem(D2UnitStrc* pItem);
 namespace D2Client::UI::Hireables {
 // The mercenary's portrait; FALSE while it is not on the screen.
 BOOL PadGetMercenaryIcon(::Win32Posix::Pad::PadRect* pRect);
+// Whether there is a living one here, whose inventory can be opened.
+BOOL PadHasMercenary();
+// True once after a finger without an item was put on the portrait and lifted.
+bool TakeFingerTap();
 }  // namespace D2Client::UI::Hireables
 
 namespace D2Client::UI::MiniPanel {

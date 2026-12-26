@@ -13,6 +13,7 @@
 #include "Source/D2Client/Input/ControlsGame.h"
 #include "Source/D2Client/Input/PagePlaces.h"
 #include "Source/D2Client/UI/Editbox/EditBoxWrapper.h"
+#include "Source/D2Client/UI/Hireables.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/SkillDesc.h"
 #include "Source/D2Client/UI/SpellSel.h"
@@ -307,6 +308,13 @@ void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
             UI::StashTabs::SetMove(false);
         }
         StepStashTap();
+    }
+    if (UI::Hireables::TakeFingerTap() && bPlaying && !IsOverlayOpen()) {
+        if (UI::Hireables::PadHasMercenary()) {
+            UI::ui::SetUIFlag(UI_MERCINV, UI_SET, 0);
+        } else {
+            UNIT::UnitSnd::PlayPlayerSound(UNIT::Player::GetPlayerUnitUI(), kSoundCannot);
+        }
     }
     s_nPressedEmpty = bPlaying && !bListOpen ? PressedEmptySlot(*pIntent) : -1;
     s_bListOpen = bListOpen;

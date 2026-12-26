@@ -1085,9 +1085,23 @@ void TestLayoutBiggerStash() {
     }
 }
 
+void TestPortraitForFinger() {
+    PadRect rcBefore = {};
+    for (int i = 0; i < 4; ++i) {
+        const int nLeft = D2Client::Input::kFirstPortraitX + i * 56;
+        const PadRect rc = D2Client::Input::PortraitForFinger({nLeft, 24, nLeft + 47, 61});
+        PAD_CHECK(rc.nTop == 0 && rc.nLeft <= nLeft && rc.nRight >= nLeft + 47 && rc.nBottom > 61);
+        PAD_CHECK(rc.nRight - rc.nLeft >= 56 && rc.nBottom - rc.nTop >= 56);
+        PAD_CHECK(i == 0 ? rc.nLeft == 0 : rc.nLeft == rcBefore.nRight);  // no pixel is two portraits'
+        PAD_CHECK(rc.nRight <= nLeft + 56);
+        rcBefore = rc;
+    }
+}
+
 }  // namespace
 
 void TestPadSnap() {
+    TestPortraitForFinger();
     TestNearestSnap();
     TestLayoutBiggerStash();
     TestInvalidAndEdgeInputs();

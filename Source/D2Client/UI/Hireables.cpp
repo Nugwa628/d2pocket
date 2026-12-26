@@ -8,6 +8,8 @@
 #include "Source/D2Client/Game/Roster.h"
 #include "Source/D2Client/Game/RosterPets.h"
 #include "Source/D2Client/Game/Select.h"
+#include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Client/Input/PanelLogic.h"
 #include "Source/D2Client/UI/CmdTbl.h"
 #include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/Path.h"
@@ -455,6 +457,26 @@ int32_t __stdcall CheckItemCanEquipToHireling(int32_t bPlaySound) {
     return bCanEquip;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static bool s_bFingerTapped;
+
+static bool sIsFingerOnMercenary(const D2UIMouseMsgStrc * pMsg) {
+    ::Win32Posix::Pad::PadRect rc;
+    if (!::Win32Posix::Pad::IsTouchPointerDown() || Input::IsOverlayOpen() || !PadGetMercenaryIcon(&rc)) {
+      return false;
+    }
+    rc = Input::PortraitForFinger(rc);
+    const int nX = pMsg->uLParam.sMousePos.nMouseX, nY = pMsg->uLParam.sMousePos.nMouseY;
+    return nX >= rc.nLeft && nX < rc.nRight && nY >= rc.nTop && nY < rc.nBottom;
+}
+
+static void sTakeMessage(D2UIMouseMsgStrc * pMsg) {
+    pMsg->bHandled = 1;
+    pMsg->dwResult = 0;
+    Storm::SMsgBreakHandlerChain(pMsg);
+}
+#endif
+
 // 1.14d mac: 000a9d80
 void __stdcall InputHireableHireClick(D2UIMouseMsgStrc * pMsg) {
     BOOL bIsExpansion = GAME::Game::CheckExpansion();
@@ -463,13 +485,28 @@ void __stdcall InputHireableHireClick(D2UIMouseMsgStrc * pMsg) {
     }
 
     pMsg->bHandled = 0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    const bool bFinger = sIsFingerOnMercenary(pMsg);
+    if (bFinger && !GetPlayerCursorItem()) {
+      s_bFingerTapped = true;  // the page opens once the finger is up: its release would be a click on what is worn there
+      sTakeMessage(pMsg);
+      return;
+    }
+    if (!bFinger && !IsMouseOverMercIcon(pMsg)) {
+#else
     if (!IsMouseOverMercIcon(pMsg)) {
+#endif
       gnHireIconHoverIndex = 0;
       return;
     }
 
     int32_t bCanEquip = CheckItemCanEquipToHireling(1);
     if (!bCanEquip) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      if (bFinger) {
+        sTakeMessage(pMsg);  // the world would take the tap and drop the item
+      }
+#endif
       return;
     }
 
@@ -560,6 +597,12 @@ void __stdcall InputHireableLongPress(D2UIMouseMsgStrc * pMsg) {
     }
 
     pMsg->bHandled = 0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (sIsFingerOnMercenary(pMsg)) {
+      InputHireableHireClick(pMsg);
+      return;
+    }
+#endif
     if (!IsMouseOverMercIcon(pMsg)) {
       gnHireIconHoverIndex = 0;
       return;
@@ -892,8 +935,6 @@ D2HireablesListStrc * gpHireablesList = 0; D2_GLOBAL_GUARD(gpHireablesList, "D2C
 } // namespace D2Client::UI::Hireables
 
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-#include "Source/D2Client/Input/PadGame.h"
-
 namespace D2Client::UI::Hireables {
 
 // While DrawHireableIcons draws it. The click code tests the edges too (IsMouseOverMercIcon), so it is a pixel larger than the picture.
@@ -907,6 +948,27 @@ BOOL PadGetMercenaryIcon(::Win32Posix::Pad::PadRect* pRect) {
     }
     *pRect = {gnHireIconDrawX, 0x18, gnHireIconDrawX + 0x2f, 0x18 + 0x25};
     return TRUE;
+}
+
+BOOL PadHasMercenary() {
+    const int32_t nGUID = GAME::Game::CheckExpansion() ? GAME::RosterPets::GetRosterPetGUID(UNIT::Player::GetPlayerUnitUI(), 7, 0) : -1;
+    D2UnitStrc* pUnit = nGUID == -1 ? nullptr : UNIT::CUnit::UnitGetFromId(nGUID, UNIT_MONSTER);
+    return pUnit && !UNIT::CUnit::IsActive(pUnit);
+}
+
+bool TakeFingerTap() {
+    if (!s_bFingerTapped || ::Win32Posix::Pad::IsTouchPointerDown()) {
+      return false;
+    }
+    s_bFingerTapped = false;
+    ::Win32Posix::Pad::PadRect rc;
+    float fX, fY;
+    ::Win32Posix::Pad::GetPointer(&fX, &fY);
+    if (!PadGetMercenaryIcon(&rc)) {
+      return false;
+    }
+    rc = Input::PortraitForFinger(rc);
+    return fX >= rc.nLeft && fX < rc.nRight && fY >= rc.nTop && fY < rc.nBottom;  // else it was drawn off the portrait
 }
 
 } // namespace D2Client::UI::Hireables

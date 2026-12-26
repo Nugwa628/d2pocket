@@ -42,6 +42,7 @@ constexpr int kLabelWidth = 30;
 constexpr int kMenuLabelWidth = 54;  // a word in a frame
 constexpr int kBarLabelWidth = 36;   // LB, RB and RT
 constexpr int kLetterWidth = 7;
+constexpr int kMercenaryMore = 12;
 constexpr int kRowGap = 18;
 constexpr int kLongRowGap = 10;  // in a row with LB and RB, which is as wide as the strip
 
@@ -121,6 +122,7 @@ struct RowHint {
     Pad::Command eCommand;
     const char* szText;
     Pad::Command eBefore = Pad::kNoCommand;
+    int nMore = 0;  // room for a word wider than its letters count
 };
 
 int CommandRoom(Pad::Command eCommand) {
@@ -134,7 +136,7 @@ int LabelRoom(const RowHint& tHint) {
 }
 
 int RowWidth(const RowHint& tHint) {
-    return LabelRoom(tHint) + kLetterWidth * (int)strlen(tHint.szText);
+    return LabelRoom(tHint) + kLetterWidth * (int)strlen(tHint.szText) + tHint.nMore;
 }
 
 // A Wi-Fi box covers the panels that are still open behind it.
@@ -246,6 +248,20 @@ void ListStashHints(HintList* pList) {
     ListRow(pList, aRow, nRow);
 }
 
+// The row with what kCmdMenuSecond does for the mercenary before the way out.
+void ListMercenaryRow(HintList* pList, const RowHint* pRow, int nRow) {
+    const MercenaryKey eKey = HasCommandBound(Pad::kCmdMenuSecond) ? MercenaryKeyOffered() : kMercenaryNone;
+    RowHint aRow[8];
+    int nOut = 0;
+    for (int i = 0; i < nRow; i++) {
+        if (eKey != kMercenaryNone && (pRow[i].eCommand == Pad::kCmdMenuBack || pRow[i].eCommand == Pad::kCmdMenuClose)) {
+            aRow[nOut++] = {Pad::kCmdMenuSecond, eKey == kMercenaryOpen ? "Mercenary" : "Close mercenary", Pad::kNoCommand, kMercenaryMore};
+        }
+        aRow[nOut++] = pRow[i];
+    }
+    ListRow(pList, aRow, nOut);
+}
+
 // Panels, boxes and the Esc menu. LB and RB come last: they walk the four panels of the ring and their tabs, and the waypoint's tabs.
 void ListMenuHints(HintList* pList) {
     static constexpr RowHint kPlain[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuBack, "Back"}, {Pad::kCmdMenuPrevTab, ""},
@@ -299,12 +315,12 @@ void ListMenuHints(HintList* pList) {
         return;
     }
     const bool bChest = IsOpen(UI_STASH) || IsOpen(UI_CUBE);
-    if (bAlone && (bChest || IsOpen(UI_INVENTORY))) {
+    if (bAlone && (bChest || IsOpen(UI_INVENTORY) || (IsOpen(UI_MERCINV) && !IsOpen(UI_SKILLTREE)))) {
         const bool bDrop = eSellDrop == kSellDropDrop;
         if (Cursor::GetCursorItem()) {
-            ListRow(pList, bDrop ? kHeldDrop : kHeld, bDrop ? 3 : 2);
+            ListMercenaryRow(pList, bDrop ? kHeldDrop : kHeld, bDrop ? 3 : 2);
         } else {
-            ListRow(pList, bDrop ? kItemsDrop : kItems, bDrop ? 4 : bChest ? 3 : 5);
+            ListMercenaryRow(pList, bDrop ? kItemsDrop : kItems, bDrop ? 4 : bChest || IsOpen(UI_MERCINV) ? 3 : 5);
         }
         return;
     }

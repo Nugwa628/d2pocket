@@ -58,7 +58,15 @@ struct Place {
     float fX, fY;
 };
 
+// The pointer's way to the mercenary's page and back, where kCmdMenuSecond opens and closes it.
+struct MercenaryWay {
+    MercenaryKey eNext;  // what the button has just done
+    bool bBack;          // fX and fY are where the pointer was in the inventory
+    float fX, fY;
+};
+
 PanelGuard s_tGuard;
+MercenaryWay s_tMercenary;
 Lift s_tLift;
 Place s_tPlace;
 bool s_bInBox;       // a box was open at the last step
@@ -764,6 +772,24 @@ bool IsClickWaiting(const Pad::Intent& tPress, const PanelList& tList, uint64_t 
     return StepClick(&s_tClick, bClick, pHand ? static_cast<int>(UnitGetId(pHand)) : -1, nNowMs);
 }
 
+void StepMercenaryKey(uint64_t nNowMs) {
+    const MercenaryKey eKey = MercenaryKeyOffered();
+    if (eKey == kMercenaryNone) {
+        return;
+    }
+    if (s_tDrop.nItem != -1 || (IsHandBusy(nNowMs) && !HandItem())) {
+        PlayCannot();
+        return;
+    }
+    if (eKey == kMercenaryOpen) {
+        s_tMercenary.bBack = true;
+        Pad::GetPointer(&s_tMercenary.fX, &s_tMercenary.fY);
+    }
+    Pad::ReleasePointer();
+    UI::ui::SetUIFlag(UI_MERCINV, eKey == kMercenaryOpen ? UI_SET : UI_RESET, 0);
+    s_tMercenary.eNext = eKey == MercenaryKeyOffered() ? kMercenaryNone : eKey;
+}
+
 void StepSellDrop(const PanelList& tList, uint64_t nNowMs) {
     const SellDropChoice t = ChooseFrom(tList, nNowMs);
     if (t.eDoes == kSellDropNone) {
@@ -867,6 +893,27 @@ void StepGoldBox(const Pad::Intent& tIntent, uint64_t nNowMs) {
     Pad::StepMenu(tIntent, tView, nNowMs);
 }
 
+// The slot on the mercenary's page for the item in the hand, else the first one.
+int MercenarySlot(const PanelList& tList) {
+    D2UnitStrc* pHand = HandItem();
+    Pad::SnapItem aSlots[32];
+    const int nSlots = UI::Inv::PadListBodySlots(aSlots, 32, TRUE);
+    int iSlot = 0;
+    for (int i = 0; i < nSlots && pHand; i++) {
+        if (D2Common::ITEMS::Items::CheckBodyLocationFit(pHand, aSlots[i].nId)) {
+            iSlot = i;
+            break;
+        }
+    }
+    for (int i = 0; i < tList.nItems && iSlot < nSlots; i++) {
+        const Pad::SnapItem& t = tList.aItems[i];
+        if (t.eGroup == Pad::kSnapBody && t.rc.nLeft == aSlots[iSlot].rc.nLeft && t.rc.nTop == aSlots[iSlot].rc.nTop) {
+            return i;
+        }
+    }
+    return -1;
+}
+
 // Puts the pointer where a panel or box starts, and back where it was when only a box over the panels has closed.
 void PlacePointer(bool bBoxClosed) {
     if (IsGoldBoxOpen()) {
@@ -880,6 +927,16 @@ void PlacePointer(bool bBoxClosed) {
     }
     PanelList tList;
     ListPanels(&tList);
+    const MercenaryKey eMercenary = s_tMercenary.eNext;
+    s_tMercenary.eNext = kMercenaryNone;
+    if (eMercenary == kMercenaryClose && s_tMercenary.bBack && UI::ui::GetUIFlag(UI_INVENTORY)) {
+        s_tMercenary.bBack = false;
+        MovePointer(s_tMercenary.fX, s_tMercenary.fY);
+        return;
+    }
+    if (eMercenary == kMercenaryOpen) {
+        tList.iFirst = MercenarySlot(tList);
+    }
     if (tList.iFirst >= 0) {
         if (UI::Dialog::GetDialogCounter() && tList.aItems[tList.iFirst].nId < kFirstRow) {
             UI::Dialog::SetSelectedLine(UI::Dialog::GetActualDialog(), tList.aItems[tList.iFirst].nId);  // a new box takes no moves for 80 ms
@@ -903,6 +960,16 @@ bool IsOnMercenary(bool* pbGives) {
     const bool bOn = UI::Path::DrawGetTypeOfBorder() && UI::Hireables::PadGetMercenaryIcon(&tIcon.rc) && Pad::SnapItemAt(&tIcon, 1, fX, fY) == 0;
     *pbGives = bOn && UI::Hireables::CheckItemCanEquipToHireling(0);
     return bOn;
+}
+
+MercenaryKey MercenaryKeyOffered() {
+    if (IsDeadOrDying() || IsTextOnTop() || UI::ui::GetUIFlag(UI_ESCMENU) || UI::StashTabs::IsShown()) {
+        return kMercenaryNone;
+    }
+    if (UI::ui::GetUIFlag(UI_MERCINV)) {
+        return kMercenaryClose;
+    }
+    return IsOnlyInventory() && UI::Hireables::PadHasMercenary() ? kMercenaryOpen : kMercenaryNone;
 }
 
 SellDrop SellDropOffered() {
@@ -947,6 +1014,7 @@ void LeavePanels() {
     s_tClick = {-1, 0};
     s_tSocket = {-1};
     s_tPlace = {};
+    s_tMercenary = {};
     s_bInBox = false;
     s_bEscStart = false;
     s_bStashShown = false;
@@ -1006,6 +1074,9 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     if (IsGoldBoxOpen()) {
         StepGoldBox(tIntent, nNowMs);
         return;
+    }
+    if (s_tMercenary.eNext == kMercenaryNone && !UI::ui::GetUIFlag(UI_MERCINV)) {
+        s_tMercenary.bBack = false;  // closed some other way
     }
     PanelList tList;
     ListPanels(&tList);
@@ -1084,6 +1155,10 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     if (!bWaits && tIntent.eDevice == Pad::kDevicePad && Pad::IsPressed(tIntent, Pad::kCmdMenuSellDrop) && !(tIntent.nPressed & kPresses) &&
         !UI::StashTabs::IsShown()) {
         StepSellDrop(tList, nNowMs);
+    }
+    if (!bWaits && tIntent.eDevice == Pad::kDevicePad && Pad::IsPressed(tIntent, Pad::kCmdMenuSecond) &&
+        !(tIntent.nPressed & (kPresses | Pad::CommandBit(Pad::kCmdMenuSellDrop)))) {
+        StepMercenaryKey(nNowMs);
     }
 }
 

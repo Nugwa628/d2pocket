@@ -9,6 +9,15 @@
 
 namespace D2Client::Input {
 
+// ---- the mercenary's portrait ----
+
+constexpr int kFirstPortraitX = 15;  // where DrawHireableIcons starts, a portrait every 56 pixels
+
+// The portrait's area for a finger: to the edges of the screen, else half way to the next portrait, and over the space for the names below.
+inline ::Win32Posix::Pad::PadRect PortraitForFinger(const ::Win32Posix::Pad::PadRect& rc) {
+    return {rc.nLeft <= kFirstPortraitX ? 0 : rc.nLeft - 4, 0, rc.nRight + 5, rc.nBottom + 19};
+}
+
 // ---- item grids ----
 
 struct GridShape {
