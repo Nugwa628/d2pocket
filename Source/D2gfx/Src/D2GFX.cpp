@@ -913,6 +913,15 @@ BOOL __stdcall ResizeWindow(int32_t nResolution, BOOL bForceResize) {
         /* UINT uFlags for SetWindowPos */ /* int cy for SetWindowPos */ /* int cx for SetWindowPos */ /* int Y for SetWindowPos */ /* int X for SetWindowPos */ /* HWND hWndInsertAfter for SetWindowPos */ /* HWND hWnd for SetWindowPos */ SetWindowPos(hwndD2GFX_Window, HWND_NOTOPMOST, 0, 0, rcNewWindow.right - rcNewWindow.left, rcNewWindow.bottom - rcNewWindow.top, 0x16);
       }
     }
+#if D2_BACKEND_POSIX
+    else {
+      // Full screen on Windows is a display mode of this size; here the window stays and only its client follows, which the pointer is scaled by.
+      int nWidth;
+      int nHeight;
+      GetWindowSizeByResolutionMode(nResolution, &nWidth, &nHeight);
+      Win32Posix_SetClientSize(hwndD2GFX_Window, nWidth, nHeight);
+    }
+#endif
 
     BOOL bResult = RENDERER_CurrentRenderedFunctions->nfpResizeWindow(hwndD2GFX_Window, nResolution);
     InitWindowSize();

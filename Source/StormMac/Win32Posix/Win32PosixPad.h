@@ -701,8 +701,8 @@ struct Hint {
 constexpr int kMaxHints = 48;
 
 // The hints to show from now on, copied; NULL, 0 for none. They are drawn only while the pad is the active device and
-// Settings::bHints is on; bBox: with one dark box behind them all.
-void SetHints(const Hint* pHints, int nHints, bool bBox = false);
+// Settings::bHints is on; bBox: with one dark box behind them all; fSize: smaller or larger than usual, around their places.
+void SetHints(const Hint* pHints, int nHints, bool bBox = false, float fSize = 1.0f);
 // Draws the touch controls, the hints, the Controls screen or the remapping screen over the finished frame. Called by D2Uni before each present.
 void DrawOverlay();
 // Between game and window pixels, through Win32Posix_GetViewport; false, with nothing written, without a main window. WindowToGame is also
@@ -710,8 +710,6 @@ void DrawOverlay();
 // slides there from inside may still use them, as SetPointer holds the pointer inside.
 bool GameToWindow(float fX, float fY, float* pfX, float* pfY);
 bool WindowToGame(float fX, float fY, float* pfX, float* pfY);
-// The size GameToWindow takes; false, with nothing written, without a main window. Not the game's own size at 640x480, which it stretches.
-bool GetPictureSize(int* pnWidth, int* pnHeight);
 
 // The main window's layout for SetTouchLayout, with bControls true (the caller clears it); false without a main window.
 bool GetTouchLayout(TouchLayout* pLayout);

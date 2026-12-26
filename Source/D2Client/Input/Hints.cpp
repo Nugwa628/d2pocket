@@ -29,11 +29,13 @@ namespace {
 // A column at the left edge, above the life globe, built from the bottom up. The centres leave room for a layer's button (LT) before the label.
 constexpr int kColumnX = 56;
 constexpr int kColumnAboveBottom = 112;
+constexpr int kColumnAboveButtons = 164;  // at 640x480 the New Stats button stands above the globe
 constexpr int kRowHeight = 24;
 // A row: over a panel, on the plain strip above its 320 by 480 pixels, else in the middle above the control panel. The room for a label, a letter
 // and what is between two hints.
 constexpr int kRowAbovePanel = 11;
-constexpr int kRowUnderPanels = 53;  // of 480, above the bottom: between the panels' buttons and the belt
+constexpr int kRowUnderPanels = 53;  // above the bottom: between the panels' buttons and the belt
+constexpr float kUnderPanelsSize = 0.8f;  // the longest row then fits between the globes
 constexpr int kRowAboveBottom = 78;
 constexpr int kRowAboveChat = 0x67 + 11;  // the text box is 0x67 high there
 constexpr int kLabelWidth = 30;
@@ -89,7 +91,7 @@ bool SkillName(int nSkillId, char* szName, int nSize) {
 
 // The world: what A and the skill buttons do. An empty slot gets no hint: its button opens the skill list, which shows what to do.
 void ListWorldHints(HintList* pList) {
-    int nY = UI::Inv::ScreenSizeY - kColumnAboveBottom;
+    int nY = UI::Inv::ScreenSizeY - (UI::Inv::ScreenSizeY < 600 ? kColumnAboveButtons : kColumnAboveBottom);
     if (Pad::Hint* pHint = AddHint(pList, Pad::kCmdItemLabels, kColumnX, nY)) {
         SetText(pHint, Pad::AreAllLabelsShown() ? "All items" : "Item names");
         nY -= kRowHeight;
@@ -152,9 +154,9 @@ bool IsRowUnderPanels() {
 void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
     const bool bStash = UI::StashTabs::IsShown();
     int nGap = !bStash && pRow[nRow - 1].eCommand == Pad::kCmdMenuNextTab ? kLongRowGap : kRowGap;
-    // The hints are in the window's pixels, which are not the game's at 640x480: its picture is stretched.
-    int nScreenX = UI::ui::ScreenSizeX, nWindowY = 0;
-    const bool bUnder = IsRowUnderPanels() && Pad::GetPictureSize(&nScreenX, &nWindowY);
+    const bool bUnder = IsRowUnderPanels();
+    const float fSize = bUnder ? kUnderPanelsSize : 1.0f;
+    const int nScreenX = static_cast<int>(static_cast<float>(UI::ui::ScreenSizeX) / fSize);  // the row is laid out at full size
     const auto Measure = [&](int nTryGap) {
         int nW = 0;
         for (int i = 0; i < nRow; i++) {
@@ -172,18 +174,20 @@ void ListRow(HintList* pList, const RowHint* pRow, int nRow) {
     if (const uint32_t nBorder = IsBoxOverPanels() ? 0 : UI::Path::DrawGetTypeOfBorder()) {  // 1: a panel on the right, 2: on the left, 3: on both
         if (nBorder != 3 || !UI::StashTabs::IsShown()) {
             nX += nBorder & 1 ? 160 : -160;
+            nX = nX + nWidth > nScreenX - 16 ? nScreenX - 16 - nWidth : nX;
         }
         nY = UI::Inv::ScreenSizeY + UI::Inv::gnPanelOffsetY - 480 - kRowAbovePanel;
         nY = nY < kRowAbovePanel ? kRowAbovePanel : nY;
         if (nBorder == 3 && bUnder) {
-            nY = nWindowY - nWindowY * kRowUnderPanels / 480;
+            nY = UI::Inv::ScreenSizeY - kRowUnderPanels;
         }
     } else if (UI::ui::GetUIFlag(UI_CHATBOX)) {
         nY = UI::Inv::ScreenSizeY - kRowAboveChat;
     }
     for (int i = 0; i < nRow; i++) {
         const int nBefore = pRow[i].eBefore < Pad::kCommandCount ? CommandRoom(pRow[i].eBefore) : 0;
-        if (Pad::Hint* pHint = AddHint(pList, pRow[i].eCommand, nX + nBefore + CommandRoom(pRow[i].eCommand) / 2, nY)) {
+        const int nCentre = nX + nBefore + CommandRoom(pRow[i].eCommand) / 2;
+        if (Pad::Hint* pHint = AddHint(pList, pRow[i].eCommand, static_cast<int>(static_cast<float>(nCentre) * fSize + 0.5f), nY)) {
             pHint->eBefore = pRow[i].eBefore;
             SetText(pHint, pRow[i].szText);
         }
@@ -346,7 +350,8 @@ int ListGameHints(Pad::Hint* pHints, int nMax) {
 void StepHints(bool bPlaying) {
     Pad::Hint aHints[Pad::kMaxHints];
     const int nHints = bPlaying ? ListGameHints(aHints, Pad::kMaxHints) : 0;
-    Pad::SetHints(aHints, nHints, bPlaying && ((UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG)) || IsRowUnderPanels()));
+    const bool bUnder = bPlaying && IsRowUnderPanels();
+    Pad::SetHints(aHints, nHints, bUnder || (bPlaying && UI::ui::GetUIFlag(UI_ESCMENU) && !UI::ui::GetUIFlag(UI_CONFIG)), bUnder ? kUnderPanelsSize : 1.0f);
 }
 
 }  // namespace D2Client::Input

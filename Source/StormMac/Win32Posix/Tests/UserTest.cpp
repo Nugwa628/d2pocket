@@ -3402,6 +3402,16 @@ static int RunTests() {
         Win32Posix_GetViewport(hWnd, &nX, &nY, &nW, &nH);
         float fDensity = SDL_GetWindowPixelDensity(pWindow);
         Check(nX == 0 && nY == 0 && nW == (int)(1280 * fDensity) && nH == (int)(960 * fDensity), "the viewport fills it");
+        Win32Posix_SetClientSize(hWnd, 800, 600);
+        SDL_SyncWindow(pWindow);
+        s_nLog = 0;
+        PushMotion(640.0f, 480.0f);
+        Drain();
+        ExpectMsg(0x0200, 0, 0x012C0190, "a client of 800x600: the same place is 400,300");
+        SDL_GetWindowSize(pWindow, &nWinW, &nWinH);
+        Check(nWinW == 1280 && nWinH == 960, "the window keeps its size");
+        Win32Posix_SetClientSize(hWnd, 640, 480);
+        Drain();
     } else {
         printf("   (the driver kept the window at %dx%d; the scale check is skipped)\n", nWinW, nWinH);
     }

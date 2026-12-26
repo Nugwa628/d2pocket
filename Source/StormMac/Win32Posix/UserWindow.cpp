@@ -537,6 +537,19 @@ BOOL Win32Posix_GetViewport(HWND hWnd, int* pnX, int* pnY, int* pnWidth, int* pn
     return TRUE;
 }
 
+void Win32Posix_SetClientSize(HWND hWnd, int nWidth, int nHeight) {
+    Wnd* pWnd = WndFromHandle(hWnd);
+    if (!pWnd || (nWidth == pWnd->nClientWidth && nHeight == pWnd->nClientHeight)) {
+        return;
+    }
+    pWnd->nClientWidth = nWidth;
+    pWnd->nClientHeight = nHeight;
+    pWnd->rcWindow.right = pWnd->rcWindow.left + nWidth;
+    pWnd->rcWindow.bottom = pWnd->rcWindow.top + nHeight;
+    SendSizeAndMove(hWnd, pWnd, true, false);
+    InvalidateRect(hWnd, nullptr, TRUE);
+}
+
 static SDL_Window* CreateSdlWindow(Wnd* pWnd) {
     if (!EnsureSdl()) {
         return nullptr;

@@ -1556,9 +1556,11 @@ static OverlayView s_eForced = kOverlayAuto;
 static Hint s_aHints[kMaxHints];
 static int s_nHints;
 static bool s_bHintBox;
+static float s_fHintSize = 1.0f;
 
-void SetHints(const Hint* pHints, int nHints, bool bBox) {
+void SetHints(const Hint* pHints, int nHints, bool bBox, float fSize) {
     s_bHintBox = bBox;
+    s_fHintSize = fSize;
     s_nHints = pHints ? SDL_clamp(nHints, 0, kMaxHints) : 0;
     if (s_nHints > 0) {
         memcpy(s_aHints, pHints, (size_t)s_nHints * sizeof(Hint));
@@ -1576,11 +1578,6 @@ static bool Picture(SDL_Rect* pView, int* pnWidth, int* pnHeight) {
     *pnWidth = pWnd->nClientWidth;
     *pnHeight = pWnd->nClientHeight;
     return true;
-}
-
-bool GetPictureSize(int* pnWidth, int* pnHeight) {
-    SDL_Rect tView;
-    return Picture(&tView, pnWidth, pnHeight);
 }
 
 bool GameToWindow(float fX, float fY, float* pfX, float* pfY) {
@@ -1709,7 +1706,7 @@ static void DrawHints(SDL_Renderer* pRenderer, bool bForced) {
     if ((!bForced && (s_nHints == 0 || !GetSettings().bHints)) || !Picture(&tView, &nWidth, &nHeight) || !UseRenderer(pRenderer)) {
         return;
     }
-    const float fHeight = 22.0f * (float)tView.w / (float)nWidth;
+    const float fHeight = 22.0f * s_fHintSize * (float)tView.w / (float)nWidth;
     if (s_nHints == 0) {
         SampleHints(tView, fHeight);
     }

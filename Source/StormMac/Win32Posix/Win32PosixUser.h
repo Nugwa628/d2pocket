@@ -230,6 +230,8 @@ SDL_Window* Win32Posix_GetSdlWindow(HWND hWnd);
 // drawable holds the client at least once), black around it. The mouse maps through the
 // same rectangle.
 BOOL Win32Posix_GetViewport(HWND hWnd, int* pnX, int* pnY, int* pnWidth, int* pnHeight);
+// The client's size without SetWindowPos's change of the window: what the player sees stays, a place in it now counts in the new units.
+void Win32Posix_SetClientSize(HWND hWnd, int nWidth, int nHeight);
 // How a renderer scales the game's picture into that rectangle.
 //   sharp    nearest-neighbour to the largest whole multiple of the picture that fits, then
 //            one linear pass to the rectangle: square pixels, all of the same width
