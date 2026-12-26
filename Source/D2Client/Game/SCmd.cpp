@@ -239,6 +239,10 @@
 #include "Source/D2Game/Skills/SkillAss.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/D2PacketIds.h"
+#include "Source/D2Client/Game/HostMessages.h"
+#if D2_WIFI_PLAY
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
+#endif
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Client/UI/StashTabs.h"
 #include "Source/StormMac/Win32Posix/Phone.h"
@@ -1259,6 +1263,11 @@ void __stdcall SaveCharacter() {
 // Processes one chunk of an in-flight character save upload from the client (SCmd handler). Allocates or reuses D2Game::Save::pRawSaveBuffer on the first chunk (pBytes[2]==0 skips realloc). Appends pBytes[1] bytes from the packet payload into the buffer, advancing nRawSaveBufferSize. When nRawSaveBufferSize reaches the declared total length (pBytes+3), calls SaveCharacter() and frees the buffer.
 // @sourcefile .\GAME\SCmd.cpp
 static void sDownloadSave(char * pBytes) {
+    D2_HOST_FAULT("scmd.old_save")
+    // The original believed every piece's own total and had no end; no save is near this size.
+    constexpr uint32_t kMostBytes = 0x100000;
+    static uint32_t nBufferSize = 0;
+    const uint32_t nTotal = *(uint32_t*)(pBytes + 3);
     if (D2Game::Save::pRawSaveBuffer && pBytes[2]) {
       D2_FREE_AT(D2Game::Save::pRawSaveBuffer, ".\\GAME\\SCmd.cpp", 0x5b);
       D2Game::Save::pRawSaveBuffer = 0;
@@ -1266,10 +1275,19 @@ static void sDownloadSave(char * pBytes) {
     }
 
     if (!D2Game::Save::pRawSaveBuffer) {
-      D2Game::Save::pRawSaveBuffer = (uint8_t*)D2_ALLOC_AT(*(uint32_t*)(pBytes + 3), ".\\GAME\\SCmd.cpp", 0x62);
+      if (!nTotal || nTotal > kMostBytes) {
+        return;
+      }
+
+      D2Game::Save::pRawSaveBuffer = (uint8_t*)D2_ALLOC_AT(nTotal, ".\\GAME\\SCmd.cpp", 0x62);
+      nBufferSize = nTotal;
     }
 
     uint32_t nSize = D2Game::Save::nRawSaveBufferSize;
+    if (nTotal != nBufferSize || (uint8_t)pBytes[1] > nBufferSize - nSize) {
+      return;
+    }
+
     uint8_t* pDst = D2Game::Save::pRawSaveBuffer + nSize;
     const uint8_t* pSrc = (const uint8_t*)pBytes + 7;
     for (int i = 0; i < (uint8_t)pBytes[1]; i++) {
@@ -1277,7 +1295,7 @@ static void sDownloadSave(char * pBytes) {
     }
 
     D2Game::Save::nRawSaveBufferSize += (uint8_t)pBytes[1];
-    if (*(uint32_t*)(pBytes + 3) == D2Game::Save::nRawSaveBufferSize) {
+    if (nTotal == D2Game::Save::nRawSaveBufferSize) {
       SaveCharacter();
       D2_FREE_AT(D2Game::Save::pRawSaveBuffer, ".\\GAME\\SCmd.cpp", 0x71);
       D2Game::Save::pRawSaveBuffer = 0;
@@ -1382,6 +1400,9 @@ void __fastcall SCmdConnectionState(uint8_t * pBytes, uint32_t nSize) {
     switch (*pBytes) {
       case 0xaf:
         D2GS_Connected = 1;
+#if D2_WIFI_PLAY
+        HostMessages::Reset();
+#endif
         return;
       case 0xb0:
         D2GS_Connected = 0;
@@ -1660,13 +1681,23 @@ void __fastcall SCmdUnitChangeIDPos(D2UnitStrc * pUnit, D2SCmdUnitChangeIDPosStr
     UNIT::UnitMode::HandleMessage((uint32_t)pBytes->nMessageType, pUnit, &msg, 1);
 }
 
+// The server's 0x65 (Duriel's leap) lies outside the client's table of path types; 0 leaves the unit the type it has.
+static uint32_t ClientPathType(uint8_t nPathType) {
+#if D2_WIFI_PLAY
+    if (nPathType >= 17 && Win32Posix::Wifi::Now() != Win32Posix::Wifi::Role::None) {
+      return 0;
+    }
+#endif
+    return nPathType;
+}
+
 // 1.14d mac: 00078d77
 void __fastcall SCmdUnitChangeMonsterXYPath(D2UnitStrc * pUnit, D2SCmdUnitChangeMonsterXYPathStrc * pBytes) {
     D2ServerMessageHandleStrc nSkillId;
     nSkillId.nSkillId = (uint32_t)pBytes->wX;
     nSkillId.nItemId = (uint32_t)pBytes->wY;
     nSkillId.nTargetUnitType = (uint32_t)pBytes->nParam1;
-    nSkillId.nTargetUnitId = (uint32_t)pBytes->nPathType;
+    nSkillId.nTargetUnitId = ClientPathType(pBytes->nPathType);
     nSkillId.nSkillLvl = (int)(short int)pBytes->wVelocityPct;
     nSkillId.nMaxDistance = (uint32_t)pBytes->nParam4;
     nSkillId.nTargetX = (int32_t)pBytes->nHitClass;
@@ -1679,7 +1710,7 @@ void __fastcall SCmdUnitChangeMonsterIDPath(D2UnitStrc * pUnit, D2SCmdUnitChange
     msg.nSkillId = (uint32_t)pBytes->nTargetType;
     msg.nItemId = pBytes->dwTargetGUID;
     msg.nTargetUnitType = (uint32_t)pBytes->nParam1;
-    msg.nTargetUnitId = (uint32_t)pBytes->nPathType;
+    msg.nTargetUnitId = ClientPathType(pBytes->nPathType);
     msg.nSkillLvl = (int)(short int)pBytes->wVelocityPct;
     msg.nMaxDistance = (uint32_t)pBytes->nParam3;
     msg.nTargetX = (int32_t)pBytes->nReserved;
@@ -1877,6 +1908,7 @@ void __fastcall SCmdWarpXY(D2SCmdWarpXYStrc * pBytes) {
       pRoom = D2Common::Units::UnitGetRoom(pUnit);
       int32_t nResult = D2Common::DUNGEON::Dungeon::Unknown1(pRoom);
       if (nResult) {
+        D2_HOST_FAULT("scmd.warp")
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x81e);
         exit(-1);
       }
@@ -1885,6 +1917,7 @@ void __fastcall SCmdWarpXY(D2SCmdWarpXYStrc * pBytes) {
       return;
     }
 
+    D2_HOST_FAULT("scmd.warp")
     Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x538);
     exit(-1);
 }
@@ -3281,6 +3314,11 @@ void __fastcall SCmdUnitStateOnValEx(D2SCmdUnitStateOnValExStrc * pBytes) {
     int32_t eUnitStat = Fog::BitBuffer::ReadUnsigned(&bitBuffer, 9);
     /* Parse Content */ while (eUnitStat < 0x1ff) {
       eD2Skills eSkill;
+      // A stream without its end mark reads as stat 0 for ever.
+      if (bitBuffer.bEnd) {
+        D2_HOST_FAULT("scmd.stats")
+        break;
+      }
       if (eUnitStat < 0) {
         return;
       }
@@ -3347,12 +3385,25 @@ void __fastcall SCmdUnitStateAllEx(D2SCmdUnitStateAllExStrc * pBytes) {
     int32_t eState = Fog::BitBuffer::ReadUnsigned(&bitBuffer, 8);
     while (eState < 0xff) {
       uint32_t nStatParam;
+      if (bitBuffer.bEnd) {
+        D2_HOST_FAULT("scmd.stats")
+        break;
+      }
+#if D2_WIFI_PLAY
+      if (eState >= D2Common::ITEMS::Items::sgptDataTable->nTxtStatesSize) {
+        D2_HOST_FAULT("scmd.state")
+      }
+#endif
       UNIT::PlrSkills::StatesSetStateOnUnit(pUnit, eState);
       nStatParam = Fog::BitBuffer::ReadUnsigned(&bitBuffer, 1);
       if (nStatParam) {
         pStatList = 0;
         eUnitStat = Fog::BitBuffer::ReadUnsigned(&bitBuffer, 9);
         while (eUnitStat < 0x1ff) {
+          if (bitBuffer.bEnd) {
+            D2_HOST_FAULT("scmd.stats")
+            break;
+          }
           if (eUnitStat < 0) {
             return;
           }
@@ -3478,7 +3529,14 @@ void __fastcall sSCmd_NewMonsterEx(char * pPacketData) {
       pMonUModList = aMonUModList;
       int nUMod = 0;
       for (uint8_t nMod = (uint8_t)Fog::BitBuffer::ReadUnsigned(&bitBuffer, 8); nMod; nMod = (uint8_t)Fog::BitBuffer::ReadUnsigned(&bitBuffer, 8)) {
-        aMonUModList[nUMod++] = nMod;
+#if D2_WIFI_PLAY
+        if (nUMod == (int)_countof(aMonUModList) || nMod >= 44) {
+          D2_HOST_FAULT("scmd.monster_mods")
+        }
+#endif
+        if (nUMod < (int)_countof(aMonUModList)) {
+          aMonUModList[nUMod++] = nMod;
+        }
       }
 
       nNameSeed = (uint8_t)Fog::BitBuffer::ReadUnsigned(&bitBuffer, 16);
@@ -3487,6 +3545,14 @@ void __fastcall sSCmd_NewMonsterEx(char * pPacketData) {
       }
     }
 
+#if D2_WIFI_PLAY
+    if (nClassId < 0 || nClassId >= D2Common::ITEMS::Items::sgptDataTable->nTxtMonStatsSize) {
+      D2_HOST_FAULT("scmd.monster")
+    }
+    if (nBossId < 0 || (nMonsterFlags & MONTYPE_SUPERUNIQUE && nBossId >= D2Common::DATATBLS::MonsterTbls::GetSuperUniquesTxtCount())) {
+      D2_HOST_FAULT("scmd.boss")
+    }
+#endif
     D2CreateMonsterUnitStrc sCreateMonster;
     memset(&sCreateMonster, 0, sizeof(sCreateMonster));
     sCreateMonster.nUnitGUID = nUnitGUID;
@@ -3523,6 +3589,10 @@ void __fastcall sSCmd_NewMonsterEx(char * pPacketData) {
 
     D2StatListExStrc* pStatList = nullptr;
     for (int nStat = Fog::BitBuffer::ReadUnsigned(&bitBuffer, 9); nStat < 0x1ff; nStat = Fog::BitBuffer::ReadUnsigned(&bitBuffer, 9)) {
+      if (bitBuffer.bEnd) {
+        D2_HOST_FAULT("scmd.stats")
+        return;
+      }
       if (nStat < 0 || nStat >= D2Common::ITEMS::Items::sgptDataTable->nTxtItemStatCostSize) {
         return;
       }
@@ -3606,6 +3676,12 @@ static D2ServerCmdStrc * sCreateAndPreprareServerCmd(D2UnitStrc * pUnit) {
 static void __stdcall sD2GSPutIncomingBytesIntoServerCmdStructure(size_t nExpectedSize, D2UnitStrc * pUnit, char * pBytes) {
     D2ServerCmdStrc* pServerCmd = UNIT::CUnit::GetServerCmd(pUnit);
     if (!pServerCmd || pServerCmd->nUsedBuffersCount + 1 == pServerCmd->nBufferArraySize) {
+#if D2_WIFI_PLAY
+      // The world's step empties the list; this many between two of them no game brings.
+      if (pServerCmd && pServerCmd->nUsedBuffersCount >= 4096) {
+        D2_HOST_FAULT("scmd.queue")
+      }
+#endif
       pServerCmd = sCreateAndPreprareServerCmd(pUnit);
     }
     if ((int)nExpectedSize > nD2PacketsClientBufferSize) {
@@ -3660,6 +3736,12 @@ void __fastcall D2GSPacketHandleTo0xAF(char * pBytes, uint32_t nSize) {
         exit(-1);
       }
 
+#if D2_WIFI_PLAY
+      if (!HostMessages::Accepts((const uint8_t*)pPacket)) {
+        return;
+      }
+#endif
+
       if (pEntry->nExpectedSize == -1 || (uint16_t)nPacketSize == pEntry->nExpectedSize) {
         if (pEntry->fpIncomingHandlerUnit) {
           int32_t nUnitId;
@@ -3674,7 +3756,12 @@ void __fastcall D2GSPacketHandleTo0xAF(char * pBytes, uint32_t nSize) {
               eUnitType = (eD2UnitType)(uint8_t)pPacket[1];
               break;
           }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          // 0x6E to 0x72 are a byte alone: what was read as their unit is not theirs.
+          D2UnitStrc* pUnit = nLength >= 6 && eUnitType < UNIT_COUNT ? UNIT::CUnit::UnitGetFromId(nUnitId, eUnitType) : nullptr;
+#else
           D2UnitStrc* pUnit = UNIT::CUnit::UnitGetFromId(nUnitId, eUnitType);
+#endif
           if (pUnit) {
             sD2GSPutIncomingBytesIntoServerCmdStructure(nLength, pUnit, pPacket);
           }
@@ -3710,7 +3797,21 @@ void __fastcall D2GSPacketHandleTo0xAF(char * pBytes, uint32_t nSize) {
         }
 
         if (pEntry->fpIncomingHandler) {
+#if D2_WIFI_PLAY
+          if (HostMessages::ComesAfterKept((const uint8_t*)pPacket)) {
+            ProcessIncomingPacketBuffer(UNIT::Player::GetPlayerUnitUI());
+            if (HostMessages::Stopped()) {
+              return;
+            }
+          }
+
+          HostMessages::Handle([](void* pfn, void* pMessage) { ((D2NET_CLIENT_D2GS_ServerToClient*)pfn)->fpIncomingHandler((char*)pMessage); }, pEntry, pPacket);
+          if (HostMessages::Stopped()) {
+            return;
+          }
+#else
           pEntry->fpIncomingHandler(pPacket);
+#endif
         }
       }
 
@@ -3776,7 +3877,19 @@ void __fastcall ProcessIncomingPacketBuffer(D2UnitStrc * pUnit) {
         exit(-1);
       }
 
+#if D2_WIFI_PLAY
+      if (!HostMessages::Accepts(pBytes)) {
+        return;
+      }
+
+      struct Call {
+        D2NET_CLIENT_D2GS_ServerToClient* pEntry;
+        char* pMessage;
+      } sCall = {t2_r0, (char*)pBytes};
+      HostMessages::Handle([](void* pTo, void* pOf) { ((Call*)pOf)->pEntry->fpIncomingHandlerUnit((D2UnitStrc*)pTo, ((Call*)pOf)->pMessage); }, pUnit, &sCall);
+#else
       t2_r0->fpIncomingHandlerUnit(pUnit, (char*)pBytes);
+#endif
     }
 
     if (pServerCmd->nUsedBuffersCount) {

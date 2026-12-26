@@ -6134,6 +6134,12 @@ static int __stdcall WriteMessage() {
 
 // 1.14d mac: 000f36c3
 void __stdcall OpenMessageLogDialog() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!gTextState.pDialogHandle && Dialog::gnDialogCounter_b) {
+      Draw::GFX_bShowUIFlag.MessageLog = 0;  // a second dialog halts
+      return;
+    }
+#endif
     if (!gTextState.pDialogHandle) {
       gTextState.pDialogHandle = Dialog::AllocDialogStrc(5, 0x1e, CloseMessageLogDialog, nullptr, 0, 0, 0, ui::ScreenSizeX - 0x14, Inv::ScreenSizeY - 0x82, 0, 0);
       Dialog::SetHighlightStyle(gTextState.pDialogHandle, 1);
@@ -6272,7 +6278,11 @@ static D2_FORCEINLINE const uint16_t * TEXT_ReadTextLine(TextLineCharStrc * pLin
 
 // 1.14d mac: 000f3a86
 D2TextLineStrc * __stdcall ParseMultilineString(uint16_t * wszText, int * pnLineCount, uint16_t * pnScrollRate) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    uint16_t wszLineBuf[101] = {};  // a line of 100 letters fills what the reader clears
+#else
     uint16_t wszLineBuf[100];
+#endif
     // codegen-chosen: the cursor is a copy of the parameter, which frees the parameter's slot for the first-line flag
     const uint16_t* pwszInput = wszText;
     *pnLineCount = 0;
@@ -6365,7 +6375,9 @@ void __stdcall FreeEverything() {
 
     if (gpStaticTextPopup) {
       FreeTextBox(gpStaticTextPopup);
+#if defined(_WIN32) || !D2_BACKEND_POSIX  // FreeTextBox has freed it
       D2_FREE_AT(gpStaticTextPopup, ".\\UI\\text.cpp", 0x6e4);
+#endif
       gpStaticTextPopup = 0;
     }
     if (gTextState.pDialogHandle) {
@@ -6491,7 +6503,9 @@ int __stdcall HandleEscapeKey() {
       }
 
       FreeTextBox(gpStaticTextPopup);
+#if defined(_WIN32) || !D2_BACKEND_POSIX  // FreeTextBox has freed it
       D2_FREE_AT(gpStaticTextPopup, ".\\UI\\text.cpp", 0x949);
+#endif
       gpStaticTextPopup = 0;
       gTextState.bTextStaticPopupActive = 0;
       gTextState.pTextStaticPopupBox = 0;

@@ -322,6 +322,12 @@ int __fastcall DrlgPathCalcDirectionVector(POINT * pPoint, uint32_t * pnDirectio
     } else {
       nRatioIndex = 0;
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if ((uint32_t)nRatioIndex > 0x7f) {  // far apart the product doesn't fit
+      const uint64_t nWide = 0x7f * (uint64_t)(nMaxX - nMinX) / (nMaxY - nMinY);
+      nRatioIndex = nWide > 0x7f ? 0x7f : (int)nWide;
+    }
+#endif
 
     const int nEntry = nRatioIndex * 3;
     int nDirIndex = gaPathDirectionVectors[nEntry + 2];

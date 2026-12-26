@@ -1803,6 +1803,10 @@ uint32_t __stdcall CalcPath(D2DynamicPathStrc * pDynamicPath, D2UnitStrc * pUnit
               pDynamicPath->nPathPointIndex = 0;
 
               int nPathPoints = 0;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+              // A charge or a knockback has no way of walking; the message that makes its unit find one mid-way would halt here.
+              bCanProceed = bCanProceed && (uint32_t)sPathTypeArg.ePathType < sizeof(PATHTYPEFUNC) / sizeof(PATHTYPEFUNC[0]) && PATHTYPEFUNC[sPathTypeArg.ePathType];
+#endif
               if (bCanProceed) {
                 if (IsBadCodePtr((FARPROC)PATHTYPEFUNC[sPathTypeArg.ePathType])) {
                   Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x37e);

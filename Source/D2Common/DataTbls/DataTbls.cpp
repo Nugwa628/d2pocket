@@ -130,6 +130,9 @@ DWORD __stdcall ExperienceGetLineLevel(int32_t ePlayerClass, int32_t nLevel) {
     if (nLevel > ExperienceGetMaxLevel(ePlayerClass)) {
       nLevel = ExperienceGetMaxLevel(ePlayerClass);
     }
+    if (nLevel < -1) {
+      nLevel = -1;
+    }
 #endif
     return MonsterTbls::sgtDataTable.pTxtExperience[nLevel + 1].Class[ePlayerClass];
 }

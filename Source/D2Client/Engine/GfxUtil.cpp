@@ -827,6 +827,11 @@ uint8_t * __fastcall GetCofLayerData(uint8_t * pbCof, int32_t nDirection, int32_
       return nullptr;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // A frame left from another mode's animation can lie past this one's last.
+    nLayerOffset = nLayerOffset < 0 ? 0 : nLayerOffset < pbCof[1] ? nLayerOffset : pbCof[1] - 1;
+    nDirection = nDirection < 0 ? 0 : nDirection < pbCof[2] ? nDirection : pbCof[2] - 1;
+#endif
     return pbCof + ((uint32_t)pbCof[1] * nDirection + 9 + nLayerOffset) * (uint32_t)*pbCof + (uint32_t)pbCof[1] + 0x1c;
 }
 

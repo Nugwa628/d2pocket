@@ -291,6 +291,12 @@ void __fastcall SCmdTradeRequest(uint8_t * pBytes) {
 
       case 0:
         if (!g_nTradeWindowState) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          if (Dialog::GetDialogCounter()) {  // as for the one who is asked
+            GAME::Msg::D2GSSendShortShortShort(0x4f, 2, 0, 0);
+            return;
+          }
+#endif
           if (!ui::GetUIFlag(UI_MPTRADE)) {
             if (!ui::SetUIFlag(UI_MPTRADE, UI_SET, 0)) {
               CloseTrade();

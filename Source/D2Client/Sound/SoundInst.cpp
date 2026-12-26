@@ -332,6 +332,11 @@ int __fastcall SoundPlaySound(eD2Sounds nSoundId, D2UnitStrc * pUnit, int32_t nD
 
     D2SoundsTxt* pSoundsTxt = SoundHdr::SoundsGetLineBySoundId(nSoundId);
     int nTick = SoundHdr::GetGlobal3();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pSoundsTxt) {
+      return 0;
+    }
+#endif
     if (!pSoundsTxt->Volume) {
       return 0;
     }

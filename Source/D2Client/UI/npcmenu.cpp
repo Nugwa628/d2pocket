@@ -3743,6 +3743,11 @@ uint16_t __fastcall FindNextUnhandledMessage(int16_t nMsgTypeToFind) {
     }
 
     D2SCmdPresetTalkMessageListStrc* pOverheadText = Text::GetOverheadGlobalPointer();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pOverheadText) {
+      return 0xffff;
+    }
+#endif
     for (int nIndex = 0; ; nIndex++) {
       uint16_t nMsgType = D2Common::Text::OverheadGetMessageType0(pOverheadText, nIndex);
       if (nMsgType == 0xffff) {

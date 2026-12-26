@@ -634,6 +634,11 @@ static bool sCheckLeadingPunctuation(char * pszTable, uint16_t * wszText) {
 
     int32_t nPunctTableLen = strlen(wszTable);
     int32_t nWideLen = strlen(wszText);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!nWideLen) {
+      return false;
+    }
+#endif
     for (int j = 0; j < nPunctTableLen; j++) {
       if (wszText[nWideLen - 1] == wszTable[j]) {
         return true;

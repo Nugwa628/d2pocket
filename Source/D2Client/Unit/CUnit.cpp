@@ -16,6 +16,7 @@
 #include "Source/D2Client/Engine/GfxUtil.h"
 #include "Source/D2Client/Engine/Particle.h"
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Game/HostMessages.h"
 #include "Source/D2Client/Game/PalShift.h"
 #include "Source/D2Client/Game/Roster.h"
 #include "Source/D2Client/Game/RosterPets.h"
@@ -262,12 +263,18 @@ static D2UnitStrc * __stdcall UnitGetFromClientId(D2UnitStrc * * ppUnitHashTable
       return pCurUnit;
     }
 
+    D2_HOST_FAULT("unit.5a", nullptr)
     Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x5a);
     exit(-1);
 }
 
 // 1.14d mac: 000fc5ec
 D2UnitStrc * __fastcall UnitGetFromId(int32_t nUnitGUID, eD2UnitType eUnitType) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if ((uint32_t)eUnitType >= UNIT_COUNT) {
+      return nullptr;  // a message of places (0x0F) can carry a command that takes a unit
+    }
+#endif
     D2UnitStrc* pUnit = UnitGetFromClientId(GetServerSideHashTable(eUnitType), nUnitGUID & 0x7f, eUnitType, nUnitGUID);
     return pUnit;
 }
@@ -679,7 +686,11 @@ BOOL __fastcall IsPlayerOrMonster(D2UnitStrc * pUnit) {
 
 // 1.14d mac: 000ff7e0
 void __fastcall SetTargetByTypeAndGUID(D2UnitStrc * pUnit, eD2UnitType eUnitType, int32_t nTargetGUID) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    D2UnitStrc* pTargetUnit = UnitGetFromId(nTargetGUID, eUnitType);
+#else
     D2UnitStrc* pTargetUnit = UnitGetFromClientId(ServerSideUnitHashTables[eUnitType], nTargetGUID & 0x7f, eUnitType, nTargetGUID);
+#endif
     D2Common::Units::SetTargetUnitForDynamicUnit(pUnit, pTargetUnit);
 }
 
@@ -1554,6 +1565,7 @@ D2RoomStrc * __fastcall FindRoom(int32_t nX, int32_t nY) {
       pRoom = D2Common::DUNGEON::Dungeon::FindRoomBySubtileCoordinates(GAME::Game::sgpDrlgAct, nX, nY);
       if (!pRoom) {
         Storm::Source::SSTR::SStrPrintf(szErrorMsg, sizeof(szErrorMsg), "Unable to find room for unit...  hControlUnit:%8x  hUnitRoom:%8x  ghAct:%8x  nX:%d  nY:%d", (uint32_t)(uintptr_t)pControlUnit, (uint32_t)(uintptr_t)pUnitRoom, (uint32_t)(uintptr_t)GAME::Game::sgpDrlgAct, nX, nY);
+        D2_HOST_FAULT("unit.13c", nullptr)
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x13c);
         exit(-1);
       }
@@ -1582,13 +1594,20 @@ void __fastcall TeleportUnitToPosition(D2UnitStrc * pUnit, int32_t nX, int32_t n
     }
 
     D2RoomStrc* pRoom = FindRoom(nX, nY);
+#if D2_WIFI_PLAY
+    if (!pRoom && (nX || nY)) {
+      return;  // the fault is noted
+    }
+#endif
     D2DynamicPathStrc* pDynamicPath = pUnit->pPath.pDynamicPath;
     if (!pDynamicPath) {
+      D2_HOST_FAULT("unit.166")
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x166);
       exit(-1);
     } else {
       uint8_t bNoPer;
       if (!(!nXSaved || !nY || pRoom)) {
+        D2_HOST_FAULT("unit.168")
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x168);
         exit(-1);
       }
@@ -1629,6 +1648,7 @@ void __fastcall TeleportUnitToPosition(D2UnitStrc * pUnit, int32_t nX, int32_t n
           if (!pSkill || (pSkillsTxt = D2Common::Skills::GetSkillsTxt(pSkill) , !pSkillsTxt) || !(pSkillsTxt->aFlagBytes[4] & (uint8_t)Fog::BitBuffer::gadwBitMasks[6])) {
             if (bWarpFade) {
               if (UnitGetType(pUnit) != UNIT_PLAYER) {
+                D2_HOST_FAULT("unit.17d")
                 Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x17d);
                 exit(-1);
               }
@@ -1678,6 +1698,7 @@ void __fastcall TeleportUnitToPosition(D2UnitStrc * pUnit, int32_t nX, int32_t n
         D2Common::Collision::GetFreeCoordinatesWithNeighboorRooms(pRoom, &ptFreePos, nLine, 0x1c09, 1);
         nLine = D2Common::PATH::Path::GetCollisionTypeAt(pDynamicPathCast, pUnit, pRoom, ptFreePos.x, ptFreePos.y);
         if (!nLine) {
+          D2_HOST_FAULT("unit.1a9")
           Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x1a9);
           exit(-1);
         }
@@ -2110,6 +2131,7 @@ static D2UnitStrc * sFinalizeCreation(D2UnitStrc * pUnit) {
     if (!sInsertIntoHashTable(pUnit)) {
       D2UnitStrc* pExisting = UnitGetFromClientId(ServerSideUnitHashTables[UnitGetType(pUnit)], UnitGetId(pUnit) & 0x7f, UnitGetType(pUnit), UnitGetId(pUnit));
       if (pExisting == pUnit) {
+        D2_HOST_FAULT("unit.1c6", nullptr)
         Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x1c6);
         exit(-1);
       }
@@ -2666,6 +2688,7 @@ static D2_FORCEINLINE D2UnitStrc * UNITS_FindClientSideUnitInline(int32_t nUnitG
     }
 
     if (UnitGetType(pCurUnit) != eUnitType) {
+      D2_HOST_FAULT("unit.5a", nullptr)
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x5a);
       exit(-1);
     }
@@ -2699,6 +2722,7 @@ void __fastcall FreeInventory(D2UnitStrc * pUnit, int32_t bCheckInventory) {
         if (bRemove) {
           RemoveItemStatsFromOwner(pItem, pUnit, 0, 0);
           if (!D2Common::INVENTORY::Inventory::RemoveItem(pInventory, pItem)) {
+            D2_HOST_FAULT("unit.a92")
             Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0xa92);
             exit(-1);
           }
@@ -2706,6 +2730,7 @@ void __fastcall FreeInventory(D2UnitStrc * pUnit, int32_t bCheckInventory) {
           RemoveObjectFromServerObjectTable(UnitGetId(pItem), UnitGetType(pItem));
         } else {
           if (!D2Common::INVENTORY::Inventory::RemoveItem(pInventory, pItem)) {
+            D2_HOST_FAULT("unit.a96")
             Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0xa96);
             exit(-1);
           }

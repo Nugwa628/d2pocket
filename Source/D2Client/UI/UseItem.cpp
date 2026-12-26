@@ -34,6 +34,9 @@
 #include "Source/D2Common/Units/Units.inline.h"
 #include "Source/D2Common/Units/Units.twin.inline.h"
 #include "Source/D2Headers/D2UnitAccess.h"
+#if D2_WIFI_PLAY
+#include "Source/StormMac/Win32Posix/WifiPlay.h"
+#endif
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -582,6 +585,12 @@ void __fastcall HandleHoradricCubePacket(uint8_t * pPacket) {
       case 5: {
         D2InventoryStrc* pInventory = UNIT::Player::GetPlayerUnitUI()->pInventory;
         D2Common::INVENTORY::Inventory::SetCursorItem(pInventory, nullptr);
+#if D2_WIFI_PLAY
+        // Whatever the window's state, the pointer doesn't go on showing an item the hand no longer has.
+        if (Win32Posix::Wifi::Now() != Win32Posix::Wifi::Role::None) {
+          Cursor::ItemSetItemOnHand(nullptr);
+        }
+#endif
         if (pPacket[6]) {
           Sound::SoundPlaySound(SOUND_CURSOR_POINT_DROP, nullptr, 0, 0, 0);
         } else {

@@ -735,6 +735,12 @@ void __stdcall InitSystem() {
 
 // 1.14d mac: 000a3201
 void __stdcall ShutdownSystem() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (gnDialogCounter_b) {  // InitSystem may have run with one open
+      gnDialogStructAllocCount = 1;
+      gnDialogCounter_b = 0;
+    }
+#endif
     if (gnDialogStructAllocCount) {
       _Message::UnregisterEventHandlerBatch(D2gfx::D2GFX::GetHwnd(), gsUIDialogFlagInit, 0xe);
       _Message::UnregisterEventHandlerBatch(D2gfx::D2GFX::GetHwnd(), &g_UIFlagInitDialogMouseWheel, 1);
@@ -881,6 +887,12 @@ D2DialogStrc * __fastcall AllocDialogStrcWithBackground(int32_t nX, int32_t nY, 
 
 // 1.14d mac: 000a364d
 D2DialogStrc * __fastcall AllocDialogStrc(int32_t nX, int32_t nY, fpDialogFunc fpDialogFunc1, fpDialogFunc fpDialogFunc2, int32_t nExtraParam1, int32_t nLayoutMode, int32_t nAutoLayout, int32_t nWidth, int32_t nHeight, int32_t nExtraParam2, int32_t nExtraParam3) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (fpDialogFunc1 && gnDialogCounter_b) {  // before the open one is hidden behind a second
+      Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x408);
+      exit(-1);
+    }
+#endif
     ui::RegisterAutoMapEventHandlers(0);
     Inv::SetInventoryActive(0);
     GAME::Game::UIResetInputState();

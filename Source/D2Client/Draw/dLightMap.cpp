@@ -854,6 +854,11 @@ static void sApplyCollisionOccludedLight(D2LightMapStrc * pLightMap) {
     }
 
     D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(pUnit);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pRoom) {
+      return;  // the host has taken the room away already
+    }
+#endif
     if (!pRoom) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x414);
       exit(-1);
@@ -941,6 +946,11 @@ static void sApplyLightWithPixelMap(D2LightMapStrc * pLightMap) {
       exit(-1);
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pLightMap->bPixelMapReady) {
+      return;  // its unit is in no room: dark until it is in one
+    }
+#endif
     if (!pLightMap->bPixelMapReady) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x47f);
       exit(-1);

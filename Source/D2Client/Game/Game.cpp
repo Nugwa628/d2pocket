@@ -57,6 +57,7 @@
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Client/Engine.h"
 #include "Source/D2Client/Game/Game.data.h"
+#include "Source/D2Client/Game/HostMessages.h"
 #include "Source/D2Client/Game/Server.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #if !defined(_WIN32) && D2_MAC_CARBON
@@ -2169,14 +2170,35 @@ void __stdcall SendExitGameRequest(D2UIMouseMsgStrc * pMsg) {
     pMsg->dwResult = 0;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// The own player outlives the act it leaves, and messages may ask for its act before it is placed again.
+static void MoveUnitsToAct(D2DrlgActStrc* pOldAct, D2DrlgActStrc* pNewAct) {
+    for (auto& aBuckets : UNIT::CUnit::ServerSideUnitHashTables) {
+      for (D2UnitStrc* pUnit : aBuckets) {
+        for (; pUnit; pUnit = pUnit->pListNext) {
+          if (pOldAct && pUnit->pDrlgAct == pOldAct) {
+            pUnit->pDrlgAct = pNewAct;
+          }
+        }
+      }
+    }
+}
+#endif
+
 // 1.14d mac: 0006e6ae
 void __fastcall AllocAct(uint8_t nActNo, int32_t nMapSeed, int32_t nAutomap, eD2LevelId eLevel) {
     LoadActTiles(nActNo);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    D2DrlgActStrc* const pOldAct = sgpDrlgAct;
+#endif
     if (sgpDrlgAct) {
       D2Common::DUNGEON::Dungeon::FreeAct(sgpDrlgAct);
     }
 
     sgpDrlgAct = D2Common::DUNGEON::Dungeon::AllocAct(nActNo, nMapSeed, 1, nullptr, CLIENT_nDifficulty, nullptr, eLevel, UI::Automap::RevealRoomCallback, (fTownAutoMap)UI::Automap::AutoMapAddTown);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    MoveUnitsToAct(pOldAct, sgpDrlgAct);
+#endif
     if (gbActInitExpansionFlag != '\0' && nActNo == 1 && sgpDrlgAct) {
       D2Common::Environment::DrlgEnvInitEnvironment(sgpDrlgAct, UNIT::CUnit::GetCurrentRoom(), 5, 0, 1);
     }
@@ -2642,6 +2664,29 @@ void __stdcall CheckConnectionTimeouts() {
     ConnectionRefused(6);
 }
 
+#if D2_WIFI_PLAY
+// Nothing of a world the host broke is stepped or drawn again, not even on a way out already taken: that is a lost connection's.
+static void EndStoppedGame() {
+    if (!HostMessages::Stopped()) {
+      return;
+    }
+    if (!D2CLIENT_ExitVar3) {
+      ConnectionRefused(7);
+    }
+
+    ServerLoadingComplete = 0;
+}
+#endif
+
+static void StepWorld() {
+#if D2_WIFI_PLAY
+    HostMessages::StepWorld(ClientSideGameLoop);
+    EndStoppedGame();
+#else
+    ClientSideGameLoop();
+#endif
+}
+
 // Main game loop tick. Runs at ~25 FPS.
 // SP: Server tick (QSERVER_TickAllGames) + ClientSideGameLoop + render
 // MP: Receive packets + ClientSideGameLoop + render
@@ -2748,13 +2793,16 @@ uint32_t __stdcall GameLoopFrame(uint32_t dwUnused) {
 
     // Client side packet receiving and processing.
     D2GSHandleAllNonVariableSizePackets();
+#if D2_WIFI_PLAY
+    EndStoppedGame();
+#endif
     UI::Chat::ProcessBattleNetMessage();
     D2MCPClient::McpConnect::ReadAndParsePacket();
     CheckConnectionTimeouts();
     if (ServerLoadingComplete) {
       if (geGameType != GAMETYPE_SINGLEPLAYER && geGameType != GAMETYPE_SINGLEPLAYER_UNCAPPED) {
         if (didTick) {
-          ClientSideGameLoop();
+          StepWorld();
           gClientGameData.uGlobalElapsed += uGlobalTickCountB - frameElapsed;
           didClientLoop = 1;
           int nFpsDrawn = gClientGameData.fps_drawn;
@@ -2770,7 +2818,7 @@ uint32_t __stdcall GameLoopFrame(uint32_t dwUnused) {
           gnFrameSkipCounter = 0;
         }
       } else if (serverTickResult) {
-        ClientSideGameLoop();
+        StepWorld();
         didClientLoop = 1;
         if (frameElapsed <= uGlobalTickCountB) {
           gnFrameSkipCounter = 0;

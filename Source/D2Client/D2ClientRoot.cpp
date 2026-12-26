@@ -795,6 +795,13 @@ void __stdcall CmdReleaseHoldAltAndClearSelection() {
 
 // Update room light pulse using light map + sin table; reset when level changes or timer ends.
 void __stdcall UpdateRoomLightPulse() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // POSIX: without a room it ends here as at the end below, which the original reaches only after reading the room.
+    if (!UNIT::CUnit::GetCurrentRoom()) {
+      memset(&gRoomLightPulse, 0, sizeof(gRoomLightPulse));
+      return;
+    }
+#endif
     uint32_t nAmbientArg = 0;
     uint8_t* pBlue = &gRoomLightPulse.nLightRoomBlue;
     uint8_t* pGreen = &gRoomLightPulse.nLightRoomGreen;

@@ -346,6 +346,9 @@ uint8_t __stdcall GetDirection(D2UnitStrc * pUnit) {
     switch (UnitGetType(pUnit)) {
       case UNIT_OBJECT:
         case UNIT_ITEM:
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        case UNIT_WARP:
+#endif
           {
             return pUnit->pPath.pStaticPath->nDirection;
           }

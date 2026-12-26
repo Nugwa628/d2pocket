@@ -447,6 +447,11 @@ void __fastcall DrawSkillIconWithQuantity(DC6 * pDC6, short * pSkillId, int32_t 
     }
 
     uint32_t nIconCel = pSkillDescTxt->iconcel;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pDC6 || nIconCel >= (uint32_t)pDC6->nFrames) {
+      return;  // drawing a picture the file doesn't have halts
+    }
+#endif
     nMouseXCheck = Cursor::GetMouseX();
     int nMouseX = Cursor::GetMouseY();
     GLOBALPALLETE nPalette;
@@ -549,6 +554,11 @@ void __fastcall DrawSkillIcon(short * pSkillId, int32_t nSlotIndex, int32_t nSki
     }
 
     int nFrame = pSkillDescTxt->iconcel;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pSkillArchive || (uint32_t)nFrame >= (uint32_t)pSkillArchive->nFrames) {
+      return;
+    }
+#endif
     int nMouseX = Cursor::GetMouseX();
     int nMouseY = Cursor::GetMouseY();
     if (nMouseX >= nIconX && nMouseX <= nIconX + 0x30) {
@@ -581,6 +591,11 @@ void __fastcall DrawSkillIcon(short * pSkillId, int32_t nSlotIndex, int32_t nSki
 }
 
 static int32_t __stdcall sRegisterSkillSlot(int32_t nSlotX, int32_t bLeftHand, int32_t nGridY, D2SkillStrc * pSkill, int32_t nSlotIndex) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (gSpellSelGridRegion.sGridIndex[0] >= _countof(gSpellSelGridRegion.aSkillGrid)) {
+      return nSlotX;  // drawn, but the pointer can't choose it
+    }
+#endif
     gSpellSelGridRegion.aSkillGrid[gSpellSelGridRegion.sGridIndex[0]] = nSlotX;
     gSpellSelGridRegion.aSkillGridRow2[gSpellSelGridRegion.sGridIndex[0]] = nSlotIndex;
     eD2Skills eSkillId = D2Common::Skills::GetSkillId(pSkill, ".\\UI\\spellsel.cpp", 0x23d);

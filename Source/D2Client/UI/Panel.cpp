@@ -491,6 +491,9 @@ void __stdcall DrawHealthOrb() {
     }
 
     int nPercentHideFromBottom = nLife * 0x50 / nMaxLife;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    nPercentHideFromBottom = nPercentHideFromBottom < 0 ? 0 : nPercentHideFromBottom > 0x50 ? 0x50 : nPercentHideFromBottom;
+#endif
     if (nPercentHideFromBottom >= 0x1 && nPercentHideFromBottom <= 0x2) {
       pUnit = UNIT::Player::GetPlayerUnitUI();
       if (pUnit && UnitGetType(pUnit) == UNIT_PLAYER && UnitGetMode(pUnit) != eD2PlayerAnimMode_ns::Dead) {
@@ -547,6 +550,9 @@ void __stdcall DrawManaOrb() {
     }
 
     int nPercentHideFromBottom = nMana * 0x50 / nMaxMana;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    nPercentHideFromBottom = nPercentHideFromBottom < 0 ? 0 : nPercentHideFromBottom > 0x50 ? 0x50 : nPercentHideFromBottom;
+#endif
     memset(&sGfxData, 0, sizeof(sGfxData));
     sGfxData.nDirection = 0;
     sGfxData.pDC6 = Hlthmana;

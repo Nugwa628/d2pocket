@@ -393,6 +393,11 @@ static void sUpdateUnitRoomPops(D2UnitStrc * pUnit) {
     int32_t nX = D2Common::Units::GetXPosFromDynamicPathUnitInline(pUnit);
     int32_t nY = D2Common::Units::GetYPosFromDynamicPathUnitInline(pUnit);
     D2RoomStrc* pRoom = D2Common::Units::UnitGetRoom(pUnit);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pRoom) {
+      return;  // the host has taken the room away already
+    }
+#endif
     uint32_t bOtherRoom = D2Common::Units::NeedsRoomUpdate(pUnit);
     D2Common::DUNGEON::Dungeon::UpdatePops(pRoom, nX, nY, bOtherRoom);
 }
