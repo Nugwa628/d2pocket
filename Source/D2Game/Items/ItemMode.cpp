@@ -3492,6 +3492,12 @@ static BOOL sCheckInventorySpace(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2Unit
     return 0;
 }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+BOOL StackFromGround(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2UnitStrc * pItem) {
+    return sCheckInventorySpace(pGame, pUnit, pItem);
+}
+#endif
+
 // Places an item into a unit's inventory grid at the given page, applies it to the owner, sets its page, fires OnItemPickedUp and refreshes inventory.
 // 1.14d mac: 001b8bc6
 static BOOL __stdcall sPlaceItemInInventoryPage(::SGAMEDATA * pGame, int32_t bRemoveFromRoom, int32_t nInvPage, D2UnitStrc * pUnit, D2UnitStrc * pUnit2, char * szSourceFile, int32_t nLine) {

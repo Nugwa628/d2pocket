@@ -87,6 +87,14 @@ void TestStacks() {
     PAD_CHECK(!FitsStacks(20, false, 500, 19));
     PAD_CHECK(!FitsStacks(1, true, 0, 0));
     PAD_CHECK(!FitsStacks(0, true, 50, 50));  // a number the client does not know
+
+    PAD_CHECK(IsQuiverLow(262, 350));  // 88 free of 350
+    PAD_CHECK(!IsQuiverLow(263, 350));
+    PAD_CHECK(IsQuiverLow(375, 500));
+    PAD_CHECK(!IsQuiverLow(376, 500));
+    PAD_CHECK(!IsQuiverLow(350, 350));
+    PAD_CHECK(!IsQuiverLow(400, 350));
+    PAD_CHECK(!IsQuiverLow(0, 0));
 }
 
 void TestGate() {

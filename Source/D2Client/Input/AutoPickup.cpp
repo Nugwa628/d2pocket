@@ -4,6 +4,7 @@
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/Game/Msg.h"
 #include "Source/D2Client/Input/RefillRules.h"
 #include "Source/D2Client/Unit/Item.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -19,6 +20,7 @@
 #include "Source/D2Common/Units/Units.h"
 #include "Source/D2Headers/D2UnitAccess.h"
 #include "Source/D2Headers/d2_enums.h"
+#include "Source/StormMac/Win32Posix/StashWire.h"
 
 #include <string.h>
 
@@ -49,6 +51,7 @@ struct Pickup {
     UnitRef tRef;
     int nFilledClass = -1;  // the kind of item whose quantity grows; -1 for gold and potions
     int nBefore = 0;
+    bool bPart = false;  // the rest stays on the ground
 };
 
 PickupGate s_tGate;
@@ -166,21 +169,36 @@ bool IsAmmo(D2UnitStrc* pItem) {
            D2Common::ITEMS::Items::GetTxtItemTypesAutostack(pItem);
 }
 
-bool FitsEqualStacks(D2InventoryStrc* pInventory, D2UnitStrc* pAmmo) {
+// Whether the server is this very program, which knows kCmdFillQuiver; as StashTabs decides it.
+bool IsOwnServer() {
+    const eD2GSGameType eGameType = GAME::Game::GetD2GSGameType();
+    return eGameType == GAMETYPE_SINGLEPLAYER || eGameType == GAMETYPE_SINGLEPLAYER_UNCAPPED;
+}
+
+// *pbPart: only a part of it fits, and a worn quiver is low enough to take that. Another server would put the rest into the bag.
+bool FitsEqualStacks(D2InventoryStrc* pInventory, D2UnitStrc* pAmmo, bool* pbPart) {
+    const bool bQuiver = D2Common::ITEMS::Items::GetTxtItemTypesQuiver(pAmmo) != 0;
     int nWornRoom = 0;
     int nBagRoom = 0;
+    bool bLow = false;
     for (D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetFirstItem(pInventory); pItem;
          pItem = D2Common::INVENTORY::Inventory::GetNextItem(pItem)) {
         const bool bWorn = UnitGetMode(pItem) == eD2ItemAnimMode_ns::Equipment;
         if ((!bWorn && !IsInBag(pItem)) || !D2Common::ITEMS::Items::AreStackablesEqual(pItem, pAmmo)) {
             continue;
         }
-        const int nRoom = D2Common::ITEMS::Items::GetMaxStack(pItem) - Quantity(pItem);
+        const int nMax = D2Common::ITEMS::Items::GetMaxStack(pItem);
+        const int nRoom = nMax - Quantity(pItem);
         if (nRoom > 0) {
             (bWorn ? nWornRoom : nBagRoom) += nRoom;
         }
+        bLow = bLow || (bWorn && IsQuiverLow(Quantity(pItem), nMax));
     }
-    return FitsStacks(Quantity(pAmmo), D2Common::ITEMS::Items::GetTxtItemTypesQuiver(pAmmo) != 0, nWornRoom, nBagRoom);
+    if (FitsStacks(Quantity(pAmmo), bQuiver, nWornRoom, nBagRoom)) {
+        return true;
+    }
+    *pbPart = bQuiver && bLow && Quantity(pAmmo) > 0 && IsOwnServer();
+    return *pbPart;
 }
 
 bool FitsBelt(D2InventoryStrc* pInventory, D2UnitStrc* pPotion, PotionKind eKind) {
@@ -194,13 +212,14 @@ bool FitsBelt(D2InventoryStrc* pInventory, D2UnitStrc* pPotion, PotionKind eKind
     return s_tBelt.Accepts(aColumns, nSlot, eKind);
 }
 
-// Whether pItem, on the ground, refills something as a whole. *pPickup is what then tells that it has.
+// Whether pItem, on the ground, refills something. *pPickup is what then tells that it has.
 bool IsRefill(D2InventoryStrc* pInventory, D2UnitStrc* pItem, const Pad::Settings& tSettings, Pickup* pPickup) {
     if (UnitGetType(pItem) != UNIT_ITEM || UnitGetMode(pItem) != eD2ItemAnimMode_ns::Ground || !(pItem->eUnitFlags & UNITFLAG_TARGETABLE) ||
         WasDropped(UnitGetId(pItem)) || IsQuestItem(pItem)) {
         return false;
     }
     int nFilledClass = -1;
+    bool bPart = false;
     if (D2Common::ITEMS::Items::ITEMSIsA(pItem, ITEMTYPE_Scroll)) {
         D2UnitStrc* pBook = tSettings.bRefillScrolls ? FindBook(pInventory, pItem) : nullptr;
         if (!pBook) {
@@ -212,19 +231,19 @@ bool IsRefill(D2InventoryStrc* pInventory, D2UnitStrc* pItem, const Pad::Setting
             return false;
         }
     } else {
-        if (!tSettings.bRefillAmmo || !IsAmmo(pItem) || !FitsEqualStacks(pInventory, pItem)) {
+        if (!tSettings.bRefillAmmo || !IsAmmo(pItem) || !FitsEqualStacks(pInventory, pItem, &bPart)) {
             return false;
         }
         nFilledClass = UnitGetClass(pItem);
     }
-    *pPickup = {RefUnit(pItem), nFilledClass, nFilledClass == -1 ? 0 : CountPieces(pInventory, nFilledClass)};
+    *pPickup = {RefUnit(pItem), nFilledClass, nFilledClass == -1 ? 0 : CountPieces(pInventory, nFilledClass), bPart};
     return true;
 }
 
-// Whether the last pickup shows its result: it is gone from the ground, and what it filled has grown.
+// Whether the last pickup shows its result: what it filled has grown, and it is gone from the ground unless a rest stays.
 bool HasArrived(D2InventoryStrc* pInventory, const Pickup& tPickup) {
     D2UnitStrc* pItem = FindUnit(tPickup.tRef);
-    if (pItem && UnitGetMode(pItem) == eD2ItemAnimMode_ns::Ground) {
+    if (!tPickup.bPart && pItem && UnitGetMode(pItem) == eD2ItemAnimMode_ns::Ground) {
         return false;
     }
     return tPickup.nFilledClass == -1 || CountPieces(pInventory, tPickup.nFilledClass) > tPickup.nBefore;
@@ -377,7 +396,12 @@ void StepAutoPickup(uint32_t nTick, bool bBusy) {
         return;
     }
 
-    UNIT::UnitMode::InteractAnyObject(UNIT_ITEM, UnitGetId(pBest));
+    if (tBest.bPart) {
+        const uint32_t nItem = UnitGetId(pBest);
+        GAME::Msg::D2GSSendShortShortShort(0x4f, StashWire::kCmdFillQuiver, static_cast<int16_t>(StashWire::HighHalf(nItem)), static_cast<int16_t>(StashWire::LowHalf(nItem)));
+    } else {
+        UNIT::UnitMode::InteractAnyObject(UNIT_ITEM, UnitGetId(pBest));
+    }
     s_bHasPicked = true;
     s_nLastPickupTick = nTick;
     RememberSkippedPile(RefUnit(pBest), nTick);

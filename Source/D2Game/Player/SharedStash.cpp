@@ -15,6 +15,7 @@
 
 #include "Source/D2Client/D2ClientStrc.h"
 #include "Source/D2Client/Game/Game/SGAMEDATA.h"
+#include "Source/D2Common/Collision.h"
 #include "Source/D2Common/D2Common.h"
 #include "Source/D2Common/D2UnitStrc.h"
 #include "Source/D2Common/DataTbls/ItemTbls.h"
@@ -28,6 +29,7 @@
 #include "Source/D2Game/Game/SCmd.h"
 #include "Source/D2Game/Items/ItemMode.h"
 #include "Source/D2Game/Items/Items/Drop.h"
+#include "Source/D2Game/Player/Player.h"
 #include "Source/D2Game/Player/PlayerSave.h"
 #include "Source/D2Game/Player/PlayerSave2.h"
 #include "Source/D2Game/Player/SharedStacks.h"
@@ -884,7 +886,30 @@ bool HasCubeBelowStacks(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
 
 // ---- commands ----
 
+// Arrows or bolts from the ground onto the carried stacks when a quiver of the kind is worn, with the checks of InteractOrPick and PickToInventory.
+static bool FillQuiver(SGAMEDATA* pGame, D2UnitStrc* pPlayer, uint32_t nItem) {
+    constexpr int kReach = 4, kBlocking = COLLIDE_WALL | COLLIDE_DOOR;
+    D2UnitStrc* pItem = UNIT::SUnit::FindUnitFromTable(pGame, UNIT_ITEM, nItem);
+    if (!pItem || UnitGetMode(pItem) != Ground || !It::GetTxtItemTypesQuiver(pItem) || !It::GetTxtItemTypesAutostack(pItem) ||
+        D2Common::Stats::StatsEx::StatsGetCurrentStat(pItem, UNITSTAT_quantity, 0) <= 0) {
+        return false;
+    }
+    if (UNIT::SUnit::CheckForModeZeroDeath(pPlayer) || Player::GetPlayerTradeTickOrBusy(pPlayer) ||
+        D2Common::Collision::GetDistanceBetweenUnits(pPlayer, pItem) > kReach ||
+        D2Common::Units::TestCollisionBetweenInteractingUnits(pPlayer, pItem, kBlocking) ||
+        !ITEMS::ItemMode::CheckIfPickable(pGame, pPlayer, pItem) || !Inv::FindEquippedItemForStack(pPlayer->pInventory, pItem, nullptr)) {
+        return false;
+    }
+    SendQueuedItems(pGame, pPlayer);
+    ITEMS::ItemMode::StackFromGround(pGame, pPlayer, pItem);
+    UNIT::SUnit::InitUpdateEventAttachEventSound(pPlayer, UNITEVENTCALLBACK_ENDANIM, pPlayer);  // the sound of a pick-up
+    return true;
+}
+
 bool HandleCommand(SGAMEDATA* pGame, D2UnitStrc* pPlayer, uint16_t nCommand, uint32_t nBits) {
+    if (nCommand == StashWire::kCmdFillQuiver) {
+        return FillQuiver(pGame, pPlayer, nBits);
+    }
     Held* pt = Of(pPlayer);
     if (!pt || !IsAtStash(pGame, pPlayer) || (pt->eWhose == Whose::ThisPhone && !StashFile::IsOn(Win32Posix::ModId())) || !HasPageSize()) {
         return false;

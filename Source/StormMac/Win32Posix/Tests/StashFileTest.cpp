@@ -394,7 +394,8 @@ void TestWire() {
           tTake.nCount == kTakeMax && tTake.eTarget == kToCube);
     CHECK(!UnpackTake(PackTake({1, 2, kToBag}), &tTake) && !UnpackTake(PackTake({1, 0, kToBag}), &tTake));
     CHECK(!UnpackTake(PackTake({1, 3, kToPointer}), &tTake) && !UnpackTake(0x03010001, &tTake));
-    CHECK(!IsCommand(0xFF) && IsCommand(kCmdOpenTab) && IsCommand(kCmdGoldOut) && !IsCommand(kEndCommand));
+    CHECK(!IsCommand(0xFF) && IsCommand(kCmdOpenTab) && IsCommand(kCmdGoldOut) && IsCommand(kCmdFillQuiver) && !IsCommand(kEndCommand));
+    CHECK(kCmdGoldOut == 0x106 && kCmdFillQuiver == 0x107);  // older programs know the first by their numbers
 
     Packet tPacket;
     tPacket.eKind = kMessage;

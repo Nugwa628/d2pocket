@@ -232,6 +232,10 @@ void __fastcall RemoveItemFromCurrentLocation(::SGAMEDATA * pGame, struct D2Unit
 // Server-side item pickup handler: moves the ground item with GUID itemUID onto pUnit (player). Out-param *pbResult is set to 1 to signal a "can't pick / not pickable" client notification, 0 otherwise. Aborts if a cursor item is already held or the player is busy/trading. Resolves the item by GUID, requires it to be a UNIT_ITEM currently in its "on ground" anim mode, and checks pickability. Gold goes through PickingGold. Otherwise tries, in order: free inventory-grid space, auto-belt for beltable potions, or an auto-equip body slot. On a successful inventory/belt placement it removes the item from the room (collision + room link), puts it in the inventory, recomputes owner item stats, clears targetable/resurrect flags, refreshes inventory, and re-applies charm states if it is an active charm. Returns 1 on success, 0 on failure; calls the unrecoverable error halt on an inventory-corruption path.
 // @sourcefile .\ITEMS\ItemMode.cpp
 BOOL __fastcall PickToInventory(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, DWORD itemUID, uint32_t * pbResult);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// Ours: the first step of PickToInventory alone. Puts the pieces of pItem, on the ground, onto the carried stacks; the rest stays there. 1: none was left, pItem is freed.
+BOOL StackFromGround(::SGAMEDATA * pGame, struct D2UnitStrc * pUnit, struct D2UnitStrc * pItem);
+#endif
 void __stdcall RemoveItemsFromCubeHaltTail(int nLine);
 // Server handler: drops an item (located by GUID) from the player onto the ground. Validates the item is in GetHit mode (held by player), finds a nearby free tile via FindBestSpotToSpawnItem, calls DropItem to place it in the world, frees the player's inventory slot, sets ITEMFLAG_RELOAD if socketed, clears ITEMFLAG_DISABLED, and removes Horadric Cube contents via sRemoveItemsFromCube.
 // @sourcefile .\ITEMS\ItemMode.cpp

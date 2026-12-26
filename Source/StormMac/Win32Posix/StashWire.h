@@ -42,6 +42,7 @@ enum Command : uint16_t {
     kCmdStoreAll,                 // 0: gems, runes and materials from the bag onto their stacks
     kCmdGoldIn,                   // the amount, from the player to the shared gold
     kCmdGoldOut,                  // the amount, the other way
+    kCmdFillQuiver,               // the unit number of arrows or bolts on the ground. Not of the stash: allowed everywhere, with it off too
     kEndCommand,                  // one past the last
 };
 

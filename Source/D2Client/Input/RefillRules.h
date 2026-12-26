@@ -67,6 +67,11 @@ constexpr bool FitsStacks(int nGround, bool bQuiver, int nWornRoom, int nBagRoom
     return nGround > 0 && nGround <= nBagRoom + (bQuiver ? nWornRoom : 0);
 }
 
+// Whether a worn quiver is filled from a stack that doesn't fit whole: a quarter is free, so that it is not done after every shot.
+constexpr bool IsQuiverLow(int nQuantity, int nMax) {
+    return nQuantity < nMax && (nMax - nQuantity) * 4 >= nMax;
+}
+
 // One pickup at a time, and none while the player's own last commands may still be on their way to the server.
 class PickupGate {
 public:
