@@ -305,7 +305,7 @@ bool IsCoveredByAnother() {
 
 // With one of these open the panels belong together, and LB and RB only walk its tabs.
 bool IsRingLocked() {
-    static const eD2UIvars kLocks[] = {UI_NPCMENU, UI_NPCSHOP, UI_ANVIL, UI_WAYPOINT, UI_MPTRADE, UI_STASH, UI_CUBE, UI_HIREABLES, UI_MERCINV};
+    static const eD2UIvars kLocks[] = {UI_NPCMENU, UI_NPCSHOP, UI_ANVIL, UI_WAYPOINT, UI_MPTRADE, UI_STASH, UI_CUBE, UI_MERCINV};
     for (const eD2UIvars eScreen : kLocks) {
         if (IsOpen(eScreen)) {
             return true;

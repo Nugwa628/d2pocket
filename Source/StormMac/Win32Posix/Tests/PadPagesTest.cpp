@@ -179,6 +179,31 @@ static void TestRing() {
     }
 }
 
+// The portraits' flag stays set with a mercenary, a pet or a party: no panel, unlike the mercenary's page.
+static void TestRingBesidePortraits() {
+    List({});
+    s_fX = 300.0f, s_fY = 300.0f;
+    const eD2UIvars aRing[] = {UI_STATSCREEN, UI_INVENTORY, UI_SKILLTREE, UI_QUESTSCREEN, UI_PARTYSCREEN};
+    for (const eD2GSGameType eGame : {GAMETYPE_SINGLEPLAYER, GAMETYPE_LAN_HOST}) {
+        s_eGame = eGame;
+        const int nPanels = eGame == GAMETYPE_LAN_HOST ? 5 : 4;
+        Open({UI_HIREABLES, UI_STATSCREEN});
+        for (int i = 1; i <= nPanels; i++) {
+            Press(Pad::kCmdMenuNextTab);
+            PAD_CHECK(s_abOpen[aRing[i % nPanels]] && !s_abOpen[aRing[i - 1]] && s_abOpen[UI_HIREABLES]);
+        }
+        for (int i = nPanels; i > 0; i--) {
+            Press(Pad::kCmdMenuPrevTab);
+            PAD_CHECK(s_abOpen[aRing[i - 1]] && !s_abOpen[aRing[i % nPanels]] && s_abOpen[UI_HIREABLES]);
+        }
+        for (const eD2UIvars eLock : {UI_MERCINV, UI_NPCMENU, UI_NPCSHOP, UI_STASH, UI_CUBE}) {
+            Open({UI_HIREABLES, UI_INVENTORY, eLock});
+            Press(Pad::kCmdMenuNextTab);
+            PAD_CHECK(s_abOpen[UI_INVENTORY] && s_abOpen[eLock] && !s_abOpen[UI_SKILLTREE]);
+        }
+    }
+}
+
 static void TestStash() {
     s_eGame = GAMETYPE_LAN_HOST;
     s_bStash = true;
@@ -351,6 +376,7 @@ static void TestTradeReached() {
 
 int main() {
     TestRing();
+    TestRingBesidePortraits();
     TestStash();
     TestTrade();
     TestChat();
