@@ -112,7 +112,7 @@ void ListWorldHints(HintList* pList) {
         }
         const Pad::Command eCommand = i ? static_cast<Pad::Command>(Pad::kCmdSkill1 + i) : Pad::kCmdInteract;
         if (Pad::Hint* pHint = AddHint(pList, eCommand, kColumnX, nY)) {
-            SetText(pHint, szName);
+            SetText(pHint, i == 0 && HasStickPicked() ? "Pick up" : szName);
             nY -= kRowHeight;
         }
     }

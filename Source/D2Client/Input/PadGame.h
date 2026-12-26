@@ -112,6 +112,8 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill,  // open-ground, self and a
 D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst);
 // Whether a living enemy is on screen within nTiles of the player.
 bool IsEnemyWithin(int nTiles);
+// The same at any distance, also under a side panel.
+bool IsEnemyOnScreen();
 // The distance between a unit and the player, tiles.
 int TilesToPlayer(D2UnitStrc* pUnit);
 // The world direction to aim in: the right stick, else the left, else where the character faces. Never 0,0.
@@ -142,8 +144,15 @@ bool IsTextEntryActive();
 
 // One frame of the game context: latches the edges, which come once a frame, and acts once a tick. bNewTick: GetEntryIndex moved.
 void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick);
+// Instead of StepActions in a frame without it: a stick tilted meanwhile chooses no item before it has rested.
+void WatchAimStick();
 // Whether holding the interact button now would drop the item in the hand.
 bool IsDropOffered();
+// Whether the right stick chose pItem on the ground, or any item: the interact button takes that one.
+bool IsStickPicked(const D2UnitStrc* pItem);
+bool HasStickPicked();
+// A click on pUnit, NULL for none: when it is the item the character walks to by such a choice, the walk is the click's from here on.
+void NoteItemClick(const D2UnitStrc* pUnit);
 // Sends PAD_UP for what is held and clears the target and the press buffer: on a context or device change, death and leaving.
 void ReleaseActions();
 

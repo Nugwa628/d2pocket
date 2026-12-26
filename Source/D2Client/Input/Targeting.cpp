@@ -392,6 +392,26 @@ bool IsEnemyWithin(int nTiles) {
     return tList.nCount > 0;
 }
 
+// HitTestScreen refuses every unit while the pointer is over an open side panel, so its flags are read here.
+bool IsEnemyOnScreen() {
+    D2UnitStrc* pPlayer = GetPlayer();
+    if (!pPlayer || IsInTown(pPlayer)) {
+        return false;
+    }
+    D2RoomStrc** ppRooms = nullptr;
+    int nRooms = 0;
+    D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(D2Common::Units::UnitGetRoom(pPlayer), &ppRooms, &nRooms);
+    for (int nRoom = 0; nRoom < nRooms; nRoom++) {
+        for (D2UnitStrc* pUnit = ppRooms[nRoom]->pUnitList; pUnit; pUnit = pUnit->pRoomNext) {
+            const bool bSelectable = pUnit->eUnitFlags & UNITFLAG_TARGETABLE && !(pUnit->eUnitFlags & UNITFLAG_ISASYNC) && pUnit->eUnitFlagsEx & UNITFLAGEX_ISINLOS;
+            if (pUnit != pPlayer && bSelectable && !IsPassedOver(pUnit) && IsEnemy(pPlayer, pUnit) && IsOnScreen(pUnit)) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 int TilesToPlayer(D2UnitStrc* pUnit) {
     D2UnitStrc* pPlayer = GetPlayer();
     if (!pPlayer || !pUnit) {
@@ -447,7 +467,7 @@ static bool TakesItems(D2UnitStrc* pPlayer) {
     return pRecord && pRecord->TargetItem;
 }
 
-void SelectForClick(bool bRightHand) {
+static void SelectUnderPointer(bool bRightHand) {
     const bool bAlways = AreLabelsShown() && AreLabelsAlways();
     if (!s_bShown && !bAlways) {
         return;
@@ -487,6 +507,13 @@ void SelectForClick(bool bRightHand) {
     }
     ClearTarget();
     GAME::Select::UpdateSelectedUnit();
+}
+
+void SelectForClick(bool bRightHand) {
+    SelectUnderPointer(bRightHand);
+    if (!bRightHand || TakesItems(GetPlayer())) {
+        NoteItemClick(GAME::Select::GetSelectedUnit());
+    }
 }
 
 }  // namespace D2Client::Input

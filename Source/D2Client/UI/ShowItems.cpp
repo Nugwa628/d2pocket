@@ -139,6 +139,7 @@
 #include "Source/D2Headers/D2UnitAccess.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Client/Input/PadGame.h"
+#include <algorithm>
 #endif
 
 
@@ -147,6 +148,9 @@
 
 static int gItemDrawFlags = 0; D2_STATIC_GUARD(gItemDrawFlags, "gItemDrawFlags");
 static D2GroundItemLabelStrc gaGroundItemLabels[32] = {}; D2_STATIC_GUARD(gaGroundItemLabels, "gaGroundItemLabels");
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+static int s_anLabelGUIDs[32];
+#endif
 
 namespace D2Client::UI::ShowItems {
 
@@ -214,6 +218,29 @@ static D2_FORCEINLINE uint32_t FlagBit_D2UnitStrc_eUnitFlagsEx_7(D2UnitStrc * p)
     }
     return p->eUnitFlagsEx >> 7 & 1;
 }
+
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+// A gold frame around the plate, where DrawTextWithBackgroundRect puts it.
+static void DrawPickedFrame(D2GroundItemLabelStrc& tLabel) {
+    constexpr int kFrame = 2;
+    int nWidth;
+    int nHeight;
+    D2Win::Src::D2WinFont::TextCalcTextDimensions(tLabel.wszName, &nWidth, &nHeight);
+    nWidth += 8;
+    int nScreenWidth;
+    int nScreenHeight;
+    D2gfx::D2GFX::GetScreenSize(&nScreenWidth, &nScreenHeight);
+    const int nLeft = std::min(std::max(tLabel.nLeft, 0), nScreenWidth - nWidth);
+    const int nBottom = std::min(std::max(tLabel.nBottom + 2, nHeight), nScreenHeight - 0x1f);
+    const int nRight = nLeft + nWidth;
+    const int nTop = nBottom - nHeight;
+    const uint8_t nGold = D2Win::Src::D2WinPalette::GetColorFromCurrentPallete(201, 171, 112);
+    D2gfx::D2GFX::DrawSolidRectEx(nLeft - kFrame, nTop - kFrame, nRight + kFrame, nTop, nGold, 5);
+    D2gfx::D2GFX::DrawSolidRectEx(nLeft - kFrame, nBottom, nRight + kFrame, nBottom + kFrame, nGold, 5);
+    D2gfx::D2GFX::DrawSolidRectEx(nLeft - kFrame, nTop, nLeft, nBottom, nGold, 5);
+    D2gfx::D2GFX::DrawSolidRectEx(nRight, nTop, nRight + kFrame, nBottom, nGold, 5);
+}
+#endif
 
 // @sourcefile .\UI\showitems.cpp
 // 1.14d mac: 000dceef
@@ -330,7 +357,11 @@ void __stdcall DrawAltItems() {
           pLabel->nTextColor = 0;
           GAME::Select::UpdateUnitSelection(pItem);
           bFoundMatch = TRUE;
-        } else if (!bFoundMatch && pItem == pSelectedUnit) {
+        } else if (!bFoundMatch && pItem == pSelectedUnit
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+                   && !Input::IsStickPicked(pItem)
+#endif
+        ) {
           pLabel->nColorKey = (uint32_t)bColorKey;
           pLabel->nDrawPosition = 5;
           pLabel->nTextColor = 0;
@@ -375,6 +406,13 @@ void __stdcall DrawAltItems() {
           pLabel->nTextColor = nColorIdx;
         }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        s_anLabelGUIDs[gItemDrawFlags] = (int)UnitGetId(pItem);
+        if (Input::IsStickPicked(pItem)) {
+          pLabel->nColorKey = (uint32_t)bColorKey;
+          pLabel->nDrawPosition = 5;
+        }
+#endif
         gItemDrawFlags++;
       }
     }
@@ -383,6 +421,13 @@ void __stdcall DrawAltItems() {
       D2GroundItemLabelStrc* pLabel = &gaGroundItemLabels[i];
       D2Win::Src::D2WinFont::DrawTextWithBackgroundRect(pLabel->wszName, pLabel->nLeft, pLabel->nBottom, pLabel->nColorKey, pLabel->nDrawPosition, pLabel->nTextColor);
     }
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    for (int i = 0; i < gItemDrawFlags; i++) {
+      if (Input::IsStickPicked(gaGroundItemLabels[i].pItem)) {
+        DrawPickedFrame(gaGroundItemLabels[i]);
+      }
+    }
+#endif
 
     if (!bFoundMatch) {
       GAME::Select::ClearSelectedUnit();
@@ -428,6 +473,15 @@ bool IsPointerOnLabel(const D2UnitStrc* pItem) {
       }
     }
     return false;
+}
+
+int ListLabels(::Win32Posix::Pad::SnapItem* pItems, int nMax) {
+    const int nCount = std::min(gItemDrawFlags, nMax);
+    for (int i = 0; i < nCount; i++) {
+      const D2GroundItemLabelStrc& tLabel = gaGroundItemLabels[i];
+      pItems[i] = {{tLabel.nLeft, tLabel.nTop, tLabel.nRight, tLabel.nBottom}, ::Win32Posix::Pad::kSnapOther, s_anLabelGUIDs[i]};
+    }
+    return nCount;
 }
 #endif
 

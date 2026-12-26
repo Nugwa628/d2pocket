@@ -50,7 +50,7 @@ void TestDefaultWords() {
     DescribeStick(tSettings, false, &tText);
     PAD_CHECK(Says(tText, "Move", "press: walk / run"));
     DescribeStick(tSettings, true, &tText);
-    PAD_CHECK(Says(tText, "Aim", "press: swap weapons"));
+    PAD_CHECK(Says(tText, "Aim, choose item", "press: swap weapons"));
     DescribeCross(tSettings, &tText);
     PAD_CHECK(Says(tText, "Potions 1-4", "left, up, right, down"));
 
@@ -86,6 +86,9 @@ void TestChangedWords() {
     DescribeStick(tSettings, false, &tText);
     PAD_CHECK(Says(tText, "Move"));
     tSettings.bSwapSticks = true;
+    DescribeStick(tSettings, false, &tText);
+    PAD_CHECK(Says(tText, "Aim, choose item"));
+    tSettings.bStickPicks = false;
     DescribeStick(tSettings, false, &tText);
     PAD_CHECK(Says(tText, "Aim"));
     DescribeStick(tSettings, true, &tText);

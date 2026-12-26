@@ -1,4 +1,5 @@
-// Tests of D2Client/Input/TargetScore.cpp.
+// Tests of D2Client/Input/TargetScore.cpp and GroundPick.h.
+#include "Source/D2Client/Input/GroundPick.h"
 #include "Source/D2Client/Input/TargetScore.h"
 #include "Source/StormMac/Win32Posix/Tests/PadTest.h"
 
@@ -6,6 +7,7 @@
 #include <math.h>
 
 using namespace D2Client::Input;
+namespace Pad = Win32Posix::Pad;
 
 namespace {
 
@@ -275,9 +277,130 @@ void TestTownSummons() {
     PAD_CHECK(!IsTownSummon({.bClientEffect = true}));                                   // Battle Orders
 }
 
+// A stick that has rested while choosing was allowed, then one frame of this tilt at 1000 ms.
+Pad::Direction FirstStep(float fX, float fY) {
+    PickStick tStick;
+    tStick.Step(0, 0, 0, true);
+    return tStick.Step(fX, fY, 1000, true);
+}
+
+void TestPickStick() {
+    // one tilt is one step, until it is let go
+    PickStick tStick;
+    PAD_CHECK(tStick.Step(0, 0, 0, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 10, true) == Pad::kDirRight);
+    PAD_CHECK(tStick.Step(1, 0, 20, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(0.4f, 0, 30, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 40, true) == Pad::kDirNone);  // not back in the middle in between
+    PAD_CHECK(tStick.Step(0.2f, 0, 50, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 60, true) == Pad::kDirRight);
+
+    // held, it goes on
+    PAD_CHECK(tStick.Step(1, 0, 409, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(0, 1, 410, true) == Pad::kDirDown);
+    PAD_CHECK(tStick.Step(0, 1, 609, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(0.5f, 0, 610, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(0, 1, 620, true) == Pad::kDirDown);
+
+    // the stronger axis, and how far
+    PAD_CHECK(FirstStep(0.7f, 0.6f) == Pad::kDirRight);
+    PAD_CHECK(FirstStep(-0.7f, 0.6f) == Pad::kDirLeft);
+    PAD_CHECK(FirstStep(-0.6f, 0.7f) == Pad::kDirDown);
+    PAD_CHECK(FirstStep(0.6f, -0.7f) == Pad::kDirUp);
+    PAD_CHECK(FirstStep(0.5f, 0) == Pad::kDirNone);
+    PAD_CHECK(FirstStep(0.45f, 0.45f) == Pad::kDirRight);  // its length is 0.64
+
+    // the tilt that makes the pad the active device steps: no frame before it saw the stick
+    PickStick tFirst;
+    PAD_CHECK(tFirst.Step(1, 0, 0, true) == Pad::kDirRight);
+}
+
+void TestPickStickForbidden() {
+    // tilted before it was allowed, as through the last enemy's death: first back to the middle
+    PickStick tStick;
+    PAD_CHECK(tStick.Step(0, 0, 0, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 10, false) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 20, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 5000, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(0.3f, 0, 5010, true) == Pad::kDirNone);  // drift is no rest
+    PAD_CHECK(tStick.Step(1, 0, 5020, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(0, 0, 5030, false) == Pad::kDirNone);  // while it was forbidden, as with the mouse in use
+    PAD_CHECK(tStick.Step(1, 0, 5040, true) == Pad::kDirRight);
+
+    // forbidden for one frame of a tilt that steps, as by a skill button
+    PAD_CHECK(tStick.Step(1, 0, 5050, false) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 9000, true) == Pad::kDirNone);
+
+    // held while a panel opens and closes: the change itself is no rest, before or after the frames under it
+    tStick = {};
+    PAD_CHECK(tStick.Step(1, 0, 0, true) == Pad::kDirRight);
+    tStick.Interrupt();
+    PAD_CHECK(tStick.Step(1, 0, 1000, false) == Pad::kDirNone);
+    tStick.Interrupt();
+    PAD_CHECK(tStick.Step(1, 0, 2000, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(0, 0, 2010, true) == Pad::kDirNone);
+    PAD_CHECK(tStick.Step(1, 0, 2020, true) == Pad::kDirRight);
+
+    // two changes with no frame in between that forbids it
+    tStick.Interrupt();
+    PAD_CHECK(tStick.Step(1, 0, 9000, true) == Pad::kDirNone);
+
+    // at rest at the change: the next tilt steps, as the one that wakes a pad
+    PAD_CHECK(tStick.Step(0, 0, 9010, true) == Pad::kDirNone);
+    tStick.Interrupt();
+    PAD_CHECK(tStick.Step(1, 0, 9020, true) == Pad::kDirRight);
+}
+
+void TestPickSettings() {
+    Pad::Settings tSettings;
+    PAD_CHECK(CanStickPick(tSettings));
+    tSettings.aaBindings[Pad::kCmdMap][1] = {Pad::kPadLeftStickRight, Pad::kLayerBase};
+    PAD_CHECK(CanStickPick(tSettings));
+    tSettings.bSwapSticks = true;
+    PAD_CHECK(!CanStickPick(tSettings));
+    tSettings.aaBindings[Pad::kCmdMap][1] = {Pad::kPadRightStickUp, Pad::kLayerSecond};
+    PAD_CHECK(CanStickPick(tSettings));
+    tSettings.bSwapSticks = false;
+    PAD_CHECK(!CanStickPick(tSettings));
+    tSettings.aaBindings[Pad::kCmdMap][1] = {};
+    tSettings.bStickPicks = false;
+    PAD_CHECK(!CanStickPick(tSettings));
+}
+
+// The names of ten items in one place, as DrawAltItems stacks them: each is reached, up and down.
+void TestPickStackedNames() {
+    constexpr int kNames = 10;
+    Pad::SnapItem aNames[kNames];
+    for (int i = 0; i < kNames; i++) {
+        const int nHalf = 20 + 13 * (i * 7 % 5), nTop = 100 + 19 * i;
+        aNames[i] = {{400 - nHalf, nTop, 400 + nHalf, nTop + 16}, Pad::kSnapOther, i};
+    }
+    PickStick tStick;
+    uint64_t nNowMs = 0;
+    int nAt = 0;
+    const auto Walk = [&](float fY, int nStep) {
+        tStick.Step(0, 0, nNowMs, true);
+        for (int i = 1; i < kNames; i++, nNowMs += kPickDelayMs) {
+            const Pad::Direction eWay = tStick.Step(0, fY, nNowMs, true);
+            const Pad::PadRect& rc = aNames[nAt].rc;
+            const int nNext = Pad::FindSnap(aNames, kNames, (rc.nLeft + rc.nRight) * 0.5f, (rc.nTop + rc.nBottom) * 0.5f, eWay);
+            PAD_CHECK(nNext == nAt + nStep);
+            nAt = nNext < 0 ? nAt : nNext;
+        }
+    };
+    Walk(1, 1);
+    PAD_CHECK(nAt == kNames - 1);
+    Walk(-1, -1);
+    PAD_CHECK(nAt == 0);
+}
+
 }  // namespace
 
 void TestPadTarget() {
+    TestPickStick();
+    TestPickStickForbidden();
+    TestPickSettings();
+    TestPickStackedNames();
     TestDirections();
     TestNearestEnemy();
     TestBlockedEnemy();

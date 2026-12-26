@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "Source/D2Client/Input/GroundPick.h"
+
 namespace Win32Posix::Pad {
 
 namespace {
@@ -846,7 +848,7 @@ void DescribeStick(const Settings& tSettings, bool bRight, ControlText* pText) {
     ControlText tPress;
     DescribeButton(tSettings, bRight ? kPadR3 : kPadL3, &tPress);
     *pText = {};
-    snprintf(pText->szFirst, sizeof(pText->szFirst), bRight == tSettings.bSwapSticks ? "Move" : "Aim");
+    snprintf(pText->szFirst, sizeof(pText->szFirst), bRight == tSettings.bSwapSticks ? "Move" : D2Client::Input::CanStickPick(tSettings) ? "Aim, choose item" : "Aim");
     if (tPress.szFirst[0]) {
         Append(pText->szSecond, sizeof(pText->szSecond), "press: ");
         AppendLower(pText->szSecond, sizeof(pText->szSecond), tPress.szFirst);

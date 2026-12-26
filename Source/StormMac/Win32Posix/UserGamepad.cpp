@@ -348,6 +348,21 @@ void GetPadRaw(PadRaw* pRaw) {
     ReadRaw(s_pPad, pRaw);
 }
 
+bool GetAimStick(float* pfX, float* pfY) {
+    if (!s_pPad) {
+        return false;
+    }
+    OpenedPad tPad = *s_pPad;
+    tPad.nStaleAxes = 0;
+    PadRaw tRaw;
+    ReadRaw(&tPad, &tRaw);
+    PadState tState = {};
+    NormalizePad(tRaw, GetSettings(), &tState);
+    *pfX = GetSettings().bSwapSticks ? tState.fLeftX : tState.fRightX;
+    *pfY = GetSettings().bSwapSticks ? tState.fLeftY : tState.fRightY;
+    return true;
+}
+
 void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent) {
     PadState tState = {};
     if (s_eCapture != kCaptureWaiting) {

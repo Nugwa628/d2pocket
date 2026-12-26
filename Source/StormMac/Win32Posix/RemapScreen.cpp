@@ -35,6 +35,7 @@ enum Option : uint8_t {
     kOptRefillScrolls,
     kOptRefillAmmo,
     kOptRefillPotions,
+    kOptStickPicks,
     kOptFirstKind,  // + a LootKind
     kOptionCount = kOptFirstKind + kLootKindCount,
 };
@@ -59,6 +60,7 @@ constexpr const char* kOptionTitles[kOptFirstKind] = {
     "Pick up scrolls",
     "Pick up arrows, throwables, keys",
     "Pick up belt potions",
+    "Right stick picks items",
 };
 
 constexpr int kRows = 6;  // of a list, on the screen at once
@@ -403,6 +405,8 @@ bool* FlagOf(Settings* pSettings, int nOption) {
             return &pSettings->bRefillAmmo;
         case kOptRefillPotions:
             return &pSettings->bRefillPotions;
+        case kOptStickPicks:
+            return &pSettings->bStickPicks;
         case kOptTouchControls:
             return &pSettings->bTouchControls;
         default:

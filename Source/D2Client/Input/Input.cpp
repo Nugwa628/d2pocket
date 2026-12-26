@@ -152,10 +152,12 @@ void Frame() {
     StepHints(bPlaying);
     StepTouch(&tIntent, bPlaying, nNowMs);
     if (StepRemapping(tIntent, bPlaying, nNowMs)) {
+        WatchAimStick();
         LeavePanels();
         return;
     }
     if (!bPlaying) {
+        WatchAimStick();
         LeavePanels();
         return;
     }

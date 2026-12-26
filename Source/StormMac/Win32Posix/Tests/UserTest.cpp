@@ -1214,6 +1214,20 @@ static void CheckReset() {
     PadTilt(tPad, SDL_GAMEPAD_AXIS_LEFTX, 0.0f);
     Step(&t);
 
+    Begin("reset: the aiming stick's real place");
+    float fAimX = 0.0f, fAimY = 0.0f;
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHTX, 0.9f);
+    Check(Pad::GetAimStick(&fAimX, &fAimY) && fAimX > 0.8f, "tilted");
+    Pad::ResetPad();
+    Check(RawPad().afAxes[Pad::kAxisRightX] == 0.0f && Pad::GetAimStick(&fAimX, &fAimY) && fAimX > 0.8f, "still tilted, though read as rest");
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_LOST);
+    PushWindowEvent(SDL_EVENT_WINDOW_FOCUS_GAINED);
+    Drain();
+    Check(Pad::GetAimStick(&fAimX, &fAimY) && fAimX > 0.8f, "nor is the focus lost a rest");
+    PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHTX, 0.0f);
+    Check(Pad::GetAimStick(&fAimX, &fAimY) && fAimX == 0.0f, "let go");
+    Step(&t);
+
     Begin("reset: a pulled trigger likewise");
     const Pad::Command eRT = Pad::FindBinding(Pad::GetSettings(), Pad::kContextGame, {Pad::kPadRT, Pad::kLayerBase});
     PadTilt(tPad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER, 1.0f);
@@ -2287,7 +2301,7 @@ static void CheckRemapFingers() {
 namespace Loot = D2Client::Input;
 
 constexpr int kGameTab = 0, kItemsTab = 2, kOptionsTab = 3;
-constexpr int kFirstKindRow = 6;
+constexpr int kFirstKindRow = 7;
 
 // Where things are on the screen, in shares of the picture's height: row and page places are counted from the top of the list.
 struct ScreenPlaces {
@@ -2322,8 +2336,8 @@ static bool SameList(const Loot::LootList& tA, const Loot::LootList& tB) {
 static const char* ItemSettings() {
     static char s_szText[256];
     const Pad::Settings& t = Pad::GetSettings();
-    int n = snprintf(s_szText, sizeof(s_szText), "names %d filter %d gold %d scrolls %d ammo %d potions %d players %u own", t.bLabelToggle, t.eLootFilter,
-                     t.bAutoGold, t.bRefillScrolls, t.bRefillAmmo, t.bRefillPotions, t.nPlayers);
+    int n = snprintf(s_szText, sizeof(s_szText), "names %d filter %d gold %d scrolls %d ammo %d potions %d stick %d players %u own", t.bLabelToggle, t.eLootFilter,
+                     t.bAutoGold, t.bRefillScrolls, t.bRefillAmmo, t.bRefillPotions, t.bStickPicks, t.nPlayers);
     for (const uint8_t nLeast : t.tOwnLoot.anLeast) {
         n += snprintf(s_szText + n, sizeof(s_szText) - n, " %d", nLeast);
     }
@@ -2373,14 +2387,14 @@ static void CheckItemsByPad(const TestPad& tPad, const Pad::Settings& tDefault) 
     TapPad(tPad, kA);
     Check(!t.bLabelToggle, "so do left and right on the tabs");
 
-    Begin("items: the first page's rows");
+    Begin("items: the rows before the kinds");
     OpenTab(tPad, tDefault, kItemsTab, 0);
     for (int i = 0; i < kFirstKindRow; i++) {
         TapPad(tPad, kA);
         TapPad(tPad, kDown);
     }
-    Check(IsItemSettings("names 0 filter 1 gold 0 scrolls 1 ammo 1 potions 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"), "each changes its own setting");
-    TapPad(tPad, kUp, 3);
+    Check(IsItemSettings("names 0 filter 1 gold 0 scrolls 1 ammo 1 potions 1 stick 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"), "each changes its own setting");
+    TapPad(tPad, kUp, 4);
     TapPad(tPad, kLeft);
     TapPad(tPad, kDown);
     TapPad(tPad, kRight);
@@ -2467,10 +2481,11 @@ static void CheckItemsByPad(const TestPad& tPad, const Pad::Settings& tDefault) 
     tChanged.eLootFilter = Loot::kFilterMyOwn;
     tChanged.bLabelToggle = tChanged.bAutoGold = false;
     tChanged.bRefillScrolls = tChanged.bRefillAmmo = tChanged.bRefillPotions = true;
+    tChanged.bStickPicks = false;
     tChanged.nPlayers = 5;
     Pad::SaveSettings(tChanged);
     TapPad(tPad, kA);
-    Check(IsItemSettings("names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"),
+    Check(IsItemSettings("names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 stick 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"),
           "the last one is Reset, and takes back all of it with My own");
     OpenTab(tPad, tDefault, kOptionsTab, 0);
     for (int i = 0; i < 11; i++) {
@@ -2496,16 +2511,21 @@ static void CheckItemsByTap(HWND hWnd, const Pad::Settings& tDefault) {
     Begin("items: taps");
     Open(tDefault, kItemsTab, 0);
     for (int i = 0; i < kFirstKindRow; i++) {
-        Tap(p.Title(i));
+        Tap(p.Title(i % 6));
+        if (i == 5) {
+            Tap(p.Page(true));
+        }
     }
-    Check(IsItemSettings("names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"), "a row's title only chooses it");
-    for (int i = 0; i < kFirstKindRow; i++) {
+    Check(IsItemSettings("names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 stick 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"), "a row's title only chooses it");
+    Tap(p.Value(0));
+    Tap(p.Page(false));
+    for (int i = 0; i < 6; i++) {
         Tap(p.Value(i));
     }
     Tap(p.Plus(1));
     Tap(p.Plus(1));
     Tap(p.Minus(1));
-    Check(IsItemSettings("names 0 filter 1 gold 0 scrolls 1 ammo 1 potions 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"),
+    Check(IsItemSettings("names 0 filter 1 gold 0 scrolls 1 ammo 1 potions 1 stick 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1"),
           "its button flips a switch, minus and plus step the filter");
     Open(tDefault, kOptionsTab, 0);
     Tap(p.Plus(0));
@@ -2525,8 +2545,8 @@ static void CheckItemsByTap(HWND hWnd, const Pad::Settings& tDefault) {
     int nWrong = 0;
     for (int i = 0; i < Loot::kLootKindCount; i++) {
         const bool bSwitch = Loot::kLootKinds[i].nValues == 2;
-        const int nRow = i % 6;
-        Open(tOwn, kItemsTab, 1 + i / 6);
+        const int nRow = (kFirstKindRow + i) % 6;
+        Open(tOwn, kItemsTab, (kFirstKindRow + i) / 6);
         Loot::LootList tWant = tOwn.tOwnLoot;
         Tap(bSwitch ? p.Value(nRow) : p.Plus(nRow));
         tWant.anLeast[i] = (uint8_t)(bSwitch ? 1 - tWant.anLeast[i] : tWant.anLeast[i] + 1);
@@ -2534,9 +2554,8 @@ static void CheckItemsByTap(HWND hWnd, const Pad::Settings& tDefault) {
         Tap(bSwitch ? p.Value(nRow) : p.Minus(nRow));
         nWrong += !SameList(t.tOwnLoot, tOwn.tOwnLoot);
     }
-    Check(nWrong == 0, "six kinds to a page, the last four on their own");
+    Check(nWrong == 0, "six rows to a page, the last five on their own");
     Open(tOwn, kItemsTab, 9);
-    Tap(p.Value(4));
     Tap(p.Value(5));
     Check(SameList(t.tOwnLoot, tOwn.tOwnLoot), "nothing is under them");
     for (int i = 0; i < 9; i++) {
@@ -2550,7 +2569,7 @@ static void CheckItemsByTap(HWND hWnd, const Pad::Settings& tDefault) {
         tPreset.eLootFilter = (Loot::LootFilter)nFilter;
         for (int nPage = 1; nPage < 4; nPage++) {
             Open(tPreset, kItemsTab, nPage);
-            for (int i = 0; i < 6; i++) {
+            for (int i = nPage == 1 ? 1 : 0; i < 6; i++) {
                 Tap(p.Minus(i));
                 Tap(p.Value(i));
                 Tap(p.Plus(i));
@@ -2562,7 +2581,7 @@ static void CheckItemsByTap(HWND hWnd, const Pad::Settings& tDefault) {
 
     Begin("items: mouse and keyboard do what they do on the other tabs");
     Open(tDefault, kItemsTab, 0);
-    const char* szDefaults = "names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1";
+    const char* szDefaults = "names 1 filter 0 gold 1 scrolls 0 ammo 0 potions 0 stick 1 players 1 own 1 1 0 0 0 0 0 0 0 1 1 0 0 1 2 1";
     s_nLog = 0;
     PushButton(SDL_BUTTON_LEFT, true, p.Value(0).x, p.Value(0).y);
     PushButton(SDL_BUTTON_LEFT, false, p.Value(0).x, p.Value(0).y);
@@ -2591,7 +2610,7 @@ static void CheckItemsFinger(HWND hWnd) {
     PlayTurns(3, kMenu, 20, false);
     Pad::OpenRemapScreen();
     PlayTurns(2, kMenu, 21, false);
-    const SDL_FPoint aTaps[] = {p.Tab(kItemsTab), p.Plus(1), p.Plus(1), p.Plus(1), p.Page(true), p.Value(2)};
+    const SDL_FPoint aTaps[] = {p.Tab(kItemsTab), p.Plus(1), p.Plus(1), p.Plus(1), p.Page(true), p.Value(3)};
     int nButtons = 0;
     for (const SDL_FPoint& tTap : aTaps) {
         s_nAheadMs += 1000;
@@ -2705,8 +2724,8 @@ static void CheckItemsPictures(HWND hWnd, SDL_Window* pWindow, const TestPad& tP
             }
             const bool bNumbers = tView.nTab == kItemsTab ? tView.eFilter == Loot::kFilterMyOwn && tView.nPage > 0 : tView.nTab == kOptionsTab;
             for (int i = 0; bNumbers && i < 6; i++) {
-                const int nKind = (tView.nPage - 1) * 6 + i;
-                if (tView.nTab == kItemsTab ? nKind < Loot::kLootKindCount && Loot::kLootKinds[nKind].nValues > 2 : tView.nPage == 0 && i < 5 && !tView.bFixed) {
+                const int nKind = tView.nPage * 6 + i - kFirstKindRow;
+                if (tView.nTab == kItemsTab ? nKind >= 0 && nKind < Loot::kLootKindCount && Loot::kLootKinds[nKind].nValues > 2 : tView.nPage == 0 && i < 5 && !tView.bFixed) {
                     Plain("a number ends before its plus", p.fRight - u * 0.103f, 0.225f + 0.1f * (float)i, 0.01f, 0.08f);
                     Plain("and begins after its minus", p.fRight - u * 0.347f, 0.225f + 0.1f * (float)i, 0.01f, 0.08f);
                 }

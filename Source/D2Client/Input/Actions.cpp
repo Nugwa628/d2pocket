@@ -12,7 +12,10 @@
 #include "Source/D2Client/Game/Game.h"
 #include "Source/D2Client/Game/Msg.h"
 #include "Source/D2Client/Game/Select.h"
+#include "Source/D2Client/Input/GroundPick.h"
 #include "Source/D2Client/UI/CmdTbl.h"
+#include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/ShowItems.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -79,6 +82,7 @@ struct Press {
     bool bTaken = false;     // it has acted
     bool bRefused = false;   // the game turned its last try down: the left stick walks on
     bool bReleased = false;
+    bool bPicked = false;    // its target is the item the right stick chose
     bool bDrop = false;      // it began with an item in the hand: held, it drops that and does nothing else
 };
 
@@ -108,6 +112,12 @@ struct Approach {
     uint32_t nTick = 0;
 };
 
+// The walk to an item that the right stick chose: an enemy on screen ends it.
+struct PickWalk {
+    UnitRef tItem;  // none: no such walk
+    Goal tGoal = {};
+};
+
 // The aura that a cast with the right hand put out; it comes back after the cast.
 struct AuraReturn {
     SkillRef tAura;  // none: nothing to bring back
@@ -120,6 +130,9 @@ AuraReturn s_tAuraReturn;
 Walk s_tWalk;
 Approach s_tApproach;
 bool s_bShowing;  // the selection is ours
+PickStick s_tPickStick;
+UnitRef s_tPicked;  // the item on the ground that the right stick chose
+PickWalk s_tPickWalk;
 
 bool IsZero(Direction2 tDir) {
     return tDir.fX == 0.0f && tDir.fY == 0.0f;
@@ -176,6 +189,11 @@ bool IsMouseActing() {
 
 bool HoldsItem(const D2UnitStrc* pPlayer) {
     return D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pPlayer->pInventory) != nullptr;
+}
+
+bool IsPathTarget(const D2UnitStrc* pPlayer, const UnitRef& tRef) {
+    const D2DynamicPathStrc* pPath = pPlayer->pPath.pDynamicPath;
+    return tRef.nType >= 0 && pPath->pTargetUnit && pPath->eTargetType == tRef.nType && pPath->nTargetGUID == tRef.nGUID;
 }
 
 // Whether the character does something else since tBefore was its goal: an action, or another walk. A refusal is silent.
@@ -459,6 +477,8 @@ UseResult UseInteract(D2UnitStrc* pPlayer) {
     return eResult == PAD_PRESS_DONE ? kUseTaken : kUseWait;
 }
 
+void AimInteract(const Pad::Intent& tIntent);
+
 void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) {
     if (s_tPress.eKind == kPressNone) {
         return;
@@ -471,10 +491,18 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
         EndPress();
         return;
     }
+    // The character was busy, and an enemy came before the walk to the chosen item began.
+    if (s_tPress.bPicked && !s_tPress.bOpen && IsEnemyOnScreen()) {
+        AimInteract(tIntent);
+    }
 
     const Goal tGoal = WalkGoal(pPlayer);
     const UseResult eResult = s_tPress.eKind == kPressInteract ? UseInteract(pPlayer) : UseSkill(pPlayer, AimOf(tIntent), nTick);
     if (eResult == kUseTaken) {
+        // One in reach is taken in passing: the walk to another item goes on, and so does its record.
+        if (!s_tPress.bTaken && IsPathTarget(pPlayer, s_tPress.tTarget)) {
+            s_tPickWalk = s_tPress.bPicked ? PickWalk{s_tPress.tTarget, WalkGoal(pPlayer)} : PickWalk{};
+        }
         s_tPress.bTaken = true;
         // An interaction in reach leaves the character walking: its stop is still owed.
         s_tWalk.bActive = s_tWalk.bActive && !HasActed(pPlayer, tGoal);
@@ -488,11 +516,23 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
 
 // What the interact button would interact with now, NULL when it is skill 1.
 D2UnitStrc* FindInteractFirst(const Aim& tAim) {
+    if (D2UnitStrc* pPicked = FindUnit(s_tPicked)) {
+        return pPicked;
+    }
     D2UnitStrc* pThing = FindInteractable(tAim, AreLabelsShown() && !AreLabelsAlways());
     // Attack does nothing in a town, so there a thing goes before skill 1 from as far as it can be reached.
     const bool bInTown = pThing && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(D2Common::Units::UnitGetRoom(GetPlayerUnitUI()));
     const bool bNear = pThing && (bInTown || TilesToPlayer(pThing) <= kInteractFirstTiles);
     return bNear && !IsEnemyWithin(kEnemyFirstTiles) ? pThing : nullptr;
+}
+
+// Gives the interact button's press its target.
+void AimInteract(const Pad::Intent& tIntent) {
+    D2UnitStrc* pThing = FindInteractFirst(AimOf(tIntent));
+    s_tPress.eKind = pThing ? kPressInteract : kPressSkill;
+    s_tPress.tTarget = RefUnit(pThing);
+    s_tPress.bPicked = pThing && s_tPicked.nType >= 0;
+    s_tPicked = {};
 }
 
 void BeginPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eCommand) {
@@ -510,10 +550,7 @@ void BeginPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eC
         return;
     }
     if (eCommand == Pad::kCmdInteract) {
-        if (D2UnitStrc* pThing = FindInteractFirst(AimOf(tIntent))) {
-            s_tPress.eKind = kPressInteract;
-            s_tPress.tTarget = RefUnit(pThing);
-        }
+        AimInteract(tIntent);
     }
 }
 
@@ -566,6 +603,20 @@ void StopWalk(D2UnitStrc* pPlayer, bool bWalking, uint32_t nTick) {
             s_tWalk.bActive = false;
             return;
         }
+    }
+}
+
+// The walk under way becomes one whose stop is owed.
+void OweStop(D2UnitStrc* pPlayer) {
+    s_tWalk = {};
+    s_tWalk.bActive = true;
+    s_tWalk.tGoal = WalkGoal(pPlayer);
+    s_tWalk.tEnd = WalkEnd(pPlayer);
+    const float fX = static_cast<float>(s_tWalk.tGoal.nX - PlayerX(pPlayer));
+    const float fY = static_cast<float>(s_tWalk.tGoal.nY - PlayerY(pPlayer));
+    const float fLength = hypotf(fX, fY);
+    if (fLength > 0.0f) {
+        s_tWalk.tWay = {fX / fLength, fY / fLength};
     }
 }
 
@@ -626,6 +677,102 @@ void StepWalk(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, bool bWalking, ui
                           (s_tWalk.bSent && !bWalking);
     if (!s_tWalk.bActive || nSince >= kMoveTicks || (bChanged && nSince >= kMinMoveTicks)) {
         SendWalk(pPlayer, tDir, bWalking, nTick);
+    }
+}
+
+// ---- the item the right stick chooses ----
+
+struct GroundNames {
+    Pad::SnapItem aItems[32];  // nId: the item's GUID
+    int nCount = 0;
+    int IndexOf(const UnitRef& tItem) const {
+        for (int i = 0; i < nCount; i++) {
+            if (tItem.nType == UNIT_ITEM && aItems[i].nId == tItem.nGUID) {
+                return i;
+            }
+        }
+        return -1;
+    }
+};
+
+// The names last drawn whose items A could take now.
+GroundNames ListGroundNames() {
+    GroundNames tNames;
+    const int nDrawn = UI::ShowItems::ListLabels(tNames.aItems, static_cast<int>(std::size(tNames.aItems)));
+    for (int i = 0; i < nDrawn; i++) {
+        D2UnitStrc* pItem = FindUnit({UNIT_ITEM, tNames.aItems[i].nId});
+        if (pItem && UNIT::CUnit::HitTestScreen(pItem, 0, 0, nullptr) && !IsItemHidden(pItem) && TilesToPlayer(pItem) <= kInteractTiles) {
+            tNames.aItems[tNames.nCount++] = tNames.aItems[i];
+        }
+    }
+    return tNames;
+}
+
+// Whether the right stick may choose, as far as that can be told without looking for enemies.
+bool CanPick(const D2UnitStrc* pPlayer, const Pad::Intent& tIntent) {
+    constexpr uint64_t kSkills = (Pad::CommandBit(Pad::kCmdSkill16) << 1) - Pad::CommandBit(Pad::kCmdSkill1);
+    return CanStickPick(Pad::GetSettings()) && tIntent.eDevice == Pad::kDevicePad && tIntent.eContext == Pad::kContextGame && AreLabelsShown() &&
+           tIntent.fMoveX == 0.0f && tIntent.fMoveY == 0.0f && !(tIntent.nPressed & kSkills) && s_tPress.eKind == kPressNone &&
+           !IsActionQueued(pPlayer) && !IsMouseButtonHeld() && !HoldsItem(pPlayer);
+}
+
+// Pressing the stick to swap weapons tilts it too.
+bool IsAimStickPressed() {
+    Pad::PadRaw tRaw;
+    Pad::GetPadRaw(&tRaw);
+    return (tRaw.nButtons & Pad::ButtonBit(Pad::GetSettings().bSwapSticks ? Pad::kPadL3 : Pad::kPadR3)) != 0;
+}
+
+// The real stick, also where no intent of it arrives. While another device is in use only its rest counts: the tilt that takes over begins there.
+Pad::Direction StepPickStick(bool bAllowed) {
+    float fX, fY;
+    if (!Pad::GetAimStick(&fX, &fY) || (Pad::ActiveDevice() != Pad::kDevicePad && PickStick::IsTilted(fX, fY))) {
+        return Pad::kDirNone;
+    }
+    return s_tPickStick.Step(fX, fY, Pad::NowMs(), bAllowed);
+}
+
+// Every tick, after the press: what that orders goes first. A new order to the same item clears the record itself, any other one has another goal or target.
+void StepPickWalk(D2UnitStrc* pPlayer) {
+    if (!IsWalking(pPlayer) || !IsPathTarget(pPlayer, s_tPickWalk.tItem) || !SameGoal(WalkGoal(pPlayer), s_tPickWalk.tGoal)) {
+        s_tPickWalk = {};
+    } else if (IsEnemyOnScreen()) {
+        if (s_tPress.bPicked && s_tPress.tTarget.nType == s_tPickWalk.tItem.nType && s_tPress.tTarget.nGUID == s_tPickWalk.tItem.nGUID) {
+            EndPress();  // still held: over with its walk
+        }
+        s_tPickWalk = {};
+        OweStop(pPlayer);
+    }
+}
+
+// Every frame, before the buttons: only reads the stick, which goes on aiming.
+void StepGroundPick(D2UnitStrc* pPlayer, const Pad::Intent& tIntent) {
+    const bool bLooks = s_tPicked.nType >= 0 || PickStick::IsTilted(tIntent.fAimX, tIntent.fAimY);
+    const bool bAllowed = CanPick(pPlayer, tIntent) && !(bLooks && IsEnemyOnScreen());
+    const GroundNames tNames = bAllowed && bLooks ? ListGroundNames() : GroundNames();
+    int nFrom = tNames.IndexOf(s_tPicked);
+    if (nFrom < 0) {
+        s_tPicked = {};
+    }
+    const bool bStickOnly = bAllowed && !IsPressed(tIntent, Pad::kCmdInteract) && !IsAimStickPressed();
+    const Pad::Direction eWay = StepPickStick(bStickOnly && PickStick::IsTilted(tIntent.fAimX, tIntent.fAimY));
+    if (eWay == Pad::kDirNone) {
+        return;
+    }
+
+    if (nFrom < 0) {
+        nFrom = tNames.IndexOf(RefUnit(FindInteractFirst(AimOf(tIntent))));
+    }
+    float fX = static_cast<float>(D2Common::Units::GetScreenX(pPlayer) - UI::Path::DrawGetWorldOffsetX());
+    float fY = static_cast<float>(D2Common::Units::GetScreenY(pPlayer) - UI::Path::DrawGetWorldOffsetY());
+    if (nFrom >= 0) {
+        const Pad::PadRect& rc = tNames.aItems[nFrom].rc;
+        fX = (rc.nLeft + rc.nRight) * 0.5f;
+        fY = (rc.nTop + rc.nBottom) * 0.5f;
+    }
+    const int nNext = Pad::FindSnap(tNames.aItems, tNames.nCount, fX, fY, eWay);
+    if (nNext >= 0) {
+        s_tPicked = {UNIT_ITEM, tNames.aItems[nNext].nId};
     }
 }
 
@@ -738,19 +885,29 @@ void TakeFingerWalk() {
     if (!IsWalking(pPlayer) || IsActionQueued(pPlayer)) {
         return;
     }
-    s_tWalk = {};
-    s_tWalk.bActive = true;
-    s_tWalk.tGoal = WalkGoal(pPlayer);
-    s_tWalk.tEnd = WalkEnd(pPlayer);
-    const float fX = static_cast<float>(s_tWalk.tGoal.nX - PlayerX(pPlayer));
-    const float fY = static_cast<float>(s_tWalk.tGoal.nY - PlayerY(pPlayer));
-    const float fLength = hypotf(fX, fY);
-    if (fLength > 0.0f) {
-        s_tWalk.tWay = {fX / fLength, fY / fLength};
-    }
+    OweStop(pPlayer);
 }
 
 }  // namespace
+
+bool IsStickPicked(const D2UnitStrc* pItem) {
+    return s_tPicked.nType >= 0 && pItem && s_tPicked.nType == static_cast<int>(UnitGetType(pItem)) && s_tPicked.nGUID == static_cast<int>(UnitGetId(pItem));
+}
+
+void NoteItemClick(const D2UnitStrc* pUnit) {
+    const UnitRef tUnit = RefUnit(pUnit);
+    if (tUnit.nType == s_tPickWalk.tItem.nType && tUnit.nGUID == s_tPickWalk.tItem.nGUID) {
+        s_tPickWalk = {};
+    }
+}
+
+bool HasStickPicked() {
+    return s_tPicked.nType >= 0;
+}
+
+void WatchAimStick() {
+    StepPickStick(false);
+}
 
 bool IsDropOffered() {
     return IsPlaying() && !IsPlayerDead() && GetContext() == Pad::kContextGame && HoldsItem(GetPlayerUnitUI());
@@ -766,6 +923,7 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
         if (IsPlayerDead() && (IsPressed(tIntent, Pad::kCmdInteract) || IsPressed(tIntent, Pad::kCmdEscape))) {
             Pad::TapKey(Pad::kKeyEscape);
         }
+        WatchAimStick();
         return;
     }
 
@@ -777,6 +935,7 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
             EndPress();
         }
     }
+    StepGroundPick(pPlayer, tIntent);
     for (int nCommand = 0; nCommand < Pad::kFirstMenuCommand; nCommand++) {
         if (IsPressed(tIntent, static_cast<Pad::Command>(nCommand))) {
             PressCommand(pPlayer, tIntent, static_cast<Pad::Command>(nCommand));
@@ -803,6 +962,7 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
 
     StepAuraReturn(pPlayer, nTick);  // before a waiting press opens
     StepPress(pPlayer, tIntent, nTick);
+    StepPickWalk(pPlayer);
     StepWalk(pPlayer, tIntent, bWalking, nTick);
     StepShownTarget(pPlayer, tIntent);
     if (tIntent.eContext == Pad::kContextGame) {
@@ -813,11 +973,14 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick) {
 void ReleaseActions() {
     EndPress();
     s_tApproach = {};
+    s_tPickStick.Interrupt();
+    s_tPicked = {};
     HideTarget();
     TakeFingerWalk();
     // Ticks start again in the next game. The mouse taking over leaves the stop owed: the character would walk on by itself.
     if (!IsPlaying()) {
         s_tWalk = {};
+        s_tPickWalk = {};
     }
     // Death, a menu and another act only put the aura off. With the mouse in charge, the selected skill is the player's own choice.
     if (!IsPlaying() || Pad::ActiveDevice() == Pad::kDeviceMouse) {

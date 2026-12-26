@@ -759,6 +759,7 @@ int ReadSettingsFile(const char* szIniFile, Settings* pSettings, const char* szM
     uint8_t nFilter = pSettings->eLootFilter;
     ReadWordKey(szIniFile, "Items", "Filter", Loot::kLootFilters, Loot::kLootFilterCount, &nFilter, &nErrors);
     pSettings->eLootFilter = static_cast<Loot::LootFilter>(nFilter);
+    ReadBoolKey(szIniFile, "Items", "StickPicks", &pSettings->bStickPicks, &nErrors);
     ReadBoolKey(szIniFile, "Items", "RefillScrolls", &pSettings->bRefillScrolls, &nErrors);
     ReadBoolKey(szIniFile, "Items", "RefillAmmo", &pSettings->bRefillAmmo, &nErrors);
     ReadBoolKey(szIniFile, "Items", "RefillPotions", &pSettings->bRefillPotions, &nErrors);
@@ -811,6 +812,7 @@ bool WriteSettingsFile(const char* szIniFile, const Settings& tSettings, const c
         SetKey(&tIni, SectionOf(eContext), kCommands[i].szKey, FormatBindingPair(tSettings.aaBindings[i], eContext));
     }
     SetKey(&tIni, "Items", "Filter", Loot::kLootFilters[tSettings.eLootFilter].szKey);
+    SetBoolKey(&tIni, "Items", "StickPicks", tSettings.bStickPicks);
     SetBoolKey(&tIni, "Items", "RefillScrolls", tSettings.bRefillScrolls);
     SetBoolKey(&tIni, "Items", "RefillAmmo", tSettings.bRefillAmmo);
     SetBoolKey(&tIni, "Items", "RefillPotions", tSettings.bRefillPotions);

@@ -205,6 +205,7 @@ struct Settings {
     bool bRefillScrolls = false;
     bool bRefillAmmo = false;  // arrows, bolts and throwing weapons
     bool bRefillPotions = false;
+    bool bStickPicks = true;  // the right stick chooses an item on the ground while no enemy is on screen
     uint32_t nPlayers = 1;  // 1 to kMaxPlayersOption, of the running game: Diablo II and each mod have their own
     Binding aaBindings[kCommandCount][kBindingsPerCommand];
 };
@@ -350,6 +351,8 @@ Context CurrentContext();
 bool IsPadConnected();  // any pad, used or not
 // The active pad: the first one used, until it leaves. All zero without one.
 void GetPadRaw(PadRaw* pRaw);
+// Where its aiming stick was last reported, also after a ResetPad, which GetPadRaw reads as rest. False without an active pad.
+bool GetAimStick(float* pfX, float* pfY);
 // One step of the pad alone, for ReadIntent and nobody else: a second call would take the edges. Without a pad, or during a capture, it
 // gives rest (and first the releases).
 void ReadPadIntent(Context eContext, uint64_t nNowMs, Intent* pIntent);

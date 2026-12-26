@@ -104,6 +104,7 @@ void TestDefaults() {
     PAD_CHECK(tSettings.bLabelToggle);
     PAD_CHECK(tSettings.bLabelsShown);
     PAD_CHECK(tSettings.bAutoGold);
+    PAD_CHECK(tSettings.bStickPicks);
     PAD_CHECK(tSettings.bHints);
     PAD_CHECK(tSettings.bShowControls && !tSettings.bControlsSeenPad && !tSettings.bControlsSeenTouch);
     PAD_CHECK(tSettings.bTouchControls);
@@ -495,7 +496,7 @@ void TestIniOf021() {
     PAD_CHECK(ReadAll(sPath) == kIni021);
     Settings tIn;
     PAD_CHECK(ReadSettingsFile(tIni.szPath, &tIn, "") == 0);
-    PAD_CHECK(tIn.eLootFilter == Loot::kFilterOff && !tIn.bRefillScrolls && !tIn.bRefillAmmo && !tIn.bRefillPotions && tIn.nPlayers == 1);
+    PAD_CHECK(tIn.eLootFilter == Loot::kFilterOff && !tIn.bRefillScrolls && !tIn.bRefillAmmo && !tIn.bRefillPotions && tIn.bStickPicks && tIn.nPlayers == 1);
     PAD_CHECK(SameLoot(tIn.tOwnLoot, Loot::kHideJunkList));
     PAD_CHECK(!tIn.bAutoGold && !tIn.bLabelToggle && !tIn.bLabelsShown && NearFloat(tIn.fLeftDeadZone, 0.31f));
     // Saved again: the old text to the byte, then the bigger stash's button and the new sections.
@@ -504,7 +505,7 @@ void TestIniOf021() {
     PAD_CHECK(sText.compare(0, strlen(kIni021), kIni021) == 0);
     PAD_CHECK(sText.substr(strlen(kIni021)) ==
               "MenuSecond=LT\r\n"
-              "[Items]\r\nFilter=Off\r\nRefillScrolls=0\r\nRefillAmmo=0\r\nRefillPotions=0\r\n"
+              "[Items]\r\nFilter=Off\r\nStickPicks=1\r\nRefillScrolls=0\r\nRefillAmmo=0\r\nRefillPotions=0\r\n"
               "[LootFilter]\r\nLowQuality=Hide\r\nNormal=Hide\r\nSuperior=Show\r\nSockets=Show\r\nMagic=Show\r\nRare=Show\r\n"
               "MagicJewelry=Show\r\nHealingPotions=All\r\nManaPotions=All\r\nThrowingPotions=Hide\r\nOtherPotions=Hide\r\nScrolls=Show\r\n"
               "Keys=Show\r\nAmmo=Hide\r\nGems=Normal\r\nGold=100\r\n"
@@ -516,6 +517,7 @@ void TestItemSettings() {
     Settings tOut, tIn;
     DefaultSettings(&tOut);
     tOut.bRefillScrolls = tOut.bRefillAmmo = tOut.bRefillPotions = true;
+    tOut.bStickPicks = false;
     // Every value of every row comes back, whatever the filter: a preset leaves the player's own list alone.
     for (int nValue = 0; nValue < Loot::kMaxLootValues; ++nValue) {
         for (int i = 0; i < Loot::kLootKindCount; ++i) {
@@ -528,7 +530,7 @@ void TestItemSettings() {
             PAD_CHECK(tIn.eLootFilter == tOut.eLootFilter && SameLoot(tIn.tOwnLoot, tOut.tOwnLoot));
         }
     }
-    PAD_CHECK(tIn.bRefillScrolls && tIn.bRefillAmmo && tIn.bRefillPotions);
+    PAD_CHECK(tIn.bRefillScrolls && tIn.bRefillAmmo && tIn.bRefillPotions && !tIn.bStickPicks);
 
     WritePrivateProfileStringA("Items", "Filter", "Everything", tIni.szPath);
     WritePrivateProfileStringA("Items", "RefillScrolls", "2", tIni.szPath);

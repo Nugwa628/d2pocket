@@ -13,6 +13,9 @@
 #include <cstdio>
 #include <cstdarg>
 #include "Source/D2Headers/d2_platform.h"
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+#include "Source/StormMac/Win32Posix/Win32PosixPad.h"
+#endif
 
 // Forward declarations
 struct D2UnitStrc;
@@ -44,6 +47,8 @@ void __stdcall DrawAltItems();
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 // Whether the mouse pointer is on the item's label as last drawn. Only while labels are shown.
 bool IsPointerOnLabel(const D2UnitStrc* pItem);
+// The labels as last drawn, at most nMax, nId: the item's GUID, which may be gone by now; how many.
+int ListLabels(::Win32Posix::Pad::SnapItem* pItems, int nMax);
 #endif
 struct D2GroundItemLabelStrc * __fastcall ClearLabelName(struct D2GroundItemLabelStrc * pLabel);
 void StaticInitGaGroundItemLabels();
