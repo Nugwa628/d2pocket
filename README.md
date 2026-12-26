@@ -137,6 +137,9 @@ recipe needs from the stacks and press **Transmute**.
 The button with the small arrows puts everything that stacks from the bag onto its stack, except
 rejuvenation potions.
 
+Sending an item to the other side also works between your bag and the original stash, and between your bag and the open Horadric
+Cube. If there is no room there, the item stays where it is. At a vendor, Ctrl + click sells, as in the original game.
+
 **Bigger stash** in the game menu under **Options** switches back to the original stash, for Diablo II and for each mod by
 itself. What is in the shared tabs stays stored and is back when you switch it on again. Classic characters
 always have the original stash. In a Wi-Fi game you choose whether your shared stash comes along.
@@ -159,7 +162,7 @@ eight players runs on a phone was never measured. D2Pocket copies your character
 ### What every phone needs
 
 - D2Pocket with its own Diablo II files, as in [Install](#install).
-- The same version of D2Pocket.
+- The newest version of D2Pocket.
 - The same game: all play Diablo II, or all play the same version of the same [mod](#mods).
 - A character that fits the host's: both Expansion or both Classic, both Hardcore or both not. Hardcore characters who
   die in a Wi-Fi game stay dead.
@@ -243,13 +246,15 @@ Made for Xbox-style controllers. This is the default layout, as the game shows i
 |Button|Action|
 |-|-|
 |Left stick, pressed|Move, run on or off|
-|Right stick, pressed|Aim, swap weapons|
-|A|Talk, open or pick up what is near, else skill 1|
-|X, B, Y, RB, RT|Skills 2 to 6; with LT held, 7 to 12|
+|Right stick, pressed|Aim, or choose an item on the ground; swap weapons|
+|A|Talk, open or pick up what is near. By itself it never attacks|
+|X, B, Y, RB, RT|Skills 2 to 6. While X has no skill, it uses skill 1 or the normal attack|
+|LT + A, X, B, Y, RB, RT|Skills 7 to 12|
 |LB|Item names on the ground on or off; with a loot filter, first shows everything for 10 seconds|
 |D-pad left, up, right, down|Potions 1 to 4; with LB held, for the mercenary|
 |LT + D-pad up, left, right, down|Inventory, character, skills, quests|
-|LT + View|Choose skills|
+|LT + View|Choose skills: point at one and press the button that should have it|
+|LT, in the inventory|Your mercenary's inventory|
 |View, Menu|Map, close or game menu|
 
 In menus and panels the D-pad jumps from place to place, A clicks, X is the right click and B goes back.
@@ -262,6 +267,7 @@ RT sells the item under the pointer or in the hand at a vendor, else it drops it
 - **Act** talks, picks up and opens, else it uses skill 1. The ring around it holds skills 2 to 6, and **II** switches to 7 to 12.
 - Tap an empty skill button to choose its skill. Drag off a skill button to aim.
 - In bags and menus, tap to select and hold to use.
+- Tap your mercenary's portrait to open its inventory.
 
 The touch buttons hide while a controller or a mouse is in use.
 
@@ -269,13 +275,14 @@ The touch buttons hide while a controller or a mouse is in use.
 
 **Controls** in the game menu shows what every button does now. **Change buttons**, on that page and with a controller
 also in the menu, is where you change them. The switches for the button hints and the touch buttons with their size and
-opacity are there too, under **Options**, and everything about items is under **Items**.
+opacity are there too, under **Options**, and everything about items is under **Items**. A mouse works there as well.
 
 A mouse and keyboard work as in the original game, with gold pickup and item names on for them too.
 
 ### Loot and players
 
-All of this is off, or at 1 player, until you change it. **Reset to defaults** takes it back.
+All of this is off, or at 1 player, until you change it; only **Right stick picks items** is on from the start.
+**Reset to defaults** takes it back.
 
 **Loot filter,** under **Items**. **Hide junk** hides plain weapons and armor, arrows, chipped gems and the like.
 **Good stuff** leaves little more than rare items, bases with sockets, good gems and the best potions. **My own** lets you
@@ -286,10 +293,14 @@ choose for each of 16 kinds.
 - Uniques, sets, runes, charms, jewels, quest items, Median's sacred items and whatever you dropped yourself, except
   gold, always keep their names. So does anything the filter does not know.
 
-**Pick up** scrolls, arrows and throwing weapons, or belt potions, under **Items**. They are taken as you walk by, and only
-when they fit into your book, an equal stack or a belt column of the same kind; never into free space in the bag. What you
-dropped stays on the ground. Throwing weapons fill only a stack in the bag, not the one in your hand: that is how the
-original game does it.
+**Pick up** scrolls, belt potions, or arrows, throwing weapons and keys, under **Items**. They are taken as you walk by,
+and only when they fit into your book, an equal stack or a belt column of the same kind; never into free space in the bag.
+In single player, a stack of arrows or bolts also fills the quiver you wear once a quarter of it is empty, and the rest
+stays on the ground. What you dropped stays there too. Throwing weapons fill only a stack in the bag, not the one in your
+hand: that is how the original game does it.
+
+**Right stick picks items,** under **Items**, is on from the start. While no enemy is on screen, tilt the right stick to
+choose an item on the ground by its name and press A to pick it up. When an enemy comes, the stick aims again.
 
 **Players,** under **Options**, for single player. It counts for monsters in places you have not entered yet, and is
 remembered for Diablo II and for each mod. Typing `/players 3` still works too, but only until you leave that game.

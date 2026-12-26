@@ -203,7 +203,7 @@ struct Settings {
     D2Client::Input::LootFilter eLootFilter = D2Client::Input::kFilterOff;
     D2Client::Input::LootList tOwnLoot = D2Client::Input::kHideJunkList;  // "My own": only its rows change it, never another filter
     bool bRefillScrolls = false;
-    bool bRefillAmmo = false;  // arrows, bolts and throwing weapons
+    bool bRefillAmmo = false;  // arrows, bolts, throwing weapons and keys
     bool bRefillPotions = false;
     bool bStickPicks = true;  // the right stick chooses an item on the ground while no enemy is on screen
     uint32_t nPlayers = 1;  // 1 to kMaxPlayersOption, of the running game: Diablo II and each mod have their own
