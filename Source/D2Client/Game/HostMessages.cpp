@@ -9,6 +9,7 @@
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Client/Engine/Cursor.data.h"
 #include "Source/D2Client/Game/Game.h"
+#include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/npcmenu.data.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -375,7 +376,10 @@ const char* Wrong(const uint8_t* p) {
     }
     D2UnitStrc* pPlayer = UNIT::Player::GetPlayerUnitUI();
     switch (nMessage) {
-        case 0x01:
+        case 0x01:  // sets the whole screen up anew; what is open would click into nothing
+            if (pPlayer || Game::sgpDrlgAct || UI::Dialog::GetDialogCounter()) {
+                return "scmd.game";
+            }
             return p[1] < kDifficulties ? nullptr : "scmd.difficulty";
         case 0x03:
             if (p[1] >= kActs || U16(p + 6) >= Tables().nTxtLevelsSize) {

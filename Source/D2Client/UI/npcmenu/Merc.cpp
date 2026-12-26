@@ -165,6 +165,11 @@ void __stdcall ResurrectMerc() {
 
 // 1.14d mac: 000ca934
 int __stdcall ShowMercResurrectDialog() {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!gNpcMenuState.pMercListBox || !gNpcMenuState.pMercListDialog) {
+      return 0;
+    }
+#endif
     Sound::SoundPlaySound(SOUND_CURSOR_SELECT, nullptr, 0, 0, 0);
     gnNpcMenuMercHireCost1 = gNpcMenuState.pMercListBox->pVtable->GetValue(gNpcMenuState.pMercListBox);
     gnNpcMenuMercHireCost2 = gNpcMenuState.nCurrentInteractedNpcGUID;

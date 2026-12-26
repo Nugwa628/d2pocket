@@ -32,6 +32,7 @@
 #include "Source/D2Client/SkillHelpers.h"
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/npcmenu.h"
+#include "Source/D2Client/UI/npcmenu/Merc.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Monster.h"
@@ -663,7 +664,26 @@ int UnitCases() {
             return a;
         };
         Case("0x0A with a type past the tables", eRole, [&] { Refused(Msg(0x0a, {6, kGuid, 0, 0, 0}), "scmd.unit_type"); });
-        Case("0x01 with a fourth difficulty", eRole, [&] { Refused(Msg(0x01, {3, 0, 0, 0, 0, 0, 0}), "scmd.difficulty"); });
+        Case("0x01 with a fourth difficulty", eRole, [&] {
+            D2Client::GAME::Game::sgpDrlgAct = nullptr;
+            Refused(Msg(0x01, {3, 0, 0, 0, 0, 0, 0}), "scmd.difficulty");
+        });
+        const std::vector<uint8_t> aNewGame = Msg(0x01, {0, 4, 0, 0, 0, 1, 0});
+        Case("the first 0x01", eRole, [&] {
+            D2Client::GAME::Game::sgpDrlgAct = nullptr;
+            Check(HostMessages::Accepts(aNewGame.data()) && !HostMessages::Stopped(), "it is refused");
+        });
+        Case("0x01 while a world is there", eRole, [&] { Refused(aNewGame, "scmd.game"); });
+        Case("0x01 while there is a player", eRole, [&] {
+            D2Client::GAME::Game::sgpDrlgAct = nullptr;
+            CUnit::pPlayerUnit = MakeMonster(77);
+            Refused(aNewGame, "scmd.game");
+        });
+        Case("0x01 while a dialog is open", eRole, [&] {
+            D2Client::GAME::Game::sgpDrlgAct = nullptr;
+            D2Client::UI::Dialog::gnDialogCounter_b = 1;
+            Refused(aNewGame, "scmd.game");
+        });
         Case("0x61 with a cutscene that isn't there", eRole, [&] { Refused(Msg(0x61, {8}), "scmd.cutscene"); });
         Case("0x23 with a skill past the table", eRole, [&] { Refused(Msg(0x23, {0, kGuid, 0, 0, 0, 0, kSkills, 0, 0, 0, 0, 0}), "scmd.skill"); });
         const auto Holds = [](std::vector<uint8_t> a, const char* sz) { Check(HostMessages::Accepts(a.data()) && !HostMessages::Stopped(), std::string(sz) + " is refused"); };
@@ -1219,6 +1239,7 @@ int UnitCases() {
         D2Client::_SkillHelpers::InvSubstituteFormatToken(tName.wszText, 0, wszNone);
         Check(tName.wszText[0] == ' ' && tName.wszText[1] == 'a' && !tName.wszText[2], "the rest is not what was there");
     });
+    Case("a click into the hire list whose menu is gone", Role::None, [] { Check(!D2Client::UI::npcmenu::Merc::ShowMercResurrectDialog(), "it hires"); });
     Case("a second dialog", Role::None, [] {
         namespace Dialog = D2Client::UI::Dialog;
         hwndD2GFX_Window = (HWND)1;
@@ -1737,11 +1758,11 @@ int PlayRecording(int argc, char** argv) {
     g_pfnBeforeEnd = PrintLast;
 #if __has_feature(address_sanitizer)
     __sanitizer_set_death_callback(PrintLast);
+    signal(SIGQUIT, [](int) { __sanitizer_print_stack_trace(); });
 #else
     signal(SIGSEGV, [](int) { fprintf(stderr, "crash\n"); PrintLast(); _exit(4); });
 #endif
     g_hGame = pthread_self();
-    signal(SIGQUIT, [](int) { __sanitizer_print_stack_trace(); });
     std::thread(Watch).detach();
     argv[4] = argv[0];
     return D2GameMain(argc - 4, argv + 4);
