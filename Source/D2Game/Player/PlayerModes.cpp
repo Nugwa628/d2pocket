@@ -829,6 +829,14 @@ void __fastcall PlrModesPickupCorpse(::SGAMEDATA * pGame, D2UnitStrc * pUnit, D2
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // Every item from the corpse empties the hand: what is in it would be lost.
+    if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pUnit->pInventory)) {
+      UNIT::SUnit::InitUpdateEventAttachEventSound(pUnit, 0x13, pUnit);
+      return;
+    }
+#endif
+
     D2InventoryStrc* pCorpseInventory = pCorpseUnit->pInventory;
     int32_t nCorpseOwnerGUID = D2Common::INVENTORY::Inventory::GetOwnerGUID(pCorpseInventory);
     if (D2Common::Units::GetGUIDInline(pUnit) == nCorpseOwnerGUID) {
