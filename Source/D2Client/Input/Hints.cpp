@@ -90,7 +90,7 @@ bool SkillName(int nSkillId, char* szName, int nSize) {
     return wszName && *wszName && WideCharToMultiByte(CP_UTF8, 0, (LPCWCH)wszName, -1, szName, nSize, nullptr, nullptr) > 0;
 }
 
-// The world: what A and the skill buttons do. An empty slot gets no hint: its button opens the skill list, which shows what to do.
+// The world: what A and the skill buttons do. A button without anything to do gets no hint, nor one whose empty slot opens the skill list.
 void ListWorldHints(HintList* pList) {
     int nY = UI::Inv::ScreenSizeY - (UI::Inv::ScreenSizeY < 600 ? kColumnAboveButtons : kColumnAboveBottom);
     if (Pad::Hint* pHint = AddHint(pList, Pad::kCmdItemLabels, kColumnX, nY)) {
@@ -103,18 +103,20 @@ void ListWorldHints(HintList* pList) {
         }
         return;
     }
-    for (int i = 5; i >= 0; i--) {
-        UI::SpellSel::PadSkillSlot tSlot;
-        char szName[128] = "Interact";
-        // Slot 1 is A's, which interacts first.
-        if (!(UI::SpellSel::PadGetSkillSlot(i, &tSlot) && SkillName(tSlot.nSkillId, szName, sizeof(szName))) && i > 0) {
+    for (int i = 5; i > 0; i--) {
+        const Pad::Command eCommand = static_cast<Pad::Command>(Pad::kCmdSkill1 + i);
+        char szName[128];
+        if (!SkillName(PadButtonSkill(eCommand), szName, sizeof(szName))) {
             continue;
         }
-        const Pad::Command eCommand = i ? static_cast<Pad::Command>(Pad::kCmdSkill1 + i) : Pad::kCmdInteract;
         if (Pad::Hint* pHint = AddHint(pList, eCommand, kColumnX, nY)) {
-            SetText(pHint, i == 0 && HasStickPicked() ? "Pick up" : szName);
+            SetText(pHint, szName);
             nY -= kRowHeight;
         }
+    }
+    const char* szInteract = InteractWord();
+    if (Pad::Hint* pHint = szInteract ? AddHint(pList, Pad::kCmdInteract, kColumnX, nY) : nullptr) {
+        SetText(pHint, szInteract);
     }
 }
 
@@ -274,7 +276,7 @@ void ListMenuHints(HintList* pList) {
     static constexpr RowHint kHeldDrop[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuSellDrop, "Drop"}, {Pad::kCmdMenuClose, "Close"}};
     static constexpr RowHint kSell[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuSellDrop, "Sell"}, {Pad::kCmdMenuBack, "Back"}};
     static constexpr RowHint kHeldSell[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuSellDrop, "Sell"}, {Pad::kCmdMenuClose, "Close"}};
-    static constexpr RowHint kSkills[] = {{Pad::kCmdInteract, ""}, {Pad::kCmdSkill2, ""}, {Pad::kCmdSkill3, ""}, {Pad::kCmdSkill4, "Set skill"},
+    static constexpr RowHint kSkills[] = {{Pad::kCmdSkill2, ""}, {Pad::kCmdSkill3, ""}, {Pad::kCmdSkill4, "Set skill"},
                                           {Pad::kCmdMenuClose, "Close"}};  // the skill list: B is one of the buttons that take a skill
     static constexpr RowHint kPortrait[] = {{Pad::kCmdMenuSelect, "Mercenary"}, {Pad::kCmdMenuBack, "Close"}};
     static constexpr RowHint kGive[] = {{Pad::kCmdMenuSelect, "Give"}, {Pad::kCmdMenuClose, "Close"}};
@@ -286,7 +288,7 @@ void ListMenuHints(HintList* pList) {
     }
     const auto IsOpen = [](eD2UIvars eScreen) { return UI::ui::GetUIFlag(eScreen) != 0; };
     if (IsOpen(UI_SKILLSELECT)) {
-        ListRow(pList, kSkills, 5);
+        ListRow(pList, kSkills, 4);
         return;
     }
     if (IsOpen(UI_CHATBOX)) {

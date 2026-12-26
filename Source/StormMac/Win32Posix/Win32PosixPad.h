@@ -90,9 +90,9 @@ enum Context : uint8_t {
 
 // What a button asks for. A command belongs to one context (ContextOf) and only fires in it.
 enum Command : uint8_t {
-    kCmdInteract,  // interact with what is in reach, else skill 1
+    kCmdInteract,  // interact with what is in reach; by touch else skill 1
     kCmdSkill1,    // kCmdSkill1 + n casts hotkey slot n of the game's 16
-    kCmdSkill2,
+    kCmdSkill2,    // on the controller slot 1's skill, else the left hand's, while its own slot is empty
     kCmdSkill3,
     kCmdSkill4,
     kCmdSkill5,

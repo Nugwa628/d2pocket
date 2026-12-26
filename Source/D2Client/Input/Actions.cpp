@@ -52,8 +52,8 @@ constexpr float kNewWayDegrees = 30.0f;   // so far off, the stick means somethi
 constexpr uint32_t kApproachTicks = 75;   // the longest a tilted stick waits for a walk that a tap began
 constexpr uint32_t kBufferTicks = 10;     // how long a tap waits for the character to be free
 constexpr uint32_t kAuraTicks = 2;        // after the cast is sent, the character is busy with it
-constexpr int kInteractFirstTiles = 4;    // so near, a thing goes before skill 1 outside a town, unless an enemy is within kEnemyFirstTiles
-constexpr int kEnemyFirstTiles = 6;
+constexpr int kInteractFirstTiles = 4;    // the interact button's reach with an enemy on screen; by touch, so near a thing goes before skill 1
+constexpr int kEnemyFirstTiles = 6;       // by touch, an enemy so near goes before any thing
 constexpr int kPointTiles = 10;    // where a skill lands with nothing to aim at
 constexpr int kMaxPointTiles = 18;
 constexpr uint16_t kSoundCannot = 0x14;  // PlayPlayerSound's "impossible"
@@ -74,6 +74,7 @@ enum PressKind { kPressNone, kPressSkill, kPressInteract };
 struct Press {
     PressKind eKind = kPressNone;
     Pad::Command eCommand = Pad::kNoCommand;
+    Pad::InputDevice eDevice = Pad::kDeviceMouse;
     UnitRef tTarget;
     uint32_t nTick = 0;      // when the button went down
     bool bTicked = false;    // nTick is set
@@ -133,6 +134,7 @@ bool s_bShowing;  // the selection is ours
 PickStick s_tPickStick;
 UnitRef s_tPicked;  // the item on the ground that the right stick chose
 PickWalk s_tPickWalk;
+UnitRef s_tOffer;  // what the interact button would take now, or is taking
 
 bool IsZero(Direction2 tDir) {
     return tDir.fX == 0.0f && tDir.fY == 0.0f;
@@ -262,18 +264,11 @@ void NoteRightSkill(D2UnitStrc* pPlayer, const SkillRef& tSkill, bool bAura, uin
     }
 }
 
-// The skill a button casts. The interact button falls back on the left hand's own: a new character has no slot set.
-bool SkillOf(D2UnitStrc* pPlayer, Pad::Command eCommand, SkillRef* pSkill, SkillInfo* pInfo) {
+// Slot 1's skill, else the left hand's own: a new character has no slot set.
+bool FirstSkill(D2UnitStrc* pPlayer, SkillRef* pSkill, SkillInfo* pInfo) {
     UI::SpellSel::PadSkillSlot tSlot;
-    const int nSlot = eCommand == Pad::kCmdInteract ? 0 : eCommand - Pad::kCmdSkill1;
-    const bool bUsable = UI::SpellSel::PadGetSkillSlot(nSlot, &tSlot);
-    if (bUsable) {
-        *pSkill = {tSlot.nSkillId, tSlot.nOwnerGUID};
-    } else if (eCommand == Pad::kCmdInteract) {
-        *pSkill = SelectedSkill(pPlayer, true);
-    } else {
-        return false;
-    }
+    const bool bUsable = UI::SpellSel::PadGetSkillSlot(0, &tSlot);
+    *pSkill = bUsable ? SkillRef{tSlot.nSkillId, tSlot.nOwnerGUID} : SelectedSkill(pPlayer, true);
     if (!DescribeSkill(pPlayer, D2Common::Skills::GetSkillByIdAndOwner(pPlayer, pSkill->nSkillId, pSkill->nOwnerGUID), pInfo)) {
         return false;
     }
@@ -281,11 +276,33 @@ bool SkillOf(D2UnitStrc* pPlayer, Pad::Command eCommand, SkillRef* pSkill, Skill
     return true;
 }
 
+// Whether a button uses FirstSkill: by touch the interact button, on the controller, whose interact button uses no skill, the one of an empty slot 2.
+bool UsesFirstSkill(Pad::InputDevice eDevice, Pad::Command eCommand) {
+    if (eDevice != Pad::kDevicePad) {
+        return eCommand == Pad::kCmdInteract;
+    }
+    UI::SpellSel::PadSkillSlot tSlot;
+    return eCommand == Pad::kCmdSkill2 && !UI::SpellSel::PadGetSkillSlot(1, &tSlot) && tSlot.nSkillId == -1;
+}
+
+// The skill a button casts, false for none.
+bool SkillOf(D2UnitStrc* pPlayer, Pad::InputDevice eDevice, Pad::Command eCommand, SkillRef* pSkill, SkillInfo* pInfo) {
+    if (UsesFirstSkill(eDevice, eCommand)) {
+        return FirstSkill(pPlayer, pSkill, pInfo);
+    }
+    UI::SpellSel::PadSkillSlot tSlot;
+    if (eCommand == Pad::kCmdInteract || !UI::SpellSel::PadGetSkillSlot(eCommand - Pad::kCmdSkill1, &tSlot)) {
+        return false;
+    }
+    *pSkill = {tSlot.nSkillId, tSlot.nOwnerGUID};
+    return DescribeSkill(pPlayer, D2Common::Skills::GetSkillByIdAndOwner(pPlayer, tSlot.nSkillId, tSlot.nOwnerGUID), pInfo);
+}
+
 // Whether the press is or will be a cast with the right hand.
 bool IsRightHandPress(D2UnitStrc* pPlayer) {
     SkillRef tSkill;
     SkillInfo tInfo;
-    return s_tPress.eKind == kPressSkill && (s_tPress.bOpen ? !s_tPress.bLeftHand : SkillOf(pPlayer, s_tPress.eCommand, &tSkill, &tInfo) && !tInfo.bLeftHand);
+    return s_tPress.eKind == kPressSkill && (s_tPress.bOpen ? !s_tPress.bLeftHand : SkillOf(pPlayer, s_tPress.eDevice, s_tPress.eCommand, &tSkill, &tInfo) && !tInfo.bLeftHand);
 }
 
 void StepAuraReturn(D2UnitStrc* pPlayer, uint32_t nTick) {
@@ -408,7 +425,7 @@ UseResult UseSkill(D2UnitStrc* pPlayer, const Aim& tAim, uint32_t nTick) {
 
     SkillRef tSkill;
     SkillInfo tInfo;
-    if (!SkillOf(pPlayer, s_tPress.eCommand, &tSkill, &tInfo)) {
+    if (!SkillOf(pPlayer, s_tPress.eDevice, s_tPress.eCommand, &tSkill, &tInfo)) {
         return kUseOver;
     }
     // Nothing may be selected while the character is busy.
@@ -477,7 +494,8 @@ UseResult UseInteract(D2UnitStrc* pPlayer) {
     return eResult == PAD_PRESS_DONE ? kUseTaken : kUseWait;
 }
 
-void AimInteract(const Pad::Intent& tIntent);
+D2UnitStrc* FindInteractFirst(const Pad::Intent& tIntent);
+void AimInteract(D2UnitStrc* pThing);
 
 void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) {
     if (s_tPress.eKind == kPressNone) {
@@ -493,7 +511,11 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
     }
     // The character was busy, and an enemy came before the walk to the chosen item began.
     if (s_tPress.bPicked && !s_tPress.bOpen && IsEnemyOnScreen()) {
-        AimInteract(tIntent);
+        AimInteract(FindInteractFirst(tIntent));
+        if (s_tPress.eKind != kPressInteract) {
+            EndPress();
+            return;
+        }
     }
 
     const Goal tGoal = WalkGoal(pPlayer);
@@ -514,12 +536,16 @@ void StepPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, uint32_t nTick) 
     }
 }
 
-// What the interact button would interact with now, NULL when it is skill 1.
-D2UnitStrc* FindInteractFirst(const Aim& tAim) {
+// What the interact button would interact with now. NULL: it does nothing on the controller, and is skill 1 by touch.
+D2UnitStrc* FindInteractFirst(const Pad::Intent& tIntent) {
     if (D2UnitStrc* pPicked = FindUnit(s_tPicked)) {
         return pPicked;
     }
-    D2UnitStrc* pThing = FindInteractable(tAim, AreLabelsShown() && !AreLabelsAlways());
+    const bool bItemsFirst = AreLabelsShown() && !AreLabelsAlways();
+    if (tIntent.eDevice == Pad::kDevicePad) {
+        return FindInteractable(AimOf(tIntent), bItemsFirst, IsEnemyOnScreen() ? kInteractFirstTiles + 0.5f : kInteractTiles);  // rounded, as TilesToPlayer is
+    }
+    D2UnitStrc* pThing = FindInteractable(AimOf(tIntent), bItemsFirst, kInteractTiles);
     // Attack does nothing in a town, so there a thing goes before skill 1 from as far as it can be reached.
     const bool bInTown = pThing && D2Common::DUNGEON::Dungeon::DrlgRoomIsRoomInTown(D2Common::Units::UnitGetRoom(GetPlayerUnitUI()));
     const bool bNear = pThing && (bInTown || TilesToPlayer(pThing) <= kInteractFirstTiles);
@@ -527,8 +553,7 @@ D2UnitStrc* FindInteractFirst(const Aim& tAim) {
 }
 
 // Gives the interact button's press its target.
-void AimInteract(const Pad::Intent& tIntent) {
-    D2UnitStrc* pThing = FindInteractFirst(AimOf(tIntent));
+void AimInteract(D2UnitStrc* pThing) {
     s_tPress.eKind = pThing ? kPressInteract : kPressSkill;
     s_tPress.tTarget = RefUnit(pThing);
     s_tPress.bPicked = pThing && s_tPicked.nType >= 0;
@@ -536,11 +561,18 @@ void AimInteract(const Pad::Intent& tIntent) {
 }
 
 void BeginPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eCommand) {
+    const bool bInteract = eCommand == Pad::kCmdInteract;
+    const bool bDrop = bInteract && HoldsItem(pPlayer);
+    D2UnitStrc* pThing = bInteract && !bDrop ? FindInteractFirst(tIntent) : nullptr;
+    if (bInteract && !bDrop && !pThing && !UsesFirstSkill(tIntent.eDevice, eCommand)) {
+        return;  // another button held goes on
+    }
     EndPress();
     s_tPress.eKind = kPressSkill;
     s_tPress.eCommand = eCommand;
+    s_tPress.eDevice = tIntent.eDevice;
     s_tPress.bReleased = !IsDown(tIntent, eCommand);
-    if (eCommand == Pad::kCmdInteract && HoldsItem(pPlayer)) {
+    if (bDrop) {
         s_tPress.bDrop = true;
         s_tPress.bLeftHand = true;
         UseDrop(pPlayer);  // now, not in the next tick: a tap can be over by then
@@ -549,8 +581,8 @@ void BeginPress(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command eC
         }
         return;
     }
-    if (eCommand == Pad::kCmdInteract) {
-        AimInteract(tIntent);
+    if (bInteract) {
+        AimInteract(pThing);
     }
 }
 
@@ -761,7 +793,7 @@ void StepGroundPick(D2UnitStrc* pPlayer, const Pad::Intent& tIntent) {
     }
 
     if (nFrom < 0) {
-        nFrom = tNames.IndexOf(RefUnit(FindInteractFirst(AimOf(tIntent))));
+        nFrom = tNames.IndexOf(RefUnit(FindInteractFirst(tIntent)));
     }
     float fX = static_cast<float>(D2Common::Units::GetScreenX(pPlayer) - UI::Path::DrawGetWorldOffsetX());
     float fY = static_cast<float>(D2Common::Units::GetScreenY(pPlayer) - UI::Path::DrawGetWorldOffsetY());
@@ -786,22 +818,25 @@ void HideTarget() {
     }
 }
 
-// Shows what the press goes to, or what a press of the interact button would take now: like that press, it holds on to no earlier target.
+// Shows what the press goes to, else what a press of the interact button would take now, else skill 1's target: it holds on to no earlier one.
 void StepShownTarget(D2UnitStrc* pPlayer, const Pad::Intent& tIntent) {
     const bool bOurs = tIntent.eContext == Pad::kContextGame && tIntent.eDevice != Pad::kDeviceMouse && !Pad::IsTouchPointerDown();
     if (!bOurs) {
+        s_tOffer = {};
         HideTarget();
         return;
     }
 
     D2UnitStrc* pTarget = FindUnit(s_tPress.tTarget);
-    if (s_tPress.eKind == kPressNone && !HoldsItem(pPlayer)) {
-        const Aim tAim = AimOf(tIntent);
+    const bool bHolds = HoldsItem(pPlayer);
+    D2UnitStrc* pOffer = bHolds ? nullptr : s_tPress.eKind == kPressInteract ? pTarget : FindInteractFirst(tIntent);
+    s_tOffer = RefUnit(pOffer);
+    if (s_tPress.eKind == kPressNone && !bHolds) {
         SkillRef tSkill;
         SkillInfo tInfo;
-        pTarget = FindInteractFirst(tAim);
-        if (!pTarget && SkillOf(pPlayer, Pad::kCmdInteract, &tSkill, &tInfo)) {
-            pTarget = FindSkillTarget(tInfo, tAim, {});
+        pTarget = pOffer;
+        if (!pTarget && FirstSkill(pPlayer, &tSkill, &tInfo)) {
+            pTarget = FindSkillTarget(tInfo, AimOf(tIntent), {});
         }
     }
     pTarget = pTarget == pPlayer ? nullptr : pTarget;
@@ -818,7 +853,7 @@ void PressCommand(D2UnitStrc* pPlayer, const Pad::Intent& tIntent, Pad::Command 
     }
     if (eCommand >= Pad::kCmdSkill1 && eCommand <= Pad::kCmdSkill16) {
         UI::SpellSel::PadSkillSlot tSlot;
-        if (UI::SpellSel::PadGetSkillSlot(eCommand - Pad::kCmdSkill1, &tSlot)) {
+        if (UI::SpellSel::PadGetSkillSlot(eCommand - Pad::kCmdSkill1, &tSlot) || UsesFirstSkill(tIntent.eDevice, eCommand)) {
             BeginPress(pPlayer, tIntent, eCommand);
         } else if (tSlot.nSkillId == -1 && !UI::ui::GetUIFlag(UI_SKILLSELECT)) {  // open already: another empty button pressed in this step did it
             CmdToggleSkillSelect();
@@ -901,8 +936,16 @@ void NoteItemClick(const D2UnitStrc* pUnit) {
     }
 }
 
-bool HasStickPicked() {
-    return s_tPicked.nType >= 0;
+const char* InteractWord() {
+    const D2UnitStrc* pThing = FindUnit(s_tOffer);
+    return IsPlayerDead() ? "Interact" : !pThing ? nullptr : UnitGetType(pThing) == UNIT_ITEM ? "Pick up" : "Interact";
+}
+
+int PadButtonSkill(Pad::Command eCommand) {
+    D2UnitStrc* pPlayer = GetPlayerUnitUI();
+    SkillRef tSkill;
+    SkillInfo tInfo;
+    return pPlayer && SkillOf(pPlayer, Pad::kDevicePad, eCommand, &tSkill, &tInfo) ? tSkill.nSkillId : -1;
 }
 
 void WatchAimStick() {
@@ -975,6 +1018,7 @@ void ReleaseActions() {
     s_tApproach = {};
     s_tPickStick.Interrupt();
     s_tPicked = {};
+    s_tOffer = {};
     HideTarget();
     TakeFingerWalk();
     // Ticks start again in the next game. The mouse taking over leaves the stop owed: the character would walk on by itself.

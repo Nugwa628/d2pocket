@@ -197,7 +197,7 @@ bool IsPassedOver(D2UnitStrc* pUnit) {
 
 // Lists the units around the player that pfnAccept takes, that the game would let a click select, and that are on screen in range.
 template <typename Accept>
-void ListCandidates(D2UnitStrc* pPlayer, int nRangeTiles, CandidateList* pList, Accept bAccept) {
+void ListCandidates(D2UnitStrc* pPlayer, float fRangeTiles, CandidateList* pList, Accept bAccept) {
     D2RoomStrc** ppRooms = nullptr;
     int nRooms = 0;
     D2Common::DUNGEON::Dungeon::DrlgRoomGetAdjacentRoomsList(D2Common::Units::UnitGetRoom(pPlayer), &ppRooms, &nRooms);
@@ -208,7 +208,7 @@ void ListCandidates(D2UnitStrc* pPlayer, int nRangeTiles, CandidateList* pList, 
             }
             Candidate tCandidate = {};
             const Direction2 tOffset = OffsetTo(pPlayer, pUnit);
-            if (hypotf(tOffset.fX, tOffset.fY) > nRangeTiles || !bAccept(pUnit, &tCandidate) || !UNIT::CUnit::HitTestScreen(pUnit, 0, 0, nullptr) || !IsOnScreen(pUnit)) {
+            if (hypotf(tOffset.fX, tOffset.fY) > fRangeTiles || !bAccept(pUnit, &tCandidate) || !UNIT::CUnit::HitTestScreen(pUnit, 0, 0, nullptr) || !IsOnScreen(pUnit)) {
                 continue;
             }
             tCandidate.fX = tOffset.fX;
@@ -320,7 +320,7 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
     const int nSelectProc = tSkill.nTargets & kTargetCorpse && pRecord ? pRecord->SelectProc : 0;
     const bool bStartsOnPet = pRecord && pRecord->cltstfunc == kStartsOnPet;
     CandidateList tList;
-    ListCandidates(pPlayer, tSkill.nRangeTiles, &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) {
+    ListCandidates(pPlayer, static_cast<float>(tSkill.nRangeTiles), &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) {
         if (bEnemies && IsEnemy(pPlayer, pUnit) && (tSkill.nSkillId != SKILL_Attract || CanBeAttracted(pUnit))) {
             pCandidate->eRank = kRankEnemy;
             return true;
@@ -346,18 +346,18 @@ D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill, const Aim& tAim, const Unit
     return tSkill.nTargets & kTargetSelf ? pPlayer : nullptr;
 }
 
-D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst) {
+D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst, float fTiles) {
     D2UnitStrc* pPlayer = GetPlayer();
     if (!pPlayer) {
         return nullptr;
     }
 
     CandidateList tList;
-    ListCandidates(pPlayer, kInteractTiles, &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) { return ClassifyInteractable(pPlayer, pUnit, &pCandidate->eClass); });
+    ListCandidates(pPlayer, fTiles, &tList, [&](D2UnitStrc* pUnit, Candidate* pCandidate) { return ClassifyInteractable(pPlayer, pUnit, &pCandidate->eClass); });
     ScoreInput tInput = {};
     tInput.tFacing = MoveOrFacing(pPlayer, tAim);
     tInput.nCurrent = -1;
-    tInput.fRangeTiles = static_cast<float>(kInteractTiles);
+    tInput.fRangeTiles = fTiles;
     tInput.fTieTiles = kTieTiles;
     tInput.bItemsFirst = bItemsFirst;
     const int nPick = PickInteractable(tList.aCandidates, tList.nCount, tInput);
@@ -388,7 +388,7 @@ bool IsEnemyWithin(int nTiles) {
         return false;
     }
     CandidateList tList;
-    ListCandidates(pPlayer, nTiles, &tList, [&](D2UnitStrc* pUnit, Candidate*) { return IsEnemy(pPlayer, pUnit); });
+    ListCandidates(pPlayer, static_cast<float>(nTiles), &tList, [&](D2UnitStrc* pUnit, Candidate*) { return IsEnemy(pPlayer, pUnit); });
     return tList.nCount > 0;
 }
 

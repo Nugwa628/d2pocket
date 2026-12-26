@@ -800,7 +800,10 @@ void DescribeCommand(const Settings& tSettings, Command eCommand, ControlText* p
     }
     switch (eCommand) {
     case kCmdInteract:
-        Say("Talk, pick up, open", "else skill 1");
+        Say("Talk, pick up, open");
+        break;
+    case kCmdSkill2:
+        Say("Skill 2", "else attack");
         break;
     case kCmdSecondBar:
         Say("Second set (hold)", "see below");

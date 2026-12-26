@@ -108,8 +108,8 @@ bool DescribeSkill(D2UnitStrc* pUnit, D2SkillStrc* pSkill, SkillInfo* pInfo);
 D2UnitStrc* FindSkillTarget(const SkillInfo& tSkill,  // open-ground, self and aura kinds: NULL; kTargetSelf with no ally near: the player
                             const Aim& tAim,
                             const UnitRef& tCurrent);  // the target held so far, kept while it is valid
-// What A uses in reach, NULL for none: also a body that may be looted and, in town, another player. bItemsFirst: items before anything else.
-D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst);
+// What A uses within fTiles, NULL for none: also a body that may be looted and, in town, another player. bItemsFirst: items before anything else.
+D2UnitStrc* FindInteractable(const Aim& tAim, bool bItemsFirst, float fTiles);
 // Whether a living enemy is on screen within nTiles of the player.
 bool IsEnemyWithin(int nTiles);
 // The same at any distance, also under a side panel.
@@ -148,9 +148,12 @@ void StepActions(const Pad::Intent& tIntent, uint32_t nTick, bool bNewTick);
 void WatchAimStick();
 // Whether holding the interact button now would drop the item in the hand.
 bool IsDropOffered();
-// Whether the right stick chose pItem on the ground, or any item: the interact button takes that one.
+// Whether the right stick chose pItem on the ground: the interact button takes that one.
 bool IsStickPicked(const D2UnitStrc* pItem);
-bool HasStickPicked();
+// What the controller's interact button would do now, for its hint; NULL for nothing.
+const char* InteractWord();
+// The skill that a skill button of the controller uses now, -1 for none.
+int PadButtonSkill(Pad::Command eCommand);
 // A click on pUnit, NULL for none: when it is the item the character walks to by such a choice, the walk is the click's from here on.
 void NoteItemClick(const D2UnitStrc* pUnit);
 // Sends PAD_UP for what is held and clears the target and the press buffer: on a context or device change, death and leaving.

@@ -36,8 +36,8 @@ bool ButtonSays(const Settings& tSettings, PadButton eButton, const char* szFirs
 
 void TestDefaultWords() {
     const Settings tSettings = Defaults();
-    PAD_CHECK(ButtonSays(tSettings, kPadA, "Talk, pick up, open", "else skill 1"));
-    PAD_CHECK(ButtonSays(tSettings, kPadX, "Skill 2"));
+    PAD_CHECK(ButtonSays(tSettings, kPadA, "Talk, pick up, open"));
+    PAD_CHECK(ButtonSays(tSettings, kPadX, "Skill 2", "else attack"));
     PAD_CHECK(ButtonSays(tSettings, kPadB, "Skill 3"));
     PAD_CHECK(ButtonSays(tSettings, kPadY, "Skill 4"));
     PAD_CHECK(ButtonSays(tSettings, kPadRB, "Skill 5"));
@@ -78,8 +78,8 @@ void TestChangedWords() {
     SetBinding(&tSettings, kCmdSkill3, 0, {});
     PAD_CHECK(ButtonSays(tSettings, kPadB, ""));
     SetBinding(&tSettings, kCmdInteract, 1, {kPadRT, kLayerBase});
-    PAD_CHECK(ButtonSays(tSettings, kPadRT, "Talk, pick up, open", "else skill 1"));
-    PAD_CHECK(ButtonSays(tSettings, kPadA, "Talk, pick up, open", "else skill 1"));
+    PAD_CHECK(ButtonSays(tSettings, kPadRT, "Talk, pick up, open"));
+    PAD_CHECK(ButtonSays(tSettings, kPadA, "Talk, pick up, open"));
 
     SetBinding(&tSettings, kCmdToggleRun, 0, {});
     ControlText tText;

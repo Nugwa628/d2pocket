@@ -47,12 +47,13 @@ bool IsDying(const D2UnitStrc* pPlayer) {
     return UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Death || UnitGetMode(pPlayer) == eD2PlayerAnimMode_ns::Dead;
 }
 
-// Binds the skill under the pointer to the slot of the skill button pressed on the open skill list. False when there is nothing to bind.
+// Binds the skill under the pointer to the slot of the skill button pressed on the open skill list. False when the press means something else: the
+// interact button binds nothing, and its click on a skill must not select it.
 bool AssignSlot(const Pad::Intent& tIntent) {
     if (!tIntent.nPressedOther || !UI::ui::GetUIFlag(UI_SKILLSELECT)) {
         return false;
     }
-    int nSlot = tIntent.nPressedOther & Pad::CommandBit(Pad::kCmdInteract) ? 0 : -1;
+    int nSlot = -1;
     for (int i = 0; i < Pad::kSkillSlots && nSlot < 0; i++) {
         if (tIntent.nPressedOther & Pad::CommandBit(static_cast<Pad::Command>(Pad::kCmdSkill1 + i))) {
             nSlot = i;
@@ -61,12 +62,15 @@ bool AssignSlot(const Pad::Intent& tIntent) {
     Pad::SnapItem aIcons[60];
     const int nIcons = UI::SpellSel::PadListSkillList(aIcons, 60);
     // Without the expansion the game has keys for the first nine slots only.
-    if (nSlot < 0 || (nSlot > 8 && !GAME::Game::CheckExpansion()) ||
+    const bool bInteract = nSlot < 0 && tIntent.nPressedOther & Pad::CommandBit(Pad::kCmdInteract);
+    if ((nSlot < 0 && !bInteract) || (nSlot > 8 && !GAME::Game::CheckExpansion()) ||
         Pad::SnapItemAt(aIcons, nIcons, static_cast<float>(Cursor::GetMouseX()), static_cast<float>(Cursor::GetMouseY())) < 0) {
         return false;
     }
-    UI::SpellSel::HandleSkillSelection(nSlot);
-    UI::ui::SetUIFlag(UI_SKILLSELECT, UI_RESET, 0);
+    if (!bInteract) {
+        UI::SpellSel::HandleSkillSelection(nSlot);
+        UI::ui::SetUIFlag(UI_SKILLSELECT, UI_RESET, 0);
+    }
     return true;
 }
 

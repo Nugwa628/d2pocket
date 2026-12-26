@@ -1193,7 +1193,7 @@ Result StepFind(InteractClass eClass, bool bLabels) {
     }
     const Stick tLeft = StickTo(tList.a[nWanted]);
     const int nExpected = ExpectInteractable(tList, tLeft, bLabels);
-    const UnitRef tPick = RefUnit(FindInteractable({tLeft.fX, tLeft.fY, 0, 0}, bLabels));
+    const UnitRef tPick = RefUnit(FindInteractable({tLeft.fX, tLeft.fY, 0, 0}, bLabels, kInteractTiles));
     const UnitRef tWant = nExpected < 0 ? UnitRef{} : tList.a[nExpected].tRef;
     Log("left stick %.2f,%.2f, labels %s: chosen type %d id %d, expected type %d id %d", tLeft.fX, tLeft.fY, bLabels ? "on" : "off", tPick.nType, tPick.nGUID,
         tWant.nType, tWant.nGUID);
@@ -1651,6 +1651,28 @@ Result StepDummy(Run& r) {
         g_aSpawned[g_nSpawned++] = {UNIT_MONSTER, (int)UnitGetId(pMonster)};
         g_anStill[g_nStill++] = (int)UnitGetId(pMonster);
         r.tTarget = g_aSpawned[g_nSpawned - 1];
+        NextPhase();
+        return kRunning;
+    }
+    D2UnitStrc* pUnit = UnitOf(r.tTarget);
+    if (pUnit) {
+        SetTarget(pUnit);
+        return kPassed;
+    }
+    return r.nTicks > 50 ? kFailed : kRunning;
+}
+
+// thing CLASS ANGLE TILES: a new object of that class there (objects.txt's row: 5 a chest, 7 a barrel, 15 a door, 59 a town portal).
+Result StepThing(Run& r) {
+    if (r.nPhase == 0) {
+        ServerPlayer tServer;
+        const Point tAt = Polar(PlaceOf(tServer.pUnit), r.fArg[1], r.fArg[2]);
+        D2RoomStrc* pRoom = D2Common::Collision::DungeonFindRoomGame(D2Common::Units::UnitGetRoom(tServer.pUnit), tAt.nX, tAt.nY);
+        D2UnitStrc* pThing = pRoom ? D2Game::UNIT::SUnit::CreateUnit(UNIT_OBJECT, r.nArg[0], tAt.nX, tAt.nY, tServer.pGame, pRoom, 1, 0, 0) : nullptr;
+        if (!pThing) {
+            return kFailed;
+        }
+        r.tTarget = {UNIT_OBJECT, (int)UnitGetId(pThing)};
         NextPhase();
         return kRunning;
     }
@@ -2727,7 +2749,7 @@ constexpr StepEntry kSteps[] = {
     {"moor", StepMoor}, {"harrogath", StepHarrogath}, {"spawn", StepSpawn},   {"aim", StepAim},         {"target", StepTarget}, {"hold", StepHold},
     {"hit", StepHit},   {"within", StepWithin}, {"finditem", StepFindItem}, {"findnpc", StepFindNpc},
     {"hero", StepHero}, {"skill", StepSkill},   {"kinds", StepKinds}, {"hotkey", StepHotkey},   {"equip", StepEquip},   {"unequip", StepUnequip},
-    {"dummy", StepDummy}, {"corpse", StepCorpse}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
+    {"dummy", StepDummy}, {"corpse", StepCorpse}, {"thing", StepThing}, {"merc", StepMerc},     {"cast", StepCast},     {"clear", StepClear},
     {"trace", StepTrace}, {"escmenu", StepEscMenu}, {"asksave", StepAskSave}, {"background", StepEnterBackground}, {"item", StepItem},   {"boss", StepDummy},
 };
 
