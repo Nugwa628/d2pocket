@@ -5297,6 +5297,12 @@ BOOL __fastcall EquipStoredItem(::SGAMEDATA * pGame, D2UnitStrc * pUnit, int32_t
     }
 
     pInventory = pUnit->pInventory;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    // Below, the hand is emptied: what is in it would be lost.
+    if (D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pInventory)) {
+      return 0;
+    }
+#endif
     pVerifiedItem = D2Common::INVENTORY::Inventory::RemoveItem(pInventory, pItem);
     if (!pVerifiedItem) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x1512);
