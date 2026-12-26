@@ -4,6 +4,8 @@ import android.content.Intent;
 import android.os.Bundle;
 import android.os.Process;
 import android.os.SystemClock;
+import android.view.InputDevice;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -26,6 +28,9 @@ public class D2PocketActivity extends SDLActivity {
 
     /** Phone::NoteAway. */
     static native void nativeNoteAway(boolean away);
+
+    /** Whether the game last asked for text input (Pad::SetTextEntry). */
+    static native boolean nativeWantsText();
 
     /** From the title menu's buttons, on SDL's thread, by Phone::Open (Phone.h has the numbers): 0 for the mods, 1 for the files. */
     static void openLibrary(int page) {
@@ -212,6 +217,16 @@ public class D2PocketActivity extends SDLActivity {
             public void onChildViewRemoved(View parent, View child) {
             }
         });
+    }
+
+    // Sticks, triggers and the D-pad reach only the focused view. SDL's text edit keeps the focus when the keyboard hides itself.
+    @Override
+    public boolean dispatchGenericMotionEvent(MotionEvent event) {
+        if (event.isFromSource(InputDevice.SOURCE_JOYSTICK) && mTextEdit != null && mTextEdit.hasFocus()
+                && !nativeWantsText()) {
+            mSurface.requestFocus();
+        }
+        return super.dispatchGenericMotionEvent(event);
     }
 
     @Override

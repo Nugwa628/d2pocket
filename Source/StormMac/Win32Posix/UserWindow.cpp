@@ -13,6 +13,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#ifdef __ANDROID__
+#include <atomic>
+#include <jni.h>
+#endif
+
 namespace Win32Posix {
 
 State& G() {
@@ -30,7 +35,7 @@ static void LogSdlError(const char* szWhat) {
 }
 
 #ifdef __ANDROID__
-static bool s_bTextEntry;  // what Pad::SetTextEntry last asked for
+static std::atomic<bool> s_bTextEntry;  // what Pad::SetTextEntry last asked for; the activity reads it on its own thread
 #endif
 
 // SDL is brought up on first use, on the thread that uses it first: that thread owns the
@@ -1323,5 +1328,11 @@ LRESULT DefWindowProcA(HWND hWnd, UINT Msg, WPARAM wParam, LPARAM lParam) {
     }
     return 0;
 }
+
+#ifdef __ANDROID__
+extern "C" JNIEXPORT jboolean JNICALL Java_com_d2pocket_app_D2PocketActivity_nativeWantsText(JNIEnv*, jclass) {
+    return Win32Posix::s_bTextEntry;
+}
+#endif
 
 #endif  // !defined(_WIN32) && D2_BACKEND_POSIX
