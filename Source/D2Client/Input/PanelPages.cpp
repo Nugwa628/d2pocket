@@ -314,6 +314,17 @@ bool IsRingLocked() {
     return false;
 }
 
+// A or X that begins in the same step as LB or RB is taken away where those turn the page: it was meant for neither panel.
+void DropClickBesideShoulder(Pad::Intent* pIntent, bool bHandBusy, const Pad::MenuView& tView) {
+    const uint64_t nClicks = pIntent->nPressed & kClicks;
+    const bool bHeldBefore = ((pIntent->nDown & ~nClicks) | pIntent->nReleased) & kClicks;
+    if (nClicks && (pIntent->nPressed & kShoulders) && !bHeldBefore && !bHandBusy && tView.nCurrentTab == -1 && CurrentInRing() >= 0 &&
+        !IsCoveredByAnother() && !IsRingLocked()) {
+        pIntent->nPressed &= ~nClicks;
+        pIntent->nDown &= ~nClicks;
+    }
+}
+
 // The trade screen's stops: the inventory, the player's side, the other's goods, the button that accepts; the last two not with an item in the hand.
 void StepTrade(int nStep, const PanelList& tList) {
     int aiStops[4] = {tList.iFirst, tList.iOffer, -1, -1};
@@ -418,6 +429,7 @@ void StepPages(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy, Pad
     StepChat(pIntent);
     StepTexts(pIntent, tList, bHandBusy);
     StepKeyConfig(pIntent, tList);
+    DropClickBesideShoulder(pIntent, bHandBusy, *pView);
     HoldClick(pIntent);
     StepShoulders(pIntent, tList, bHandBusy, *pView);
     KeepOffTheirGoods(pIntent, tList);
