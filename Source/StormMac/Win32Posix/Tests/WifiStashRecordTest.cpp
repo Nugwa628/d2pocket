@@ -48,7 +48,7 @@ void TestCommands() {
     // A new command in StashWire.h fails here until MayChange knows what it may change.
     for (uint32_t n = StashWire::kFirstCommand; n < StashWire::kEndCommand; n++) {
         const Record t = Of(n, n == StashWire::kCmdOpenTab ? Tab(StashWire::kTabShared) : 0);
-        CHECK(!t.bEverything && !t.IsEmpty());
+        CHECK(!t.bEverything && t.IsEmpty() == (n == StashWire::kCmdFillQuiver));
     }
     for (uint8_t n = 0; n < StashWire::kSharedPages; n++) {
         CHECK(Name(Of(StashWire::kCmdOpenTab, Tab(StashWire::kTabShared, n))) == "page" + std::to_string(n) + " ");
@@ -285,7 +285,7 @@ void TestRandomGames() {
             } else if (nCommand == StashWire::kCmdGoldIn || nCommand == StashWire::kCmdGoldOut) {
                 nBits = 1 + Below(100);
                 tNow.nGold += nCommand == StashWire::kCmdGoldIn ? nBits : 0u - std::min(nBits, tNow.nGold);
-            } else {
+            } else if (nCommand != StashWire::kCmdFillQuiver) {
                 tNow.aStacks[1].nCount = (uint8_t)(1 + Below(99));
             }
             (void)NoteFile::Add(&tRecord, Of(nCommand, nBits));

@@ -145,6 +145,8 @@ NoteFile::Record MayChange(const uint8_t* p, size_t nSize, const std::function<N
     case StashWire::kCmdGoldOut:
         t.bGold = true;
         break;
+    case StashWire::kCmdFillQuiver:  // from the ground into the quiver; only single player sends it
+        break;
     default:
         t.bEverything = true;
     }
