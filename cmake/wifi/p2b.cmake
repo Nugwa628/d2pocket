@@ -11,6 +11,8 @@ if(D2_WIFI_PLAY AND TARGET d2_uni_objs)
         -Wl,--wrap=_ZN10Win32Posix4Wifi11ClientFaultEPKc
         -Wl,--wrap=_ZN8D2Client4GAME12HostMessages6HandleEPFvPvS2_ES2_S2_
         -Wl,--wrap=_ZN8D2Client4GAME12HostMessages9StepWorldEPFvvE
+        -Wl,--wrap=_ZN8D2Client2UI2ui33ArchiveLoadOverlayImageUsedInGameEPc
+        -Wl,--wrap=_ZN5D2gfx5D2GFX16DrawShiftedImageEP13D2GfxDataStrciiijj
         -Wl,--wrap=_ZN5D2Net3SRC6Client11IsConnectedEv
         -Wl,--wrap=_ZN5D2Net3SRC6Client23ExtractPacketSizeTo0xAEEPcj
         -Wl,--wrap=_ZN5D2Net3SRC6Client25ExtractPacketSizeFrom0xAEEPcj

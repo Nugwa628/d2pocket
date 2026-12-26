@@ -41,7 +41,7 @@ void __fastcall InvSubstituteFormatToken(uint16_t * wszText, int32_t nTokenIndex
         if (wszText[i] == L'%' && wszText[i + 1] == nTokenChar) {
             D2Lang::Unicode::UNISYS::toUnicode(wszWorkBuffer, wszReplacement);
             uint16_t* pWorkEnd = &wszWorkBuffer[D2Lang::Unicode::UNISYS::strlen(wszWorkBuffer) - 1];
-            if (*pWorkEnd == L' ' && wszText[i + 2] == L' ') {
+            if (wszWorkBuffer[0] && *pWorkEnd == L' ' && wszText[i + 2] == L' ') {
                 D2Lang::Unicode::UNISYS::toUnicode(wszWorkBuffer, &wszText[i + 3]);
             } else {
                 D2Lang::Unicode::UNISYS::toUnicode(wszWorkBuffer, &wszText[i + 2]);

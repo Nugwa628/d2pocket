@@ -360,7 +360,7 @@ const char* WrongCube(const uint8_t* p) {
 bool HasUnitType(int nMessage) {
     switch (nMessage) {
         case 0x0a: case 0x0b: case 0x0c: case 0x0d: case 0x0e: case 0x0f: case 0x10: case 0x11: case 0x15: case 0x21: case 0x27: case 0x2c:
-        case 0x42: case 0x47: case 0x48: case 0x4c: case 0x4d: case 0x62: case 0x76: case 0x7c: case 0x7d: case 0x8a: case 0x92: case 0x99: case 0x9a:
+        case 0x42: case 0x47: case 0x48: case 0x4c: case 0x4d: case 0x76: case 0x7c: case 0x7d: case 0x8a: case 0x92: case 0x99: case 0x9a:
         case 0xa5: case 0xa7: case 0xa8: case 0xa9: case 0xaa: case 0xab:
             return true;
     }
@@ -444,11 +444,14 @@ const char* Wrong(const uint8_t* p) {
             return p[9] >= kUnitTypes ? "scmd.target_type" : pUnit && !Moves(pUnit) ? "scmd.unit_type" : nullptr;
         }
         case 0x4d: {
+            if (p[1] == UNIT_OBJECT) {
+                return nullptr;  // a shrine: the number is the player's who used it
+            }
             const D2UnitStrc* pUnit = UNIT::CUnit::UnitGetFromId(I32(p + 2), (eD2UnitType)p[1]);
             if (I32(p + 6) < 0 || !Casts(pUnit, I32(p + 6))) {
                 return "scmd.skill";
             }
-            return pUnit && !Moves(pUnit) && pUnit->eUnitType != UNIT_OBJECT ? "scmd.unit_type" : nullptr;
+            return pUnit && !Moves(pUnit) ? "scmd.unit_type" : nullptr;
         }
         case 0x51:
             if (p[1] != UNIT_OBJECT) {

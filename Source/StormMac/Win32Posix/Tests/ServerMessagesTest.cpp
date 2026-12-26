@@ -29,6 +29,9 @@
 #include "Source/D2Client/Game/SCmd.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Text.h"
+#include "Source/D2Client/SkillHelpers.h"
+#include "Source/D2Client/UI/SpellSel.h"
+#include "Source/D2Client/UI/npcmenu.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Monster.h"
@@ -83,6 +86,21 @@ const bool g_bReal = g_szPlant || g_szRecord;
 
 extern "C" {
 Role __real__ZN10Win32Posix4Wifi3NowEv();
+std::vector<int>* g_pDrawnAt;  // where pictures would be drawn, for the tests without a screen
+DC6* __real__ZN8D2Client2UI2ui33ArchiveLoadOverlayImageUsedInGameEPc(char* szName);
+DC6* __wrap__ZN8D2Client2UI2ui33ArchiveLoadOverlayImageUsedInGameEPc(char* szName) {
+    static DC6 s_tOne;
+    s_tOne.nFrames = 1;
+    return g_pDrawnAt ? &s_tOne : __real__ZN8D2Client2UI2ui33ArchiveLoadOverlayImageUsedInGameEPc(szName);
+}
+void __real__ZN5D2gfx5D2GFX16DrawShiftedImageEP13D2GfxDataStrciiijj(D2GfxDataStrc* pData, int nX, int nY, int nGamma, uint32_t nMode, uint32_t nPalette);
+void __wrap__ZN5D2gfx5D2GFX16DrawShiftedImageEP13D2GfxDataStrciiijj(D2GfxDataStrc* pData, int nX, int nY, int nGamma, uint32_t nMode, uint32_t nPalette) {
+    if (g_pDrawnAt) {
+        g_pDrawnAt->push_back(nX);
+        return;
+    }
+    __real__ZN5D2gfx5D2GFX16DrawShiftedImageEP13D2GfxDataStrciiijj(pData, nX, nY, nGamma, nMode, nPalette);
+}
 void __real__ZN10Win32Posix4Wifi11ClientFaultEPKc(const char* szRule);
 void __real_D2CRASH_ReportHalt(int nLine, void* nAddress);
 const uint16_t* g_pwszText;  // for the tests without the game's texts
@@ -759,6 +777,23 @@ int UnitCases() {
                 Check(nMessage < 0x99 || HostMessages::Accepts(Casts(nMessage, UNIT_PLAYER, 77, kNoPlayersSkill).data()), "an item's skill, which moves nobody, is refused");
             });
         }
+        Case("a shrine with the number of the player who used it", eRole, [&] {
+            const auto Shrine = [&Msg](uint8_t nGuid, int nPlayer) {
+                std::vector<uint8_t> a(16);
+                a[0] = UNIT_OBJECT;
+                a[1] = nGuid;
+                memcpy(&a[5], &nPlayer, 4);
+                return Msg(0x4d, a);
+            };
+            D2UnitStrc* pShrine = MakeItem();
+            pShrine->eUnitType = UNIT_OBJECT;
+            CUnit::ServerSideUnitHashTables[UNIT_OBJECT][100] = pShrine;
+            for (int nPlayer : {0, 357, 358, 1038, 1039, 0x12345678, -2}) {
+                Holds(Shrine(100, nPlayer), "one that is here");
+                Holds(Shrine(101, nPlayer), "one that isn't here");
+            }
+        });
+        Case("the end of a talk that was none", eRole, [&] { Holds(Msg(0x62, {UNIT_COUNT, 0, 0, 0, 0, 0}), "it"); });
         const auto Level = [&Msg](int nMessage, int32_t n) {
             std::vector<uint8_t> a = nMessage == 0x20 ? std::vector<uint8_t>{77, 0, 0, 0, UNITSTAT_level} : nMessage >= 0x9e ? std::vector<uint8_t>{UNITSTAT_level, kGuid, 0, 0, 0} : std::vector<uint8_t>{UNITSTAT_level};
             const int nBytes = nMessage == 0x1d || nMessage == 0x9e || nMessage == 0xa1 ? 1 : nMessage == 0x1e || nMessage == 0x9f || nMessage == 0xa2 ? 2 : 4;
@@ -1152,6 +1187,52 @@ int UnitCases() {
         p->eUnitType = UNIT_WARP;
         Check(!D2Common::Units::GetDirection(p), "it is read behind its path");
     });
+    Case("more skills than the pointer's list holds", Role::None, [] {
+        auto& t = *D2Common::ITEMS::Items::sgptDataTable;
+        t.pTxtSkills[1].skill = 1;
+        t.pTxtSkills[1].skilldesc = 0;
+        t.pTxtSkills[1].aFlagBytes[3] = 0x40;
+        t.nTxtSkillDescSize = 1;
+        t.pTxtSkillDesc = Zeroed<D2SkillDescTxt>();
+        D2UnitStrc* pPlayer = MakeMonster(99);
+        pPlayer->pSkillsList = Zeroed<D2SkillListStrc>();
+        for (int i = 0; i < 70; i++) {
+            auto* p = Zeroed<D2SkillStrc>();
+            p->pRecord = &t.pTxtSkills[1];
+            p->nOwnerGUID = -1;
+            p->pNext = std::exchange(pPlayer->pSkillsList->pFirstSkill, p);
+        }
+        for (int nStep : {0x30, -0x30}) {
+            std::vector<int> aPlaces;
+            g_pDrawnAt = &aPlaces;
+            D2Client::UI::SpellSel::DrawSkillGrid(pPlayer, 5000, nStep > 0, 0, 0);
+            g_pDrawnAt = nullptr;
+            Check(aPlaces.size() == 70, "not every one is drawn");
+            for (size_t i = 1; i < aPlaces.size(); i++) {
+                Check(aPlaces[i] == aPlaces[i - 1] + nStep, "two lie on each other");
+            }
+        }
+    });
+    Case("an item's name without its first word", Role::None, [] {
+        struct { uint16_t wszBefore[4], wszText[16]; } tName = {{}, {'%', '0', ' ', 'a', 0}};
+        uint16_t wszNone[1] = {};
+        D2Client::_SkillHelpers::InvSubstituteFormatToken(tName.wszText, 0, wszNone);
+        Check(tName.wszText[0] == ' ' && tName.wszText[1] == 'a' && !tName.wszText[2], "the rest is not what was there");
+    });
+    Case("a second dialog", Role::None, [] {
+        namespace Dialog = D2Client::UI::Dialog;
+        hwndD2GFX_Window = (HWND)1;
+        Dialog::gnDialogCounter_b = 1;
+        auto* p = Dialog::AllocDialogStrc(0, 0, [] { return 0; }, nullptr, 0, 0, 1, 0, 0, 0, 1);
+        Check(!p, "it opens");
+        uint16_t wszLine[] = {'a', 0};
+        Dialog::SetHighlightStyle(nullptr, 1);
+        Dialog::AddStringData(nullptr, wszLine, 15, 0, 0, 1, nullptr, 0);
+        Dialog::SetSelectedLine(nullptr, 1);
+        Dialog::FreeDialogStrc(nullptr);
+        Check(Dialog::gnDialogCounter_b == 1, "it ends the first");
+        Dialog::gnDialogCounter_b = 0;
+    });
     Case("a dialog still open at the game's end", Role::None, [] {
         hwndD2GFX_Window = (HWND)1;
         D2Client::UI::Dialog::gnDialogCounter_b = 1;
@@ -1409,6 +1490,11 @@ void Play(const hunt::Act& tAct) {
                 continue;  // an open dialog takes the keys
             }
             D2Client::UI::ui::SetUIFlag((eD2UIvars)a, (eD2UIvarsSetType)b, 0);
+        } else if (s == "hire") {
+            D2Client::UI::npcmenu::BuildMercHireMenu();
+        } else if (sscanf(s.c_str(), "key %d", &a) == 1) {
+            PostMessageA(hWnd, 0x100, (WPARAM)a, 0);
+            PostMessageA(hWnd, 0x101, (WPARAM)a, 0);
         } else if (sscanf(s.c_str(), "mouse %d %d", &a, &b) == 2) {
             PostMessageA(hWnd, 0x200, 0, MAKELPARAM(a, b));
         } else if (sscanf(s.c_str(), "click %d %d", &a, &b) == 2) {

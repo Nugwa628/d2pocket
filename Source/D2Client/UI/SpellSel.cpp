@@ -593,7 +593,7 @@ void __fastcall DrawSkillIcon(short * pSkillId, int32_t nSlotIndex, int32_t nSki
 static int32_t __stdcall sRegisterSkillSlot(int32_t nSlotX, int32_t bLeftHand, int32_t nGridY, D2SkillStrc * pSkill, int32_t nSlotIndex) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
     if (gSpellSelGridRegion.sGridIndex[0] >= _countof(gSpellSelGridRegion.aSkillGrid)) {
-      return nSlotX;  // drawn, but the pointer can't choose it
+      return bLeftHand ? nSlotX + 0x30 : nSlotX - 0x30;  // drawn, but the pointer can't choose it
     }
 #endif
     gSpellSelGridRegion.aSkillGrid[gSpellSelGridRegion.sGridIndex[0]] = nSlotX;

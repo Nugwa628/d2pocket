@@ -772,6 +772,11 @@ static void InitDialog(D2DialogStrc * pDialog) {
 
 // 1.14d mac: 000a32a7
 void __fastcall AllocDialogSub(D2DialogStrc * pDialog, void * pVtable, int32_t nParam2, int32_t nParam3) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pDialog) {
+      return;
+    }
+#endif
     if (!pDialog) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x355);
       exit(-1);
@@ -816,6 +821,11 @@ D2DialogStrc * __fastcall AllocDialogStrcWithBackground(int32_t nX, int32_t nY, 
     char szBgPath[260];
     D2GfxDataStrc sBgGfxData;
     LONG nDialogY = nY;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nfpDialogFunc && gnDialogCounter_b) {
+      return nullptr;
+    }
+#endif
     ui::RegisterAutoMapEventHandlers(0);
     Inv::SetInventoryActive(0);
     GAME::Game::UIResetInputState();
@@ -888,9 +898,8 @@ D2DialogStrc * __fastcall AllocDialogStrcWithBackground(int32_t nX, int32_t nY, 
 // 1.14d mac: 000a364d
 D2DialogStrc * __fastcall AllocDialogStrc(int32_t nX, int32_t nY, fpDialogFunc fpDialogFunc1, fpDialogFunc fpDialogFunc2, int32_t nExtraParam1, int32_t nLayoutMode, int32_t nAutoLayout, int32_t nWidth, int32_t nHeight, int32_t nExtraParam2, int32_t nExtraParam3) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
-    if (fpDialogFunc1 && gnDialogCounter_b) {  // before the open one is hidden behind a second
-      Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x408);
-      exit(-1);
+    if (fpDialogFunc1 && gnDialogCounter_b) {  // the original halts; now the second dialog stays shut and its owner holds none
+      return nullptr;
     }
 #endif
     ui::RegisterAutoMapEventHandlers(0);
@@ -947,6 +956,11 @@ D2DialogStrc * __fastcall AllocDialogStrc(int32_t nX, int32_t nY, fpDialogFunc f
 
 // 1.14d mac: 000a3807
 void __fastcall FreeDialogStrc(D2DialogStrc * pDialog) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pDialog) {
+      return;
+    }
+#endif
     D2DialogSubStrc* pNextSub;
     D2DialogStrc* pPrevDialogNode;
     D2DialogSubStrc* pSubNode;
@@ -984,6 +998,11 @@ void __fastcall FreeDialogStrc(D2DialogStrc * pDialog) {
 }
 
 void __fastcall DrawBackground(D2DialogStrc * pDialog) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pDialog) {
+      return;
+    }
+#endif
     // Static local variables (originally global data)
     static int32_t gnDialogBackgroundFrame; D2_STATIC_GUARD_BSS(gnDialogBackgroundFrame, "D2Client::UI::Dialog::DrawBackground::gnDialogBackgroundFrame");
 
@@ -1067,6 +1086,11 @@ void __fastcall DrawBackground(D2DialogStrc * pDialog) {
 
 // 1.14d mac: 000a3be3
 void __fastcall SetSelectedLine(D2DialogStrc * pDialog, int32_t nSubIndex) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pDialog || nSubIndex >= pDialog->nSubCounter) {
+      return;
+    }
+#endif
     if (!pDialog) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x4e7);
       exit(-1);
@@ -1099,6 +1123,11 @@ void __fastcall SetSelectedLine(D2DialogStrc * pDialog, int32_t nSubIndex) {
 // Sets D2DialogStrc::nHighlightStyle (0x5C): 1=text highlight color, 2=animated cursor icons flanking selected line
 // 1.14d mac: 000a3ce0
 void __fastcall SetHighlightStyle(D2DialogStrc * pDialog, int32_t nStyle) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pDialog) {
+      return;
+    }
+#endif
     if (!pDialog) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x51e);
       exit(-1);
@@ -1155,6 +1184,14 @@ void __fastcall RecalculateLayout(D2DialogStrc * pDialog) {
       pDialog->pCoords2.y = pDialog->pCoords.y - nHeight / 3;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (nMaxTextWidth > ui::ScreenSizeX - 0x50) {  // the original halts
+      nMaxTextWidth = ui::ScreenSizeX - 0x50;
+    }
+    if (nHeight > Inv::ScreenSizeY - 0x62) {
+      nHeight = Inv::ScreenSizeY - 0x62;
+    }
+#endif
     if (nMaxTextWidth > ui::ScreenSizeX - 0x50) {
       Fog::Src::ErrorManager::UnrecoverableInternalErrorHalt("", Fog::Src::ErrorManager::GetInstructionPointer(), 0x5d2);
       exit(-1);
@@ -1223,6 +1260,11 @@ int __stdcall GetDialogCounter() {
 
 // 1.14d mac: 000a3d21
 void __fastcall AddStringData(D2DialogStrc * pDialog, uint16_t * szString, uint32_t nYPos, uint32_t nColor, int32_t nLineType, uint32_t nFont, fpDialogFunc pfnOnClick, int32_t nCallbackParam) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (!pDialog || pDialog->nSubCounter >= 10) {
+      return;
+    }
+#endif
     RECT nDialogX;
     int32_t nErrLine;
     int nIndex = pDialog->nSubCounter;

@@ -221,6 +221,9 @@ Act Sequence(uint32_t nStep) {
     if (OneIn(4)) {
         t.aParts.push_back(Print(OneIn(12) ? "click" : OneIn(12) ? "right" : "mouse", (int)Below(800), (int)Below(600)));
     }
+    if (OneIn(15)) {
+        t.aParts.push_back(OneIn(8) ? "hire" : OneIn(2) ? "key 13" : "key 27");
+    }
     if (OneIn(8000)) {
         t.aParts.push_back("end");
     }
