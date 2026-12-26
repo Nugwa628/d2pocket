@@ -314,12 +314,33 @@ bool IsRingLocked() {
     return false;
 }
 
+// The panel whose tabs LB and RB walk, UI_GAME for none.
+eD2UIvars CurrentPages() {
+    const int iCurrent = CurrentInRing();
+    return IsOpen(UI_WAYPOINT) && (IsPointerLeft() || !IsOpen(UI_SKILLTREE)) ? UI_WAYPOINT : iCurrent >= 0 ? kRing[iCurrent] : UI_GAME;
+}
+
+// Whether LB or RB, pressed in this step, turn a page: a shop's tab, the bigger stash's, a panel's own or the ring.
+bool DoShouldersTurn(const Pad::Intent& tIntent, const Pad::MenuView& tView) {
+    if (tView.nCurrentTab != -1) {
+        return (tIntent.nPressed & kShoulders) && Pad::FindTab(tView.pItems, tView.nItems, tView.nCurrentTab, 1) >= 0;
+    }
+    if (IsCoveredByAnother()) {
+        return false;
+    }
+    if (UI::StashTabs::IsShown()) {
+        return (tIntent.nPressed | tIntent.nSecondPressed) & kShoulders;
+    }
+    const eD2UIvars eCurrent = CurrentPages();
+    const bool bTabs = eCurrent == UI_WAYPOINT || eCurrent == UI_QUESTSCREEN || eCurrent == UI_SKILLTREE;
+    return (tIntent.nPressed & kShoulders) && (bTabs || (eCurrent != UI_GAME && !IsRingLocked()));
+}
+
 // A or X that begins in the same step as LB or RB is taken away where those turn the page: it was meant for neither panel.
 void DropClickBesideShoulder(Pad::Intent* pIntent, bool bHandBusy, const Pad::MenuView& tView) {
     const uint64_t nClicks = pIntent->nPressed & kClicks;
     const bool bHeldBefore = ((pIntent->nDown & ~nClicks) | pIntent->nReleased) & kClicks;
-    if (nClicks && (pIntent->nPressed & kShoulders) && !bHeldBefore && !bHandBusy && tView.nCurrentTab == -1 && CurrentInRing() >= 0 &&
-        !IsCoveredByAnother() && !IsRingLocked()) {
+    if (nClicks && !bHeldBefore && !bHandBusy && DoShouldersTurn(*pIntent, tView)) {
         pIntent->nPressed &= ~nClicks;
         pIntent->nDown &= ~nClicks;
     }
@@ -396,8 +417,7 @@ void StepShoulders(Pad::Intent* pIntent, const PanelList& tList, bool bHandBusy,
         return;
     }
     const int nStep = Pad::IsPressed(*pIntent, Pad::kCmdMenuNextTab) ? 1 : -1;
-    const int iCurrent = CurrentInRing();
-    const eD2UIvars eCurrent = IsOpen(UI_WAYPOINT) && (IsPointerLeft() || !IsOpen(UI_SKILLTREE)) ? UI_WAYPOINT : iCurrent >= 0 ? kRing[iCurrent] : UI_GAME;
+    const eD2UIvars eCurrent = CurrentPages();
     Pad::ReleasePointer();  // nothing held goes over to what opens now
     if (((eCurrent == UI_WAYPOINT || eCurrent == UI_QUESTSCREEN) && StepTravelTab(nStep)) || (eCurrent == UI_SKILLTREE && StepTreeTab(nStep))) {
         return;
