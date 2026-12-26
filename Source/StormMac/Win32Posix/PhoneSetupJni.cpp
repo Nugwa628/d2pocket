@@ -518,9 +518,10 @@ JNIEXPORT void JNICALL Java_com_d2pocket_app_PhoneSetup_keptSavesSeen(JNIEnv* pE
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_savesProblemBytes(JNIEnv* pEnv, jclass, jstring sSaveDir,
-                                                                                jstring sId) {
+                                                                                jstring sId, jstring sName) {
     const std::lock_guard<std::mutex> tGuard(g_tDataFolder);
-    return ToBytes(pEnv, UnfinishedText(OpenSaves(ToString(pEnv, sSaveDir), ToString(pEnv, sId))));
+    const std::string sDir = ToString(pEnv, sSaveDir);
+    return ToBytes(pEnv, NotTakenText(OpenSaves(sDir, ToString(pEnv, sId)), sDir, ToString(pEnv, sName)));
 }
 
 JNIEXPORT jbyteArray JNICALL Java_com_d2pocket_app_PhoneSetup_beforeReplaceBytes(JNIEnv* pEnv, jclass, jstring sDataDir,

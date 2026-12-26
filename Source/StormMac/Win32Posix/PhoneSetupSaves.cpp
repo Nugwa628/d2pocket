@@ -897,9 +897,11 @@ ImportResult ImportCharacter(const std::string& sSaveDir, const std::string& sBa
     const auto itOther = std::find_if(aOld.begin(), aOld.end(), [&](const Entry& t) { return t.nType == kD2s && t.sFile != sFinal; });
     const bool bExact = std::any_of(aOld.begin(), aOld.end(), [&](const Entry& t) { return t.sFile == sFinal; });
     struct stat tThere;
-    const bool bAny = bDone && itOther != aOld.end() && !bExact && fstatat(tDir.Get(), sFinal.c_str(), &tThere, AT_SYMLINK_NOFOLLOW) == 0;
+    const auto nD2s = std::count_if(aOld.begin(), aOld.end(), [](const Entry& t) { return t.nType == kD2s; });
+    const bool bAny = bDone && itOther != aOld.end() && !bExact &&
+                      (fstatat(tDir.Get(), sFinal.c_str(), &tThere, AT_SYMLINK_NOFOLLOW) == 0 || (errno == ENOENT && nD2s == 1));
     if (bAny) {
-        // It is there and not in the list: the file system finds the other one by it.
+        // In one step, so that there are never two of them.
         Swap(sFinal + kNewSuffix, itOther->sFile);
         if (bDone) {
             // Where this does nothing the character keeps the old file name, which the setup and the game take as well.
@@ -989,6 +991,7 @@ bool ReadKept(const std::string& sSaveDir, KeptList* pt) {
     if (!ReadRegular(AT_FDCWD, sSaveDir + kKeptSuffix, 1 << 20, &sText, &tStat)) {
         return errno == ENOENT;
     }
+    (void)StashFile::FailsForGood(sSaveDir + kKeptSuffix, 0);
     for (size_t nAt = 0, nEnd; (nEnd = sText.find('\n', nAt)) != std::string::npos; nAt = nEnd + 1) {
         const std::string sLine = sText.substr(nAt, nEnd - nAt);
         if (sLine == "Watch") {
@@ -1767,19 +1770,35 @@ std::string FreeName(int nDir, const std::string& sStart, const std::string& sEn
     return "";
 }
 
+// The note, before a folder gets another name. One that can never be read stays as it is, and *pbNever says so: then nothing can be
+// noted, and that must not hold up every restore. False with errno: not now.
+bool ReadKeptOrNever(const std::string& sSaveDir, KeptList* pt, bool* pbNever) {
+    const bool bRead = ReadKept(sSaveDir, pt);
+    const int nError = bRead ? 0 : errno;
+    *pbNever = StashFile::FailsForGood(sSaveDir + kKeptSuffix, nError);
+    errno = nError;
+    return bRead || *pbNever;
+}
+
+// Another name for "Save restore". *pbNoted: it was noted before, and then cut off, so that name is still free. "" with errno.
+std::string AsideName(const std::string& sSaveDir, const KeptList& tKept, bool* pbNoted) {
+    const std::string sBeside = sSaveDir.substr(0, sSaveDir.rfind('/') + 1);
+    const auto it = std::find_if(tKept.asNames.begin(), tKept.asNames.end(),
+                                 [&](const std::string& s) { return IsKeptFolder(s) && IsThere(AT_FDCWD, sBeside + s) == 0; });
+    *pbNoted = it != tKept.asNames.end();
+    return *pbNoted ? sBeside + *it : FreeName(AT_FDCWD, sSaveDir + kAsideStart, "");
+}
+
 // "Save restore" with a file that was in the way gets another name, once it is noted that this has to be told. False: it stays.
 bool NameKeptFolder(const std::string& sSaveDir) {
     const size_t nName = sSaveDir.rfind('/') + 1;
     KeptList tKept;
-    if (!ReadKept(sSaveDir, &tKept)) {
+    bool bNever, bNoted;
+    if (!ReadKeptOrNever(sSaveDir, &tKept, &bNever)) {
         return false;
     }
-    // Noted before, and then cut off: that name is still free.
-    const auto it = std::find_if(tKept.asNames.begin(), tKept.asNames.end(), [&](const std::string& s) {
-        return IsKeptFolder(s) && IsThere(AT_FDCWD, sSaveDir.substr(0, nName) + s) == 0;
-    });
-    const bool bNoted = it != tKept.asNames.end();
-    const std::string sAside = bNoted ? sSaveDir.substr(0, nName) + *it : FreeName(AT_FDCWD, sSaveDir + kAsideStart, "");
+    const std::string sAside = AsideName(sSaveDir, tKept, &bNoted);
+    bNoted = bNoted || bNever;
     if (sAside.empty()) {
         return false;
     }
@@ -2024,24 +2043,34 @@ bool TakeBack(const RestoreList& tList, const StashFile::Lock& tLock, int nStage
 bool PutStagingAside(const StashFile::Lock& tLock) {
     const std::string& sDir = tLock.Dir();
     KeptList tKept;
-    if (!ReadKept(sDir, &tKept)) {
+    bool bNever, bNamed;
+    std::vector<std::string> as;
+    Fd tStage(OpenFolder(sDir + kRestoreSuffix));
+    if (!ReadKeptOrNever(sDir, &tKept, &bNever) || !tStage.Ok() || !FileNames(tStage.Get(), &as)) {
         return false;
     }
-    const bool bNoted = tKept.bRestore;
+    const std::string sAside = AsideName(sDir, tKept, &bNamed);
+    if (sAside.empty()) {
+        return false;
+    }
+    // A file that was in the way is in there too, and is told with the folder's name.
+    const KeptList tBefore = tKept;
+    const bool bKept = std::any_of(as.begin(), as.end(), [](const std::string& s) { return StartsWith(s, kKeptStart); });
+    const bool bNoted = bNever || (tKept.bRestore && (bNamed || !bKept));
     tKept.bRestore = true;
+    if (bKept && !bNamed) {
+        tKept.asNames.push_back(sAside.substr(sDir.rfind('/') + 1));
+    }
     if (!bNoted && (!WriteKept(sDir, tKept) || !SyncParentOf(sDir))) {
         const int nError = errno;
-        tKept.bRestore = false;
-        (void)WriteKept(sDir, tKept);
+        (void)WriteKept(sDir, tBefore);
         errno = nError;
         return false;
     }
-    const std::string sAside = FreeName(AT_FDCWD, sDir + kAsideStart, "");
-    if (sAside.empty() || !Rename(AT_FDCWD, sDir + kRestoreSuffix, sAside)) {
+    if (!Rename(AT_FDCWD, sDir + kRestoreSuffix, sAside)) {
         const int nError = errno;
         if (!bNoted) {
-            tKept.bRestore = false;
-            (void)WriteKept(sDir, tKept);  // else it is told twice
+            (void)WriteKept(sDir, tBefore);  // else it is told twice
         }
         errno = nError;
         return false;

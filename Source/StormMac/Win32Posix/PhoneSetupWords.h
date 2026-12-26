@@ -69,6 +69,9 @@ std::string RestoreResultText(RestoreResult eResult, const Backup& tBackup, cons
 std::string TwiceText(const std::vector<std::string>& asTwice);
 // Of what SeveralHere gave. "" for nothing.
 std::string SeveralText(const std::vector<std::string>& asSeveral);
+
+// Why a character of this name was not taken, for tSaves of sSaveDir. "" when it was something else.
+std::string NotTakenText(const OpenSaves& tSaves, const std::string& sSaveDir, const std::string& sName);
 // What goes with a mod: "3 characters and a shared stash with 212 items". "" for nothing.
 std::string LossText(int nCharacters, const StashCount& tStash);
 

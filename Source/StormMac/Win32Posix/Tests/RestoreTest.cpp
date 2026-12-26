@@ -999,17 +999,27 @@ void TestPutMeanwhile() {
                 CHECK(FinishRestore(StashFile::Lock(g_sSave, "")).MayLoad());
                 CHECK(IsAnywhere(sMine) && NoStage());
                 Files tNow = All(g_sSave), tDone = Restored(), tBefore = Today();
-                const bool bBack = Kept() == std::vector<std::string>{"restore"};
+                const std::vector<std::string> asKept = Kept();
+                const bool bBack = std::find(asKept.begin(), asKept.end(), "restore") != asKept.end();
                 // One that the backup has is the backup's; any other is left as it was put there.
                 CHECK(bBack || !Monday().count(sFile) || (tNow == Restored() && Asides().size() == 1));
                 // It is told under the name of its folder, and nothing else is.
-                const std::vector<std::string> asKept = Kept();
-                if (!bBack && !Asides().empty()) {
+                if (bBack) {
+                    // The folder is named too when the file is in there, and not when it is in Save.
+                    std::vector<std::string> asTold = Asides();
+                    CHECK(asTold.size() == 1);
+                    const std::vector<std::string> asIn = Names(g_sRoot + "/" + asTold[0]);
+                    if (std::none_of(asIn.begin(), asIn.end(), [](const std::string& s) { return s.compare(0, 5, "kept ") == 0; })) {
+                        asTold.clear();
+                    }
+                    asTold.push_back("restore");
+                    CHECK(asKept == asTold && Forget() && Kept().empty());
+                } else if (!Asides().empty()) {
                     CHECK(asKept == Asides() && SaveKeptText(asKept[0]).find("in the folder " + asKept[0] + ".") != std::string::npos);
                     CHECK(FinishRestore(StashFile::Lock(g_sSave, "")).eIs == RestoreFinish::Is::Nothing && Kept() == asKept);
                     CHECK(Forget() && Kept().empty());
                 } else {
-                    CHECK(bBack || asKept.empty());
+                    CHECK(asKept.empty());
                 }
                 for (Files* p : {&tNow, &tDone, &tBefore}) {
                     p->erase(sFile);
@@ -1087,6 +1097,7 @@ void TestImportCut() {
         }
         return n;
     };
+    int nTwo = 0;
     for (const int nWay : {0, 1, 2}) {
         for (const Do eDo : {Do::KillBefore, Do::KillAfter, Do::Fail, Do::FailOn}) {
             int n = 0;
@@ -1103,18 +1114,29 @@ void TestImportCut() {
                 });
                 g_eDo = Do::Nothing;
                 const Files tNow = All(g_sSave);
-                // Both of them, where the end came between the two, or nothing can be taken back any more.
-                CHECK(Whole() >= 1 && Whole() <= (nWay == 0 && (nExit == -1 || eDo == Do::FailOn) ? 2 : 1));
+                // One that failed once is as it was, but for a file that is no character's.
+                if (eDo == Do::Fail && (nExit == (int)ImportResult::Failed || nExit == (int)ImportResult::NoSpace)) {
+                    Files tSame = tNow;
+                    for (auto it = tSame.begin(); it != tSame.end();) {
+                        it = it->first.find(".d2p") != std::string::npos && it->first != kSoft ? tSame.erase(it) : std::next(it);
+                    }
+                    CHECK(tSame == tOld);
+                }
+                // One, also where the end came between the two renames, or nothing can be taken back any more.
+                nTwo += Whole() == 2;
+                CHECK(Whole() == 1);
                 // Not taken: all as it was. That can't be so any more for a file that failed to go away again.
                 if (nExit == (int)ImportResult::Failed || nExit == (int)ImportResult::NoSpace) {
                     CHECK(tNow.count("Aldric.d2s") && tNow.at("Aldric.d2s") == tOld.at("Aldric.d2s"));
                 }
+                CHECK(OpenSaves(g_sSave, "").IsWhole() && Whole() == 1);
+                CHECK(IsAnywhere(tOld.at("Aldric.d2s")));
                 if (nExit != 100) {
                     // The next try ends well, whatever was left.
                     const ImportResult e = Import();
                     CHECK(e == ImportResult::SavedAndKept);
                 }
-                CHECK(ListCharacters(g_sSave).size() >= 1 && Get(InItsSpelling(AT_FDCWD, (g_sSave + "/aldric.d2s").c_str())) == sNew);
+                CHECK(ListCharacters(g_sSave).size() == 1 && Get(InItsSpelling(AT_FDCWD, (g_sSave + "/aldric.d2s").c_str())) == sNew);
                 if (nWay != 0) {
                     CHECK(ListCharacters(g_sSave).size() == 1 && Whole() == 1);
                     CHECK(Is(g_sSave + "/aldric.d2s") == (nWay == 2));
@@ -1125,6 +1147,268 @@ void TestImportCut() {
                 }
             }
             CHECK(n > 8);
+        }
+    }
+    CHECK(nTwo == 0);
+    // A full disk: refused, and both are as they were.
+    g_sFor = "a full disk";
+    Fresh(tOld);
+    g_bFull = true;
+    CHECK(Import() == ImportResult::NoSpace);
+    g_bFull = false;
+    CHECK(All(g_sSave) == tOld);
+    g_sFor.clear();
+}
+
+// An import that was cut off between its two renames: the new character is there under the old one's spelling, and the small files
+// have the new one. Whatever comes next, there is one character, and nothing is lost.
+void TestImportBetween() {
+    const std::string sNew = D2s("aldric", 5), sOld = D2s("Aldric", 7), sStash1 = Stash(1), sStash2 = Stash(2);
+    const Files tBetween = {{"Aldric.d2s", sNew}, {"aldric.key", "new"}, {kSoft, sStash1}};
+    const auto Import = [](const std::string& sName, const std::string& sData) {
+        return ImportCharacter(g_sSave, g_sBackups, sName, {{"d2s", sData}, {"key", "again"}}, true);
+    };
+    const auto Characters = [] {
+        std::vector<std::string> as;
+        for (const auto& f : All(g_sSave)) {
+            if (f.first.size() == 10 && strcasecmp(f.first.c_str(), "aldric.d2s") == 0) {
+                as.push_back(f.second);
+            }
+        }
+        return as;
+    };
+    // The import leaves just this state, and no other one with the new character, but for the end of the work.
+    int nBetween = 0;
+    for (int n = 0; n < 60; n++) {
+        g_sFor = "the import, killed at " + std::to_string(n);
+        Fresh({{"Aldric.d2s", sOld}, {"Aldric.key", kKey}, {kSoft, sStash1}});
+        g_eDo = Do::KillAfter;
+        g_nAt = n;
+        const bool bKilled = Run([&] { return (int)ImportCharacter(g_sSave, g_sBackups, "aldric", {{"d2s", sNew}, {"key", "new"}}, true); }) == -1;
+        g_eDo = Do::Nothing;
+        if (!bKilled) {
+            break;
+        }
+        CHECK(Characters().size() == 1 && Get(g_sSave + "/" + kSoft) == sStash1 && IsAnywhere(sOld) && IsAnywhere(kKey));
+        if (Characters()[0] == sNew) {
+            Files tNow = All(g_sSave);
+            nBetween += tNow.count("Aldric.d2s");
+            CHECK(tNow.count("aldric.key") && tNow.at("aldric.key") == "new" && !tNow.count("Aldric.key"));
+        }
+    }
+    CHECK(nBetween == 1);
+
+    // It is one for the setup, in every spelling.
+    g_sFor = "listed";
+    Fresh(tBetween);
+    CHECK(OpenSaves(g_sSave, "").IsWhole() && All(g_sSave) == tBetween && Kept().empty());
+    CHECK(ListCharacters(g_sSave).size() == 1 && ListCharacters(g_sSave)[0].sName == "Aldric");
+    for (const char* szName : {"aldric", "Aldric", "ALDRIC"}) {
+        CHECK(SeveralHere(g_sSave, szName).empty());
+        CHECK(ImportCharacter(g_sSave, g_sBackups, szName, {{"d2s", D2s(szName, 9)}}, false) == ImportResult::Exists);
+    }
+    CHECK(All(g_sSave) == tBetween);
+
+    // A backup of it, whole or of this one, has both files and can be restored: over it, over the old one, over the finished one.
+    const RequestedGame tGame = Game();
+    for (const std::string& sOnly : {std::string(), std::string("Aldric"), std::string("aldric")}) {
+        Fresh(tBetween);
+        std::string sZip;
+        std::vector<std::string> asTwice;
+        CHECK(MakeBackup(g_sSave, kMaxBackup, &sZip, &tGame.tLabel, sOnly, &asTwice) && asTwice.empty());
+        CHECK(sZip.find(sNew) != std::string::npos && sZip.find("aldric.key") != std::string::npos);
+        if (!sOnly.empty()) {
+            continue;
+        }
+        Backup t;
+        CHECK(CheckBackup(sZip, tGame, &t) == BackupFault::None && t.asNames == std::vector<std::string>{"Aldric"} && t.asLeftOut.empty());
+        for (const Files& tHere : {tBetween, Files{{"Aldric.d2s", sOld}, {"Aldric.key", kKey}, {kSoft, sStash2}},
+                                   Files{{"aldric.d2s", D2s("aldric", 6)}, {"aldric.key", kKey}, {kSoft, sStash2}}, Files{}}) {
+            g_sFor = "its backup";
+            Fresh(tHere);
+            CHECK(Restore(t) == RestoreResult::Done && Characters() == std::vector<std::string>{sNew});
+            Files tNow = All(g_sSave);
+            CHECK(tNow.size() == 3 && tNow["Aldric.key"] == "new" && tNow[kSoft] == sStash1);
+            for (const auto& f : tHere) {
+                CHECK(IsAnywhere(f.second));
+            }
+        }
+    }
+
+    // A backup from before or after is restored over it: killed at each step, then finished or as it was.
+    for (const auto& tPut : std::vector<Files>{{{"Aldric.d2s", sOld}, {"Aldric.key", kKey}, {kSoft, sStash2}},
+                                               {{"aldric.d2s", D2s("aldric", 6)}, {"aldric.key", kKey}, {kSoft, sStash2}}}) {
+        Backup t;
+        CHECK(CheckBackup(BackupOf(tPut), Game(), &t) == BackupFault::None);
+        for (int n = 0; n < 300; n++) {
+            g_sFor = "a backup over it, killed at " + std::to_string(n);
+            Fresh(tBetween);
+            g_eDo = n % 2 ? Do::KillAfter : Do::KillBefore;
+            g_nAt = n / 2;
+            const bool bKilled = Run([&] { return (int)Restore(t); }) == -1;
+            g_eDo = Do::Nothing;
+            CHECK(OpenSaves(g_sSave, "").IsWhole() && Characters().size() == 1);
+            CHECK((All(g_sSave) == tPut || All(g_sSave) == tBetween) && IsAnywhere(sNew) && IsAnywhere("new") && IsAnywhere(sStash1));
+            if (!bKilled) {
+                CHECK(n > 40 && All(g_sSave) == tPut);
+                break;
+            }
+        }
+    }
+
+    // The next import, in any spelling, ended or failing at each step.
+    for (const char* szName : {"aldric", "Aldric", "ALDRIC"}) {
+        const std::string sNext = D2s(szName, 9);
+        for (const Do eDo : {Do::KillBefore, Do::KillAfter, Do::Fail, Do::FailOn}) {
+            int n = 0;
+            for (; n < 90; n++) {
+                g_sFor = std::string("the next import of ") + szName + ", " + std::to_string((int)eDo) + " at " + std::to_string(n);
+                Fresh(tBetween);
+                g_eDo = eDo;
+                g_nAt = n;
+                const int nExit = Run([&] {
+                    const int nResult = (int)Import(szName, sNext);
+                    return g_nCalls <= n ? 100 : nResult;
+                });
+                g_eDo = Do::Nothing;
+                CHECK(OpenSaves(g_sSave, "").IsWhole() && Characters().size() == 1 && ListCharacters(g_sSave).size() == 1);
+                CHECK((Characters()[0] == sNext || Characters()[0] == sNew) && IsAnywhere(sNew) && IsAnywhere("new"));
+                CHECK(Get(g_sSave + "/" + kSoft) == sStash1);
+                if (nExit == (int)ImportResult::SavedAndKept || nExit == 100) {
+                    CHECK(Characters()[0] == sNext);
+                } else if (nExit != -1) {
+                    CHECK(Characters()[0] == sNew);
+                }
+                CHECK(Import(szName, sNext) == ImportResult::SavedAndKept && Characters() == std::vector<std::string>{sNext});
+                CHECK(Is(g_sSave + "/" + szName + ".d2s") && Get(g_sSave + "/" + szName + ".key") == "again");
+                if (nExit == 100) {
+                    break;
+                }
+            }
+            CHECK(n > 8 && n < 90);
+        }
+    }
+    g_sFor = "a full disk";
+    Fresh(tBetween);
+    g_bFull = true;
+    CHECK(Import("aldric", D2s("aldric", 9)) == ImportResult::NoSpace && All(g_sSave) == tBetween);
+    g_bFull = false;
+
+    // It is played and saved with the stash, by either name, and that is cut off: the character and the stash are of one moment.
+    for (const char* szName : {"Aldric", "aldric"}) {
+        const std::string sPlayed = D2s(szName, 20);
+        int nPlayed = 0;
+        for (int n = 0; n < 200; n++) {
+            g_sFor = std::string("played as ") + szName + ", killed at " + std::to_string(n);
+            Fresh(tBetween);
+            g_eDo = n % 2 ? Do::KillAfter : Do::KillBefore;
+            g_nAt = n / 2;
+            const bool bKilled = Run([&] {
+                const StashFile::Bytes aStash(sStash2.begin(), sStash2.end());
+                (void)StashFile::WritePair(StashFile::Lock(g_sSave, ""), Kind::Softcore, szName,
+                                           StashFile::Bytes(sPlayed.begin(), sPlayed.end()), &aStash,
+                                           StashFile::FingerprintOf(sStash1.data(), sStash1.size()));
+                return 0;
+            }) == -1;
+            g_eDo = Do::Nothing;
+            // The next import finishes that save first, and its copy goes to the backup.
+            const bool bImport = n % 4 > 1;
+            CHECK(!bImport || Import("aldric", D2s("aldric", 9)) == ImportResult::SavedAndKept);
+            CHECK(OpenSaves(g_sSave, "").IsWhole() && Characters().size() == 1 && Kept().empty());
+            const bool bPlayed = Get(g_sSave + "/" + kSoft) == sStash2;
+            CHECK(bPlayed || Get(g_sSave + "/" + kSoft) == sStash1);
+            CHECK(bImport ? IsAnywhere(bPlayed ? sPlayed : sNew) : Characters()[0] == (bPlayed ? sPlayed : sNew));
+            nPlayed += bPlayed;
+            if (!bKilled) {
+                CHECK(n > 10 && bPlayed && nPlayed > 1);
+                break;
+            }
+        }
+    }
+    g_sFor.clear();
+}
+
+// The note of what has to be told can never be read: a restore goes on after a while, without it, and it stays as it is.
+void TestNoteForGood() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const int nListAt = ListAt(t);
+    for (const bool bBack : {false, true}) {
+        g_sFor = bBack ? "the note, and a restore that is taken back" : "the note, and a file in the way";
+        LeaveList(t, nListAt);
+        const std::string sNote = g_sSave + " set aside";
+        Put(sNote, "Name=Bram\n");
+        if (bBack) {
+            unlink((g_sStage + "/Dora.d2s").c_str());
+        } else {
+            Put(g_sSave + "/Dora.d2s", D2s("Dora", 9, true));
+        }
+        g_bReadFails = g_bReadStays = true;
+        g_nReadAt = g_nReadCalls = 0;
+        g_nReadError = EIO;
+        g_szReadOnly = "read";
+        g_sReadFile = "Save set aside";
+        for (int i = 0; i < 4; i++) {
+            CHECK(OpenSaves(g_sSave, "").IsWhole() == !bBack && Asides().empty());
+        }
+        g_nLater += 60;
+        CHECK(OpenSaves(g_sSave, "").IsWhole() && Asides().size() == 1 && !Is(g_sStage));
+        CHECK(All(g_sSave) == (bBack ? Today() : Restored()) && Get(sNote) == "Name=Bram\n");
+        CHECK(bBack || IsAnywhere(D2s("Dora", 9, true)));
+        CHECK(Restore(t) == RestoreResult::Done && All(g_sSave) == Restored());
+        g_bReadFails = g_bReadStays = false;
+        g_szReadOnly = nullptr;
+        g_sReadFile.clear();
+        CHECK(OpenSaves(g_sSave, "").IsWhole() && Kept() == std::vector<std::string>{"Bram"});
+    }
+    g_sFor.clear();
+}
+
+// A file was moved out of the way, and then the restore is taken back: its folder is told too, whatever step that ends at.
+void TestBackAfterKept() {
+    Backup t;
+    CHECK(CheckBackup(BackupOf(Monday()), Game(), &t) == BackupFault::None);
+    const int nListAt = ListAt(t);
+    const std::string sMine = D2s("Dora", 9, true);
+    const auto Finish = [] { return FinishRestore(StashFile::Lock(g_sSave, "")).eIs; };
+    // The old Dora is away and the new one is not there yet; then one is put there; then that is away too; then the new one breaks.
+    const auto Prepare = [&] {
+        for (int n = 0; n < 90; n++) {
+            LeaveList(t, nListAt);
+            g_eDo = Do::KillAfter;
+            g_nAt = n;
+            Run([&] { return (int)Finish(); });
+            g_eDo = Do::Nothing;
+            if (Is(g_sStage + "/old Dora.d2s") && Is(g_sStage + "/Dora.d2s")) {
+                break;
+            }
+        }
+        Put(g_sSave + "/Dora.d2s", sMine);
+        for (int n = 0; n < 90 && Is(g_sSave + "/Dora.d2s"); n++) {
+            g_eDo = Do::KillAfter;
+            g_nAt = 0;
+            for (g_nAt = n; Get(g_sSave + "/Dora.d2s") == sMine; g_nAt++) {
+                Run([&] { return (int)Finish(); });
+            }
+            g_eDo = Do::Nothing;
+        }
+        Put(g_sStage + "/Dora.d2s", "damaged");
+    };
+    for (int n = -1; n < 80; n++) {
+        g_sFor = "taken back after a file was kept, killed at " + std::to_string(n);
+        Prepare();
+        bool bKilled = false;
+        if (n >= 0) {
+            g_eDo = Do::KillAfter;
+            g_nAt = n;
+            bKilled = Run([&] { return (int)Finish(); }) == -1;
+            g_eDo = Do::Nothing;
+        }
+        (void)Finish();
+        CHECK(All(g_sSave) == Today() && IsAnywhere(sMine) && !Is(g_sStage) && Asides().size() == 1);
+        CHECK((Kept() == std::vector<std::string>{Asides()[0], "restore"}));
+        if (n >= 0 && !bKilled) {
+            break;
         }
     }
     g_sFor.clear();
@@ -1147,6 +1431,13 @@ void TestSeveral() {
     CHECK(SeveralHere(g_sSave, "aldric") == asAll);
     CHECK(ImportCharacter(g_sSave, g_sBackups, "aldric", aNew, false) == ImportResult::Exists);
     CHECK(ImportCharacter(g_sSave, g_sBackups, "aldric", aNew, true) == ImportResult::Failed && All(g_sSave) == tHere && !Is(g_sBackups));
+    // What the phone's file picker and another mod's characters show then. A save that is not finished comes first.
+    const auto NotTaken = [](const std::string& sName) { return NotTakenText(OpenSaves(g_sSave, ""), g_sSave, sName); };
+    CHECK(NotTaken("aldric") == sText && NotTaken("Aldric").empty() && NotTaken("Bram").empty());
+    mkdir(g_sStage.c_str(), 0755);
+    Put(g_sStage + "/list", kNewerList);
+    CHECK(!NotTaken("aldric").empty() && NotTaken("aldric") == UnfinishedText(OpenSaves(g_sSave, "")));
+    RemoveTree(g_sStage);
     // The exact one is among them, or there is only one other: as ever.
     CHECK(SeveralHere(g_sSave, "Aldric").empty() && SeveralHere(g_sSave, "Bram").empty());
     CHECK(ImportCharacter(g_sSave, g_sBackups, "ALDRIC", {{"d2s", D2s("ALDRIC", 5)}}, true) == ImportResult::SavedAndKept);
@@ -1833,6 +2124,9 @@ void (*const kTests[])() = {
     TestPutMeanwhile,
     TestSpellings,
     TestImportCut,
+    TestImportBetween,
+    TestNoteForGood,
+    TestBackAfterKept,
     TestSeveral,
     TestForGood,
     [] { TestKilled(Do::KillBefore); },

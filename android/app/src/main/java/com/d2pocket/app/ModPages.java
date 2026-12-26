@@ -875,11 +875,14 @@ final class ModPages {
         }, (screen, done) -> screen.mods().brought());
     }
 
-    /** A worker, after bringing some over: why the phone takes none now. Empty when nothing was turned away for that. */
+    /** A worker, after bringing some over: why the phone did not take one. Empty when nothing was turned away for that. */
     private static String moveProblem(String dataDir, String sharedDir, String id) {
         for (CharacterMove.Done one : CharacterMove.current().done) {
             if (one.how.equals(PhoneSetup.MOVE_NO_SPACE) || one.how.equals("failed")) {
-                return PhoneSetup.savesProblem(PhoneSetup.gameSaveDir(dataDir, sharedDir, id), id);
+                String problem = PhoneSetup.savesProblem(PhoneSetup.gameSaveDir(dataDir, sharedDir, id), id, one.name);
+                if (!problem.isEmpty()) {
+                    return problem;
+                }
             }
         }
         return "";

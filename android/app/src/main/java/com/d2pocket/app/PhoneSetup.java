@@ -387,12 +387,12 @@ final class PhoneSetup {
     /** A worker: the player has seen it, so it is not told again. */
     static native void keptSavesSeen(String dataDir, String sharedDir);
 
-    /** A worker, after a character was not taken: why nothing can be, and what helps. Empty when it was something else. */
-    static String savesProblem(String saveDir, String id) {
-        return text(savesProblemBytes(saveDir, id));
+    /** A worker, after a character was not taken: why, and what helps. Empty when it was something else. */
+    static String savesProblem(String saveDir, String id, String name) {
+        return text(savesProblemBytes(saveDir, id, name));
     }
 
-    private static native byte[] savesProblemBytes(String saveDir, String id);
+    private static native byte[] savesProblemBytes(String saveDir, String id, String name);
 
     /** A worker, before a character is replaced: that another phone may keep a newer one, and of a Hardcore one's death. save: the new .d2s. Empty for nothing. */
     static String beforeReplace(String dataDir, String sharedDir, String id, String name, byte[] save) {

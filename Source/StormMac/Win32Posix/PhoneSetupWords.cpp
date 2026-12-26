@@ -436,6 +436,11 @@ std::string SeveralText(const std::vector<std::string>& asSeveral) {
            " would replace. Nothing was changed. Download them one by one, then delete all but one of them in the game.";
 }
 
+std::string NotTakenText(const OpenSaves& tSaves, const std::string& sSaveDir, const std::string& sName) {
+    const std::string s = UnfinishedText(tSaves);
+    return s.empty() ? SeveralText(SeveralHere(sSaveDir, sName)) : s;
+}
+
 std::string RestoreResultText(RestoreResult eResult, const Backup& tBackup, const Beside& tBeside) {
     switch (eResult) {
         case RestoreResult::Done: {

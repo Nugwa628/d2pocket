@@ -641,8 +641,8 @@ final class FolderJob {
         String result = PhoneSetup.folderImport(mRun, SetupActivity.saveDir(mContext),
                 SetupActivity.backupDir(mContext), save.name, save.types, data, replace);
         if (result.equals("nospace") || result.equals("failed")) {
-            String problem = PhoneSetup.savesProblem(SetupActivity.saveDir(mContext), "");
-            tellAnyway(() -> mProblem = problem);
+            String problem = PhoneSetup.savesProblem(SetupActivity.saveDir(mContext), "", save.name);
+            tellAnyway(() -> mProblem = mProblem.isEmpty() ? problem : mProblem);
         }
         switch (result) {
             case "saved": return Outcome.ADDED;
