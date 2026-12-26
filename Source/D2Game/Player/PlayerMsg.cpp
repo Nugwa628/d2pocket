@@ -5353,6 +5353,13 @@ eD2ServerIncomingStatus __fastcall HandleIncomingPacketAfterClientCheck(::SGAMED
         exit(-1);
       }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+      // An item tells the client only one of its commands per frame. Not in a trade: what waits there refuses an accept in the frame of a changed offer.
+      if (nOpcode != 0x4f && D2Common::INVENTORY::Inventory::GetUpdates(pUnit->pInventory) && !D2Common::Units::GetPlayerData(pUnit)->dwTradeState &&
+          !PlayerTrade::IsInteractingWithPlayer(pGame, pUnit, 0)) {
+        SharedStash::SendQueuedItems(pGame, pUnit);
+      }
+#endif
       return NET_D2GS_SERVER_INCOMING[nOpcode].fpHandler(pGame, pUnit, pBytes, nSize);
     }
 

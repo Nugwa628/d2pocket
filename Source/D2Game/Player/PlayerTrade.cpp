@@ -2330,22 +2330,6 @@ void __fastcall EndBrokenTrades(::SGAMEDATA * pGame) {
       sEndTradeFor(pGame, aEnded[i]);
     }
 }
-
-static void sFlushPendingInventoryUpdates(::SGAMEDATA * pGame, D2UnitStrc * pPlayer) {
-    if (!UNIT::HasPendingInventoryUpdates(pGame, pPlayer)) {
-      return;
-    }
-
-    for (D2ClientStrc* pClient = pGame->pClient; pClient; pClient = pClient->pNext) {
-      if (pClient->ConnectionState == 4) {
-        UNIT::SendUpdatedItemsToClient(pGame, pPlayer, pClient, nullptr);
-        GAME::SCmd::SendItemUpdateModifiers(pClient, pPlayer);
-        GAME::SCmd::SendItemUpdateRequirementsMet(pClient, pPlayer, 0);
-      }
-    }
-
-    UNIT::ProcessInventoryUpdates(pGame, pPlayer);
-}
 #endif
 
 // Several exits go through GuardStack tails with the status (0, 1 or 3) in AL.
@@ -2380,7 +2364,7 @@ eD2ServerIncomingStatus __fastcall ClickButton(::SGAMEDATA * pGame, D2UnitStrc *
             return SERVERSTATUS_BAD_PARAMS;
           }
 
-          sFlushPendingInventoryUpdates(pGame, pUnit);
+          SharedStash::SendQueuedItems(pGame, pUnit);
           sCubeHandleTransmuteButtonClick(pGame, pUnit, nButtonId);
           return SERVERSTATUS_OK;
         }

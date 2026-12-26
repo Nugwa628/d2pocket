@@ -57,7 +57,7 @@ constexpr uint32_t kItemFormat = 0x60;
 constexpr uint32_t kCubeCode = 0x20786f62;  // "box "
 constexpr int kCubeColumns = 3, kCubeRows = 4;
 constexpr int kStashObject = 0x10b;
-constexpr int kPlaying = 4;  // D2ClientStrc::ConnectionState
+constexpr int kJoining = 3;  // D2ClientStrc::ConnectionState; 4 plays, 5 changes the act
 constexpr size_t kReadAhead = 0x100;       // the item readers look a little past the end
 constexpr size_t kMaxItemBytes = 0xffff;
 constexpr size_t kStackSlack = 4096;       // more than all stacks together can grow by
@@ -280,13 +280,15 @@ void SendPointerItem(D2UnitStrc* pPlayer) {
     }
 }
 
+}  // namespace
+
 // As at the frame's end. What waits from earlier packets must reach the client before this command's items, and the pointer's item last.
 void SendQueuedItems(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
     if (!UNIT::HasPendingInventoryUpdates(pGame, pPlayer)) {
         return;
     }
     for (D2ClientStrc* p = pGame->pClient; p; p = p->pNext) {
-        if (p->ConnectionState == kPlaying) {
+        if (p->ConnectionState >= kJoining) {
             UNIT::SendUpdatedItemsToClient(pGame, pPlayer, p, nullptr);
             GAME::SCmd::SendItemUpdateModifiers(p, pPlayer);
             GAME::SCmd::SendItemUpdateRequirementsMet(p, pPlayer, 0);
@@ -294,6 +296,8 @@ void SendQueuedItems(SGAMEDATA* pGame, D2UnitStrc* pPlayer) {
     }
     UNIT::ProcessInventoryUpdates(pGame, pPlayer);
 }
+
+namespace {
 
 // The open page as bytes. Its items stay where they are.
 bool PageNow(D2UnitStrc* pPlayer, const Held& t, std::vector<Item>* pa) {

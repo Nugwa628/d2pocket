@@ -94,6 +94,8 @@ bool HasCubeBelowStacks(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
 // A command of StashWire.h with its 32 bits as they were packed. False for one that makes no sense or is not allowed here
 // (SERVERSTATUS_BAD_PARAMS); a refusal the player can bring about, such as a full page, is true and a kMessage.
 bool HandleCommand(SGAMEDATA* pGame, D2UnitStrc* pPlayer, uint16_t nCommand, uint32_t nBits);
+// Sends the item changes that wait for the frame's end now, with the bigger stash off too.
+void SendQueuedItems(SGAMEDATA* pGame, D2UnitStrc* pPlayer);
 
 // ---- saving ----
 
