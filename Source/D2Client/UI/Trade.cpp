@@ -6,6 +6,7 @@
 #include "Source/D2Client/Sound/Sound.h"
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
@@ -336,6 +337,12 @@ void __fastcall SCmdTradeRequest(uint8_t * pBytes) {
             return;
           }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+          if (QuickMove::IsPending()) {
+            GAME::Msg::D2GSSendShortShortShort(0x4f, 2, 0, 0);
+            return;
+          }
+#endif
           if (Dialog::GetDialogCounter() || !DrawAgreeToTrade() || ui::GetUIFlag(UI_CHATBOX)) {
             GAME::Msg::D2GSSendShortShortShort(0x4f, 2, 0, 0);
             return;

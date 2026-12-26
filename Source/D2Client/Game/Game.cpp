@@ -35,6 +35,7 @@
 #include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/MiniPanel.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/WifiBoxes.h"
 #include "Source/D2Client/UI/ui.h"
@@ -1139,6 +1140,9 @@ void __stdcall SendPeriodicPing() {
 
 // 1.14d mac: 0006f41e
 void __fastcall SCmdHeartbeatPing(char * pBytes) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    UI::QuickMove::PingAnswered();
+#endif
     gClientGameData.gdwWardenResponseTickPart4 = *(uint32_t*)(pBytes + 1);
     gClientGameData.gdwWardenResponseTickPart3 = *(uint32_t*)(pBytes + 5);
     gClientGameData.gdwWardenResponseTickPart2 = *(uint32_t*)(pBytes + 9);
@@ -2236,6 +2240,9 @@ void __stdcall InitClientSide() {
     gLevelLoadInProgress = 0;
     gClickModifierDown = 0;
     memset(&gClientGameData, 0, sizeof(gClientGameData));
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    UI::QuickMove::NewGame();
+#endif
     Fog::Memory::InitPoolSystem(&gClientGameData.gpClientPoolManager, "Client Pool System", 0x40000, 0x1000);
     UNIT::Player::HandshakeSetClientPlayerUnit(nullptr);
     CheckColorTxtOverride();

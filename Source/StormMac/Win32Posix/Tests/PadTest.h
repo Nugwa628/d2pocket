@@ -19,6 +19,7 @@ inline void PadCheck(bool bOk, const char* szFile, int nLine, const char* szWhat
 void TestPadLogic();
 void TestPadSettings();
 void TestLootRules();
+void TestMoveRules();
 void TestRefillRules();
 void TestPadSnap();
 void TestPadTouch();

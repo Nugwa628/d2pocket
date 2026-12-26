@@ -18,6 +18,7 @@
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Panel.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/StashTabs.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/UIWidgetClasses.h"
@@ -740,7 +741,7 @@ SellDropChoice ChooseFrom(const PanelList& tList, uint64_t nNowMs) {
         pItem = pUnder && D2Common::ITEMS::Items::GetContainingInventoryPage(pUnder) == INVPAGE_INVENTORY ? pUnder : nullptr;
     }
     // The mark is the game's, for an item that waits for the server.
-    const bool bOnItsWay = s_tDrop.nItem != -1 || (IsHandBusy(nNowMs) && !pHand) || (pItem && UNIT::PlayerIsUnInterruptable(pItem));
+    const bool bOnItsWay = s_tDrop.nItem != -1 || UI::QuickMove::IsUnderWay() || (IsHandBusy(nNowMs) && !pHand) || (pItem && UNIT::PlayerIsUnInterruptable(pItem));
     SellDropState t = {};
     t.bTrade = IsOnlyTrade();
     t.bInventory = IsOnlyInventory();
@@ -777,7 +778,7 @@ void StepMercenaryKey(uint64_t nNowMs) {
     if (eKey == kMercenaryNone) {
         return;
     }
-    if (s_tDrop.nItem != -1 || (IsHandBusy(nNowMs) && !HandItem())) {
+    if (s_tDrop.nItem != -1 || UI::QuickMove::IsUnderWay() || (IsHandBusy(nNowMs) && !HandItem())) {
         PlayCannot();
         return;
     }
@@ -1052,7 +1053,7 @@ void GuardPanels(Pad::Intent* pIntent, uint64_t nNowMs) {
             }
         }
     }
-    if (bStash && nNowMs < s_tGuard.nHoldUntilMs) {
+    if ((bStash || UI::QuickMove::IsOffered()) && nNowMs < s_tGuard.nHoldUntilMs) {
         pIntent->nPressed &= ~Pad::CommandBit(Pad::kCmdMenuShift);
         pIntent->nSecondPressed &= ~(Pad::CommandBit(Pad::kCmdMenuShift) | Pad::CommandBit(Pad::kCmdMenuUse));
     }
@@ -1082,7 +1083,7 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     ListPanels(&tList);
     Pad::Intent tStep = tIntent;
     const bool bDropping = s_tDrop.nItem != -1;
-    const bool bBusy = IsHandBusy(nNowMs) || bDropping;
+    const bool bBusy = IsHandBusy(nNowMs) || bDropping || UI::QuickMove::IsUnderWay();
     if (bDropping) {  // nothing else is done with the item, nor the panel closed by B
         tStep.nPressed &= ~(Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse) | Pad::CommandBit(Pad::kCmdMenuBack));
     }
@@ -1103,8 +1104,9 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     constexpr uint64_t kPresses = Pad::CommandBit(Pad::kCmdMenuSelect) | Pad::CommandBit(Pad::kCmdMenuUse) | Pad::CommandBit(Pad::kCmdMenuBack) |
                                   Pad::CommandBit(Pad::kCmdMenuClose);
     const bool bStashPad = UI::StashTabs::IsShown() && tIntent.eDevice == Pad::kDevicePad && !IsTextOnTop();
-    const bool bMovePressed = bStashPad && Pad::IsPressed(tStep, Pad::kCmdMenuShift);
-    if (bStashPad) {
+    const bool bQuickPad = UI::QuickMove::IsOffered() && tIntent.eDevice == Pad::kDevicePad && !IsTextOnTop();
+    const bool bMovePressed = (bStashPad || bQuickPad) && Pad::IsPressed(tStep, Pad::kCmdMenuShift);
+    if (bStashPad || bQuickPad) {
         tStep.nPressed &= ~Pad::CommandBit(Pad::kCmdMenuShift);
         Pad::SetKey(Pad::kKeyShift, false);
     }
@@ -1116,6 +1118,11 @@ void StepPanels(const Pad::Intent& tIntent, uint64_t nNowMs) {
     tPress.nCancelled = 0;
     tPress.fMoveX = 0.0f;
     tPress.fMoveY = 0.0f;
+    if (bQuickPad && bMovePressed && !bBusy) {
+        float fX, fY;
+        Pad::GetPointer(&fX, &fY);
+        UI::QuickMove::MoveAt(static_cast<int>(fX), static_cast<int>(fY));
+    }
     if (bStashPad && !bBusy) {
         uint16_t nStack = 0;
         if (bMovePressed) {

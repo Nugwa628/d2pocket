@@ -15,6 +15,7 @@
 #include "Source/D2Client/UI/Editbox/EditBoxWrapper.h"
 #include "Source/D2Client/UI/Hireables.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/SkillDesc.h"
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/StashTabs.h"
@@ -268,8 +269,8 @@ void PublishTouch(bool bPlaying) {
 #else
         const uint64_t nWifiBox = 0;
 #endif
-        tView.bMove = UI::StashTabs::IsShown() && !nWifiBox;
-        tView.bMoveOn = UI::StashTabs::IsMoveOn();
+        tView.bMove = (UI::StashTabs::IsShown() || UI::QuickMove::IsOffered()) && !nWifiBox;
+        tView.bMoveOn = UI::StashTabs::IsMoveOn() || UI::QuickMove::IsOn();
         if (!tView.bCarrying && GetContext() == Pad::kContextGame) {
             tView.rcUse = BeltRect();
         }
@@ -309,8 +310,17 @@ void StepTouch(Pad::Intent* pIntent, bool bPlaying, uint64_t nNowMs) {
         }
         StepStashTap();
     }
+    UI::QuickMove::Step(bPlaying);
+    if (bPlaying && UI::QuickMove::IsOffered()) {
+        if (bMoveTapped) {
+            UI::QuickMove::SetOn(!UI::QuickMove::IsOn());
+        }
+        if (pIntent->eDevice != Pad::kDeviceTouch || Pad::IsDown(*pIntent, Pad::kCmdMenuShift)) {
+            UI::QuickMove::SetOn(false);
+        }
+    }
     if (UI::Hireables::TakeFingerTap() && bPlaying && !IsOverlayOpen()) {
-        if (UI::Hireables::PadHasMercenary()) {
+        if (UI::Hireables::PadHasMercenary() && !UI::QuickMove::IsUnderWay()) {
             UI::ui::SetUIFlag(UI_MERCINV, UI_SET, 0);
         } else {
             UNIT::UnitSnd::PlayPlayerSound(UNIT::Player::GetPlayerUnitUI(), kSoundCannot);

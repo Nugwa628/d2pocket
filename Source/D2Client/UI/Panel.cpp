@@ -35,6 +35,7 @@
 #include "Source/D2Headers/d2_platform.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #endif
 #include "Source/D2Client/UI/MiniPanel.data.h"
 #include "Source/D2Client/UI/Panel.data.h"
@@ -1454,6 +1455,11 @@ static int32_t __stdcall sGetBeltBoxAtPoint(int32_t nMouseY, int32_t nMouseX) {
 
 // 1.14d mac: 000d2683
 static void __stdcall sClickBelt(D2InventoryStrc * pInventory, int32_t nMouseX, int32_t nMouseY) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (QuickMove::IsUnderWay()) {
+      return;
+    }
+#endif
     int32_t nBeltSlot = sGetBeltBoxAtPoint(nMouseY, nMouseX);
     if (nBeltSlot == -1) {
       return;

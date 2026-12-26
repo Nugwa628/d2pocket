@@ -15,6 +15,7 @@ int main() {
     Run("PadLogicTest.cpp", TestPadLogic);
     Run("PadSettingsTest.cpp", TestPadSettings);
     Run("LootRulesTest.cpp", TestLootRules);
+    Run("MoveRulesTest.cpp", TestMoveRules);
     Run("RefillRulesTest.cpp", TestRefillRules);
     Run("PadSnapTest.cpp", TestPadSnap);
     Run("PadTouchTest.cpp", TestPadTouch);

@@ -107,6 +107,7 @@
 #include "Source/D2Client/UI/CmdTbl.h"
 #include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/Panel.h"
 #include "Source/D2Client/UI/Path.h"
 #include "Source/D2Client/UI/QuestLog.h"
@@ -1672,6 +1673,9 @@ static BOOL sInputHandleLeftClickRepeat(D2UnderMouseStrc * pUnderMouse) {
       pCursorItem_lcl = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(pUnderMouse->pPlayer->pInventory);
       /* Drop item */ if (pCursorItem_lcl) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (UI::QuickMove::IsUnderWay()) {
+          return 0;
+        }
         Input::NoteDropped(pCursorItem_lcl);
 #endif
         GAME::Msg::D2GSSendInt(0x17, UnitGetId(pCursorItem_lcl));

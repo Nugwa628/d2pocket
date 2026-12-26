@@ -15,6 +15,7 @@
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/WideLayout.h"
 #include "Source/D2Client/UI/npcmenu.h"
@@ -155,6 +156,11 @@ void __stdcall InputUseItemClick(D2UIMouseMsgStrc * pMsg) {
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (QuickMove::IsUnderWay()) {
+      return;
+    }
+#endif
     gnTextSystemInitFlag = GetTickCount();
     if (ui::gnPlayerCashDisplay == 1) {
       nHandled = Inv::InputInventoryMouseMove(pMsg);

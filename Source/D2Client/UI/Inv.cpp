@@ -41,6 +41,7 @@
 #include "Source/D2Headers/d2_platform.h"
 #if !defined(_WIN32) && D2_BACKEND_POSIX
 #include "Source/D2Client/Input/PadGame.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/StashCube.h"
 #include "Source/D2Client/UI/StashTabs.h"
 #endif
@@ -3289,6 +3290,11 @@ using ::D2Common::Units::GetClassIdInline;
 
 // 1.14d mac: 000b5ded
 static int32_t __stdcall sClickItemRight(int32_t nMouseX, int32_t nMouseY, uint8_t nPage, D2UnitStrc * pPlayer, D2InventoryStrc * pInventory) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (QuickMove::IsUnderWay()) {
+      return 0;
+    }
+#endif
     uint32_t nCol;
     uint32_t nRow;
     int nCellX;
@@ -6025,6 +6031,12 @@ void __stdcall HandleMercInvLeftClick(D2UIMouseMsgStrc * pMsg) {
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (QuickMove::IsPending()) {
+      ConsumeInputEvent(pMsg);
+      return;
+    }
+#endif
     D2UnitStrc* pCursorItem = D2Common::INVENTORY::Inventory::INVENTORYGetHandItem(UNIT::Player::GetPlayerUnitUI()->pInventory);
     for (int i = 0; i < (int)_countof(gaHirelingBodySlotScreenCoords); i++) {
       if (gaHirelingBodySlotScreenCoords[i].nLeft > 0 && IsMouseInRectLTRB(gaHirelingBodySlotScreenCoords[i].nLeft, gaHirelingBodySlotScreenCoords[i].nTop, gaHirelingBodySlotScreenCoords[i].nRight, gaHirelingBodySlotScreenCoords[i].nBottom)) {
@@ -8027,6 +8039,12 @@ static BOOL __stdcall sClickItemLeft(D2UnitStrc * pUnit, D2InventoryStrc * pInve
       D2UnitStrc* pItem = D2Common::INVENTORY::Inventory::GetUnitAndXAndY(pInventory, nGridX, nGridY, &nItemX, &nItemY, nInvRecord, nPage);
       if (pItem) {
         const BOOL bIsPlayer = pUnit == UNIT::Player::GetPlayerUnitUI();
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+        if (bIsPlayer && QuickMove::TakesClicks()) {
+          QuickMove::Move(pItem);
+          return 1;
+        }
+#endif
         if (IsInteractiveMode() && bIsPlayer == 1) {
           if (!UNIT::PlayerIsUnInterruptable(pItem) && CheckActionThrottle()) {
             if (GetAsyncKeyState(0x11 /* VK_CONTROL */) & 0x8000) {
@@ -8460,6 +8478,12 @@ void __stdcall ClickItemHandler(D2UIMouseMsgStrc * pMsg) {
 
     int32_t nMouseY = pMsg->uLParam.sMousePos.nMouseY;
     int32_t nMouseX = pMsg->uLParam.sMousePos.nMouseX;
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (QuickMove::IsUnderWay()) {
+      ConsumeInputEvent(pMsg);
+      return;
+    }
+#endif
     if (nMouseX > ui::ScreenSizeX) {
       pMsg->bHandled = 1;
       pMsg->dwResult = 0;

@@ -13,6 +13,7 @@
 #include "Source/D2Client/UI/CmdTbl.h"
 #include "Source/D2Client/UI/EscMenu.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/CUnit.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -500,6 +501,14 @@ void __stdcall InputHireableHireClick(D2UIMouseMsgStrc * pMsg) {
       return;
     }
 
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (QuickMove::IsUnderWay()) {
+      if (bFinger) {
+        sTakeMessage(pMsg);
+      }
+      return;
+    }
+#endif
     int32_t bCanEquip = CheckItemCanEquipToHireling(1);
     if (!bCanEquip) {
 #if !defined(_WIN32) && D2_BACKEND_POSIX

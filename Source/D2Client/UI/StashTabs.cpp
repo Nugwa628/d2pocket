@@ -25,6 +25,7 @@
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.data.h"
 #include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/StashCube.h"
 #include "Source/D2Client/UI/ui.h"
 #include "Source/D2Client/Unit/Player.h"
@@ -953,7 +954,9 @@ void Press(const Target& tTarget) {
             break;
         case kTargetStack:
             if (bHand) {
-                Send(StashWire::kCmdPutOnStack, 0);
+                if (!QuickMove::IsUnderWay()) {
+                    Send(StashWire::kCmdPutOnStack, 0);
+                }
                 break;
             }
             s_pVisit->nChosen = static_cast<int>(tTarget.nCode);
@@ -1173,7 +1176,7 @@ bool Click(int nX, int nY, Pad::PointerButton eButton, bool bDown) {
         s_pVisit->bPressed = true;
         s_pVisit->tPressed = t;
         Sound::SoundPlaySound(SOUND_CURSOR_BUTTON_CLICK, nullptr, 0, 0, 0);
-    } else if (HandItem() && StashWire::IsStackTab(s_pVisit->eTab) && !IsClosed()) {
+    } else if (HandItem() && !QuickMove::IsUnderWay() && StashWire::IsStackTab(s_pVisit->eTab) && !IsClosed()) {
         Send(StashWire::kCmdPutOnStack, 0);
     }
     return true;

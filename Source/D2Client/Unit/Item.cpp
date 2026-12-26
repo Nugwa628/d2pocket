@@ -91,6 +91,7 @@
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Panel.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/QuestLog.h"
 #include "Source/D2Client/UI/ShowItems.h"
 #include "Source/D2Client/UI/SkillDesc.h"
@@ -1298,6 +1299,11 @@ void __fastcall RemoveClientSide(D2UnitStrc * pUnit) {
 // Returns a full 32-bit value: every return path writes all of EAX (MOV EAX,imm32 / XOR EAX,EAX / MOVZX EAX,<narrow>).
 // 1.14d mac: 00105b3e
 BOOL __fastcall PlayerIsUnInterruptable(D2UnitStrc * pUnit) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (UI::QuickMove::IsWaiting(pUnit)) {
+      return TRUE;
+    }
+#endif
     if (D2Common::Stats::StatsEx::GetStatsByFlags(pUnit, 2)) {
       return TRUE;
     }

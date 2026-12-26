@@ -18,6 +18,7 @@
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Hireables.h"
 #include "Source/D2Client/UI/Inv.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/ListBox/ListBoxWrapper.h"
 #include "Source/D2Client/UI/Text.h"
 #include "Source/D2Client/UI/npcmenu/Merc.h"
@@ -4964,6 +4965,11 @@ void __fastcall ClearHireListAndStopNpcSound(int32_t nNpcGuid) {
 
 // 1.14d mac: 000c778e
 int __fastcall ShopAction(D2UnitStrc * pUnit, D2UnitStrc * pItem, DWORD dwSell, DWORD unk, DWORD dwItemCost, DWORD dwMode, DWORD _2, DWORD _3) {
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    if (QuickMove::IsUnderWay()) {
+      return 0;
+    }
+#endif
     D2UnitStrc* pNpc = gNpcMenuState.bInteractingWithNpc ? UNIT::CUnit::UnitGetFromId(gNpcMenuState.nCurrentInteractedNpcGUID, UNIT_MONSTER) : nullptr;
     if (!pNpc) {
       return 0;

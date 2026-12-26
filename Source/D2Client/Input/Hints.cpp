@@ -11,6 +11,7 @@
 #include "Source/D2Client/UI/Dialog.h"
 #include "Source/D2Client/UI/Inv.h"
 #include "Source/D2Client/UI/Path.h"
+#include "Source/D2Client/UI/QuickMove.h"
 #include "Source/D2Client/UI/SpellSel.h"
 #include "Source/D2Client/UI/StashCube.h"
 #include "Source/D2Client/UI/StashTabs.h"
@@ -272,6 +273,8 @@ void ListMenuHints(HintList* pList) {
                                          {Pad::kCmdMenuPrevTab, ""}, {Pad::kCmdMenuNextTab, "Page"}};
     static constexpr RowHint kItemsDrop[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuUse, "Use"}, {Pad::kCmdMenuSellDrop, "Drop"},
                                              {Pad::kCmdMenuBack, "Close"}};  // no room for LB and RB
+    static constexpr RowHint kItemsMove[] = {{Pad::kCmdMenuSelect, "Pick up"}, {Pad::kCmdMenuUse, "Use"}, {Pad::kCmdMenuShift, "Move"},
+                                             {Pad::kCmdMenuBack, "Close"}};
     static constexpr RowHint kHeld[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuClose, "Close"}};  // B, LB and RB do nothing now
     static constexpr RowHint kHeldDrop[] = {{Pad::kCmdMenuSelect, "Place"}, {Pad::kCmdMenuSellDrop, "Drop"}, {Pad::kCmdMenuClose, "Close"}};
     static constexpr RowHint kSell[] = {{Pad::kCmdMenuSelect, "Select"}, {Pad::kCmdMenuSellDrop, "Sell"}, {Pad::kCmdMenuBack, "Back"}};
@@ -321,6 +324,8 @@ void ListMenuHints(HintList* pList) {
         const bool bDrop = eSellDrop == kSellDropDrop;
         if (Cursor::GetCursorItem()) {
             ListMercenaryRow(pList, bDrop ? kHeldDrop : kHeld, bDrop ? 3 : 2);
+        } else if (UI::QuickMove::IsOffered()) {
+            ListRow(pList, kItemsMove, 4);
         } else {
             ListMercenaryRow(pList, bDrop ? kItemsDrop : kItems, bDrop ? 4 : bChest || IsOpen(UI_MERCINV) ? 3 : 5);
         }

@@ -14,6 +14,7 @@
 #include "Source/D2Client/D2Client.globals.h"
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Client/Game/Game.data.h"
+#include "Source/D2Client/UI/QuickMove.h"
 
 #define DEFAULT_SECURITY_COOKIE 0xBB40E64E
 
@@ -159,6 +160,9 @@ void __stdcall SendPing() {
     packet.nWardenOrZero = nWardenChecksum * -0x49bf21bf;
 #endif
     D2Net::SRC::Client::SendPacketAfterChecks(0xd, 0, (char*)&packet);
+#if !defined(_WIN32) && D2_BACKEND_POSIX
+    UI::QuickMove::PingSent();
+#endif
     gnD2GSBytesSentTotal += 0xd;
     gnD2GSPacketsSentTotal++;
 }
