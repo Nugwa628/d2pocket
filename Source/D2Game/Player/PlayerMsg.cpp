@@ -160,6 +160,7 @@
 #include "Source/D2Common/Units/Units.inline.h"
 #include "Source/D2Common/Units/Units.twin.inline.h"
 #include "Source/D2Game/Player/PlayerMsg.data.h"
+#include "Source/D2Game/Player/PlayerMsg.inline.h"
 #include "Source/D2Game/Quests/QUESTS.inline.h"
 #include "Source/D2Game/Skills/SkillAss.h"
 #include "Source/D2Common/DataTbls/DataTbls.inline.h"

@@ -25,6 +25,7 @@
 #include "Source/D2Headers/d2_platform.h"
 #include "Source/D2Common/Units/Units.inline.h"
 #include "Source/D2Common/Units/Units.twin.inline.h"
+#include "Source/D2Game/Quests/QUESTS.inline.h"
 #include "Source/D2Game/Monster/MonsterAI.inline.h"
 #include "Source/D2Game/Unit/Monster.inline.h"
 #include "Source/D2Headers/D2UnitAccess.h"

@@ -135,6 +135,7 @@
 #include "Source/D2Common/Seed.inline.h"
 #include "Source/D2Common/Units/Units.inline.h"
 #include "Source/D2Common/Units/Units.twin.inline.h"
+#include "Source/D2Game/Quests/QUESTS.inline.h"
 #include "Source/D2Game/Game/Event/Dispatch/Monster.h"
 #include "Source/D2Game/Quests/Quests/Quest40.h"
 #include "Source/D2Headers/D2UnitAccess.h"
