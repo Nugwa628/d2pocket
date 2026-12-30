@@ -60,6 +60,8 @@
 #include "Source/D2Game/Player/PlayerMsg.h"
 #include "Source/D2Game/Player/PlayerSave2.h"
 #include "Source/D2Game/Quests/QUESTS.h"
+#include "Source/D2Game/Player/PlayerMsg.inline.h"
+#include "Source/D2Game/Quests/QUESTS.inline.h"
 #include "Source/D2Game/Skills/SkillsServer.h"
 #include "Source/D2Game/Unit/SUNITNPC.h"
 #include "Source/D2Game/Unit/SUnit.h"

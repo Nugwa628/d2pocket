@@ -311,7 +311,8 @@ int wvsprintfA(LPSTR lpOutput, LPCSTR lpFmt, va_list arglist) {
 extern "C" int wsprintfW(LPWSTR lpOut, LPCWSTR lpFmt, ...) {
     va_list ap;
     va_start(ap, lpFmt);
-    int n = Format<uint16_t>(lpOut, lpFmt, ap);
+    // char16_t, not uint16_t: libc++ has no std::char_traits for a plain integer.
+    int n = Format<char16_t>(reinterpret_cast<char16_t*>(lpOut), reinterpret_cast<const char16_t*>(lpFmt), ap);
     va_end(ap);
     return n;
 }
