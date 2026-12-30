@@ -1132,11 +1132,11 @@ int __fastcall ApplicationMain(HINSTANCE hInstance, D2IniConfigStrc * pD2IniData
     // asks for it; Linux unless -nogl asks for D2Uni or no OpenGL 2.1 context opens.
 #if D2_RENDERER_OPENGL
 #if D2_OS_LINUX && D2_TARGET_CLIENT
-    BOOL bOpenGL = D2OpenGL::oglMac::OGL_SdlPreferOpenGL(pD2IniData->bOPENGL);
-#else
-    BOOL bOpenGL = pD2IniData->bOPENGL;
+    // Written back: the client's RendererOpenGL reads bOPENGL to pick its own engine (floor and wall
+    // light grids), which must match the renderer opened here.
+    pD2IniData->bOPENGL = D2OpenGL::oglMac::OGL_SdlPreferOpenGL(pD2IniData->bOPENGL) != 0;
 #endif
-    if (bOpenGL) {
+    if (pD2IniData->bOPENGL) {
       eD2ApplicationModeAndRenderer = RENDERED_Unused5;
     } else
 #endif
